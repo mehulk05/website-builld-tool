@@ -6,8 +6,8 @@ definitions:
       memory: 3072
 
   steps:
-    - step: &build-and-push
-        name: Build and Push to ECR
+    - step: &build-push-deploy
+        name: Build, Push to ECR, Deploy to ECS
         oidc: true
         services:
           - docker
@@ -16,6 +16,9 @@ definitions:
           - export AWS_DEFAULT_REGION=us-east-2
           - export AWS_ACCOUNT_ID=758224881738
           - export ECR_REPO=website-builld-tool
+          - export ECS_CLUSTER=InfraTools
+          - export ECS_SERVICE=website-builld-tool
+          - export IMAGE_TAG="build-${BITBUCKET_BUILD_NUMBER}"
           - export IMAGE_URI=${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}
           - export AWS_ROLE_ARN="arn:aws:iam::758224881738:role/bitbucket-oidc-cicd"
           - export AWS_WEB_IDENTITY_TOKEN_FILE="${BITBUCKET_CLONE_DIR}/web-identity-token"
@@ -26,16 +29,20 @@ definitions:
           - aws --version
           - aws sts get-caller-identity
           - aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-          - docker build -t "$IMAGE_URI:$BITBUCKET_COMMIT" -t "$IMAGE_URI:latest" .
-          - docker push "$IMAGE_URI:$BITBUCKET_COMMIT"
+          - docker build -t "$IMAGE_URI:$IMAGE_TAG" -t "$IMAGE_URI:latest" .
+          - docker push "$IMAGE_URI:$IMAGE_TAG"
           - docker push "$IMAGE_URI:latest"
+          - echo "Deploying $IMAGE_URI:$IMAGE_TAG to ECS $ECS_CLUSTER/$ECS_SERVICE"
+          - aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --force-new-deployment --region "$AWS_REGION" > /dev/null
+          - aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" --region "$AWS_REGION"
+          - echo "Deployment complete."
 
 pipelines:
   branches:
     main:
-      - step: *build-and-push
+      - step: *build-push-deploy
     master:
-      - step: *build-and-push
+      - step: *build-push-deploy
   custom:
-    deploy-to-ecr:
-      - step: *build-and-push
+    deploy:
+      - step: *build-push-deploy
