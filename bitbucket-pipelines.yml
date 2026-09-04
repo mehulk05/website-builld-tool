@@ -1,16 +1,11 @@
-image: atlassian/default-image:4
-
 definitions:
-  services:
-    docker:
-      memory: 3072
-
   steps:
     - step: &build-push
         name: Build and Push to ECR
+        runs-on:
+          - self.hosted
+          - linux.shell
         oidc: true
-        services:
-          - docker
         script:
           - export AWS_REGION=us-east-2
           - export AWS_DEFAULT_REGION=us-east-2
@@ -21,9 +16,7 @@ definitions:
           - export AWS_ROLE_ARN="arn:aws:iam::758224881738:role/bitbucket-oidc-cicd"
           - export AWS_WEB_IDENTITY_TOKEN_FILE="${BITBUCKET_CLONE_DIR}/web-identity-token"
           - echo "$BITBUCKET_STEP_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
-          - curl -sSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o awscliv2.zip
-          - unzip -q awscliv2.zip
-          - ./aws/install -i /usr/local/aws-cli -b /usr/local/bin --update
+          - aws --version
           - aws sts get-caller-identity
           - aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
           - docker build --platform linux/amd64 -t "$IMAGE_URI:$IMAGE_TAG" -t "$IMAGE_URI:latest" .
@@ -32,6 +25,9 @@ definitions:
 
     - step: &deploy-ecs
         name: Deploy to ECS
+        runs-on:
+          - self.hosted
+          - linux.shell
         oidc: true
         script:
           - export AWS_REGION=us-east-2
@@ -41,9 +37,6 @@ definitions:
           - export AWS_ROLE_ARN="arn:aws:iam::758224881738:role/bitbucket-oidc-cicd"
           - export AWS_WEB_IDENTITY_TOKEN_FILE="${BITBUCKET_CLONE_DIR}/web-identity-token"
           - echo "$BITBUCKET_STEP_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
-          - curl -sSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o awscliv2.zip
-          - unzip -q awscliv2.zip
-          - ./aws/install -i /usr/local/aws-cli -b /usr/local/bin --update
           - aws sts get-caller-identity
           - echo "Deploying build-${BITBUCKET_BUILD_NUMBER} to ECS $ECS_CLUSTER/$ECS_SERVICE"
           - aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --force-new-deployment --region "$AWS_REGION" > /dev/null
