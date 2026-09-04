@@ -33,15 +33,24 @@ definitions:
         script:
           - export AWS_REGION=us-east-2
           - export AWS_DEFAULT_REGION=us-east-2
+          - export AWS_ACCOUNT_ID=758224881738
+          - export ECR_REPO=website-builld-tool
           - export ECS_CLUSTER=InfraTools
           - export ECS_SERVICE=website-builld-tool
+          - export IMAGE_TAG="build-${BITBUCKET_BUILD_NUMBER}"
+          - export IMAGE_URI=${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}
           - export AWS_ROLE_ARN="arn:aws:iam::758224881738:role/bitbucket-oidc-cicd"
           - export AWS_WEB_IDENTITY_TOKEN_FILE="${BITBUCKET_CLONE_DIR}/web-identity-token"
           - echo "$BITBUCKET_STEP_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
           - aws sts get-caller-identity
-          - echo "Deploying build-${BITBUCKET_BUILD_NUMBER} to ECS $ECS_CLUSTER/$ECS_SERVICE"
-          - aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --force-new-deployment --region "$AWS_REGION" > /dev/null
-          - echo "Deployment triggered."
+          - echo "Deploying $IMAGE_URI:$IMAGE_TAG to $ECS_CLUSTER/$ECS_SERVICE"
+          - TASK_DEF_ARN=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" --region "$AWS_REGION" --query 'services[0].taskDefinition' --output text)
+          - aws ecs describe-task-definition --task-definition "$TASK_DEF_ARN" --region "$AWS_REGION" --query 'taskDefinition' > taskdef.json
+          - jq --arg IMG "$IMAGE_URI:$IMAGE_TAG" '.containerDefinitions[0].image=$IMG | del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.enableFaultInjection)' taskdef.json > newtaskdef.json
+          - NEW_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://newtaskdef.json --region "$AWS_REGION" --query 'taskDefinition.taskDefinitionArn' --output text)
+          - echo "Registered new task def $NEW_TD_ARN"
+          - aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --task-definition "$NEW_TD_ARN" --region "$AWS_REGION" > /dev/null
+          - echo "Deployment triggered with $NEW_TD_ARN"
 
 pipelines:
   branches:
