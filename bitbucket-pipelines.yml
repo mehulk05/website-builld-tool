@@ -26,7 +26,7 @@ definitions:
           - ./aws/install -i /usr/local/aws-cli -b /usr/local/bin --update
           - aws sts get-caller-identity
           - aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-          - docker build -t "$IMAGE_URI:$IMAGE_TAG" -t "$IMAGE_URI:latest" .
+          - docker build --platform linux/amd64 -t "$IMAGE_URI:$IMAGE_TAG" -t "$IMAGE_URI:latest" .
           - docker push "$IMAGE_URI:$IMAGE_TAG"
           - docker push "$IMAGE_URI:latest"
 
@@ -47,8 +47,7 @@ definitions:
           - aws sts get-caller-identity
           - echo "Deploying build-${BITBUCKET_BUILD_NUMBER} to ECS $ECS_CLUSTER/$ECS_SERVICE"
           - aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --force-new-deployment --region "$AWS_REGION" > /dev/null
-          - aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" --region "$AWS_REGION"
-          - echo "Deployment complete."
+          - echo "Deployment triggered."
 
 pipelines:
   branches:
