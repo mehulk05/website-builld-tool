@@ -1,0 +1,40 @@
+image: atlassian/default-image:4
+
+definitions:
+  services:
+    docker:
+      memory: 3072
+
+  steps:
+    - step: &build-and-push
+        name: Build and Push to ECR
+        oidc: true
+        services:
+          - docker
+        script:
+          - export AWS_REGION=us-east-2
+          - export AWS_ACCOUNT_ID=758224881738
+          - export ECR_REPO=website-builld-tool
+          - export IMAGE_URI=${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}
+          - export ROLE_ARN="arn:aws:iam::758224881738:role/bitbucket-oidc-cicd"
+          - export AWS_WEB_IDENTITY_TOKEN_FILE=$(pwd)/web-identity-token
+          - echo "$BITBUCKET_STEP_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+          - export AWS_ROLE_ARN="$ROLE_ARN"
+          - apt-get update && apt-get install -y awscli
+          - aws sts get-caller-identity
+          - aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          - docker build -t "$ECR_REPO:$BITBUCKET_COMMIT" .
+          - docker tag "$ECR_REPO:$BITBUCKET_COMMIT" "$IMAGE_URI:$BITBUCKET_COMMIT"
+          - docker tag "$ECR_REPO:$BITBUCKET_COMMIT" "$IMAGE_URI:latest"
+          - docker push "$IMAGE_URI:$BITBUCKET_COMMIT"
+          - docker push "$IMAGE_URI:latest"
+
+pipelines:
+  branches:
+    main:
+      - step: *build-and-push
+    master:
+      - step: *build-and-push
+  custom:
+    deploy-to-ecr:
+      - step: *build-and-push
