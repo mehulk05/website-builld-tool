@@ -20,7 +20,9 @@ definitions:
           - aws --version
           - aws sts get-caller-identity
           - aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-          - docker build --no-cache --pull --platform linux/arm64 -t "$IMAGE_URI:$IMAGE_TAG" -t "$IMAGE_URI:latest" .
+          - docker builder prune -af || true
+          - docker image rm -f "$IMAGE_URI:$IMAGE_TAG" "$IMAGE_URI:latest" || true
+          - DOCKER_BUILDKIT=1 docker build --no-cache --pull --platform linux/arm64 -t "$IMAGE_URI:$IMAGE_TAG" -t "$IMAGE_URI:latest" .
           - docker push "$IMAGE_URI:$IMAGE_TAG"
           - docker push "$IMAGE_URI:latest"
 
