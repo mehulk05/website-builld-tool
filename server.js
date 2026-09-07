@@ -17132,15 +17132,21 @@ async function runPerformPrJob(job) {
     // repository or changes which photo a page shows, it renames and re-encodes
     // files the site already owns.
     if (gitops) {
-      const groom = await gitopsGroomLocalMedia(tmp, contentPages, contentName, facts);
+      // themeAbs, not tmp: on Model B themePath is "resources", and the media
+      // folder hangs off that. Handed the repository root this looked for
+      // <tmp>/media, found nothing, and reported "no resources/media on this
+      // site" — on a site with 25 of them.
+      const groom = await gitopsGroomLocalMedia(themeAbs, contentPages, contentName, facts);
       job.imageSwaps = [...job.imageSwaps, ...(groom.swaps || [])];
       job.mediaRenames = groom.renames || [];
+      // The note is appended whatever happened, including when this half did
+      // nothing. Reporting it only on success is how a path bug sat invisible:
+      // the groom said "no resources/media on this site" and the line was
+      // dropped, because the localise half had succeeded and owned the message.
+      imgFix.note = [imgFix.note, groom.note].filter(Boolean).join(" · ");
       if ((groom.changed || []).length) {
         imgFix.changed = [...(imgFix.changed || []), ...groom.changed];
-        imgFix.note = [imgFix.note, groom.note].filter(Boolean).join(" · ");
         imgFix.skipped = false;
-      } else if (imgFix.skipped) {
-        imgFix.note = [imgFix.note, groom.note].filter(Boolean).join(" · ");
       }
     }
     record("Image naming", imgFix, "image-naming");
