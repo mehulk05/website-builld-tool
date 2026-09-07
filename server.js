@@ -4260,11 +4260,24 @@ async function listRepoThemes(repo) {
 // than false when the repository itself could not be read, so a caller can tell
 // "the file is missing" apart from "GitHub did not answer" — they warrant
 // different things to say to the person reading the result.
+// Answers true / false, and THROWS when it cannot tell. It used to return null
+// there, and every caller wrote `if (await repoFileExists(...))` — so "the API
+// did not answer" and "the file is not there" took the same branch.
+//
+// That is how a missing `gh` became a wrong answer instead of an error: the CLI
+// was dropped from the deploy image, every probe exited "command not found",
+// resolveEditTarget read that as "no resources/site.json", and a GitOps site was
+// sent down the classic-theme path to die on "resources/ not found:
+// web/app/themes/hello-elementor" — a message about the one thing that was not
+// wrong. Throwing costs nothing where the answer is genuinely unknown and the
+// caller has no safe default; a caller that does have one says so with .catch().
 async function repoFileExists(repo, filePath) {
   if (!repo) return null;
   const r = await sh(`gh api "repos/${repo}/contents/${filePath}?ref=main" --jq ".name"`);
   if (r.code === 0) return true;
-  return /Not Found/i.test(r.stdout + r.stderr) ? false : null;
+  const out = String(r.stdout || "") + String(r.stderr || "");
+  if (/Not Found/i.test(out)) return false;
+  throw new Error(`could not check ${filePath} in ${repo}: ${out.trim().split("\n")[0].slice(0, 160) || "gh exited " + r.code}`);
 }
 // Which theme in the website's repo an edit should target: prefer the theme the
 // live domain is actually serving (and that exists in the repo); else the sole
@@ -5176,7 +5189,16 @@ async function tedClientSite(clientId, fallbackName) {
 // what a new build produces, meant TED could only ever resolve the old kind.
 async function tedRepoUsable(repo) {
   if (!repo) return false;
-  if (await repoFileExists(repo, "resources/site.json")) return true;
+  // Unknown is not an answer here, but it is survivable: this only decides
+  // whether to PREFER TED's repository over the one we already had, and the
+  // theme listing below is a second opinion. So an unreachable probe falls
+  // through rather than failing the whole resolution — unlike resolveEditTarget,
+  // where guessing wrong picks the wrong model and writes to the wrong path.
+  try {
+    if (await repoFileExists(repo, "resources/site.json")) return true;
+  } catch (e) {
+    console.warn(`tedRepoUsable(${repo}): could not check for resources/site.json — ${e.message}`);
+  }
   const themes = await listRepoThemes(repo).catch(() => []);
   return themes.length > 0;
 }
@@ -20498,6 +20520,21 @@ if (require.main === module) {
       }
     } catch (e) {
       console.warn("feedback: could not check for interrupted batches — " + e.message);
+    }
+  })();
+
+  // Say at boot whether the GitHub CLI is here. Every repository write in this
+  // file goes through it — clone, pull request, merge, Actions — and when it is
+  // absent nothing announces that: the failures surface much later, disguised as
+  // wrong answers about other things. It went missing for three days when the
+  // deploy moved off Render, because no line like this one existed.
+  (async function reportGhPresence() {
+    const r = await sh("gh --version");
+    if (r.code === 0) {
+      console.log("gh: " + String(r.stdout || "").trim().split("\n")[0]);
+    } else {
+      console.warn("⚠ gh is NOT on PATH — cloning, pull requests, merges and repo probes will all fail."
+        + " Install the GitHub CLI in the deploy image (see Dockerfile).");
     }
   })();
 
