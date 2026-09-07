@@ -7052,8 +7052,18 @@ async function runMockupCapture(job) {
       const html = "<p><b>Beta site mockups captured</b> - <a href=\"" + esc(root) + "/\">" + esc(root) + "</a></p>"
         + "<p>" + landed + " of " + uploads.length + " page screenshots attached to this task.</p><ul>" + rows + "</ul>"
         + "<p>This task is left <b>In Progress</b> for review - nothing is auto-approved.</p>";
+      // tedAiResult, not tedSayAsAi: tedSayAsAi routes through tedHtml, which ESCAPES < > & because
+      // it takes plain text and builds the markup itself. Handing it ready-made HTML posted the tags
+      // as visible text ("<p><b>Beta site mockups...") on task 13521. tedAiResult sends `text`
+      // through untouched, and additionally sets the task In Progress and assigns the AI agent —
+      // which is what this comment is asserting anyway.
       // eventKey makes a re-fire update the same comment instead of stacking another one.
-      const commented = await tedSayAsAi(targetTaskId, html, "mockup-capture:" + targetTaskId);
+      const aiRes = await tedAiResult(targetTaskId, html, {
+        eventKey: "mockup-capture:" + targetTaskId,
+        inProgress: true,
+        assignAi: true,
+      });
+      const commented = aiRes.ok;
       job.result = { betaUrl: root + "/", captured: okShots.length, attempted: shots.length,
                      attached: landed, uploads, commented };
       if (landed) jobStep(job, 2, "done", landed + " attachment(s) on task " + targetTaskId + " (left In Progress)");
