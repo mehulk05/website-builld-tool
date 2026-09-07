@@ -219,6 +219,9 @@ function webhookSecret(name) {
 }
 const TED_BASE = (process.env.TED_BASE || "https://ted.growth99.com").replace(/\/$/, "");
 const TED_API_TOKEN = process.env.TED_API_TOKEN || "";
+// TED's "done" vocabulary (NocoSchema.TaskStatus.DONE) - matched case-insensitively, because the
+// status is a free-text column there and a webhook can carry any of these spellings.
+const TED_DONE_STATUSES = new Set(["done", "completed", "closed", "complete", "cancelled", "canceled"]);
 // SSO handoff: a browser that's logged out here gets bounced to TED's login page (nav.js), and a
 // browser arriving back from a successful TED login carries a signed ticket instead of retyping
 // ADMIN_PASSWORD. Same shared-secret-HMAC shape as REVIEW_SECRET below, just keyed by email+expiry.
@@ -686,6 +689,66 @@ async function captureMockupOnce(label, url) {
  * real URL; About/Contact are conventional WordPress paths and may legitimately not exist, in which
  * case the entry carries an `error` and the others still go through.
  */
+// Full-page screenshot from the container's own Chromium — the fallback for captureMockup when
+// PageSpeed Insights errors out. PSI is Google fetching the page from Google's network, so one
+// slow or transient page loses that shot for the whole set; this path only depends on us.
+//
+// Returns a data URI (same contract as captureMockupOnce) so callers cannot tell which engine
+// produced a given shot. JPEG at q70 rather than PNG: a full-page shot of a long marketing page
+// is several MB as PNG, and TED's task_media cap is 5 MB per file.
+async function captureMockupPlaywright(label, url) {
+  let browser = null;
+  try {
+    const { chromium } = require("playwright");
+    browser = await chromium.launch();
+    const page = await browser.newPage({ viewport: { width: 1350, height: 1000 } });
+    await page.goto(url, { waitUntil: "networkidle", timeout: 45000 }).catch(() => {});
+    // Marketing pages lazy-load nearly every image below the fold, so a fullPage shot taken
+    // immediately after load is a column of blank placeholders. Scroll the whole document first.
+    await page.evaluate(async () => {
+      await new Promise((done) => {
+        let y = 0;
+        const step = () => {
+          window.scrollTo(0, y);
+          y += window.innerHeight;
+          if (y < document.body.scrollHeight + window.innerHeight) setTimeout(step, 120);
+          else { window.scrollTo(0, 0); setTimeout(done, 400); }
+        };
+        step();
+      });
+    }).catch(() => {});
+    await page.waitForTimeout(800);
+    const buf = await page.screenshot({ type: "jpeg", quality: 70, fullPage: true });
+    if (!buf || buf.length < 2000) return { label, url, error: "playwright produced an empty image" };
+    if (buf.length > MOCKUP_MAX_BYTES) {
+      return { label, url, error: `screenshot too large (${Math.round(buf.length / 1024)}KB)` };
+    }
+    return { label, url, dataUri: "data:image/jpeg;base64," + buf.toString("base64"),
+             width: 1350, height: null, engine: "playwright" };
+  } catch (e) {
+    return { label, url, error: "playwright: " + String(e.message || e).slice(0, 140) };
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
+}
+
+/**
+ * PSI first (cheap, no browser), local Chromium second. Used by the TED-triggered mockup capture
+ * so one bad page degrades to a slower engine instead of coming back as a hole in the set.
+ */
+async function captureMockupWithFallback(label, url) {
+  const psi = await captureMockup(label, url);
+  if (psi && psi.dataUri) return { ...psi, engine: "psi" };
+  const shot = await captureMockupPlaywright(label, url);
+  if (shot.dataUri) {
+    console.log(`[mockup-capture] PSI failed for ${url} (${psi && psi.error}) — Playwright succeeded`);
+    return shot;
+  }
+  // Report the PSI reason, not Playwright's: PSI is the primary and its error is the one that
+  // explains why we ended up here at all.
+  return { label, url, error: `${(psi && psi.error) || "PSI failed"}; playwright: ${shot.error}` };
+}
+
 async function captureMockups(baseUrl, services) {
   if (!baseUrl) return [];
   const root = String(baseUrl).replace(/\/+$/, "");
@@ -4689,6 +4752,66 @@ function tedHtml(text) {
     return `<p>${lines.map((l) => w(l)).join("<br>")}</p>`;
   }).join("");
 }
+/**
+ * Attach one screenshot to a TED task as real task media — `POST /api/tasks/{id}/media`, the same
+ * endpoint the TED UI's own upload uses, so the images land in the task's attachment strip instead
+ * of being inlined into a comment body.
+ *
+ * Why not the artifact webhook: `tedPushArtifacts("MOCKUPS_CAPTURED", …)` is mapped by TED's
+ * TaskAutomationService to `mockup.create -> COMPLETE`, which would close the task out from under
+ * whoever is meant to review these. This flow deliberately leaves the task In Progress.
+ *
+ * TED's TaskMediaService caps a file at 5 MB and allows png/jpeg/gif/webp/pdf. Both capture engines
+ * stay well inside that (PSI ~60 KB WebP, Playwright ~200-800 KB JPEG).
+ */
+async function tedUploadTaskMedia(taskId, dataUri, filename) {
+  if (!TED_API_TOKEN) return { ok: false, error: "TED_API_TOKEN not set" };
+  if (!taskId || !dataUri) return { ok: false, error: "missing task or image" };
+  const m = /^data:([^;,]+);base64,(.+)$/s.exec(String(dataUri));
+  if (!m) return { ok: false, error: "not a base64 data URI" };
+  const contentType = m[1];
+  const buf = Buffer.from(m[2], "base64");
+
+  const headers = {};
+  if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
+  else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
+
+  const form = new FormData();
+  // Field name must be "files" — TaskMediaController binds @RequestParam("files").
+  form.append("files", new Blob([buf], { type: contentType }), filename);
+
+  try {
+    const r = await fetch(`${TED_BASE}/api/tasks/${taskId}/media`, { method: "POST", headers, body: form });
+    // TED answers 200 with its Angular shell for any /api route it does not register, so the
+    // status alone proves nothing — same trap as every other TED endpoint.
+    if (/html/i.test(r.headers.get("content-type") || "")) {
+      return { ok: false, error: "endpoint not deployed (got the TED web app, not the API)" };
+    }
+    if (!r.ok) {
+      const detail = (await r.text().catch(() => "")).slice(0, 160);
+      // 403 here almost always means the token is scoped READ_ONLY — JwtAuthFilter rejects
+      // POST/PUT/PATCH/DELETE on those before the controller ever runs.
+      return { ok: false, error: `HTTP ${r.status}${r.status === 403 ? " (token may be READ_ONLY)" : ""}: ${detail}` };
+    }
+    return { ok: true, bytes: buf.length, contentType };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e).slice(0, 160) };
+  }
+}
+
+/** Upload a whole capture set, one call per shot. Returns a per-shot outcome list. */
+async function tedUploadMockupSet(taskId, mockups) {
+  const out = [];
+  for (const s of mockups || []) {
+    if (!s || !s.dataUri) { out.push({ label: s && s.label, ok: false, error: (s && s.error) || "no image" }); continue; }
+    const ext = /webp/i.test(s.dataUri) ? "webp" : /png/i.test(s.dataUri) ? "png" : "jpg";
+    const slug = String(s.label || "page").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "page";
+    const r = await tedUploadTaskMedia(taskId, s.dataUri, `beta-${slug}.${ext}`);
+    out.push({ label: s.label, url: s.url, engine: s.engine || null, ...r });
+  }
+  return out;
+}
+
 async function tedAiComment(taskId, text, eventKey) {
   if (!TED_AI_TOKEN || !taskId || !text) return { ok: false, reason: "missing token, task or text" };
   try {
@@ -6810,6 +6933,142 @@ function enqueueWireframeAuditJob(payload) {
   return job;
 }
 
+// ---- TED-triggered mockup capture -----------------------------------------
+// Triggered when the "Beta site ready for mockup capture" subtask closes under Beta site Creation
+// (Template_Key beta_site.mockup_ready). TED has already moved the client's Mockup Creation task to
+// In Progress; our job is to screenshot the four beta pages and attach them to that task.
+//
+// Deliberately NOT reported as MOCKUPS_CAPTURED: TED maps that event to mockup.create -> COMPLETE,
+// which would close the task before anyone reviewed the shots. Screenshots go up as task media and
+// the summary as a plain AI comment, leaving the task open.
+// The four pages the build tool generates for every client - the same fixed list the generator
+// itself uses (see the ["home","services","about","contact"] slug sets throughout this file).
+//
+// Deliberately NOT captureMockups()'s target set: that one swaps in a *discovered individual*
+// service page (e.g. /dermal-fillers/) because it feeds a CRO audit of real service content. Here
+// the ask is "screenshot the four pages we created", and that means the services index. Measured
+// on nuvoaestheticsclinic.gogroth.com: /services/ is a real 200 and is what the home page links to,
+// while service-page discovery found nothing - so reusing that set silently captured only 3 pages.
+const MC_PAGES = [
+  { label: "Home", path: "/" },
+  { label: "Services", path: "/services/" },
+  { label: "About", path: "/about/" },
+  { label: "Contact", path: "/contact/" },
+];
+
+const MC_STEPS = [
+  "Resolve beta site URL",
+  "Capture Home / Services / About / Contact",
+  "Attach screenshots to the TED mockup task",
+];
+
+function newMockupCaptureJob(payload) {
+  return {
+    type: "mockup-capture",
+    draftId: String(payload.draftId || ("mcap-" + (payload.targetTaskId || payload.clientId || "x") + "-" + Date.now())),
+    businessId: payload.businessId || null,
+    businessName: payload.clientName || ("Client " + (payload.clientId || "?")),
+    status: "queued", currentStep: 0,
+    steps: MC_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
+    payload, liveUrl: null, error: null, mockups: [],
+    cost: { gemini: 0, stitch: 0 }, cancelRequested: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null, result: null,
+  };
+}
+
+// Deduped on the target task. Stricter than enqueueWireframeAuditJob's in-flight-only check,
+// because this job's side effect is not idempotent: TED re-fires a subscription on every matching
+// transition (Completed -> Not Started -> Completed is two deliveries) and the webhook admin has a
+// manual retrigger button, so a second delivery after a SUCCESSFUL run would attach a second copy
+// of all four screenshots. The AI comment survives that via its eventKey; task_media has no dedupe
+// on TED's side at all.
+//
+// So: skip if a job for this target is in flight OR already attached something. A job that FAILED
+// is deliberately re-runnable - that is the case worth retrying.
+//
+// Best-effort by nature: jobs.json holds only the last 60 records and is wiped on redeploy, so a
+// re-fire long after the fact can still duplicate. `force` is the manual-run escape hatch.
+function enqueueMockupCaptureJob(payload) {
+  for (const j of JOBS.values()) {
+    if (j.type !== "mockup-capture" || !j.payload) continue;
+    if (String(j.payload.targetTaskId) !== String(payload.targetTaskId)) continue;
+    if (j.status === "queued" || j.status === "running") return j;
+    if (!payload.force && j.status === "done" && j.result && j.result.attached > 0) {
+      return j;   // already delivered; re-firing would duplicate the attachments
+    }
+  }
+  const job = newMockupCaptureJob(payload);
+  JOBS.set(job.draftId, job);
+  JOB_QUEUE.push(job.draftId); saveJobs();
+  processJobQueue();
+  return job;
+}
+
+async function runMockupCapture(job) {
+  job.status = "running"; job.startedAt = new Date().toISOString();
+  const P = job.payload;                  // { clientId, clientName, targetTaskId, betaUrl? }
+  const targetTaskId = P.targetTaskId;
+  try {
+    // 1 - beta URL. The webhook only carries ids, so this is the lookup that makes the job possible.
+    jobStep(job, 0, "running", "Looking up client " + (P.clientId || "?"));
+    let betaUrl = P.betaUrl || null;
+    if (!betaUrl && P.clientId) {
+      const info = await tedGetClientInfo(P.clientId);
+      betaUrl = (info && (info.betaSiteUrl || info.liveSiteUrl)) || null;
+    }
+    if (!betaUrl) {
+      // No stand-in here, unlike wireframe QA: attaching screenshots of somebody other than this
+      // client's site to their mockup task is worse than attaching nothing.
+      jobStep(job, 0, "error", "No beta site URL for client " + (P.clientId || "?"));
+      throw new Error("no beta site URL for client " + (P.clientId || "?"));
+    }
+    job.liveUrl = betaUrl;
+    const root = String(betaUrl).replace(/\/+$/, "");
+    jobStep(job, 0, "done", "Beta URL " + root);
+
+    // 2 - the four pages. PSI first, container Chromium as the per-page fallback, so one page that
+    // Google cannot fetch degrades to a slower engine instead of leaving a hole in the set.
+    jobStep(job, 1, "running", "Capturing " + MC_PAGES.length + " pages");
+    const targets = MC_PAGES.map((pg) => ({ label: pg.label, url: root + pg.path }));
+    const shots = [];
+    for (const target of targets) shots.push(await captureMockupWithFallback(target.label, target.url));
+    job.mockups = shots; saveJobs();
+    const okShots = shots.filter((s) => s && s.dataUri);
+    if (!okShots.length) throw new Error("every page failed to capture: " + shots.map((s) => s.error).join(" | "));
+    const viaFallback = okShots.filter((s) => s.engine === "playwright").length;
+    jobStep(job, 1, "done", okShots.length + "/" + shots.length + " captured"
+      + (viaFallback ? " (" + viaFallback + " via Playwright fallback)" : ""));
+
+    // 3 - attach to the task TED resolved for us, and say what happened in a comment.
+    jobStep(job, 2, "running", "Attaching to task " + targetTaskId);
+    if (!targetTaskId) {
+      jobStep(job, 2, "done", "No target task - screenshots captured only");
+    } else {
+      const uploads = await tedUploadMockupSet(targetTaskId, shots);
+      const landed = uploads.filter((u) => u.ok).length;
+      const rows = uploads.map((u) => "<li>" + esc(u.label || "page") + " - "
+        + (u.ok ? "attached" + (u.engine === "playwright" ? " (Playwright fallback)" : "")
+                : "not attached: " + esc(String(u.error || "?"))) + "</li>").join("");
+      const html = "<p><b>Beta site mockups captured</b> - <a href=\"" + esc(root) + "/\">" + esc(root) + "</a></p>"
+        + "<p>" + landed + " of " + uploads.length + " page screenshots attached to this task.</p><ul>" + rows + "</ul>"
+        + "<p>This task is left <b>In Progress</b> for review - nothing is auto-approved.</p>";
+      // eventKey makes a re-fire update the same comment instead of stacking another one.
+      const commented = await tedSayAsAi(targetTaskId, html, "mockup-capture:" + targetTaskId);
+      job.result = { betaUrl: root + "/", captured: okShots.length, attempted: shots.length,
+                     attached: landed, uploads, commented };
+      if (landed) jobStep(job, 2, "done", landed + " attachment(s) on task " + targetTaskId + " (left In Progress)");
+      else jobStep(job, 2, "error", "No attachment landed: " + ((uploads[0] && uploads[0].error) || "?"));
+    }
+    job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs();
+  } catch (e) {
+    job.error = String(e.message || e); job.status = "error";
+    const cs = job.steps[job.currentStep];
+    if (cs && cs.status === "running") { cs.status = "error"; cs.detail = job.error.slice(0, 240); }
+    job.finishedAt = new Date().toISOString(); saveJobs();
+    console.error("[mockup-capture] failed:", job.error);
+  }
+}
+
 // The visible job: resolve URL → audit → screenshots → report → post to the TED task the webhook
 // handed us. Reuses croAudit/captureMockups/wireframeQaReportHtml/tedAiResult, but drives the steps
 // so the run is watchable in the Studio UI.
@@ -7668,7 +7927,7 @@ async function processJobQueue() {
   if (!id) return;
   JOB_RUNNING = true;
   const job = JOBS.get(id);
-  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit };
+  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture };
   try { await ((job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
@@ -10842,7 +11101,7 @@ function writeEditReport(job) {
   return "/reports/" + job.draftId + ".html";
 }
 
-const JOB_TYPE_LABEL = { edit: "Edit", enrich: "Enrich", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "perform-pr": "Perform PR", "wireframe-audit": "Wireframe QA" };
+const JOB_TYPE_LABEL = { edit: "Edit", enrich: "Enrich", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "perform-pr": "Perform PR", "wireframe-audit": "Wireframe QA", "mockup-capture": "Mockup capture" };
 // ---- fallback report for any job type that doesn't build its own (SEO, restore,
 // enrich, wireframe-audit, pre-release, for now) — every job carries steps[],
 // payload, error and status regardless of type, which is enough to answer the same
@@ -16965,6 +17224,76 @@ const server = http.createServer(async (req, res) => {
         targetTaskId, targetTemplateKey: wantKey,
       });
       return json(res, 202, { ok: true, jobId: job.draftId, status: job.status, targetTaskId });
+    }
+
+    // Manual mockup capture - the admin-key equivalent of the webhook below, mirroring
+    // /api/wireframe-qa. Two uses: re-run a capture that failed, and test the pipeline without
+    // waiting on a TED subtask. `betaUrl` skips the client-info lookup (so it works with no
+    // TED_API_TOKEN); `force` overrides the already-attached dedupe.
+    if (p === "/api/mockup-capture-run" && req.method === "POST") {
+      let body = {};
+      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      if (!body.betaUrl && !body.clientId) {
+        return json(res, 400, { error: "betaUrl or clientId required" });
+      }
+      const job = enqueueMockupCaptureJob({
+        clientId: body.clientId || null,
+        clientName: body.clientName || null,
+        targetTaskId: body.targetTaskId || null,
+        targetTemplateKey: "mockup.create",
+        betaUrl: body.betaUrl || null,
+        force: body.force === true,
+      });
+      return json(res, 202, { ok: true, jobId: job.draftId, status: job.status,
+                              targetTaskId: body.targetTaskId || null });
+    }
+
+    // TED: the "Beta site ready for mockup capture" subtask closed under Beta site Creation, so the
+    // beta site is live and its pages can be screenshotted. TED has already moved the client's
+    // Mockup Creation task to In Progress and resolved it as `target` for us; we capture the four
+    // pages and attach them there.
+    //
+    // No secret, by decision (2026-09-04) - same posture as /api/webhook/ted-task-status above.
+    // It has to live under /api/webhook/ regardless: the global X-Admin-Key gate exempts only that
+    // prefix, so a route named anything else would 401 every TED delivery.
+    //
+    // Gated on payload shape instead of a secret, and answers 200/ignored rather than an error for
+    // anything that does not match - a subscription is a broad filter, and a 4xx would just show up
+    // as a red delivery in TED's webhook admin for events that are simply not ours.
+    if (p === "/api/webhook/ted-mockup-capture" && req.method === "POST") {
+      let body = {};
+      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      const trig = body.trigger || {}, tgt = body.target || {}, cli = body.client || {};
+
+      const isReady = body.event === "TASK_STATUS_CHANGED"
+        && trig.templateKey === "beta_site.mockup_ready"
+        && TED_DONE_STATUSES.has(String(trig.status || "").trim().toLowerCase());
+      if (!isReady) {
+        return json(res, 200, { ok: true, ignored: `not a beta_site.mockup_ready completion (event=${body.event}, key=${trig.templateKey}, status=${trig.status})` });
+      }
+
+      // target.id is the mockup.create task TED resolved from the subscription's targetTemplateKey.
+      // Without it there is nowhere to attach, so there is no job worth queueing.
+      const targetTaskId = tgt.id || null;
+      const wantKey = body.targetTemplateKey || tgt.templateKey;
+      if (!targetTaskId || wantKey !== "mockup.create") {
+        return json(res, 200, { ok: true, ignored: `no mockup.create target (target=${targetTaskId}, key=${wantKey})` });
+      }
+
+      const before = JOBS.size;
+      const job = enqueueMockupCaptureJob({
+        clientId: cli.clientId || trig.clientId,
+        clientName: cli.clientName || trig.clientName,
+        targetTaskId,
+        targetTemplateKey: wantKey,
+        // client.domain is the client's own site, never the beta - deliberately not used as a
+        // betaUrl fallback. The job resolves the beta URL from /api/clients/{id}/info instead.
+      });
+      // Say so when this was a duplicate delivery rather than a new run, so a red/oddly-fast
+      // delivery in TED's webhook admin is explainable without reading our logs.
+      const deduped = JOBS.size === before;
+      return json(res, 202, { ok: true, jobId: job.draftId, status: job.status, targetTaskId,
+                              ...(deduped ? { deduped: true, reason: "a job for this task already ran or is running" } : {}) });
     }
 
     // TED: the upstream content task closed -> post a Content Review link on the
