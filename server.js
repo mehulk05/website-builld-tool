@@ -15954,8 +15954,8 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
   const bizSlug = prSlugify(businessName).split("-").slice(0, 3).join("-");
   const loc = facts.city ? `in-${prSlugify(facts.city)}${facts.region ? "-" + prSlugify(facts.region) : ""}` : "";
   const taken = new Set(fs.readdirSync(mediaDir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)));
-  const changed = [], swaps = [], renames = [];
-  let bytesBefore = 0, bytesAfter = 0, tooBig = 0;
+  const changed = [], swaps = [], renames = [], fileMoves = [];
+  let bytesBefore = 0, bytesAfter = 0, tooBig = 0, converted = 0;
 
   for (const [ref, ctx] of refs) {
     let sidecar = null;
@@ -15966,20 +15966,23 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
     const ext = path.extname(sidecar.file).toLowerCase();
     const alt = ctx.alt || sidecar.alt || "";
 
-    // ---- weight. Only WebP is re-encoded in place: writing WebP bytes into a
-    // .jpg would leave a file whose name lies about its contents, and SVG has no
-    // raster to compress.
-    if (ext === ".webp") {
-      const size = fs.statSync(fileAbs).size;
-      if (size > IMG_MAX_BYTES) {
-        tooBig++;
-        const encoded = await webpUnderBudget(fs.readFileSync(fileAbs), IMG_MAX_BYTES);
-        if (encoded && encoded.buf.length && encoded.buf.length < size) {
-          fs.writeFileSync(fileAbs, encoded.buf);
-          bytesBefore += size; bytesAfter += encoded.buf.length;
-          swaps.push({ page: ctx.pageSlug, from: sidecar.file, to: sidecar.file, wasBytes: size, nowBytes: encoded.buf.length });
-          changed.push(`resources/media/${sidecar.file}`);
-        }
+    // ---- format and weight. A JPEG or PNG is re-encoded to WebP, and an
+    // oversized WebP is re-encoded to fit the budget. The format change is what
+    // forces the file to be rewritten under a new name rather than edited in
+    // place: WebP bytes inside a file still called .jpg is a file lying about
+    // itself, and every reader downstream believes the extension.
+    const was = fs.statSync(fileAbs).size;
+    const convert = /^\.(jpe?g|png)$/i.test(ext);
+    let buf = null, outExt = ext;
+    if (convert || (ext === ".webp" && was > IMG_MAX_BYTES)) {
+      if (!convert) tooBig++;
+      const encoded = await webpUnderBudget(fs.readFileSync(fileAbs), IMG_MAX_BYTES);
+      // A re-encode that came out bigger is not an improvement — unless the point
+      // was the format, in which case a slightly larger WebP still beats a JPEG.
+      if (encoded && encoded.buf.length && (convert || encoded.buf.length < was)) {
+        buf = encoded.buf;
+        outExt = ".webp";
+        if (convert) converted++;
       }
     }
 
@@ -15991,38 +15994,55 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
     // the ref carries the business name and is skipped next time.
     const bizWord = bizSlug.split("-")[0] || "";
     const positional = /^(photo-)?\d+$/i.test(ref) || /[-_](\d{1,2}|[a-d])$/i.test(ref);
-    if (!positional && bizWord && ref.toLowerCase().includes(bizWord)) continue;
-    // The page is the service. Alt text describes the picture ("upper right
-    // photo") and often says nothing useful; the page it sits on says what the
-    // picture is FOR, which is the half a filename actually needs. So the slug
-    // leads and the alt-derived subject follows — dropped when it only repeats
-    // the page, so a botox photo is not botox-botox-….
-    const subject = imageSubject(`<img alt="${alt.replace(/"/g, "")}">`, ctx.pageSlug, businessName);
-    const service = prSlugify(ctx.pageSlug || "");
-    const words = new Set(service.split("-").filter(Boolean));
-    const tail = subject.split("-").filter((w) => w && !words.has(w)).join("-");
-    const base = [service, tail, bizSlug, loc].filter(Boolean).join("-").slice(0, 90);
-    if (base === ref) continue;
-    taken.delete(ref);                                // it must not collide with itself
-    const extra = alt.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/)
-      .filter((w) => w.length > 2 && !IMG_STOPWORDS.has(w)).slice(4, 9);
-    const desired = uniqueImageName(base, taken, extra);
-    if (desired === ref) continue;
+    const nameOk = !positional && bizWord && ref.toLowerCase().includes(bizWord);
+    let desired = ref;
+    if (!nameOk) {
+      // The page is the service. Alt text describes the picture ("upper right
+      // photo") and often says nothing useful; the page it sits on says what the
+      // picture is FOR, which is the half a filename actually needs. So the slug
+      // leads and the alt-derived subject follows — dropped when it only repeats
+      // the page, so a botox photo is not botox-botox-….
+      const subject = imageSubject(`<img alt="${alt.replace(/"/g, "")}">`, ctx.pageSlug, businessName);
+      const service = prSlugify(ctx.pageSlug || "");
+      const words = new Set(service.split("-").filter(Boolean));
+      const tail = subject.split("-").filter((w) => w && !words.has(w)).join("-");
+      const base = [service, tail, bizSlug, loc].filter(Boolean).join("-").slice(0, 90);
+      if (base !== ref) {
+        taken.delete(ref);                            // it must not collide with itself
+        const extra = alt.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/)
+          .filter((w) => w.length > 2 && !IMG_STOPWORDS.has(w)).slice(4, 9);
+        desired = uniqueImageName(base, taken, extra);
+      }
+    }
 
-    const newFile = desired + ext;
-    fs.renameSync(fileAbs, path.join(mediaDir, newFile));
+    const newFile = desired + outExt;
+    if (!buf && newFile === sidecar.file) continue;   // nothing to rename, nothing to re-encode
+
+    if (buf) fs.writeFileSync(path.join(mediaDir, newFile), buf);
+    else fs.renameSync(fileAbs, path.join(mediaDir, newFile));
+    if (newFile !== sidecar.file) fs.rmSync(fileAbs, { force: true });
     fs.writeFileSync(path.join(mediaDir, desired + ".json"),
       JSON.stringify({ ref: desired, file: newFile, alt, caption: sidecar.caption || "" }, null, 4) + "\n");
-    fs.rmSync(path.join(mediaDir, ref + ".json"), { force: true });
+    if (desired !== ref) fs.rmSync(path.join(mediaDir, ref + ".json"), { force: true });
     changed.push(`resources/media/${sidecar.file}`, `resources/media/${ref}.json`,
       `resources/media/${newFile}`, `resources/media/${desired}.json`);
-    renames.push({ from: ref, to: desired });
+    if (buf) {
+      bytesBefore += was; bytesAfter += buf.length;
+      swaps.push({ page: ctx.pageSlug, from: sidecar.file, to: newFile, wasBytes: was, nowBytes: buf.length });
+    }
+    if (desired !== ref) renames.push({ from: ref, to: desired });
+    // An Elementor control carries the ref in `id` and a URL in `url`. The
+    // reconciler overwrites `url` from the resolved attachment, so a stale one is
+    // usually invisible — but it is the fallback when a ref does not resolve, and
+    // a fallback pointing at a filename that no longer exists is a broken image
+    // exactly when something has already gone wrong.
+    if (newFile !== sidecar.file) fileMoves.push({ from: sidecar.file, to: newFile });
   }
 
   // ---- repoint everything that named the old ref. The media folder is skipped:
   // its sidecars were rewritten above, and a sidecar names its ref in a `ref`
   // field rather than as "media:<ref>".
-  if (renames.length) {
+  if (renames.length || fileMoves.length) {
     const walk = (dir) => {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const abs = path.join(dir, e.name);
@@ -16032,6 +16052,7 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
         try { s = fs.readFileSync(abs, "utf8"); } catch (_) { continue; }
         const before = s;
         for (const r of renames) s = s.replace(refEdge(r.from), "media:" + r.to);
+        for (const m of fileMoves) s = s.split(m.from).join(m.to);
         if (s === before) continue;
         fs.writeFileSync(abs, s);
         changed.push("resources/" + path.relative(resAbs, abs).split(path.sep).join("/"));
@@ -16049,7 +16070,8 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
   const saved = bytesBefore && bytesAfter ? Math.round((1 - bytesAfter / bytesBefore) * 100) : 0;
   const parts = [];
   if (renames.length) parts.push(`${renames.length} renamed`);
-  if (swaps.length) parts.push(`${swaps.length} recompressed · ${Math.round(bytesBefore / 1024)}KB → ${Math.round(bytesAfter / 1024)}KB${saved > 0 ? ` (−${saved}%)` : ""}`);
+  if (converted) parts.push(`${converted} converted to WebP`);
+  if (swaps.length) parts.push(`${swaps.length} re-encoded · ${Math.round(bytesBefore / 1024)}KB → ${Math.round(bytesAfter / 1024)}KB${saved > 0 ? ` (−${saved}%)` : ""}`);
   if (tooBig > swaps.length) parts.push(`${tooBig - swaps.length} over budget and could not be re-encoded`);
   return { changed: [...new Set(changed)], swaps, renames, note: parts.join(" · ") };
 }
