@@ -15735,6 +15735,9 @@ async function webpUnderBudget(buf, maxBytes) {
 // is never matched — str_starts_with() cannot see into the middle of a string —
 // which is why an image localised here needs no plugin change and one localised
 // in markup needs one.
+// Prefix that keeps control URLs in their own namespace inside the shared `seen`
+// set, so a control and a markup image of the same photo do not shadow each other.
+const CTRL = " control:";
 function isMediaControl(v) {
   return !!v && typeof v === "object" && !Array.isArray(v)
     && typeof v.url === "string" && /^https?:\/\//i.test(v.url) && "id" in v;
@@ -15756,8 +15759,16 @@ function gitopsImageTargets(doc, pageSlug, seen) {
     }
     if (Array.isArray(v)) { v.forEach(visit); return; }
     if (v && typeof v === "object") {
-      if (isMediaControl(v) && !seen.has(v.url)) {
-        seen.add(v.url);
+      // Deduplicated separately from markup, and deliberately so. One photo is
+      // often a backdrop on one page and an <img> on another, and pages are
+      // scanned in directory order — so a shared `seen` let whichever page came
+      // first decide. When that was the markup page the control was dropped as a
+      // duplicate and the image stayed hotlinked, which is the one case this
+      // whole path exists to fix. A control is always worth recording; the
+      // markup copies are skipped later anyway.
+      if (isMediaControl(v) && !seen.has(CTRL + v.url)) {
+        seen.add(CTRL + v.url);
+        seen.add(v.url);           // a later markup copy of the same photo is still a duplicate
         const alt = typeof v.alt === "string" ? v.alt : "";
         out.push({ src: v.url, tag: `<img alt="${alt.replace(/"/g, "")}">`, pageSlug, control: true });
       }
