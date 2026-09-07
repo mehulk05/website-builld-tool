@@ -3450,10 +3450,61 @@ const LIVE_URL = process.env.WP_LIVE_URL || "https://prodteam.gogroth.com/";
 // Render's ephemeral disk it survives in-deploy restarts, not a fresh deploy).
 const JOBS_FILE = path.join(DIR, "jobs.json");
 let saveTimer = null;
+// The last shape each job was written to Postgres in. saveJobs() is called from
+// sixty-odd places, almost none of which know which job they touched, so rather
+// than thread that through every call site we notice it here: whatever no longer
+// matches what we last stored is what changed. The file write already stringifies
+// every job, so this costs nothing extra, and it catches a mutation no matter who
+// made it — including ones a future call site forgets to announce.
+const JOBS_SAVED = new Map();   // draftId -> JSON as last persisted to the DB
+
 function saveJobs() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try { fs.writeFileSync(JOBS_FILE, JSON.stringify([...JOBS.values()].slice(-60), null, 0)); } catch (e) { /* non-fatal */ }
+
+    // And to Postgres, which — unlike jobs.json on a container's own disk —
+    // outlives a deploy. This is what makes /jobs and /job?id=… survive a
+    // restart; before it, a run that had really happened answered
+    // "0 runs recorded" and "job not found".
+    //
+    // Required here, not at the top of the file: loadJobs() calls saveJobs()
+    // while this module is still evaluating, and HISTORY_DB is declared some
+    // three thousand lines below. The debounce happens to defer this past that
+    // point, but relying on a timer to dodge a temporal-dead-zone error is a
+    // trap for whoever shortens the debounce. require() is cached, so asking
+    // for it here costs nothing.
+    const DB = require("./lib/history/db");
+    if (!DB.enabled()) return;
+    const changed = [];
+    for (const [id, job] of JOBS) {
+      let snap;
+      try { snap = JSON.stringify(job); } catch (e) { continue; }   // circular/oversized — skip, never throw
+      if (JOBS_SAVED.get(id) === snap) continue;
+      JOBS_SAVED.set(id, snap);
+      changed.push(job);
+    }
+    if (!changed.length) return;
+    // Sequential, and deliberately not awaited by the caller.
+    //
+    // Not awaited, because a build must never wait on its own bookkeeping or be
+    // failed by it — the same stance as the generation history next door.
+    //
+    // Sequential, because the first boot after a restart finds every job
+    // unsaved and fires one write per job. Sixty of those at once, each holding
+    // a pool connection through a multi-statement step transaction, drained the
+    // four-connection pool and produced 57 "timeout exceeded when trying to
+    // connect" errors in one startup. One at a time is slower on paper and
+    // finishes sooner in practice, and nothing is waiting on it.
+    //
+    // On failure the snapshot is rolled back, so the next flush retries rather
+    // than assuming the write landed.
+    (async () => {
+      for (const job of changed) {
+        try { await DB.saveJobRun(job); }
+        catch (e) { JOBS_SAVED.delete(job.draftId); }
+      }
+    })();
   }, 400); // debounce — jobStep fires often
 }
 function loadJobs() {
@@ -7207,9 +7258,19 @@ border-radius:2rem;padding:.5rem 1.25rem;font-size:.9rem;opacity:.72}a:hover{opa
 <body><main><h1>${title}</h1><p>${detail}</p><a href="/history">Back to generation history</a></main></body></html>`;
 }
 if (HISTORY_DB.enabled()) {
-  HISTORY_DB.migrate().then((ok) => console.log(ok
-    ? "generation history: ON (postgres reachable, schema current)"
-    : "generation history: OFF — " + HISTORY_DB.whyDisabled()));
+  HISTORY_DB.migrate().then((ok) => {
+    console.log(ok
+      ? "generation history: ON (postgres reachable, schema current)"
+      : "generation history: OFF — " + HISTORY_DB.whyDisabled());
+    if (!ok) return;
+    // No explicit backfill here on purpose. loadJobs() ends by calling
+    // saveJobs(), and that flush finds every job unsaved on a fresh process, so
+    // whatever jobs.json still holds is written to job_runs by the one path
+    // that writes job runs at all. A second loop doing the same thing raced it
+    // for the same four pool connections and made both fail. Say what will
+    // happen instead, so a quiet startup is not mistaken for a broken one.
+    if (JOBS.size) console.log(`job runs: ${JOBS.size} local job(s) will be written to postgres by the first flush`);
+  });
 } else {
   console.log("generation history: OFF — " + HISTORY_DB.whyDisabled());
 }
@@ -18382,12 +18443,23 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/email-requests") return json(res, 200, readEmailLog());
 
     // Jobs monitor data (newest first).
+    // Stored runs as the base, whatever is in memory laid over the top.
+    //
+    // The order matters and only one way round works. Memory is authoritative
+    // for a job that is moving right now — it changes on every step and the DB
+    // write behind it is debounced and unawaited, so the database is always a
+    // fraction of a second stale. But memory is empty after a deploy, which is
+    // the whole bug this fixes. So: read the durable list, then let the live
+    // copy win per job. A running build stays real-time; a run from before the
+    // last restart is finally there at all.
     if (p === "/api/jobs") {
-      const list = [...JOBS.values()].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      const list = HISTORY.mergeJobRuns(await HISTORY_DB.listJobRuns({ limit: 200 }), JOBS);
       return json(res, 200, { running: JOB_RUNNING, queued: JOB_QUEUE.length, jobs: list });
     }
     if (p === "/api/job" ) {
-      const j = JOBS.get(u.searchParams.get("id"));
+      const id = u.searchParams.get("id");
+      // Same precedence, same reason: live if we have it, stored otherwise.
+      const j = JOBS.get(id) || await HISTORY_DB.readJobRun(id);
       return j ? json(res, 200, j) : json(res, 404, { error: "job not found" });
     }
     // Import job history into the live server WITHOUT a redeploy or file access —
@@ -18855,6 +18927,10 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client key required" });
       const versions = await HISTORY_DB.listVersions(key);
       if (!versions.length) return json(res, 404, { error: `no generations recorded for "${key}"` });
+      // Which of these runs can actually be opened. Stored runs plus whatever
+      // is live — one query for the lot rather than one per row.
+      const openable = await HISTORY_DB.jobRunsExist(versions.map((v) => v.job_draft_id));
+      for (const id of JOBS.keys()) openable.add(id);
       return json(res, 200, {
         client: key,
         betaSiteUrl: versions[0].beta_site_url,
@@ -18867,10 +18943,12 @@ const server = http.createServer(async (req, res) => {
           // from the status (a failed run can still have stored its pages).
           previewable: v.pages.length > 0,
           previewUrl: v.pages.length ? HISTORY_PREVIEW.previewUrl(key, v.version, "home") : null,
-          // History outlives the job list — Render's disk is ephemeral and jobs
-          // get pruned — so say whether the job detail page will actually resolve
-          // rather than letting the UI offer a row that leads to "job not found".
-          jobUrl: (v.job_draft_id && JOBS.get(v.job_draft_id)) ? `/job?id=${encodeURIComponent(v.job_draft_id)}` : null,
+          // Say whether the job detail page will actually resolve, rather than
+          // offering a row that leads to "job not found". This used to ask the
+          // in-memory map alone, so every one of these links vanished on a
+          // restart even though the run was recorded — job_runs is what fixed
+          // that, and this is the read that proves it.
+          jobUrl: (v.job_draft_id && openable.has(v.job_draft_id)) ? `/job?id=${encodeURIComponent(v.job_draft_id)}` : null,
           pages: v.pages.map((pg) => ({
             slug: pg.slug, size: pg.size,
             url: HISTORY_PREVIEW.previewUrl(key, v.version, pg.slug),
