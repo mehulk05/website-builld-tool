@@ -15640,7 +15640,11 @@ const IMG_MAX_BYTES = 100 * 1024;
 const IMG_STOPWORDS = new Set(["a", "an", "the", "of", "in", "on", "at", "with", "and", "or", "for", "to", "is",
   "are", "her", "his", "its", "their", "this", "that", "very", "soft", "high", "end", "premium", "luxurious",
   "luxury", "modern", "clean", "warm", "cool", "bright", "close", "up", "shot", "image", "photo", "background",
-  "featuring", "showing", "while", "from", "into", "over", "under", "sense", "tones", "lighting"]);
+  "featuring", "showing", "while", "from", "into", "over", "under", "sense", "tones", "lighting",
+  // Words that describe the FILE rather than what is in it. "Placeholder - final
+  // herospace image" is alt text every generated site carries, and without these
+  // every photo on the site gets named placeholder-something.
+  "placeholder", "final", "copy", "untitled", "img", "pic", "picture", "file", "asset"]);
 // A name a human can read, taken from the alt text the generator already wrote.
 // Falls back to the page slug, which is the service name on a service page.
 function imageSubject(tag, pageSlug, businessName) {
@@ -15896,6 +15900,158 @@ async function gitopsFixImages(resAbs, pages, businessName, facts) {
     changed: [...new Set(changed)], swaps,
     note: `${refs.size} image(s) localised into resources/media as WebP \u00b7 ${Math.round(bytesBefore / 1024)}KB \u2192 ${Math.round(bytesAfter / 1024)}KB${saved > 0 ? ` (\u2212${saved}%)` : ""}${tail}`,
   };
+}
+// ---- images already in the site's own media ----------------------------------
+// Localising only ever touches a photo still sitting on somebody else's domain.
+// Once an image is in the media library it is skipped — which leaves exactly the
+// case this handles: an image that arrived correctly but badly. A name like
+// DSC_0042, or 400KB where 100KB would do.
+//
+// Naming has to happen here rather than at upload because at upload nothing knows
+// what the image is FOR. The same photo is meaningless until it is on a page; the
+// page is what says "this is the botox room", and that is what the filename
+// should say too. Compression has no such dependency, but it is done here as well
+// so one pass leaves the library correct rather than two passes each leaving half.
+function localMediaRefs(resAbs, pages) {
+  const found = new Map();               // ref -> { pageSlug, alt }, first page wins
+  const note = (ref, pageSlug, alt) => {
+    if (ref && !found.has(ref)) found.set(ref, { pageSlug, alt: alt || "" });
+  };
+  const visit = (v, pageSlug) => {
+    if (typeof v === "string") {
+      if (v.startsWith("media:")) note(v.slice(6), pageSlug, "");
+      return;
+    }
+    if (Array.isArray(v)) { v.forEach((x) => visit(x, pageSlug)); return; }
+    if (v && typeof v === "object") {
+      // Read the control before recursing: its `alt` is the only description of
+      // the photo anywhere, and the bare string branch above cannot see it.
+      if (typeof v.id === "string" && v.id.startsWith("media:")) {
+        note(v.id.slice(6), pageSlug, typeof v.alt === "string" ? v.alt : "");
+      }
+      Object.values(v).forEach((x) => visit(x, pageSlug));
+    }
+  };
+  for (const pg of pages) {
+    if (!pg.dir) continue;
+    for (const f of ["elementor.json", "resource.json"]) {
+      const raw = readIf(path.join(resAbs, "pages", pg.dir, f));
+      if (!raw) continue;
+      try { visit(JSON.parse(raw), pg.slug); } catch (_) { /* a malformed page is the page audit's problem */ }
+    }
+  }
+  return found;
+}
+// "media:hero" must not match inside "media:hero-2" — refs are dash-separated, so
+// a plain string replace renames the wrong file and silently breaks a page.
+const refEdge = (ref) => new RegExp("media:" + ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![A-Za-z0-9_-])", "g");
+async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
+  const mediaDir = path.join(resAbs, "media");
+  if (!fs.existsSync(mediaDir)) return { changed: [], skipped: true, swaps: [], note: "no resources/media on this site" };
+  const refs = localMediaRefs(resAbs, pages);
+  if (!refs.size) return { changed: [], skipped: true, swaps: [], note: "no media-library image is referenced by a page" };
+
+  const bizSlug = prSlugify(businessName).split("-").slice(0, 3).join("-");
+  const loc = facts.city ? `in-${prSlugify(facts.city)}${facts.region ? "-" + prSlugify(facts.region) : ""}` : "";
+  const taken = new Set(fs.readdirSync(mediaDir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)));
+  const changed = [], swaps = [], renames = [];
+  let bytesBefore = 0, bytesAfter = 0, tooBig = 0;
+
+  for (const [ref, ctx] of refs) {
+    let sidecar = null;
+    try { sidecar = JSON.parse(fs.readFileSync(path.join(mediaDir, ref + ".json"), "utf8")); } catch (_) { continue; }
+    if (!sidecar || !sidecar.file) continue;
+    const fileAbs = path.join(mediaDir, sidecar.file);
+    if (!fs.existsSync(fileAbs)) continue;
+    const ext = path.extname(sidecar.file).toLowerCase();
+    const alt = ctx.alt || sidecar.alt || "";
+
+    // ---- weight. Only WebP is re-encoded in place: writing WebP bytes into a
+    // .jpg would leave a file whose name lies about its contents, and SVG has no
+    // raster to compress.
+    if (ext === ".webp") {
+      const size = fs.statSync(fileAbs).size;
+      if (size > IMG_MAX_BYTES) {
+        tooBig++;
+        const encoded = await webpUnderBudget(fs.readFileSync(fileAbs), IMG_MAX_BYTES);
+        if (encoded && encoded.buf.length && encoded.buf.length < size) {
+          fs.writeFileSync(fileAbs, encoded.buf);
+          bytesBefore += size; bytesAfter += encoded.buf.length;
+          swaps.push({ page: ctx.pageSlug, from: sidecar.file, to: sidecar.file, wasBytes: size, nowBytes: encoded.buf.length });
+          changed.push(`resources/media/${sidecar.file}`);
+        }
+      }
+    }
+
+    // ---- name. Only a name the audit would flag is touched: numeric or
+    // positional, or missing the business name. Renaming one that already reads
+    // well trades a good name for a differently good one, breaks nothing but
+    // churns the diff, and — since the new name is built from alt text — can
+    // easily be worse. This is also what makes the pass idempotent: once renamed,
+    // the ref carries the business name and is skipped next time.
+    const bizWord = bizSlug.split("-")[0] || "";
+    const positional = /^(photo-)?\d+$/i.test(ref) || /[-_](\d{1,2}|[a-d])$/i.test(ref);
+    if (!positional && bizWord && ref.toLowerCase().includes(bizWord)) continue;
+    // The page is the service. Alt text describes the picture ("upper right
+    // photo") and often says nothing useful; the page it sits on says what the
+    // picture is FOR, which is the half a filename actually needs. So the slug
+    // leads and the alt-derived subject follows — dropped when it only repeats
+    // the page, so a botox photo is not botox-botox-….
+    const subject = imageSubject(`<img alt="${alt.replace(/"/g, "")}">`, ctx.pageSlug, businessName);
+    const service = prSlugify(ctx.pageSlug || "");
+    const words = new Set(service.split("-").filter(Boolean));
+    const tail = subject.split("-").filter((w) => w && !words.has(w)).join("-");
+    const base = [service, tail, bizSlug, loc].filter(Boolean).join("-").slice(0, 90);
+    if (base === ref) continue;
+    taken.delete(ref);                                // it must not collide with itself
+    const extra = alt.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/)
+      .filter((w) => w.length > 2 && !IMG_STOPWORDS.has(w)).slice(4, 9);
+    const desired = uniqueImageName(base, taken, extra);
+    if (desired === ref) continue;
+
+    const newFile = desired + ext;
+    fs.renameSync(fileAbs, path.join(mediaDir, newFile));
+    fs.writeFileSync(path.join(mediaDir, desired + ".json"),
+      JSON.stringify({ ref: desired, file: newFile, alt, caption: sidecar.caption || "" }, null, 4) + "\n");
+    fs.rmSync(path.join(mediaDir, ref + ".json"), { force: true });
+    changed.push(`resources/media/${sidecar.file}`, `resources/media/${ref}.json`,
+      `resources/media/${newFile}`, `resources/media/${desired}.json`);
+    renames.push({ from: ref, to: desired });
+  }
+
+  // ---- repoint everything that named the old ref. The media folder is skipped:
+  // its sidecars were rewritten above, and a sidecar names its ref in a `ref`
+  // field rather than as "media:<ref>".
+  if (renames.length) {
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const abs = path.join(dir, e.name);
+        if (e.isDirectory()) { if (path.resolve(abs) !== path.resolve(mediaDir)) walk(abs); continue; }
+        if (!/\.(json|css|html|txt)$/i.test(e.name)) continue;
+        let s;
+        try { s = fs.readFileSync(abs, "utf8"); } catch (_) { continue; }
+        const before = s;
+        for (const r of renames) s = s.replace(refEdge(r.from), "media:" + r.to);
+        if (s === before) continue;
+        fs.writeFileSync(abs, s);
+        changed.push("resources/" + path.relative(resAbs, abs).split(path.sep).join("/"));
+      }
+    };
+    walk(resAbs);
+  }
+
+  if (!renames.length && !swaps.length) {
+    return {
+      changed: [], skipped: true, swaps: [],
+      note: `${refs.size} media-library image(s) already named and sized correctly`,
+    };
+  }
+  const saved = bytesBefore && bytesAfter ? Math.round((1 - bytesAfter / bytesBefore) * 100) : 0;
+  const parts = [];
+  if (renames.length) parts.push(`${renames.length} renamed`);
+  if (swaps.length) parts.push(`${swaps.length} recompressed · ${Math.round(bytesBefore / 1024)}KB → ${Math.round(bytesAfter / 1024)}KB${saved > 0 ? ` (−${saved}%)` : ""}`);
+  if (tooBig > swaps.length) parts.push(`${tooBig - swaps.length} over budget and could not be re-encoded`);
+  return { changed: [...new Set(changed)], swaps, renames, note: parts.join(" · ") };
 }
 async function performPrFixImages(themeAbs, pages, businessName, facts, themePath) {
   // A GitOps page is Elementor content, and its photos sit inside raw HTML. The
@@ -16969,6 +17125,24 @@ async function runPerformPrJob(job) {
     // template, so it should not race the edits above on the same files.
     const imgFix = await performPrFixImages(themeAbs, contentPages, contentName, facts, P.themePath);
     job.imageSwaps = imgFix.swaps || [];
+    // Then the images that are already the site's own. performPrFixImages only
+    // ever pulls in what is still on another domain, so anything sitting in the
+    // media library — badly named, oversized, or both — is invisible to it. This
+    // is not gated on PERFORM_PR_LOCALISE_IMAGES: nothing here reaches outside the
+    // repository or changes which photo a page shows, it renames and re-encodes
+    // files the site already owns.
+    if (gitops) {
+      const groom = await gitopsGroomLocalMedia(tmp, contentPages, contentName, facts);
+      job.imageSwaps = [...job.imageSwaps, ...(groom.swaps || [])];
+      job.mediaRenames = groom.renames || [];
+      if ((groom.changed || []).length) {
+        imgFix.changed = [...(imgFix.changed || []), ...groom.changed];
+        imgFix.note = [imgFix.note, groom.note].filter(Boolean).join(" · ");
+        imgFix.skipped = false;
+      } else if (imgFix.skipped) {
+        imgFix.note = [imgFix.note, groom.note].filter(Boolean).join(" · ");
+      }
+    }
     record("Image naming", imgFix, "image-naming");
     if ((imgFix.changed || []).length) {
       fixedTasks.add("image-format");
@@ -20639,5 +20813,6 @@ module.exports = {
   PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport,
   srcRead, srcWrite, findingsGitopsFavicon, fixGitops404, fixGitopsCallNow, fixGitopsBlogSidebar,
   gitopsFixImages, gitopsImageTargets, gitopsRewriteImages, webpUnderBudget,
+  gitopsGroomLocalMedia, localMediaRefs,
   waitForGitopsDeployment,
 };
