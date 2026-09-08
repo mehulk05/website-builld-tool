@@ -4876,13 +4876,16 @@ async function tedUploadMockupSet(taskId, mockups) {
   return out;
 }
 
-async function tedAiComment(taskId, text, eventKey) {
+// opts.rawHtml: caller already produced sanitized HTML, so skip tedHtml — it
+// escapes < > & and would turn the anchors into visible &lt;a&gt; text. Default
+// off, so plain-text callers still get their escaping and bare-URL linkifying.
+async function tedAiComment(taskId, text, eventKey, opts = {}) {
   if (!TED_AI_TOKEN || !taskId || !text) return { ok: false, reason: "missing token, task or text" };
   try {
     const r = await fetch(`${TED_BASE}/api/tasks/${taskId}/comments/ai`, {
       method: "POST",
       headers: { "X-Api-Key": TED_AI_TOKEN, "content-type": "application/json" },
-      body: JSON.stringify({ text: tedHtml(text), ...(eventKey ? { eventKey } : {}) }),
+      body: JSON.stringify({ text: opts.rawHtml ? text : tedHtml(text), ...(eventKey ? { eventKey } : {}) }),
     });
     // TED answers 200 with its Angular shell for routes it does not register, so
     // the status alone proves nothing — same trap as every other TED endpoint.
@@ -4901,10 +4904,11 @@ async function tedAiComment(taskId, text, eventKey) {
 // The fallback stays, because a report under the wrong name is still far better
 // than no report. It is fire-and-forget on purpose — the caller has already done
 // the work this describes, and a TED outage must not fail the run.
-async function tedSayAsAi(taskId, text, eventKey) {
-  const ai = await tedAiComment(taskId, text, eventKey);
+async function tedSayAsAi(taskId, text, eventKey, opts = {}) {
+  const ai = await tedAiComment(taskId, text, eventKey, opts);
   if (ai.ok) return true;
   console.warn(`TED AI comment on ${taskId} failed (${ai.reason}) - falling back to a named comment`);
+  // The fallback's tedAscii leaves < > & intact, so rawHtml survives it too.
   tedComment(text, null, 0, String(taskId));
   return false;
 }
@@ -5129,6 +5133,92 @@ async function tedClientIdFor(clientName, hubspotId) {
   const want = tedNorm(clientName);
   const exact = list.filter((c) => tedNorm(c.name) === want);
   return exact.length === 1 ? String(exact[0].id) : null;   // never guess between two
+}
+
+// ---- The build's own parent task ---------------------------------------------
+// A build already closes the "WordPress theme + open PR" SUBTASK through the
+// subtask-step webhook, which by design "never touches the parent task" — so the
+// parent, where anyone actually looks, hears nothing about the push. This
+// resolves that parent so the push can be reported on it.
+//
+// One request, against an endpoint that already exists: /workflow returns every
+// step as {templateKey, taskId}, so the parent is a find() rather than the paged
+// title-scan tedRevisionParent has to do for the revision-cycle parent.
+//
+// beta_site.develop is deliberately the default. TED closes a task outright when
+// an AI comment lands on beta_site.env or basecamp.project, and advances the
+// workflow past content.approval / mockup.approval / beta_site.revision_cycle and
+// friends on any comment. beta_site.develop is in neither set, so a comment there
+// is only a comment. Repoint this with care.
+const TED_BUILD_PARENT_KEY = process.env.TED_BUILD_PARENT_KEY || "beta_site.develop";
+const TED_BUILD_PARENTS = new Map();   // clientId -> { id, at }
+
+async function tedBuildParentTask(job) {
+  if (!TED_API_TOKEN || !job) return null;
+  try {
+    const clientId = await tedClientIdFor(job.businessName, (job.payload || {}).hubspotCompanyId);
+    if (!clientId) return null;
+    const cached = TED_BUILD_PARENTS.get(clientId);
+    if (cached && Date.now() - cached.at < 600000) return cached.id;
+    const wf = await tedFetchJson(`/api/clients/${encodeURIComponent(clientId)}/workflow`);
+    const step = (wf && wf.steps || []).find((s) => s && s.templateKey === TED_BUILD_PARENT_KEY);
+    // A step with no task comes back as {taskId: null, status: "Missing"} — this
+    // client's workflow simply has not created it yet, which is not an error.
+    if (!step || !step.taskId) return null;
+    const id = String(step.taskId);
+    TED_BUILD_PARENTS.set(clientId, { id, at: Date.now() });
+    return id;
+  } catch (e) {
+    console.warn(`TED: could not resolve the ${TED_BUILD_PARENT_KEY} task for ${job.businessName}: ${String(e.message || e).slice(0, 120)}`);
+    return null;
+  }
+}
+
+// What went to the client's repository, as the sanitized subset TED's comment
+// renderer allows (strong/em/p/ul/li/a/br — anything else is stripped).
+function buildPushComment(job) {
+  const p = job.pushed || {};
+  const repoUrl = p.repo ? `https://github.com/${p.repo}` : "";
+  // Every deep link is pinned to the COMMIT, not the branch: this comment is
+  // written while the PR is still open, and the branch is deleted on merge —
+  // branch links would rot within the hour. A commit URL is permanent and valid
+  // the moment the push lands. Falls back to the branch only when, somehow,
+  // there is no SHA.
+  const ref = p.commit || p.branch || "";
+  const at = repoUrl && ref ? `${repoUrl}/tree/${encodeURIComponent(ref)}` : "";
+  const blob = repoUrl && ref ? `${repoUrl}/blob/${encodeURIComponent(ref)}` : "";
+  // p.siteZip already carries its folder ("artifacts/<host>-site.zip"), so the
+  // folder link is its dirname rather than a second hardcoded "artifacts".
+  const zipDir = p.siteZip ? String(p.siteZip).split("/").slice(0, -1).join("/") : "";
+  const zipName = p.siteZip ? String(p.siteZip).split("/").pop() : "";
+
+  const li = [];
+  if (repoUrl) li.push(`<li>Repository <a href="${esc(repoUrl)}">${esc(p.repo)}</a></li>`);
+  if (p.branch) li.push(`<li>Branch <strong>${esc(p.branch)}</strong></li>`);
+  if (p.commit) {
+    li.push(`<li>Commit ${repoUrl
+      ? `<a href="${esc(repoUrl)}/commit/${esc(p.commit)}"><strong>${esc(p.commit)}</strong></a>`
+      : `<strong>${esc(p.commit)}</strong>`}</li>`);
+  }
+  if (Array.isArray(p.files) && p.files.length) li.push(`<li>${p.files.length} file(s) committed</li>`);
+
+  // The download is the point of the comment for most readers, so it gets its own
+  // paragraph rather than a bullet. GitHub's blob view of a binary renders a
+  // Download button; a raw.githubusercontent link would 404 for anyone not
+  // carrying a token against a private repo.
+  let download = "";
+  if (p.siteZip && blob) {
+    download = `<p><a href="${esc(blob)}/${esc(p.siteZip)}">Download the site ZIP (${esc(zipName)})</a>`
+      + (at && zipDir ? ` &middot; <a href="${esc(at)}/${esc(zipDir)}">browse the ${esc(zipDir)} folder</a>` : "")
+      + `</p>`;
+  } else if (p.siteZip) {
+    download = `<p>Site archive committed at <strong>${esc(p.siteZip)}</strong></p>`;
+  }
+
+  return `<p><strong>Changes have been pushed to GitHub</strong></p>`
+    + (li.length ? `<ul>${li.join("")}</ul>` : "")
+    + download
+    + (job.prUrl ? `<p><a href="${esc(job.prUrl)}">Open the pull request</a></p>` : "");
 }
 
 // What TED holds for a client, or null. Never throws: TED being unreachable has
@@ -9393,6 +9483,24 @@ async function runJob(job) {
     if (!job.prUrl) throw new Error("push succeeded but no PR URL returned");
     jobStep(job, 4, "done", job.prUrl);
     pushSubtaskStep(job, "wp_theme_pr", "done", { detail: job.prUrl });
+    // Report the same push on the PARENT task. The subtask-step webhook above
+    // closes the subtask and explicitly never touches the parent, so without this
+    // the task anyone actually reads says nothing about the push.
+    //
+    // Fire-and-forget, and deliberately not awaited: the code is already on the
+    // client's repository by the time this runs, and TED being slow or down must
+    // not fail — or delay — a build that has genuinely succeeded.
+    //
+    // The event key carries the commit, not just the draft: TED's dedup is a
+    // GLOBAL unique index on Automation_Event_ID plus a per-task
+    // NOT EXISTS(Tasks_id, comment) guard, so a key reused across builds — or
+    // shared with the subtask's own "step:…" key — is silently swallowed.
+    tedBuildParentTask(job).then((parentTaskId) => {
+      if (!parentTaskId) return;
+      return tedSayAsAi(parentTaskId, buildPushComment(job),
+        `build-push:${job.draftId}:${(job.pushed || {}).commit || job.branch || ""}`, { rawHtml: true })
+        .then((ai) => console.log(`[ted-push-comment] task ${parentTaskId} <- ${(job.pushed || {}).commit || "?"} (${ai ? "AI Agent" : "named fallback"})`));
+    }).catch((e) => console.warn("TED parent-task push comment failed:", String(e.message || e).slice(0, 140)));
 
     // 6 — CI watch → auto-fix → auto-merge
     // GitOps repos gate differently: their "Deploy to WordPress" check only
