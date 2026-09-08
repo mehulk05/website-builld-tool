@@ -9365,6 +9365,19 @@ async function runJob(job) {
     const outputFormat = String((job.payload && job.payload.output_format) || process.env.OUTPUT_FORMAT || "gitops").toLowerCase();
     const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, format: outputFormat === "gitops" ? "gitops" : undefined }, 15 * 60 * 1000);
     job.prUrl = push.prUrl; job.branch = push.branch;
+    // What reached the remote, for the "Pushed to git" panel on the job card. Kept
+    // on the job (not derived at render time) so it survives a reload and still
+    // reads correctly after the branch is merged and deleted.
+    job.pushed = {
+      repo: push.repo || job.repo || "",
+      branch: push.branch || "",
+      commit: push.commit || "",
+      siteZip: push.siteZip || null,
+      files: Array.isArray(push.committedFiles) ? push.committedFiles : [],
+      noChanges: !!push.noChanges,
+      at: new Date().toISOString(),
+    };
+    saveJobs();
     const slug = ((push.themePath || "").match(/g99-([a-z0-9-]+)\//) || [])[1] || "";
     job.themeSlug = slug;
     // GitOps re-run with byte-identical output: nothing to commit is a SUCCESS,
@@ -20244,12 +20257,63 @@ const server = http.createServer(async (req, res) => {
             files.delete("resources/custom-css.css");
             try { fs.rmSync(path.join(tmpG, "resources", "custom-css.css"), { force: true }); } catch (e) { /* absent */ }
           }
+          // Ship the built site as a downloadable archive alongside the resources
+          // tree, so the PR carries the artifact and not just the compiled
+          // Elementor JSON. Deliberately OUTSIDE resources/ — the MU-plugin
+          // reconciles that tree into WordPress and has no notion of a .zip.
+          //
+          // artifacts/, not dist/: what actually deploys here is resources/, so
+          // `dist` would claim this zip is the deployment payload when nothing reads
+          // it. It is also among the most commonly gitignored directory names, and
+          // the repo's own vocabulary (resources/, web/, docs/, tests/) borrows
+          // nothing from JS build tooling.
+          //
+          // Named the way the tool already names site downloads (siteFolderName):
+          // the live hostname, so a zip pulled out of the repo stays identifiable in
+          // a Downloads folder. Stable, NOT timestamped — zipDir is deterministic so
+          // an unchanged site produces identical bytes and the "no changes" check
+          // below still short-circuits a rebuild; a per-build filename would defeat
+          // that and pile a new binary into the repo on every run. Git history
+          // already versions this path.
+          //
+          // Returns the repo-relative path, or "" if the archive could not be built —
+          // the pages are the deliverable and a zip problem must not sink the PR.
+          const zipBaseName = (() => {
+            try {
+              const raw = body.liveUrl || onb.betaSiteUrl || "";
+              if (raw) return new URL(/^https?:\/\//i.test(raw) ? raw : "https://" + raw).hostname || slug;
+            } catch (e) { /* keep slug */ }
+            return slug;
+          })();
+          const writeSiteZip = (destRoot) => {
+            try {
+              const { zipDir } = require("./lib/zip");
+              const rel = `artifacts/${zipBaseName}-site.zip`;
+              const abs = path.join(destRoot, rel);
+              fs.mkdirSync(path.dirname(abs), { recursive: true });
+              // Hostname names the FILE; the slug names the folder inside it, so the
+              // archive expands to a clean `nuvo-aesthetics-clinic/` rather than a
+              // dotted hostname directory.
+              fs.writeFileSync(abs, zipDir(path.join(GEN, "site"), slug));
+              console.log(`[gitops] site archive → ${rel} (${fs.statSync(abs).size} bytes)`);
+              return rel;
+            } catch (e) {
+              console.warn("[gitops] site archive skipped:", e.message);
+              return "";
+            }
+          };
+
           if (body.dryRun) {
             const outDir = path.join(GEN, "gitops", slug);
             fs.rmSync(outDir, { recursive: true, force: true });
             for (const [rel, content] of files) { const to = path.join(outDir, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
+            // Build the archive here too — a dry run that skipped it would not
+            // actually verify the artifact the real push is going to commit.
+            const zipDry = writeSiteZip(outDir);
             fs.rmSync(tmpG, { recursive: true, force: true });
-            return json(res, 200, { dryRun: true, format: "gitops", pages, outDir, files: [...files.keys()] });
+            return json(res, 200, { dryRun: true, format: "gitops", pages, outDir,
+              files: [...files.keys()], siteZip: zipDry || null,
+              siteZipBytes: zipDry ? fs.statSync(path.join(outDir, zipDry)).size : 0 });
           }
           for (const pslug of pages) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
@@ -20286,11 +20350,18 @@ const server = http.createServer(async (req, res) => {
             motion = ensureMotionChannel(tmpG);
             console.log(`[gitops] motion channel: ${motion.ready ? "ready" : "unavailable"}${motion.patched ? " — self-healed this repo's g99-control" : ""}${motion.notes.length ? " · " + motion.notes.join(" · ") : ""}`);
           } catch (e) { console.warn("[gitops] motion channel check failed:", e.message); }
+          const zipRel = writeSiteZip(tmpG);
           await runG(`git checkout -b "${branchG}"`, tmpG);
           // Stage everything we may have touched under resources/: pages,
           // site.json, and any custom-css.css deletion. A single -A on the dir is
           // robust to files that were removed (inline-CSS mode) or never existed.
           await runG(`git add -A resources`, tmpG);
+          if (zipRel) await runG(`git add -A artifacts`, tmpG);
+          // An earlier version of this feature wrote the archive to dist/. Remove
+          // that copy so the repo does not carry two, targeting the exact filename
+          // rather than the directory — another repo's dist/ is not ours to delete.
+          // --ignore-unmatch makes this a no-op once the migration has happened.
+          await runG(`git rm -q --ignore-unmatch "dist/${zipBaseName}-site.zip"`, tmpG);
           // When the motion channel was self-healed, stage the plugin change too so
           // it rides in the same PR (MuPluginUpdater promotes it on the next deploy).
           if (motion.patched) await runG(`git add "${PLUGIN_REL}"`, tmpG);
@@ -20304,20 +20375,27 @@ const server = http.createServer(async (req, res) => {
             console.log(`[gitops] ${repo}: no changes — repo already matches generated output`);
             return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true });
           }
-          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${a.business_name} generated pages (${pages.join(", ")})"`, tmpG);
+          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${a.business_name} generated pages (${pages.join(", ")})${zipRel ? " + site archive" : ""}"`, tmpG);
           if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-200));
           r = await runG(`git push -u origin "${branchG}"`, tmpG);
           if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
+          // What actually landed on the remote — reported back so the job UI can
+          // show the commit rather than only the PR link.
+          const shaG = (await runG(`git rev-parse --short HEAD`, tmpG)).stdout.trim();
+          const filesG = (await runG(`git show --name-only --format=""`, tmpG)).stdout
+            .split("\n").map((x) => x.trim()).filter(Boolean);
           const prBodyG = `Generated **${a.business_name}** pages in G99 GitOps format (\`resources/pages/{${pages.join(",")}}\`).\\n\\n`
             + `Each section is its own Elementor container + \`html\` widget, compiled by the Growth99 Website Build Tool webgen engine.\\n\\n`
             + `**Detected target:** theme \`${target.theme || "?"}\` · Elementor ${target.elementor ? (target.elementorPro ? "Pro" : "free") : "not detected"} · page template \`${target.pageTemplate || "(theme default)"}\` · CSS → ${target.cssTarget}`
             + (target.notes.length ? `\\n\\n_${target.notes.join(" · ")}_` : "")
-            + (motion.patched ? `\\n\\n**Motion channel self-healed** on this repo's g99-control so premium.js renders site-wide: ${motion.notes.join("; ")}.` : "");
+            + (motion.patched ? `\\n\\n**Motion channel self-healed** on this repo's g99-control so premium.js renders site-wide: ${motion.notes.join("; ")}.` : "")
+            + (zipRel ? `\\n\\n**Site archive:** \\\`${zipRel}\\\` — the built site as a downloadable zip. Not read by the MU-plugin; it sits outside \\\`resources/\\\` purely as the build artifact.` : "");
           r = await runG(`gh pr create --repo ${repo} --base main --head "${branchG}" --title "GitOps: ${a.business_name} generated pages" --body "${prBodyG}"`, tmpG);
           const prUrlG = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
-          return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size });
+          return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size,
+            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });

@@ -515,7 +515,7 @@
 
   window.G99 = {
     esc, avatarColor, initials, host, thumbBg, croColor, croInk, deltaInk, relTime, toast,
-    ensureAuth, getJSON, postJSON, IC, svg, confirm: confirmAction,
+    ensureAuth, getJSON, postJSON, authHeaders, IC, svg, confirm: confirmAction,
     jobProgress, jobState, jobCost, jobStepLabel, isActiveJob, siteJobs, siteStatus,
     emitHops, stepEmissions,
   };

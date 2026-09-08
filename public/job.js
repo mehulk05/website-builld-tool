@@ -3,7 +3,7 @@
 "use strict";
 
 const { esc, avatarColor, initials, croColor, relTime, toast, getJSON, postJSON, emitHops,
-        stepEmissions,
+        stepEmissions, authHeaders,
         ensureAuth, svg, jobState, jobCost } = window.G99;
 
 const $ = (id) => document.getElementById(id);
@@ -56,6 +56,39 @@ function pageRows(j, live) {
     return `<div class="pg ${status}"><span class="dot ${dot}"></span><span class="pgn">${esc(label)}</span><span class="pgs">${esc(right)}</span></div>`;
   }).join("")}</div></div>`;
 }
+// Proof that the build reached GitHub, on the step that did the pushing. The PR
+// link alone does not say what was committed — and after the branch is merged and
+// deleted, the link is all that is left. So the commit, branch and file list are
+// snapshotted onto the job at push time and replayed here.
+function pushBlock(j) {
+  const p = j.pushed;
+  if (!p) return "";
+  if (p.noChanges) {
+    return `<div class="sub-detail"><div class="kv">Nothing to push — the repository already matches this build.</div></div>`;
+  }
+  if (!p.commit && !p.branch) return "";
+  const repoUrl = p.repo ? `https://github.com/${p.repo}` : "";
+  const row = (label, value) => `<div class="kv"><b>${esc(label)}</b> ${value}</div>`;
+  const rows = [];
+  if (p.repo) rows.push(row("Repository", `<a href="${esc(repoUrl)}" target="_blank" rel="noopener">${esc(p.repo)}</a>`));
+  if (p.branch) rows.push(row("Branch", `<code>${esc(p.branch)}</code>`));
+  if (p.commit) {
+    rows.push(row("Commit", repoUrl
+      ? `<a href="${esc(repoUrl)}/commit/${esc(p.commit)}" target="_blank" rel="noopener"><code>${esc(p.commit)}</code></a>`
+      : `<code>${esc(p.commit)}</code>`));
+  }
+  if (p.siteZip) rows.push(row("Site archive", `<code>${esc(p.siteZip)}</code>`));
+  const files = Array.isArray(p.files) ? p.files : [];
+  const key = "push-files";
+  const list = files.length
+    ? `<details class="brief" data-k="${key}"${OPEN.has(key) ? " open" : ""}>`
+      + `<summary>${files.length} file${files.length === 1 ? "" : "s"} committed</summary>`
+      + `<div class="pages">${files.map((f) => `<div class="pg"><span class="pgn"><code>${esc(f)}</code></span></div>`).join("")}</div>`
+      + `</details>`
+    : "";
+  return `<div class="sub-detail">${rows.join("")}${list}</div>`;
+}
+
 // What left the building at this step: the callback posted to product-service, and any ledger event
 // that callback wrote for TED. Rendered on the step itself, because "kaunsa event kab nikla" is a
 // question about a step and a list at the bottom of the page cannot answer it.
@@ -147,6 +180,9 @@ function noteRows(j) {
     let extra = "";
     if (isBuild && i === 1 && s.status !== "pending") extra = brandBlock(j);
     if (isBuild && i === 2 && s.status !== "pending") extra = pageRows(j, s.status === "running");
+    // Keyed by step key, not index: the push panel must follow the step that
+    // actually clones, commits and pushes even if the stepper is reordered.
+    if (isBuild && s.key === "wp_theme_pr" && s.status !== "pending") extra = pushBlock(j);
     // A feedback run's whole point is which notes landed and which did not, but
     // keeping it inside a collapsible disclosure keeps the stepper timeline clean.
     if (j.type === "feedback" && i === 1 && s.status !== "pending") {
@@ -251,7 +287,9 @@ function actions(j) {
   if (j.status === "running" || j.status === "queued") b.push(`<button class="btn danger" data-act="cancel">Cancel</button>`);
   // A snapshot taken the moment pages were generated/assembled (or service pages were added) —
   // survives the NEXT build overwriting generated/site/, so nothing gets silently lost between runs.
-  if (j.zipUrl) b.push(`<a class="btn" href="${esc(j.zipUrl)}">${svg("download", 15)}Download ZIP</a>`);
+  // data-act="zip", not a bare href: /api/* is gated on the x-admin-key HEADER, which a
+  // browser navigation cannot send — the plain anchor always came back 401. Fetched below.
+  if (j.zipUrl) b.push(`<a class="btn" href="${esc(j.zipUrl)}" data-act="zip">${svg("download", 15)}Download ZIP</a>`);
   if (["done", "error", "cancelled"].includes(j.status)) b.push(`<button class="btn" data-act="retry">${svg("refresh", 15)}Run again</button>`);
   b.push(`<div style="position:relative">
     <button class="dots-btn" id="dotsBtn" title="More options">&#8942;</button>
@@ -584,6 +622,7 @@ function render() {
     b.onclick = (e) => {
       if (b.dataset.act === "edit-job") { e.stopPropagation(); closeJobMenu(); openDrawer(); return; }
       if (b.dataset.act === "stitch-key") { e.stopPropagation(); closeJobMenu(); openKeyModal(); return; }
+      if (b.dataset.act === "zip") { e.preventDefault(); downloadZip(b.getAttribute("href"), b); return; }
       act(b.dataset.act, b, b.dataset.step);
     };
   });
@@ -613,6 +652,33 @@ function render() {
     };
   });
   if (TECH_OPEN) loadDiff();
+}
+
+// The ZIP lives behind the admin-key gate, so it has to be fetched (header) and
+// handed to the browser as a blob rather than linked to directly.
+async function downloadZip(url, btn) {
+  const label = btn ? btn.innerHTML : "";
+  if (btn) { btn.style.pointerEvents = "none"; btn.innerHTML = `<span class="spin"></span>Zipping…`; }
+  try {
+    const r = await fetch(url, { headers: authHeaders() });
+    if (!r.ok) {
+      // The server explains itself in JSON ("nothing to export at …", "unauthorized").
+      let why = `download failed (${r.status})`;
+      try { const j = await r.json(); if (j && j.error) why = j.error; } catch (e) { /* not JSON */ }
+      throw new Error(why);
+    }
+    const blob = await r.blob();
+    const name = (/filename="([^"]+)"/.exec(r.headers.get("content-disposition") || "") || [, "site.zip"])[1];
+    const href = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement("a"), { href, download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+    // Revoke only after the browser has taken the blob, or the download aborts.
+    setTimeout(() => URL.revokeObjectURL(href), 30000);
+  } catch (e) {
+    toast(e.message || "download failed");
+  } finally {
+    if (btn) { btn.style.pointerEvents = ""; btn.innerHTML = label; }
+  }
 }
 
 async function act(kind, btn, step) {

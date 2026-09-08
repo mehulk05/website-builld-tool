@@ -14,6 +14,7 @@
     "location": "Sycamore, IL",
     "phone_for_website": "(815) 991-5150",
     "business_description": "Medical aesthetics and wellness clinic offering injectables, dermal fillers, Sculptra, medical weight loss and bio-identical hormone therapy.",
+    "why_patients_choose": "Physician-led care, natural-looking results, and a team that listens.",
     "services_offered": [
       "Neurotoxins",
       "Dermal Fillers",
@@ -21,19 +22,18 @@
       "Medical Weight Loss",
       "Bio-Identical Hormone Therapy"
     ],
-    "revenue_services": [
-      "Neurotoxins",
-      "Dermal Fillers",
-      "Sculptra Aesthetic"
-    ],
+    "revenue_services": ["Neurotoxins", "Dermal Fillers", "Sculptra Aesthetic"],
     "featured_review": "\"Natural results and a team that truly listens.\" — Google, 5★",
     "primary_cta": "Book a consultation",
+    "booking_platform": "Online booking",
     "team_roster": [
       {
         "name": "Dr. Elena Marsh",
         "title": "MD, Medical Director"
       }
     ],
-    "hero_headline": "Aesthetics and wellness, elevated"
+    "hero_headline": "Aesthetics and wellness, elevated",
+    "site_love_1_url": "https://ruma.com",
+    "site_love_1_reason": "Calm, editorial, premium — warm neutrals and generous whitespace."
   }
 }
