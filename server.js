@@ -5153,10 +5153,34 @@ async function tedClientIdFor(clientName, hubspotId) {
 const TED_BUILD_PARENT_KEY = process.env.TED_BUILD_PARENT_KEY || "beta_site.develop";
 const TED_BUILD_PARENTS = new Map();   // clientId -> { id, at }
 
+// Resolved by HubSpot company id ONLY — never by name. tedClientIdFor falls back
+// to a normalised name, and tedNorm strips anything parenthesised, so "Acme
+// Clinic" and "Acme Clinic (clone)" are the same string to it. Where TED holds a
+// clone but not the original, that fallback returns exactly one match — the wrong
+// client — and the comment lands on someone else's board. A missing comment is
+// recoverable; a comment on another client's task is not.
+//
+// This mirrors what TED itself does for the subtask-step webhook
+// (WorkflowReader.clientForCompany: SELECT ... WHERE "HubSpot_ID" = :companyId).
+async function tedBuildClientId(job) {
+  const companyId = (job.payload || {}).hubspotCompanyId;
+  if (!companyId) {
+    console.warn(`TED: no hubspotCompanyId on ${job.draftId} — skipping the push comment rather than guessing a client by name`);
+    return null;
+  }
+  const list = await tedClients();
+  const hit = list.filter((c) => String(c.hubspotId || "") === String(companyId));
+  if (hit.length !== 1) {
+    console.warn(`TED: hubspotCompanyId ${companyId} matches ${hit.length} clients — skipping the push comment`);
+    return null;
+  }
+  return String(hit[0].id);
+}
+
 async function tedBuildParentTask(job) {
   if (!TED_API_TOKEN || !job) return null;
   try {
-    const clientId = await tedClientIdFor(job.businessName, (job.payload || {}).hubspotCompanyId);
+    const clientId = await tedBuildClientId(job);
     if (!clientId) return null;
     const cached = TED_BUILD_PARENTS.get(clientId);
     if (cached && Date.now() - cached.at < 600000) return cached.id;
@@ -9748,7 +9772,10 @@ async function runJob(job) {
     // G99 GitOps template). A payload/env value can still force "theme" for a
     // legacy Bedrock repo, but no config is needed for the normal case.
     const outputFormat = String((job.payload && job.payload.output_format) || process.env.OUTPUT_FORMAT || "gitops").toLowerCase();
-    const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, format: outputFormat === "gitops" ? "gitops" : undefined }, 15 * 60 * 1000);
+    // liveUrl is THIS job's beta site. Without it the archive name falls back to
+    // onboarding.json's betaSiteUrl — one shared file that the job never updates —
+    // so the zip ends up named after whichever client submitted the form last.
+    const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, format: outputFormat === "gitops" ? "gitops" : undefined }, 15 * 60 * 1000);
     job.prUrl = push.prUrl; job.branch = push.branch;
     // What reached the remote, for the "Pushed to git" panel on the job card. Kept
     // on the job (not derived at render time) so it survives a reload and still

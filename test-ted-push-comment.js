@@ -112,6 +112,44 @@ t("degrades to a bare heading when the push snapshot is empty", () => {
 
 console.log("\nno-regression guarantees (asserted against server.js source)");
 
+console.log("\ncross-client safety");
+
+t("resolves the client by HubSpot company id, never by name", () => {
+  // tedNorm strips parenthesised text, so "Acme Clinic" and "Acme Clinic (clone)"
+  // normalise identically. Where TED holds the clone but not the original, a name
+  // fallback returns exactly one match — the WRONG client — and the comment lands
+  // on someone else's board.
+  const fn = /async function tedBuildClientId\(job\) \{[\s\S]*?\n\}/.exec(SRC);
+  assert.ok(fn, "tedBuildClientId not found");
+  assert.ok(/String\(c\.hubspotId \|\| ""\) === String\(companyId\)/.test(fn[0]),
+    "does not match on hubspotId");
+  assert.ok(!/tedNorm|businessName/.test(fn[0]), "still resolves by name somewhere");
+  assert.ok(!/tedClientIdFor/.test(fn[0]), "still delegates to the name-matching resolver");
+});
+
+t("tedBuildParentTask no longer calls the name-matching resolver", () => {
+  const fn = /async function tedBuildParentTask\(job\) \{[\s\S]*?\n\}/.exec(SRC);
+  assert.ok(fn, "tedBuildParentTask not found");
+  assert.ok(/tedBuildClientId\(job\)/.test(fn[0]), "not using the id-only resolver");
+  assert.ok(!/tedClientIdFor/.test(fn[0]), "still calls tedClientIdFor");
+});
+
+t("skips the comment (loudly) when the company id is missing or ambiguous", () => {
+  const fn = /async function tedBuildClientId\(job\) \{[\s\S]*?\n\}/.exec(SRC);
+  assert.ok(/if \(!companyId\)/.test(fn[0]), "no missing-id guard");
+  assert.ok(/hit\.length !== 1/.test(fn[0]), "no ambiguity guard");
+  assert.strictEqual((fn[0].match(/console\.warn/g) || []).length, 2,
+    "both skip paths must log — a silently missing comment is undebuggable");
+});
+
+t("the archive name comes from the job, not the shared onboarding.json", () => {
+  // zipBaseName reads `body.liveUrl || onb.betaSiteUrl`. onboarding.json is one
+  // shared file the job never updates, so without liveUrl the zip is named after
+  // whichever client submitted the form last.
+  assert.ok(/liveUrl: job\.liveUrl/.test(SRC),
+    "push-wordpress call does not pass this job's liveUrl");
+});
+
 t("posts the HTML raw, so tedHtml cannot double-escape the anchors", () => {
   // The build path runs comments through tedAiComment -> tedHtml, which escapes
   // < > &. buildPushComment already emits HTML, so without rawHtml the anchors
