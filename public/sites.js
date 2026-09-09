@@ -9,6 +9,13 @@ const { esc, avatarColor, initials, host, thumbBg, croInk, relTime, toast,
 const $ = (id) => document.getElementById(id);
 
 let SITES = [], JOBS = [], AUDITS = {}, FILTER = "all", QUERY = "";
+// Paged in the browser, unlike the clients and Activity screens. Those page on
+// the server because their rows come from a table that grows with every run;
+// this list is the site registry, arrives in one cached sub-millisecond call,
+// and both the filter counts and the search need the whole set. What paging
+// buys here is a bounded number of cards in the DOM, not a smaller fetch.
+const PER = 24;
+let page = 1;
 
 function lastChange(site) {
   const mine = siteJobs(site.siteId, JOBS);
@@ -66,11 +73,23 @@ function render() {
     ? `${SITES.length} site${SITES.length === 1 ? "" : "s"} · ${live} live · each mapped to its own domain and repository`
     : "No websites found in NocoDB.";
 
+  const pages = Math.max(1, Math.ceil(shown.length / PER));
+  // A filter or a search can shrink the list under the page you were on.
+  if (page > pages) page = pages;
+  const from = (page - 1) * PER;
+  const slice = shown.slice(from, from + PER);
+
   $("grid").innerHTML = shown.length
-    ? shown.map(card).join("")
+    ? slice.map(card).join("")
     : `<p class="empty">${SITES.length
         ? (QUERY ? `No sites match “${esc(QUERY)}”.` : "No sites match this filter.")
         : "No websites found in NocoDB. Check the table and that NOCODB_TOKEN is set, then Refresh."}</p>`;
+
+  $("pager").innerHTML = pages <= 1 ? "" : `
+    <button class="btn sm" type="button" data-pg="${page - 1}"${page <= 1 ? " disabled" : ""}>Previous</button>
+    <span>${from + 1}–${Math.min(from + PER, shown.length)} of ${shown.length}${
+      shown.length === SITES.length ? "" : ` matching · ${SITES.length} total`}</span>
+    <button class="btn sm" type="button" data-pg="${page + 1}"${page >= pages ? " disabled" : ""}>Next</button>`;
 }
 
 async function load(refresh) {
@@ -78,7 +97,11 @@ async function load(refresh) {
   try {
     const [sitesRes, jobsRes, auditRes] = await Promise.all([
       getJSON("/api/sites" + (refresh ? "?refresh=1" : "")),
-      getJSON("/api/jobs").catch(() => ({ jobs: [] })),
+            // per=all on purpose: this screen cross-references EVERY run against a
+      // site, so a page of 25 would quietly show "no runs" for anything older.
+      // It still benefits from the slim payload — 3mb became a fraction of it
+      // once the heavy fields stopped being sent.
+      getJSON("/api/jobs?per=all").catch(() => ({ jobs: [] })),
       getJSON("/api/site-audits").catch(() => ({ audits: {} })),
     ]);
     SITES = (sitesRes.sites || []).sort((a, b) => (a.businessName || "").localeCompare(b.businessName || ""));
@@ -100,10 +123,18 @@ $("filters").onclick = (e) => {
     x.classList.toggle("on", on);
     x.setAttribute("aria-pressed", String(on));
   });
+  page = 1;   // a new filter starts at the top of its own results
   render();
 };
 $("refresh").onclick = () => { toast("Refreshing from NocoDB…"); load(true); };
-$("search").oninput = (e) => { QUERY = e.target.value.toLowerCase().trim(); render(); };
+$("search").oninput = (e) => { QUERY = e.target.value.toLowerCase().trim(); page = 1; render(); };
+$("pager").onclick = (e) => {
+  const b = e.target.closest("button[data-pg]");
+  if (!b || b.disabled) return;
+  page = Number(b.dataset.pg) || 1;
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+};
 
 ensureAuth().then((ok) => {
   if (!ok) { $("grid").innerHTML = '<p class="empty">Unauthorized — reload and enter the admin password.</p>'; return; }

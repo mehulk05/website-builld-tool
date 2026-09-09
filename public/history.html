@@ -93,6 +93,11 @@
   }
   .acts a:hover { filter: brightness(1.2); color: var(--ink-btn-ink); }
 
+  /* Pager — inside the card, under the last row. The range takes the middle so
+     the two buttons land at the card's own edges. */
+  .pager { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-top: 1px solid var(--line-2); }
+  .pager span { margin: 0 auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
   .empty { color: var(--muted); text-align: center; padding: 44px 16px; font-size: 13px; line-height: 1.7; }
   .err { color: var(--warn-ink); background: var(--warn-soft); margin: 0; padding: 10px 16px; font-size: 12.5px; border-bottom: 1px solid var(--line-2); }
   .err b { font-weight: 700; }
@@ -117,7 +122,8 @@
       <div id="clients"><p class="empty"><span class="spin"></span>Reading history&hellip;</p></div>
     </section>
     <section class="card-t">
-      <header><h2 id="vhead">Versions</h2><span class="count" id="vcount"></span></header>
+      <header><h2 id="vhead">Versions</h2><span class="count" id="vcount"></span>
+        <a class="btn sm" id="vupload" hidden>Upload a zip</a></header>
       <div id="versions"><p class="empty">Pick a client.</p></div>
     </section>
   </div>
@@ -166,17 +172,41 @@
   var cheadEl = document.getElementById("chead");
   var cqEl = document.getElementById("cq");
 
-  var all = [];        // every client, as the API returned them
+  // One page of clients, and one page of the selected client's versions.
+  // Both the search and the paging happen in the database \u2014 a screen that
+  // filtered its own page could only ever find what was already on it.
+  var cdata = null;    // the current page of /api/history/clients
+  var cpage = 1;
+  var vdata = null;    // the current page of /api/history/client/<key>
+  var vpage = 1;
+  // Page sizes, overridable from the URL (?per=5) — the API takes the same
+  // parameter, and a client with forty versions is a fair reason to want them
+  // all on one screen.
+  var urlPer = Number(new URLSearchParams(location.search).get("per"));
+  var VPER = (urlPer >= 1 && urlPer <= 200) ? Math.floor(urlPer) : 25;
+  var CPER = 30;
+  var cseq = 0, vseq = 0;   // newest request wins
   var current = "";
-  var notice = "";
+
+  /** Previous / Next with the range between them, or nothing on one page. */
+  function pagerHtml(d, label) {
+    if (!d || d.pages <= 1) return "";
+    var from = (d.page - 1) * d.per + 1;
+    var to = Math.min(d.page * d.per, d.count);
+    return '<div class="pager">' +
+      '<button class="btn sm" type="button" data-' + label + '="' + (d.page - 1) + '"' + (d.page <= 1 ? " disabled" : "") + ">Previous</button>" +
+      "<span>" + from + "\u2013" + to + " of " + d.count + "</span>" +
+      '<button class="btn sm" type="button" data-' + label + '="' + (d.page + 1) + '"' + (d.page >= d.pages ? " disabled" : "") + ">Next</button>" +
+      "</div>";
+  }
 
   function renderClients() {
-    var q = cqEl.value.trim().toLowerCase();
-    var list = q ? all.filter(function (c) { return c.clientKey.toLowerCase().indexOf(q) > -1; }) : all;
-    cheadEl.textContent = list.length === all.length
-      ? all.length + (all.length === 1 ? " client" : " clients")
-      : list.length + " of " + all.length;
-    if (!all.length) { clientsEl.innerHTML = '<p class="empty">No generations recorded yet.</p>'; return; }
+    var d = cdata || { clients: [], matched: 0, total: 0, page: 1, per: CPER, pages: 1 };
+    var list = d.clients || [];
+    cheadEl.textContent = d.matched === d.total
+      ? d.total + (d.total === 1 ? " client" : " clients")
+      : d.matched + " of " + d.total;
+    if (!d.total) { clientsEl.innerHTML = '<p class="empty">No generations recorded yet.</p>'; return; }
     if (!list.length) { clientsEl.innerHTML = '<p class="empty">No client matches that.</p>'; return; }
     clientsEl.innerHTML = '<ul class="clients">' + list.map(function (c) {
       return '<li><button type="button" data-key="' + esc(c.clientKey) + '"' +
@@ -185,20 +215,61 @@
         "<small>V" + c.latestVersion + " latest \u00b7 " + c.versions + " run" + (c.versions === 1 ? "" : "s") +
         " \u00b7 " + esc(when(c.lastRunAt)) + "</small>" +
         "</button></li>";
-    }).join("") + "</ul>";
-    clientsEl.querySelectorAll("button").forEach(function (b) {
+    }).join("") + "</ul>" +
+      pagerHtml({ page: d.page, per: d.per, pages: d.pages, count: d.matched }, "cpg");
+    clientsEl.querySelectorAll("button[data-key]").forEach(function (b) {
       b.addEventListener("click", function () { pick(b.getAttribute("data-key")); });
+    });
+    clientsEl.querySelectorAll("button[data-cpg]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        if (b.disabled) return;
+        cpage = Number(b.getAttribute("data-cpg")) || 1;
+        loadClients();
+      });
     });
   }
 
+  /** Fetch and render one page of the client sidebar. */
+  function loadClients() {
+    var seq = ++cseq;
+    var q = cqEl.value.trim();
+    return api("/api/history/clients?page=" + cpage + "&per=" + CPER + (q ? "&q=" + encodeURIComponent(q) : ""))
+      .then(function (d) {
+        if (seq !== cseq) return null;
+        cdata = d;
+        renderClients();
+        return d;
+      })
+      .catch(function (e) {
+        if (seq !== cseq) return null;
+        clientsEl.innerHTML = '<p class="empty">' + esc(e.message) + "</p>";
+        return null;
+      });
+  }
+
   function renderVersions(d) {
+    vdata = d;
+    // Points at the client's NEWEST run, whichever page of versions is on
+    // screen: the artifact attaches to a run for its repo and beta URL, and
+    // that should not depend on where somebody happened to be paging.
+    var up = document.getElementById("vupload");
+    if (up) {
+      if (d.latestJob) {
+        up.href = "/artifact?draftId=" + encodeURIComponent(d.latestJob);
+        up.title = "Hand a designer's zip back for " + d.client;
+        up.hidden = false;
+      } else {
+        up.hidden = true;
+      }
+    }
     vheadEl.textContent = d.client;
     vheadEl.title = d.client;
     var openable = d.versions.filter(function (v) { return v.previewable; }).length;
-    vcountEl.textContent = d.versions.length + (d.versions.length === 1 ? " version" : " versions") +
-      " \u00b7 " + openable + " previewable";
+    // The version count is the client's total; "previewable" is of this page,
+    // and says so, because it is counted from the rows in hand.
+    vcountEl.textContent = d.total + (d.total === 1 ? " version" : " versions") +
+      " \u00b7 " + openable + " previewable" + (d.pages > 1 ? " here" : "");
     versionsEl.innerHTML =
-      (notice ? '<p class="err">' + notice + "</p>" : "") +
       '<div class="tablewrap"><table>' +
       '<colgroup><col class="c-v"><col class="c-status"><col class="c-run"><col class="c-pages"><col class="c-job"><col class="c-act"></colgroup>' +
       "<thead><tr><th>Version</th><th>Status</th><th>Run</th><th>Stored pages</th><th>Job</th><th></th></tr></thead><tbody>" +
@@ -232,22 +303,38 @@
             : esc(v.job || "\u2014")) + "</span></td>" +
           '<td><div class="acts">' + open + "</div></td>" +
           "</tr>";
-      }).join("") + "</tbody></table></div>";
+      }).join("") + "</tbody></table></div>" +
+      pagerHtml({ page: d.page, per: d.per, pages: d.pages, count: d.total }, "vpg");
   }
 
-  function pick(key) {
+  /**
+   * Show one client's versions.
+   *
+   * `keepPage` is false on every click in the sidebar — switching client has to
+   * start at V-latest, not at whichever page number the last client was on.
+   */
+  function pick(key, keepPage) {
+    var seq = ++vseq;
+    if (!keepPage) vpage = 1;
     current = key;
-    clientsEl.querySelectorAll("button").forEach(function (b) {
+    clientsEl.querySelectorAll("button[data-key]").forEach(function (b) {
       if (b.getAttribute("data-key") === key) b.setAttribute("aria-current", "true");
       else b.removeAttribute("aria-current");
     });
     vheadEl.textContent = key;
     vcountEl.textContent = "";
     versionsEl.innerHTML = '<p class="empty"><span class="spin"></span>Reading versions&hellip;</p>';
-    api("/api/history/client/" + encodeURIComponent(key))
-      .then(renderVersions)
-      .catch(function (e) { versionsEl.innerHTML = '<p class="empty">' + esc(e.message) + "</p>"; });
-    if (history.replaceState) history.replaceState(null, "", "/history?client=" + encodeURIComponent(key));
+    api("/api/history/client/" + encodeURIComponent(key) + "?page=" + vpage + "&per=" + VPER)
+      .then(function (d) { if (seq === vseq) renderVersions(d); })
+      .catch(function (e) {
+        if (seq !== vseq) return;
+        versionsEl.innerHTML = '<p class="empty">' + esc(e.message) + "</p>";
+      });
+    // Keep ?per in the address bar, or a reload would silently drop it.
+    if (history.replaceState) {
+      history.replaceState(null, "", "/history?client=" + encodeURIComponent(key) +
+        (VPER === 25 ? "" : "&per=" + VPER));
+    }
   }
 
   // Delegated once — the table is rebuilt on every client switch, and a row's
@@ -265,26 +352,36 @@
   }
   versionsEl.addEventListener("click", follow);
   versionsEl.addEventListener("keydown", follow);
-  cqEl.addEventListener("input", renderClients);
+  // The version pager, delegated: the table is rebuilt on every page turn.
+  versionsEl.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("button[data-vpg]");
+    if (!b || b.disabled) return;
+    vpage = Number(b.getAttribute("data-vpg")) || 1;
+    pick(current, true);
+  });
 
-  api("/api/history/clients").then(function (d) {
-    all = d.clients || [];
-    var want = asKey(new URLSearchParams(location.search).get("client"));
-    var first = all[0];
-    var target = (want && all.some(function (c) { return c.clientKey === want; })) ? want
-      : (first ? first.clientKey : "");
-    // Asked for a client we hold nothing for — say so above whatever we do
-    // show, rather than silently selecting someone else's history.
-    if (want && target !== want) {
-      notice = "Nothing recorded yet for <b>" + esc(want) + "</b> \u2014 showing " + esc(target || "nothing") + ".";
-    }
+  // Debounced, because the search is a request now. A new search starts at
+  // page one — page three of the previous results would look empty.
+  var ctyping = null;
+  cqEl.addEventListener("input", function () {
+    clearTimeout(ctyping);
+    ctyping = setTimeout(function () { cpage = 1; loadClients(); }, 220);
+  });
+
+  // Which client to open. A deep link is honoured WITHOUT checking it against
+  // the sidebar first: the sidebar is one page now, and a client on page four
+  // is still a client. Whether we hold anything for it is the version
+  // request's answer to give — it 404s with the reason, which is a better
+  // message than anything this could guess.
+  var want = asKey(new URLSearchParams(location.search).get("client"));
+  loadClients().then(function (d) {
+    if (!d) return;
+    var first = (d.clients || [])[0];
+    var target = want || (first ? first.clientKey : "");
+    if (!target) { versionsEl.innerHTML = ""; return; }
     current = target;
     renderClients();
-    if (target) pick(target);
-    else if (notice) versionsEl.innerHTML = '<p class="err">' + notice + "</p>";
-  }).catch(function (e) {
-    clientsEl.innerHTML = '<p class="empty">' + esc(e.message) + "</p>";
-    versionsEl.innerHTML = "";
+    pick(target);
   });
 })();
 </script>

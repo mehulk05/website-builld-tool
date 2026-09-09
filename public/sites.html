@@ -45,6 +45,12 @@
   .sc .ft { display: flex; align-items: center; gap: 8px; padding-top: 11px; border-top: 1px solid var(--line-2); }
   .sc .lc { font-size: 12px; color: var(--ink-2); font-weight: 600; }
   .sc .up { font-size: 11px; color: var(--muted); margin-top: 1px; }
+
+  /* Pager — under the card grid, empty and invisible until there is a second
+     page. The range takes the middle so the buttons sit at the grid's edges. */
+  .pager:empty { display: none; }
+  .pager { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
+  .pager span { margin: 0 auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body data-title="Sites">
@@ -73,6 +79,7 @@
   </div>
 
   <div class="grid" id="grid"><p class="empty"><span class="spin"></span>Loading websites…</p></div>
+  <div class="pager" id="pager"></div>
 </main>
 <div class="toast" id="toast"></div>
 <script src="/nav.js"></script>

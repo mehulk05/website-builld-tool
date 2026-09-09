@@ -524,7 +524,11 @@ async function load() {
   try {
     const [sitesRes, jobsRes, auditRes, imgRes] = await Promise.all([
       getJSON("/api/sites"),
-      getJSON("/api/jobs").catch(() => ({ jobs: [] })),
+            // per=all on purpose: this screen cross-references EVERY run against a
+      // site, so a page of 25 would quietly show "no runs" for anything older.
+      // It still benefits from the slim payload — 3mb became a fraction of it
+      // once the heavy fields stopped being sent.
+      getJSON("/api/jobs?per=all").catch(() => ({ jobs: [] })),
       getJSON("/api/site-audit?siteId=" + encodeURIComponent(ID)).catch(() => null),
       getJSON("/api/image-audit?siteId=" + encodeURIComponent(ID)).catch(() => null),
     ]);

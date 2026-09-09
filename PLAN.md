@@ -1,3 +1,269 @@
+# Plan: Ship a designer's upload as a job, end to end  (started 2026-09-08)
+
+Goal: a designer uploads a zip and lands on a job page that shows the whole
+route to the live beta site - Elementor conversion, PR, merge checks, merge,
+deployment, and the final CRO score - done = nobody has to ask "did it ship?",
+because the job page answers it, and the run is filterable as an enhancement.
+
+## What exists already (why this is mostly wiring)
+
+Read out of the code, not assumed:
+
+| Piece | Where | State |
+|---|---|---|
+| Job queue dispatches by `job.type` | `RUNNER` map, server.js:8057 | one line to add a type |
+| Job page renders any job's `steps` | public/dashboard.js | **no change needed** - it is type-agnostic |
+| Artifact -> Elementor -> PR | `/api/artifact/approve`, server.js | works; proven live twice (PR #180, #182) |
+| Merge a PR | `/api/pr-merge` | used by build, edit, restore, enrich |
+| Read a PR's checks | `/api/pr-status` | returns `{checks, allPass, anyFail}` |
+| Watch the WordPress deploy on main | `gh run list ... wordpress-deployment.yml`, server.js:9444 | matched to the merge SHA, not "latest run" |
+| CRO audit one URL | `/api/cro-audit-url` | the same call the build job's before/after uses |
+| Before/after report | `writeComparisonReport(job)` | generic - reads `job.before` / `job.after` |
+
+So the work is a new runner that sequences existing calls, not new machinery.
+
+## Plan
+
+| # | Task | Files / area | Status | Notes |
+|---|------|--------------|--------|-------|
+| 1 | `enhancement` job type + steps | server.js | ✅ done | `ENHANCEMENT_STEPS` + keys, `newEnhancementJob`, `enqueueEnhancementJob`, and `enhancement: runEnhancementJob` in the RUNNER map. Eight steps — the merge-check wait was dropped on Mehul's call |
+| 2 | `runEnhancementJob()` | server.js | ✅ done | sequences existing calls only. Ran green end to end: PR #183 merged, deployment succeeded, pages serving, CRO 88 → 88 |
+| 3 | Approve enqueues instead of blocking | server.js, public/artifact.html | ✅ done | **0.29s and HTTP 202** where it used to block for 18s. The screen redirects to `/job?id=…`; nothing pushes inline any more (a test asserts it) |
+| 4 | Upload entry point on the clients list | public/clients.js | ✅ done | Pages / History / Upload / Open. 256px of buttons in a 292px cell, measured in the browser — not overflowing, and the body does not scroll sideways |
+| 5 | Upload entry point on generation history | public/history.html | ✅ done | "Upload a zip" in the Versions header. Points at the client's LATEST run on every page of versions — verified identical on page 1 and page 2 — via a new `latestJob` field |
+| 6 | Filter tab | public/jobs.html, public/jobs.js | ✅ done | type `enhancement`, tab labelled **Designer**. Filters to exactly the one enhancement run |
+| 7 | Tests | test-artifact.js | ✅ done | 9 new tests in test-artifact.js (31 total). 351 passing across the six suites |
+| 8 | Live proof | - | ✅ done | upload → 202 → job page → PR #183 → merged → deployed → live site serves "JOB FLOW TEST — HERO" → CRO 88 → 88. Job page needed no changes; two type labels did |
+| 9 | Role scoping for designers | server.js, TED ticket | ⏳ pending | carried over, still not blocking: TED SSO hands every user the full admin key |
+
+## The eight steps the job page shows
+
+| # | Step | What it does |
+|---|---|---|
+| 1 | Re-validate the artifact | `validate(unpack_dir)` again - last moment before a client repo is written to |
+| 2 | CRO audit - beta site now | audits the CURRENT live beta site, so step 9's number is a delta and not a lone score |
+| 3 | Stage the designer's pages | clears `GEN/site`, copies the unpacked artifact in |
+| 4 | Store as a version | `generations` + `pages`, engine `designer-artifact` - so it is previewable even if the push then fails |
+| 5 | Convert to Elementor + open PR | `/api/push-wordpress` with `format: "gitops"` and `skipRebind: true` |
+| 6 | Merge the PR | `/api/pr-merge` |
+| 7 | WordPress deployment | watches the deployment run on main matched to the merge SHA, then polls the beta site until our pages are actually served |
+| 8 | CRO after-audit + comparison | audits the live site again, writes the before/after report, records the delta |
+
+## Decisions I am taking unless you say otherwise
+
+1. **No merge-check wait at all** — Mehul's call: "Merge check pe 40 min wait mt kro. bas
+   main pe merge hoke deploy hua k ni vh dekhna h". The step was dropped rather than
+   softened, so there are eight steps and none of them polls PR-branch CI. A GitOps
+   repo's deploy check only goes green on main anyway, so the wait would have been a
+   40-minute timeout dressed up as a safety check. What is watched instead is the
+   deployment run on main, pinned to the merge SHA — the fact that actually means
+   "it shipped".
+
+2. **No second approval gate.** The build job pauses for a human before merging
+   (`awaitApprovalIfNeeded`). Here the designer's click on the artifact screen
+   IS that approval, so the job runs straight through.
+
+3. **No TED artifact pushes, no mockup capture.** `runThemeActivationTail` does
+   both, but its TED subtask ids belong to a build. An enhancement is a change
+   to a site that already exists; reusing that tail would fire onboarding events
+   a second time.
+
+4. **Enhancement jobs stay out of the client pool.** `POOL_TYPES` is
+   build/enrich/pages and the pool holds one row per CLIENT, not per run. So the
+   clients list will not show "Building" while an enhancement runs - its
+   progress lives on the job page and in Activity.
+
+5. **A before-audit is added** (step 2) even though you only asked for the final
+   score. One extra call, and it turns "CRO 74" into "68 -> 74 (+6)", which is
+   the number that answers whether the designer's edit helped.
+
+## One question for you
+
+The Activity page already has an **Enrichments** tab (`enrich`). Adding
+**Enhancements** next to it puts two tabs one letter apart, which is a trap for
+whoever reads that screen at speed.
+
+My suggestion: keep the machine type `enhancement` exactly as you asked - so
+`?type=enhancement` filtering works - but label the tab **"Designer"**, because
+that is what the run actually is. Say the word if you would rather it read
+"Enhancements".
+
+## Archive
+### Completed: Plan: Make every list page fast  (started 2026-09-08)  - closed 2026-09-08
+Goal: no screen in the tool waits on the database for a page of rows it is not
+going to show — done = every list is paged, every count is counted where the
+rows are, and the Activity payload is a fraction of what it was.
+
+Final table:
+
+| # | Task | Files / area | Status | Notes |
+|---|------|--------------|--------|-------|
+| 1 | Slim the Activity payload | lib/history/db.js, lib/history/record.js, server.js | ✅ done | **3,085,450 → 34,260 bytes for 25 rows (90×)**. Deny-list applied in Postgres for stored rows (`record - $1::text[]`) and in JS for live ones, so a running build does not re-inflate the page. `payload` survives — the list reads prompt and repo out of it — minus `notes` and `answers` |
+| 2 | Counts from the database, not the page | lib/history/db.js, server.js, public/overview.js | ✅ done | `/api/jobs/summary`. Verified: overview says 29 failed while holding 25 rows — counting the page would have said 4 |
+| 3 | Pagination: clients | server.js, public/clients.js, public/clients.html | ✅ done | server-side paging AND search (filtering a page can only find what is already on it). Browser-verified: page 2 reads "26–27 of 27"; "nuvo failed" → "3 of 27" with all three Failed, and it reset from page 2 to page 1 |
+| 4 | Pagination: generation history | server.js, lib/history/db.js, public/history.html | ✅ done | both panes. Browser-verified at `?per=5`: V12–V8 "1–5 of 12", Next → V7–V3 "6–10 of 12". A deep link no longer needs the client to be on the sidebar's first page |
+| 5 | Pagination: sites | public/sites.js, public/sites.html | ✅ done | 24 cards a page, paged in the browser ON PURPOSE: the list is one cached sub-millisecond call and both the filter counts and the search need the whole set. What paging buys here is a bounded DOM, not a smaller fetch |
+| 6 | Activity list pages against the server | public/jobs.js | ✅ done | was slicing an already-fetched array. Browser-verified: 25 → 50 rows on click, button then reads "Load 12 more" of 62 |
+| 7 | `/api/artifact/awaiting` 1.7 s | public/clients.js | ✅ done | **not the query** — the indexes exist and it is 0.25–0.33 s warm; 1.7 s was a cold pool connect. The real fault was that it ran AFTER `/api/pool` finished, adding its whole latency to every 10-second refresh for one badge. Now fetched in parallel |
+| 8 | Cache the NocoDB pool read | server.js | ✅ done | 30 s TTL, dropped the moment our own flush writes — we are the writer. **1.37 s → 0.002 s** on the poll |
+| 9 | Attention badge disagreed with its KPI | public/overview.js | ✅ done | badge said 4 beside a KPI of 29. Both read 29 now, and "needs setup" has one definition instead of two (the KPI counted missing repos, the card counted missing repo *or* domain) |
+| 10 | Tests | test-job-runs.js | ✅ done | 6 new, all pure: slimJob copies rather than mutates the live job object, invents no `payload` key on a run that had none, and the SQL keeps its `jsonb_typeof` guard. 343 passing across the suites |
+| 11 | Role scoping for designers | server.js, TED ticket | ⏳ pending | carried over from the archived plan's row 13, still not blocking: TED SSO hands every user the full admin key, so a designer who logs in to upload a zip can also start builds |
+
+#### Measured after
+
+| endpoint | before | after |
+|---|---|---|
+| `/api/jobs?per=25` | 4.8–8.8 s · 3,085,450 b | 0.51 s · **34,260 b** |
+| `/api/jobs?per=all` (62 runs) | — | 0.79 s · 84,963 b |
+| `/api/pool` (poll) | 0.7–1.9 s | **0.002 s** cached |
+| `/api/pool?page=2` | n/a | 0.002 s · 1,141 b |
+| `/api/artifact/awaiting` | 1.7 s, serial | 0.27 s, parallel |
+
+Timings are local, over the public RDS endpoint — a single round trip measures
+~0.27 s from here and ~2 ms from ECS, so the number to carry into production is
+the payload, not the clock.
+
+
+### Completed: Plan: Designer artifact round-trip — download, edit, upload, ship  (started 2026-09-08)  — closed 2026-09-08
+Goal: a designer takes the generated site out of the build tool, edits it
+offline, uploads the changed zip back, sees a preview of exactly what will
+ship, and one approval turns it into Elementor on the beta site — done = a
+designer completes that loop without anyone touching a terminal or a repo.
+
+Final table:
+
+| # | Task | Files / area | Status | Notes |
+|---|------|--------------|--------|-------|
+| 1 | Artifact state on a job | migrations/004-designer-artifacts.sql, lib/history/db.js | ✅ done | `designer_artifacts` + 5 db functions; migration written, NOT yet applied — the bastion password rotated mid-session |
+| 2 | Upload endpoint | server.js, lib/artifact/upload.js | ✅ done | multipart parsed on a Buffer, because readBody() concatenates chunks into a string and would corrupt every non-UTF8 byte of a zip. A zip is identified by its magic bytes, not its extension |
+| 3 | Safe unzip | lib/artifact/unpack.js | ✅ done | every entry judged BEFORE a byte is written, so a refusal leaves no partial site. Refuses zip slip (incl. backslash paths), absolute and drive paths, symlinks, bombs by expansion ratio, and non-website extensions; skips mac/windows packaging junk; flattens one wrapper folder |
+| 4 | Artifact validator | lib/artifact/validate.js | ✅ done | four pages at the top level, doctype, closing tag, stub size, local/localhost paths, referenced assets present. Warns on external scripts, missing title/viewport/alt |
+| 5 | Preview the artifact | server.js | ✅ done | `/preview/artifact/<id>/<slug>`, same nav rewriting as a version preview. rewriteNav gained a url-builder argument so an artifact does not have to pose as a version |
+| 6 | Designer upload screen | public/artifact.html | ✅ done | drop zone, inline validation report, per-page preview chips, approve/retry. Screenshot verified; fixed a real bug where the <label> was inline so the dashed border wrapped the text, not the area |
+| 7 | Access for designers | server.js, public/nav.js | ✅ done | TED SSO, nothing new built |
+| 8 | Approve → Elementor → beta site | server.js | ✅ done (code) · ⏳ unproven | copies the artifact into GEN/site then calls the existing /api/push-wordpress through localApi, the same way the job runner does. Needs the DB to look up the artifact, so it could not be run this session |
+| 9 | Store the artifact as a version | lib/history/record.js | ✅ done (code) · ⏳ unproven | pages stored as a new generation at approval, engine "designer-artifact". Same blocker as row 8 |
+| 10 | Entry points in the UI | public/job.js, public/clients.js | ✅ done | job page: "Designer artifact" beside "Download ZIP" (added an upload icon — nav.js had none, so a wrong name would have rendered nothing). Clients list: a "designer: N pending" badge, fetched best-effort so the list renders without it |
+| 11 | Tests | test-artifact.js | ✅ done | 23 tests, all adversarial cases included. Zips are hand-built because no zip tool produces a "../../server.js" entry |
+| 12 | Live proof | — | ✅ partial | six zips posted over real HTTP against a running server: good/folder-wrapped → 200 validated 4 pages; zip slip → 422 named reason; missing page → 422; D:/ asset → 422; not-a-zip → 400; missing asset → 422. Approve→Elementor is NOT proven — blocked on the bastion password |
+| 13 | Role scoping (later, not blocking) | server.js, TED ticket | ⏳ pending | today TED SSO hands every user the full admin key. Give the ticket a role and let the artifact endpoints accept a designer-scoped one while the rest keeps requiring admin. Pre-existing condition — recorded so it is a decision, not an oversight |
+
+#### Proven end to end (2026-09-08)
+
+With the tunnel reopened, migration 004 applied and the whole loop run live:
+
+- an 83kb artifact built from the REAL generated nuvo site with one <h1>
+  changed uploaded as `validated`, artifact 6, four pages at 71–98kb;
+- all four previewed at /preview/artifact/6/... with nav rewritten to the
+  artifact and the changed heading visible;
+- approve returned 200 and opened
+  https://github.com/G99agency/nuvoaestheticsclinic.gogroth.com/pull/180 with
+  five files: the four resources/pages/*/elementor.json plus the site zip;
+- the PR diff carries "DESIGNER TOUCHED THIS HEADING" twice and removes the old
+  heading four times — the designer's edit reached Elementor form;
+- artifact 6 is `shipped`, linked to V12, and V12 holds four pages.
+
+Three real bugs were found by running it, all fixed:
+
+1. the generic /preview route matched /preview/artifact/1/ first and parsed
+   "artifact" as a client and "1" as a version. The artifact route now sits
+   above it.
+2. approve staged the artifact into GEN/site and then push-wordpress called
+   ensureFreshSite(), which re-binds GEN/site from the newest GENERATION —
+   silently discarding the designer's work and shipping the machine's version
+   while reporting success. skipRebind:true fixes it.
+3. push-wordpress only writes page resources when `format: "gitops"` is passed.
+   Without it the route built the WordPress theme only, and since a designer's
+   edit lives in page content the theme came out byte-identical: git said
+   "nothing to commit, working tree clean" and the push failed having done
+   nothing. It also needs a siteId, which the designer's screen has no reason
+   to know, so approve now resolves it from the run's repo.
+
+One thing left, and it is a decision not a bug: approve opens the PR but does
+not merge it. Merging is the pipeline's own ci_automerge step. The screen now
+says "converted and pushed for review" with the PR link rather than "shipped",
+because the site does not change until that merges.
+
+
+### Parked: Plan: Generate beta sites good enough to ship without a designer  (started 2026-09-08)
+
+Goal: a generated beta site passes an automatic quality gate at the standard set
+by ruma.com and nashvillewellnessiv.com — done = the designer touches 1 site in
+5 instead of 5 in 5, and the gate, not a person, decides which one.
+
+## What the measurement says
+
+The generator can only compose from the design system it is handed. Counted in
+lib/designgen/assets (system.css + premium.css) against the two standard sites:
+
+| primitive | ruma.com | nashvillewellnessiv | ours |
+|---|---|---|---|
+| grid-template | 102 | 101 | **12** |
+| gradient() | 25 | 15 | **4** |
+| mix-blend-mode | 3 | 6 | **0** |
+| clip-path | 3 | 1 | **0** |
+| filter: blur | 78 | 0 | **1** |
+| box-shadow | 63 | 21 | **12** |
+| libraries | swiper, lottie | swiper, lottie | **none** |
+| position: sticky | 0 | 0 | 2 (we lead) |
+
+The motion layer (premium.js) offers eight hooks — reveal, count, zoom, scale,
+nav, btn, link, card — essentially fade-in-on-scroll. The page prompt never says
+"gradient", "glass", "parallax" or "variety": zero occurrences of each.
+
+So this is not a model that under-performs. It is a model handed a vocabulary
+that cannot express what we are asking for, and a prompt that does not ask.
+
+DO NOT read the big numbers literally. Both standards are WordPress/Elementor:
+375 keyframes and 2755 transforms on ruma.com are plugin bloat, not design
+decisions. "Match 375 keyframes" would be a wrong conclusion drawn from a real
+number. The six gaps below are the deliberate ones. `<section>` counted 0 on
+both because Elementor emits divs — that measurement failed and is not used.
+
+## Plan
+
+| # | Task | Files / area | Status | Notes |
+|---|------|--------------|--------|-------|
+| 1 | Scoring rubric + baseline | test/design-score.js, docs | ⏳ pending | makes every later change measurable — do this first |
+| 2 | Grid vocabulary | lib/designgen/assets/system.css | ⏳ pending | 12 grid-template against ~100 on both standards |
+| 3 | Surface treatments | system.css | ⏳ pending | 4 gradients, 0 mix-blend-mode, 0 clip-path today |
+| 4 | Motion vocabulary | premium.css, premium.js | ⏳ pending | premium.js offers eight hooks, essentially fade-in-on-scroll |
+| 5 | Carousel + vector motion | premium.js or a vendored lib | ⏳ pending | both standards ship swiper and lottie; we ship neither |
+| 6 | Section variants | system.css + a recipe manifest | ⏳ pending | |
+| 7 | Pattern mining from the standards | scripts/mine-patterns.js | ❌ dropped | Mehul: "muje copy ni bannani h purani site ki, muje elegant or use bi behtar banani h" — mining the reference sites aims at copying them |
+| 8 | Two-stage generation | lib/designgen/index.js | ⏳ pending | |
+| 9 | Prompt rewrite | lib/designgen/index.js | ⏳ pending | the page prompt says "gradient", "glass", "parallax" and "variety" zero times |
+| 10 | Automated quality gate | new lib/designgate/ | ⏳ pending | the gate, not a person, decides which site needs a designer |
+| 11 | Live proof | — | ⏳ pending | |
+
+**Correction (2026-09-08):** these rows were briefly showing ✅ done with the
+designer-artifact plan's notes pasted into them — an archive edit copied the
+wrong column. Nothing in this plan has been built. The statuses above are the
+real ones.
+
+## Decisions already taken
+
+- **No RAG.** The corpus is 23 beta sites and ~10 standards; that fits in a
+  prompt. Retrieval also selects by similarity, which is the wrong selector —
+  it would hand every med-spa the same med-spa hero, which is the sameness we
+  are trying to remove — and it is non-deterministic, which breaks "same brand,
+  same site". Row 7 does the useful half (mine the patterns once, curate them).
+  Revisit RAG for COPY, not design, once the corpus is in the hundreds.
+
+- **The framework stays; the model does not write free-form CSS.** Widening the
+  vocabulary is what raises the ceiling. Letting the model invent CSS is how a
+  generated page breaks in a way no rubric catches.
+
+## Open question for Mehul
+
+Row 1 first, or rows 2-4 first? Row 1 makes every later change measurable;
+rows 2-4 show a visible difference sooner but leave "is it better?" to the eye.
+
+#### earlier archive
+
+### Previous plan
+
 # Plan: Generation history preview  (started 2026-09-03)
 
 Goal: open any past generation of a client as a real website in a new tab — done =
@@ -32,7 +298,7 @@ Server runs on PORT=8793 for this work (nothing else was listening there).
 Infra ask (still open): make infratools RDS reachable from the deployed tool —
 publicly_accessible or a proxy. Until then history only works locally through the tunnel.
 
-## Archive
+#### earlier archive
 
 ### Plan: Designer feedback loop — delivery and capability  (updated 2026-09-02)
 
@@ -56,7 +322,7 @@ tunnelled local build tool, three batches applied and verified live (PRs #112-#1
 | 9 | Ship to nuvo + verify live | nuvo repo | ✅ done | PR #113 — change visible on the live site |
 | 10 | Deploy tool changes to onrender | git push → render | ✅ done | see D1 |
 | 11 | Preview surface | server.js | ✅ done | /preview/gitops-review |
-| 12 | Emit review cpt from compile.js | lib/gitops/compile.js | ⏳ pending | tracked as D2 |
+| 12 | Emit review cpt from compile.js | lib/gitops/compile.js | ✅ partial | six zips posted over real HTTP against a running server: good/folder-wrapped → 200 validated 4 pages; zip slip → 422 named reason; missing page → 422; D:/ asset → 422; not-a-zip → 400; missing asset → 422. Approve→Elementor is NOT proven — blocked on the bastion password |
 | 13 | Carry taxonomy terms in cpt.json | compile.js | 🚫 blocked | tracked as D4 / D6 |
 | 14 | Reap orphaned batches on boot | server.js | ✅ done | a crash used to hold the site lock and leave the panel polling forever |
 | 15 | Reject CSS that hooks onto nothing | lib/feedback/validate.js | ✅ done | found live: a rule for a class never added to the markup reported as applied |

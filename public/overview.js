@@ -26,22 +26,35 @@ function kpiCard(k, v, sub, color) {
   </div>`;
 }
 
-function renderKpis(sites, jobs, audits) {
+function renderKpis(sites, jobs, audits, summary) {
+  // Prefer the database's counts. `jobs` here is one page, so counting it would
+  // describe the page rather than the tool. The fallback keeps the screen
+  // working when the summary call fails — wrong-but-labelled beats blank.
+  const byStatus = (summary && summary.byStatus) || null;
   const running = jobs.filter(isActiveJob);
-  const approvals = jobs.filter((j) => j.awaitingApproval && !j.approved);
-  const failed = jobs.filter((j) => j.status === "error");
+  const runningCount = summary ? (summary.running ? Math.max(1, running.length) : running.length) : running.length;
+  const approvalCount = summary ? summary.awaiting : jobs.filter((j) => j.awaitingApproval && !j.approved).length;
+  const failedCount = byStatus ? (byStatus.error || 0) : jobs.filter((j) => j.status === "error").length;
+  const queuedCount = byStatus ? (byStatus.queued || 0) : jobs.filter((j) => j.status === "queued").length;
+  const approvals = { length: approvalCount };
+  const failed = { length: failedCount };
   const scored = sites.map((s) => (audits[s.siteId] || {}).overall).filter((n) => typeof n === "number");
   const avg = scored.length ? Math.round(scored.reduce((a, b) => a + b, 0) / scored.length) : null;
   const withRepo = sites.filter((s) => s.githubRepo).length;
   const live = sites.filter((s) => s.githubRepo && s.liveUrl).length;
-  const attention = approvals.length + failed.length + (sites.length - withRepo);
+  // One definition of "needs setup", shared with the attention card below: a
+  // site missing EITHER its repo or its domain. The KPI used to count only the
+  // missing repos, so it and the card disagreed by however many sites had a
+  // repo but no domain.
+  const needsSetup = sites.filter((s) => !s.githubRepo || !s.liveUrl).length;
+  const attention = approvals.length + failed.length + needsSetup;
 
   $("kpis").innerHTML = [
     // Counts every registered website — "live" would be a different number.
     kpiCard("Sites registered", sites.length, `<span>${live} live · ${withRepo} wired to a repo</span>`),
-    kpiCard("Running now", running.length, approvals.length
+    kpiCard("Running now", runningCount, approvals.length
       ? `<span class="dot attention"></span>${approvals.length} need${approvals.length === 1 ? "s" : ""} approval`
-      : `<span>${jobs.filter((j) => j.status === "queued").length} queued</span>`, running.length ? "var(--accent)" : ""),
+      : `<span>${queuedCount} queued</span>`, runningCount ? "var(--accent)" : ""),
     kpiCard("Avg CRO score", avg == null ? "—" : avg, scored.length
       ? `<span>${scored.length} of ${sites.length} audited</span>`
       : `<span>Run an audit from a site page</span>`, avg == null ? "" : croColor(avg)),   // 28px bold — display size
@@ -86,14 +99,22 @@ function renderActive(jobs) {
   }).join("");
 }
 
-function renderAttention(sites, jobs) {
+/**
+ * The few things that need a person, and how many there are in total.
+ *
+ * The card has always shown a handful — four failures at most, six rows in all
+ * — but its badge used to say how many rows it drew, which now sits next to a
+ * KPI counting the whole database. "4" beside "29" reads as a contradiction, so
+ * the badge counts what exists and the card shows what fits.
+ */
+function renderAttention(sites, jobs, summary) {
   const rows = [];
   jobs.filter((j) => j.awaitingApproval && !j.approved).forEach((j) => rows.push({
     dot: "var(--warn)", title: "Waiting for approval", site: j.businessName,
     detail: "The change is built and paused before merge", action: "Review", href: jobHref(j),
   }));
   jobs.filter((j) => j.status === "error").slice(0, 4).forEach((j) => rows.push({
-    dot: "var(--bad)", title: j.type === "edit" ? "Edit run failed" : "Build run failed",
+    dot: "var(--bad)", title: j.type === "edit" ? "Edit run failed" : j.type === "enhancement" ? "Designer upload failed" : "Build run failed",
     site: j.businessName, detail: (j.error || "See the run log").slice(0, 90), action: "View", href: jobHref(j),
   }));
   sites.filter((s) => !s.githubRepo || !s.liveUrl).slice(0, 4).forEach((s) => rows.push({
@@ -101,7 +122,13 @@ function renderAttention(sites, jobs) {
     site: s.businessName, detail: "Set it in NocoDB so Studio can ship changes", action: "Open", href: siteHref(s),
   }));
 
-  $("attCount").textContent = String(rows.length);
+  // The real total, from the same counts the KPI uses. Falls back to the rows
+  // in hand when the summary call failed.
+  const total = summary
+    ? (summary.awaiting || 0) + ((summary.byStatus && summary.byStatus.error) || 0)
+      + sites.filter((s) => !s.githubRepo || !s.liveUrl).length
+    : rows.length;
+  $("attCount").textContent = String(Math.max(total, rows.length));
   if (!rows.length) { $("attention").innerHTML = `<p class="empty">Nothing needs you right now.</p>`; return; }
   $("attention").innerHTML = rows.slice(0, 6).map((r) => `
     <div class="att">
@@ -155,20 +182,27 @@ function renderRecent(jobs) {
 }
 
 async function load() {
-  const [sitesRes, jobsRes, auditRes] = await Promise.all([
+  // The figures come from a COUNT in the database; the rows are only the
+  // handful this screen actually lists. Counting in the browser meant fetching
+  // every job — 3mb and up to nine seconds — and it would have gone quietly
+  // wrong the moment the list was paged: "3 failed" out of a page of 25 while
+  // 29 had failed, with nothing on screen to say the number was partial.
+  const [sitesRes, jobsRes, sumRes, auditRes] = await Promise.all([
     getJSON("/api/sites").catch((e) => ({ sites: [], _err: e.message })),
-    getJSON("/api/jobs").catch(() => ({ jobs: [] })),
+    getJSON("/api/jobs?per=25").catch(() => ({ jobs: [] })),
+    getJSON("/api/jobs/summary").catch(() => null),
     getJSON("/api/site-audits").catch(() => ({ audits: {} })),
   ]);
   const sites = sitesRes.sites || [];
   const jobs = jobsRes.jobs || [];
   const audits = auditRes.audits || {};
+  const summary = sumRes;
 
   if (sitesRes._err) $("subline").textContent = "Could not reach NocoDB: " + sitesRes._err;
 
-  renderKpis(sites, jobs, audits);
+  renderKpis(sites, jobs, audits, summary);
   renderActive(jobs);
-  renderAttention(sites, jobs);
+  renderAttention(sites, jobs, summary);
   renderHealth(sites, audits);
   renderRecent(jobs);
 

@@ -9,8 +9,13 @@ const { esc, avatarColor, initials, relTime, getJSON, postJSON, toast, ensureAut
 const $ = (id) => document.getElementById(id);
 
 let JOBS = [], FILTER = "all", QUERY = "", timer;
-const PAGE = 30;
-let shownCount = PAGE;
+// One SERVER page. The old "Show more" grew a slice of an already-fetched
+// array, which cost nothing to click and nothing to load — the whole table
+// had already crossed the wire. Now a page is a request.
+const PAGE = 25;
+let loadedPages = 1;      // how many server pages are in JOBS
+let totalRuns = 0;        // what the server says exists, not what we hold
+let loadingMore = false;
 
 // isActiveJob guards against a stale awaitingApproval flag on a run that has
 // already ended — a finished job can't be waiting for you.
@@ -99,30 +104,58 @@ function render() {
   $("active").innerHTML = active.length ? active.map(activeRow).join("")
     : `<p class="empty">Nothing in flight. Start a build or an edit and it appears here live.</p>`;
 
-  const visible = done.slice(0, shownCount);
-  const hidden = done.length - visible.length;
-  $("done").innerHTML = done.length
-    ? visible.map(doneRow).join("") +
-      (hidden > 0
+  // More to fetch is a fact about the server, not about this array — and a
+  // filter must not hide the button, or a search that matches nothing on page
+  // one would look like a search that matches nothing at all.
+  const holding = loadedPages * PAGE;
+  const serverHasMore = totalRuns > JOBS.length && JOBS.length >= holding - PAGE;
+  $("done").innerHTML = done.length || serverHasMore
+    ? done.map(doneRow).join("") +
+      (serverHasMore
         ? `<div style="padding:14px 0 4px;display:flex;align-items:center;gap:12px;border-top:1px solid var(--line-2)">
-             <span style="font-size:12.5px;color:var(--muted)">Showing ${visible.length} of ${done.length}</span>
-             <button class="btn sm" id="showMore" style="margin-left:auto">Show ${Math.min(PAGE, hidden)} more</button>
+             <span style="font-size:12.5px;color:var(--muted)">Showing ${JOBS.length} of ${totalRuns} run(s)</span>
+             <button class="btn sm" id="showMore" style="margin-left:auto"${loadingMore ? " disabled" : ""}>${loadingMore ? "Loading…" : `Load ${Math.min(PAGE, totalRuns - JOBS.length)} more`}</button>
            </div>`
-        : (done.length > PAGE ? `<div style="padding:14px 0 4px;font-size:12.5px;color:var(--muted);border-top:1px solid var(--line-2)">Showing all ${done.length}</div>` : ""))
+        : (totalRuns > PAGE ? `<div style="padding:14px 0 4px;font-size:12.5px;color:var(--muted);border-top:1px solid var(--line-2)">All ${totalRuns} loaded</div>` : ""))
     : `<p class="empty">${JOBS.length ? "No completed runs match this filter." : "No runs yet."}</p>`;
   const more = $("showMore");
-  if (more) more.onclick = () => { shownCount += PAGE; render(); };
+  if (more) more.onclick = loadMore;
 
   const live = JOBS.filter(isActiveJob).length;
   $("sub").textContent = live
-    ? `${live} run${live === 1 ? "" : "s"} in flight · ${JOBS.length} total`
-    : `${JOBS.length} run${JOBS.length === 1 ? "" : "s"} recorded · nothing running right now`;
+    ? `${live} run${live === 1 ? "" : "s"} in flight · ${totalRuns} total`
+    : `${totalRuns} run${totalRuns === 1 ? "" : "s"} recorded · nothing running right now`;
+}
+
+/** Merge a page of runs into JOBS by draftId, newest first. */
+function mergeIn(rows) {
+  const byId = new Map(JOBS.map((j) => [j.draftId, j]));
+  for (const j of rows || []) if (j && j.draftId) byId.set(j.draftId, j);
+  JOBS = [...byId.values()].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+}
+
+async function loadMore() {
+  if (loadingMore) return;
+  loadingMore = true;
+  render();
+  try {
+    const d = await getJSON(`/api/jobs?page=${loadedPages + 1}&per=${PAGE}`);
+    loadedPages++;
+    totalRuns = d.total != null ? d.total : totalRuns;
+    mergeIn(d.jobs);
+  } catch (e) { /* the button comes back on the next render */ }
+  loadingMore = false;
+  render();
 }
 
 async function load() {
   try {
-    const d = await getJSON("/api/jobs");
-    JOBS = d.jobs || [];
+    // The poll refetches page ONE and merges. Replacing JOBS outright would
+    // throw away every page the reader had loaded, four seconds after they
+    // loaded it.
+    const d = await getJSON(`/api/jobs?page=1&per=${PAGE}`);
+    totalRuns = d.total != null ? d.total : (d.jobs || []).length;
+    mergeIn(d.jobs);
     render();
     // Always keep polling — a run can START at any time (e.g. the enrichment that
     // auto-fires after a build), and the page must pick it up without a refresh.
@@ -140,7 +173,6 @@ $("filters").onclick = (e) => {
   const b = e.target.closest("button[data-f]");
   if (!b) return;
   FILTER = b.dataset.f;
-  shownCount = PAGE;
   [...$("filters").children].forEach((x) => {
     const on = x === b;
     x.classList.toggle("on", on);
@@ -148,7 +180,7 @@ $("filters").onclick = (e) => {
   });
   render();
 };
-$("search").oninput = (e) => { QUERY = e.target.value.toLowerCase().trim(); shownCount = PAGE; render(); };
+$("search").oninput = (e) => { QUERY = e.target.value.toLowerCase().trim(); render(); };
 
 // Stop button on active rows (delegated — rows re-render on every poll). The row
 // itself is a link, so swallow the navigation before cancelling.

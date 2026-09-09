@@ -499,10 +499,24 @@ function monitorJob(id) {
   const desc = document.querySelector("#pipeCard .desc");
   $("buildBtn").disabled = true; $("saveBtn").disabled = true;
   const tick = async () => {
-    let d;
-    try { d = await (await fetch("/api/jobs")).json(); } catch (e) { return; }
-    const j = (d.jobs || []).find((x) => x.draftId === id);
-    if (!j) { desc.innerHTML = `Webhook job <b>${esc(id)}</b> not found — it may have been lost on a server restart. <a href="/jobs">← all jobs</a>`; return; }
+    // One job, asked for by id.
+    //
+    // This used to fetch the whole job list and scan it. That worked only while
+    // the list was unpaged: once /api/jobs returns 25 rows, a job past the
+    // first page would report "lost on a server restart" — a specific, alarming
+    // and completely false explanation. Asking for the id we already have is
+    // both correct and a few kilobytes instead of megabytes, and it also
+    // returns the FULL record, which the list no longer carries.
+    let j;
+    try {
+      const r = await fetch(`/api/job?id=${encodeURIComponent(id)}`);
+      if (r.status === 404) {
+        desc.innerHTML = `Webhook job <b>${esc(id)}</b> was not found. <a href="/jobs">← all jobs</a>`;
+        return;
+      }
+      j = await r.json();
+    } catch (e) { return; }
+    if (!j || !j.draftId) { desc.innerHTML = `Webhook job <b>${esc(id)}</b> could not be read. <a href="/jobs">← all jobs</a>`; return; }
     desc.innerHTML = `Monitoring webhook job <b>${esc(id)}</b> — ${esc(j.businessName)} · <b>${esc(j.status.toUpperCase())}</b> · <a href="/jobs">← all jobs</a>`;
 
     // one-time: overlay the job's answers onto the form

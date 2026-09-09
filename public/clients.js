@@ -44,24 +44,10 @@ function pages(r) {
 
 const host = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
 
-/** Everything about a client that a typed query could reasonably mean. */
-function haystack(r) {
-  return [r.client, r.draftId, r.betaSite, r.repo, r.status, (STATUS[r.status] || [])[1]]
-    .filter(Boolean).join(" ").toLowerCase();
-}
-
-/**
- * Rows matching the query.
- *
- * Every whitespace-separated word must match somewhere, so "nuvo failed"
- * narrows instead of widening — that is what people expect from a search box,
- * and over a list this size it costs nothing.
- */
-function filterRows(rows, q) {
-  const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return rows;
-  return rows.filter((r) => { const h = haystack(r); return words.every((w) => h.includes(w)); });
-}
+// Searching and paging both happen on the server now — see /api/pool. The
+// browser used to hold every client and filter locally, which was fine at
+// forty and would not be at four thousand; more to the point, filtering a page
+// in the browser can only ever find rows that are already on screen.
 
 function row(r) {
   const [cls, label] = STATUS[r.status] || ["", r.status || "unknown"];
@@ -70,6 +56,13 @@ function row(r) {
   // the history key, so a client with no beta site yet has no history to open
   // and its row stays inert rather than landing on an empty screen.
   const hist = r.betaSite ? `/history?client=${encodeURIComponent(r.betaSite)}` : "";
+  // Hand a designer's zip back for this client. Needs a run to attach to — the
+  // artifact carries the repo and beta URL it will ship to, and those live on
+  // the run, not on the client row.
+  const upload = r.draftId ? `/artifact?draftId=${encodeURIComponent(r.draftId)}` : "";
+  // Waiting on a designer is a state somebody has to be able to see without
+  // opening every job.
+  const waiting = awaitingDesigner.get(host(r.betaSite || "")) || 0;
   // Beta site and repo share one column now. They were spending 651px of 1267px
   // between them while the client name wrapped over four lines in 114px.
   const site = r.betaSite
@@ -81,6 +74,7 @@ function row(r) {
   return `<tr${hist ? ` class="rowlink" data-href="${esc(hist)}" tabindex="0" role="link" aria-label="Generation history for ${esc(r.client || "this client")}"` : ""}>
     <td class="client">
       <b class="trunc" title="${esc(r.client || "Client")}">${esc(r.client || "Client")}</b>
+      ${waiting ? `<small class="pill accent" style="margin-top:4px;display:inline-block">designer: ${waiting} pending</small>` : ""}
       <small class="trunc">${esc(r.draftId)}${r.builds > 1 ? ` \u00b7 ${r.builds} runs` : ""}</small></td>
     <td class="site">${site}${repo}</td>
     <td><span class="pill ${cls}">${esc(label)}</span>
@@ -91,6 +85,7 @@ function row(r) {
     <td><div class="acts">
       <a href="${esc(coverage)}">Pages</a>
       ${hist ? `<a href="${esc(hist)}">History</a>` : ""}
+      ${upload ? `<a href="${esc(upload)}" title="Upload a designer's zip for this client">Upload</a>` : ""}
       <a class="primary" href="/job?id=${encodeURIComponent(r.draftId)}">Open</a>
     </div></td>
   </tr>`;
@@ -102,17 +97,48 @@ const SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" 
 // seconds, and a re-render must not drop what someone is halfway through typing.
 let query = "";
 let data = null;
+let page = 1;
+const PER = 25;
+// One in-flight load at a time, and the newest wins. Typing fires a load per
+// keystroke-burst while a ten-second refresh is also running, and without this
+// an early reply can land after a later one and repaint the wrong page.
+let loadSeq = 0;
+// client_key -> how many uploaded artifacts have not shipped. Fetched once
+// per load and merged in at render time, so a slow or absent artifact
+// endpoint costs the list nothing.
+let awaitingDesigner = new Map();
 
-function table(rows, total) {
+/**
+ * Prev / Next plus the range, or nothing at all on a single page.
+ *
+ * The range is spelled out ("26–50 of 92") rather than "page 2 of 4" because
+ * the number people want is how far down the list they are, not which slice
+ * they were handed.
+ */
+function pager(d) {
+  if (d.pages <= 1) return "";
+  const from = (d.page - 1) * d.per + 1;
+  const to = Math.min(d.page * d.per, d.matched);
+  return `<div class="pager">
+    <button class="btn sm" type="button" data-pg="${d.page - 1}"${d.page <= 1 ? " disabled" : ""}>Previous</button>
+    <span>${from}–${to} of ${d.matched}${d.matched === d.total ? "" : ` matching · ${d.total} total`}</span>
+    <button class="btn sm" type="button" data-pg="${d.page + 1}"${d.page >= d.pages ? " disabled" : ""}>Next</button>
+  </div>`;
+}
+
+function table(d) {
+  const rows = d.rows || [];
   if (!rows.length) {
-    return `<div class="card-t"><p class="empty">${total
+    return `<div class="card-t"><p class="empty">${d.total
       ? `No client matches <b>${esc(query)}</b>.<br>Searches cover the name, draft id, beta site, repo and status.`
       : "No clients yet. When an onboarding form is submitted, its row appears here and stays."}</p></div>`;
   }
   return `<div class="card-t">
     <header>
       <h2>Client pool</h2>
-      <span class="count">${rows.length === total ? `${total} client${total === 1 ? "" : "s"}` : `${rows.length} of ${total}`}</span>
+      <span class="count">${d.matched === d.total
+        ? `${d.total} client${d.total === 1 ? "" : "s"}`
+        : `${d.matched} of ${d.total}`}</span>
     </header>
     <div class="tablewrap"><table>
       <colgroup><col class="c-client"><col class="c-site"><col class="c-status"><col class="c-pages"><col class="c-when"><col class="c-acts"></colgroup>
@@ -121,13 +147,13 @@ function table(rows, total) {
         <th>Pages</th><th>Arrived</th><th></th>
       </tr></thead>
       <tbody>${rows.map(row).join("")}</tbody>
-    </table></div></div>`;
+    </table></div>
+    ${pager(d)}</div>`;
 }
 
 /** Re-render only the table — leaves the search box, and its caret, alone. */
 function paint() {
-  const rows = filterRows(data.rows, query);
-  $("rows").innerHTML = table(rows, data.rows.length);
+  $("rows").innerHTML = table(data);
 }
 
 function render(d) {
@@ -153,10 +179,16 @@ function render(d) {
   paint();
 
   const q = $("q");
+  // Debounced, because every keystroke is now a request. 220ms is short enough
+  // to feel immediate and long enough that typing a client name is one call.
+  let typing = null;
   q.addEventListener("input", () => {
     query = q.value.trim();
     $("search").classList.toggle("has", !!q.value);
-    paint();
+    clearTimeout(typing);
+    // A new search starts at the top: staying on page 3 of the old result set
+    // would show an empty table for a query that has matches.
+    typing = setTimeout(() => { page = 1; load(); }, 220);
   });
   q.addEventListener("keydown", (e) => { if (e.key === "Escape") { q.value = ""; q.dispatchEvent(new Event("input")); } });
   $("clearq").addEventListener("click", () => { q.value = ""; q.dispatchEvent(new Event("input")); q.focus(); });
@@ -171,15 +203,38 @@ document.addEventListener("keydown", (e) => {
 });
 
 async function load() {
+  const seq = ++loadSeq;
+  const url = `/api/pool?page=${page}&per=${PER}${query ? `&q=${encodeURIComponent(query)}` : ""}`;
   try {
-    const d = await getJSON("/api/pool");
+    // In parallel, not in sequence. The badge query was waiting for the pool
+    // list to come back before it even started, which added its whole latency
+    // to every one of the ten-second refreshes for the sake of one pill.
+    const [d, a] = await Promise.all([
+      getJSON(url),
+      // Best effort: the list must render whether or not this answers.
+      getJSON("/api/artifact/awaiting").catch(() => ({ awaiting: [] })),
+    ]);
+    if (seq !== loadSeq) return; // a newer load already answered
+    awaitingDesigner = new Map((a.awaiting || []).map((x) => [x.clientKey, x.pending]));
     // First load builds the page; the ten-second refresh only repaints the
     // table, so the search box keeps its value, its focus and its caret.
     if ($("q")) { data = d; paint(); } else { render(d); }
   } catch (e) {
+    if (seq !== loadSeq) return;
     if (!$("q")) $("wrap").innerHTML = `<p class="empty">Could not read the client pool: ${esc(e.message)}</p>`;
   }
 }
+
+// Paging, delegated for the same reason the rows are: the table is replaced
+// wholesale every ten seconds and nothing here should need rebinding.
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-pg]");
+  if (!b || b.disabled) return;
+  const n = Number(b.dataset.pg);
+  if (!n || n === page) return;
+  page = n;
+  load();
+});
 
 // A clickable row, delegated once so the 10-second refresh never has to rebind.
 // Delegation also keeps the row's own links working: a click that started on an

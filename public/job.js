@@ -290,6 +290,11 @@ function actions(j) {
   // data-act="zip", not a bare href: /api/* is gated on the x-admin-key HEADER, which a
   // browser navigation cannot send — the plain anchor always came back 401. Fetched below.
   if (j.zipUrl) b.push(`<a class="btn" href="${esc(j.zipUrl)}" data-act="zip">${svg("download", 15)}Download ZIP</a>`);
+  // Download and hand-back belong side by side: the designer takes the zip from
+  // here, and this is where they bring it back. Offered on any build that got
+  // far enough to produce a zip — a run that failed at step 2 has nothing to
+  // hand a designer.
+  if (j.zipUrl) b.push(`<a class="btn" href="/artifact?draftId=${encodeURIComponent(j.draftId)}" data-act="artifact">${svg("upload", 15)}Designer artifact</a>`);
   if (["done", "error", "cancelled"].includes(j.status)) b.push(`<button class="btn" data-act="retry">${svg("refresh", 15)}Run again</button>`);
   b.push(`<div style="position:relative">
     <button class="dots-btn" id="dotsBtn" title="More options">&#8942;</button>
@@ -301,7 +306,7 @@ function actions(j) {
   return b.join("");
 }
 
-const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA" };
+const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload" };
 
 // ---- SEO run detail ----------------------------------------------------------
 // What the run decided, page by page, plus the two things it deliberately did

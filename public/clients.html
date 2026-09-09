@@ -54,22 +54,32 @@
   .card-t > header .count { margin-left: auto; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
   .tablewrap { overflow-x: auto; }
+
+  /* Pager — sits inside the card, under the table's last row. The range text
+     takes the middle so the two buttons land at the card's own edges, where a
+     hand already is after scrolling. */
+  .pager { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-top: 1px solid var(--line-2); }
+  .pager span { margin: 0 auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   /* Fixed layout so the client name gets the room and the long URLs give it
      up — with auto layout the repo column was taking three times the width of
      the column people actually read. */
-  /* Fixed widths in pixels, and min-width is their sum — 970px.
+  /* Fixed widths in pixels, and min-width is their sum — 1076px.
      Percentages were the bug: the actions column resolved to 108px while its
-     three buttons need 176px, and a flex row with justify-content:flex-end
+     buttons needed 176px, and a flex row with justify-content:flex-end
      overflows LEFT, so the buttons drew on top of the "Arrived" column. A
      column can only be trusted at a width that actually fits its contents;
-     below the total the wrapper scrolls. */
-  table { width: 100%; min-width: 1000px; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+     below the total the wrapper scrolls.
+
+     There are FOUR buttons now (Pages / History / Upload / Open) — ~254px —
+     which is why c-acts and the total both grew. Add a fifth and this has to
+     grow again; the failure is silent and looks like overlapping text. */
+  table { width: 100%; min-width: 1076px; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
   col.c-client { width: 254px; }
   col.c-site   { width: 202px; }
   col.c-status { width: 100px; }
   col.c-pages  { width: 140px; }
   col.c-when   { width: 88px; }   /* "51m ago" needs 48px + 36px of cell padding */
-  col.c-acts   { width: 216px; }  /* 176px of buttons + 36px of cell padding, plus headroom */
+  col.c-acts   { width: 292px; }  /* 254px of buttons + 36px of cell padding, plus headroom */
 
   th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700; padding: 9px 18px; background: var(--surface-2); white-space: nowrap; }
   td { padding: 12px 18px; border-top: 1px solid var(--line-2); vertical-align: middle; }

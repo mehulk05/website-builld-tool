@@ -7350,6 +7350,12 @@ const G99_STATUS_SECRET = process.env.G99_STATUS_SECRET || process.env.WEBHOOK_S
 const HISTORY = require("./lib/history/record");
 const HISTORY_DB = require("./lib/history/db");
 const HISTORY_PREVIEW = require("./lib/history/preview");
+// The designer round trip. Kept in three files because they are three
+// different kinds of risk: upload reads untrusted bytes, unpack writes them to
+// disk, validate decides whether they may reach a client's repository.
+const ARTIFACT_UPLOAD = require("./lib/artifact/upload");
+const ARTIFACT_UNPACK = require("./lib/artifact/unpack");
+const ARTIFACT_VALIDATE = require("./lib/artifact/validate");
 
 /**
  * A preview URL that resolves to nothing, explained in the tab it opened in.
@@ -7675,6 +7681,13 @@ function postStatus(job, attempt = 0) {
 // upserted as the job progresses. Fail-soft: the pool is a record of work, never a gate on it.
 const NOCODB_BUILDS_TABLE = process.env.NOCODB_BUILDS_TABLE || "meeshvyt8q9x412";
 const POOL_TYPES = new Set(["build", "enrich", "pages"]);   // edit/restore jobs aren't a client site
+// The words the clients screen prints for each status. Kept here as well as in
+// clients.js because search moved server-side, and someone typing "failed" —
+// which is what the screen says — must find the rows whose status is "error".
+const POOL_STATUS_LABEL = {
+  done: "Live", running: "Building", queued: "Queued",
+  error: "Failed", cancelled: "Cancelled", interrupted: "Interrupted",
+};
 
 async function ncRecords(method, body, query = "") {
   if (!NOCODB_TOKEN) throw new Error("NOCODB_TOKEN not set");
@@ -7835,6 +7848,8 @@ async function poolFlush() {
         if (r && r.Id && inserts[i]) POOL_IDS.set(String(inserts[i]["Site key"]), r.Id);
       });
     }
+    // We are the writer, so we know exactly when the cached copy went stale.
+    poolCacheInvalidate();
     console.log(`pool: flushed ${updates.length} update(s), ${inserts.length} insert(s)`);
   } catch (e) {
     // Put the batch back so the next flush retries it rather than silently losing history.
@@ -7845,6 +7860,26 @@ async function poolFlush() {
     POOL_FLUSHING = false;
     if (POOL_DIRTY.size) schedulePoolFlush(5000);
   }
+}
+
+// The clients screen polls every ten seconds and each poll was a fresh
+// 500-row round trip to NocoDB — 0.7 to 1.9 seconds of somebody else's HTTP
+// latency, for data this process wrote itself and knows hasn't changed.
+//
+// So: cache it, and drop the cache the moment our own flush writes. Staleness
+// is bounded by edits made directly in NocoDB's UI, which is why the TTL is
+// short rather than absent.
+const POOL_CACHE_MS = 30000;
+let POOL_CACHE = null; // { at: number, rows: any[] }
+
+function poolCacheInvalidate() { POOL_CACHE = null; }
+
+/** poolList(), but at most once every POOL_CACHE_MS. */
+async function poolListCached() {
+  if (POOL_CACHE && Date.now() - POOL_CACHE.at < POOL_CACHE_MS) return POOL_CACHE.rows;
+  const rows = await poolList();
+  POOL_CACHE = { at: Date.now(), rows };
+  return rows;
 }
 
 async function poolList() {
@@ -8110,7 +8145,7 @@ async function processJobQueue() {
   if (!id) return;
   JOB_RUNNING = true;
   const job = JOBS.get(id);
-  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture };
+  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob };
   try { await ((job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
@@ -8144,6 +8179,266 @@ function enqueueFeedbackJob(payload) {
   JOB_QUEUE.push(job.draftId); saveJobs();
   processJobQueue();
   return job;
+}
+
+// ---- enhancement jobs: a designer's upload, taken all the way to live -------
+//
+// A designer hands back a zip; this is the run that puts it on the beta site.
+// It exists as a JOB rather than a request handler for one reason: the route it
+// travels takes minutes (Elementor conversion, a PR, a merge, a WordPress
+// deployment, two CRO audits) and the person who clicked deserves to watch it
+// on the job page instead of staring at a spinner and guessing.
+//
+// "enhancement" is the type on purpose — these runs are a change to a site that
+// already exists, which is a different thing from a build, an edit or an
+// enrichment, and keeping them their own type is what makes them filterable.
+const ENHANCEMENT_STEPS = [
+  "Re-validate the artifact",
+  "CRO audit — beta site now",
+  "Stage the designer's pages",
+  "Store as a version",
+  "Convert to Elementor + open PR",
+  "Merge to main",
+  "WordPress deployment",
+  "CRO after-audit + comparison",
+];
+const ENHANCEMENT_STEP_KEYS = [
+  "revalidate", "cro_audit_before", "stage_artifact", "store_version",
+  "elementor_pr", "merge", "deploy_watch", "cro_audit_after",
+];
+
+function newEnhancementJob(payload) {
+  return {
+    type: "enhancement",
+    // Its own id, not the originating run's: that run already has a job page,
+    // and overwriting it would lose the build this artifact came from.
+    draftId: "enh-" + payload.artifactId + "-" + Date.now(),
+    businessId: payload.businessId || null,
+    businessName: payload.businessName || "Client",
+    repo: payload.repo || "",
+    liveUrl: payload.liveUrl || "",
+    siteId: payload.siteId || null,
+    status: "queued", currentStep: 0,
+    steps: ENHANCEMENT_STEPS.map((label, i) => ({ key: ENHANCEMENT_STEP_KEYS[i], label, status: "pending", detail: "" })),
+    payload,
+    // What this run is, in one line, for the Activity list's title column.
+    editSummary: "Designer upload → " + (payload.fileName || "artifact " + payload.artifactId),
+    artifactId: payload.artifactId,
+    prUrl: null, branch: null, siteUrl: null, version: null,
+    before: null, after: null, delta: null, reportUrl: null, error: null,
+    cost: { gemini: 0, stitch: 0 }, cancelRequested: false, awaitingApproval: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+  };
+}
+
+function enqueueEnhancementJob(payload) {
+  const job = newEnhancementJob(payload);
+  JOBS.set(job.draftId, job);
+  JOB_QUEUE.push(job.draftId); saveJobs();
+  processJobQueue();
+  return job;
+}
+
+/**
+ * Ship one validated artifact: Elementor, PR, merge, deploy, CRO.
+ *
+ * Nothing here is new machinery — every call is the one the build job already
+ * makes. What is new is the order and the reporting.
+ */
+async function runEnhancementJob(job) {
+  job.status = "running";
+  job.startedAt = new Date().toISOString();
+  COST_SINK = job.cost;
+  saveJobs();
+  const P = job.payload || {};
+  let row = null;
+
+  try {
+    // 1 — re-validate. The upload may have been hours ago and this is the last
+    // moment before a client's repository is written to.
+    jobStep(job, 0, "running", "Checking the unpacked pages again");
+    row = await HISTORY_DB.readArtifact(P.artifactId);
+    if (!row) throw new Error(`artifact ${P.artifactId} is no longer in the database`);
+    if (!row.unpack_dir || !fs.existsSync(row.unpack_dir)) {
+      throw new Error("the unpacked artifact is no longer on disk — upload the zip again");
+    }
+    const report = ARTIFACT_VALIDATE.validate(row.unpack_dir);
+    if (!report.ok) {
+      await HISTORY_DB.setArtifactStatus(row.id, "rejected", { report });
+      throw new Error("validation failed at ship time: " + report.errors.join("; "));
+    }
+    jobStep(job, 0, "done", `${report.pages.length} page(s), ${report.warnings.length} warning(s)`);
+
+    // 2 — the score the site has RIGHT NOW, so step 8 can report a delta rather
+    // than a lone number nobody can read anything into.
+    jobStep(job, 1, "running", "Auditing " + job.liveUrl);
+    try {
+      job.before = await localApi("/api/cro-audit-url", { url: job.liveUrl });
+      jobStep(job, 1, "done", `Now: ${job.before.overall}/100`);
+    } catch (e) {
+      // Marked error, not done: the step really did fail. It costs the delta,
+      // not the ship, so the run continues — saying "done" here would be a lie
+      // told to keep a row green.
+      jobStep(job, 1, "error", "Could not audit the current site: " + e.message);
+    }
+
+    // 3 — stage. GEN/site is what the converter reads.
+    jobStep(job, 2, "running", "Copying the artifact into the build directory");
+    const siteDir = path.join(GEN, "site");
+    fs.rmSync(siteDir, { recursive: true, force: true });
+    fs.cpSync(row.unpack_dir, siteDir, { recursive: true });
+    jobStep(job, 2, "done", report.pages.map((x) => x.slug).join(", "));
+
+    // 4 — store it as a version FIRST, so it is previewable in the history
+    // browser even if everything after this fails.
+    //
+    // An artifact that already has a version keeps it. Shipping is retryable,
+    // and without this every retry would allocate another version — three
+    // attempts at one hand-back reading as three separate generations.
+    jobStep(job, 3, "running", row.version ? `Re-using V${row.version}` : "Allocating a version");
+    let version = row.version || null;
+    if (!version) {
+      const src = JOBS.get(row.draft_id) || await HISTORY_DB.readJobRun(row.draft_id) || {};
+      const clientId = await HISTORY_DB.upsertClient({
+        betaSiteUrl: src.betaSiteUrl || (src.payload || {}).betaSiteUrl || src.liveUrl || row.client_key,
+        existingSite: src.existingWebsite || "",
+        onboarding: (src.payload || {}).answers || {},
+      });
+      if (clientId) {
+        const gen = await HISTORY_DB.startGeneration({ clientId, engine: "designer-artifact", jobDraftId: job.draftId });
+        if (gen) {
+          version = gen.version;
+          for (const pg of report.pages) {
+            await HISTORY_DB.savePage(gen.id, pg.slug, fs.readFileSync(path.join(row.unpack_dir, pg.file), "utf8"));
+          }
+          await HISTORY_DB.finishGeneration(gen.id, { status: "done", brand: {}, error: "" });
+          // Recorded on the artifact NOW rather than at ship time: if the push
+          // then fails, a retry has to FIND this version, not allocate another.
+          await HISTORY_DB.setArtifactStatus(row.id, row.status, { version });
+        }
+      }
+    }
+    job.version = version;
+    jobStep(job, 3, version ? "done" : "error", version ? "V" + version : "history database unavailable — shipping without a stored version");
+
+    // 5 — Elementor + PR.
+    jobStep(job, 4, "running", "Converting to Elementor and opening a PR");
+    const push = await localApi("/api/push-wordpress", {
+      // The repo comes from the originating run, never this deployment's
+      // default: shipping one client's designer edit into another client's
+      // repository is the worst thing this job could do.
+      githubRepo: job.repo,
+      // skipRebind is NOT optional. Without it push-wordpress calls
+      // ensureFreshSite(), which re-binds GEN/site from the newest GENERATION —
+      // silently discarding the artifact staged in step 3 and shipping the
+      // machine's version while reporting success.
+      skipRebind: true,
+      siteId: job.siteId,
+      // format "gitops" is what makes the route write page RESOURCES. Without
+      // it only the WordPress theme is built, and a designer's edit lives in
+      // page content, not in the chrome — so the theme comes out identical, git
+      // reports "nothing to commit", and the push succeeds having done nothing.
+      format: "gitops",
+      theme: P.themeSlug || undefined,
+      source: "designer-artifact",
+      draftId: job.draftId,
+    }, 15 * 60 * 1000);
+    job.prUrl = push.prUrl || null;
+    job.branch = push.branch || null;
+    job.pushed = {
+      prUrl: push.prUrl || null, branch: push.branch || null, commit: push.commit || null,
+      files: Array.isArray(push.committedFiles) ? push.committedFiles : [],
+      noChanges: !!push.noChanges, at: new Date().toISOString(),
+    };
+    saveJobs();
+
+    // Byte-identical output is a SUCCESS, not a failure: the repo, and the live
+    // site, already hold exactly these pages. There is no PR to merge and no
+    // deployment to wait for, so both steps say so and the audit still runs.
+    if (push.noChanges || !job.prUrl) {
+      jobStep(job, 4, "done", "No changes — the site already matches this artifact");
+      jobStep(job, 5, "done", "Nothing to merge");
+      jobStep(job, 6, "done", "Nothing to deploy — already live");
+    } else {
+      jobStep(job, 4, "done", job.prUrl);
+
+      // 6 — merge. No CI wait: a GitOps repo's "Deploy to WordPress" check only
+      // succeeds for the branch the site deploys from (main), so waiting on the
+      // PR branch would spin for forty minutes and then time out. Merging and
+      // then watching the deployment on main is the check that means anything.
+      jobStep(job, 5, "running", "Merging " + job.prUrl);
+      await localApi("/api/pr-merge", { prUrl: job.prUrl });
+      jobStep(job, 5, "done", "Merged to main");
+
+      // 7 — did it actually deploy? Matched to THIS merge's SHA: "the latest run
+      // on main" can be an older, already-green deploy and reports a false success.
+      jobStep(job, 6, "running", "Waiting for the WordPress deployment on main");
+      let mergeSha = "";
+      try { mergeSha = (await sh(`gh api repos/${job.repo}/commits/main --jq .sha`)).stdout.trim(); } catch (e) { /* fall back to latest */ }
+      let deployOk = false, lastState = "";
+      for (let i = 0; i < 90; i++) {                       // ~15 min
+        const r = mergeSha
+          ? await sh(`gh run list --repo ${job.repo} --branch main --workflow wordpress-deployment.yml --limit 5 --json status,conclusion,headSha --jq "[.[] | select(.headSha==\\"${mergeSha}\\")][0] | if . then .status + \\":\\" + (.conclusion // \\"\\") else \\"\\" end"`)
+          : await sh(`gh run list --repo ${job.repo} --branch main --workflow wordpress-deployment.yml --limit 1 --json status,conclusion --jq ".[0] | .status + \\":\\" + (.conclusion // \\"\\")"`);
+        lastState = (r.stdout || "").trim();
+        if (/completed:success/.test(lastState)) { deployOk = true; break; }
+        if (/completed:(failure|cancelled|timed_out)/.test(lastState)) break;
+        jobStep(job, 6, "running", `Deployment run: ${lastState || "queued"}…`);
+        await sleep(10000);
+      }
+      if (!deployOk) {
+        throw new Error(`the WordPress deployment did not succeed (${lastState || "no run observed"}) — see the repo's Actions tab`);
+      }
+      // The run went green; confirm the site is really serving our pages before
+      // auditing it, or the audit scores whatever the CDN still has cached.
+      let live = false;
+      for (let i = 0; i < 20 && !live; i++) {
+        try {
+          const ctl = new AbortController();
+          const t = setTimeout(() => ctl.abort(), 15000);
+          const r = await fetch(job.liveUrl, { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
+          clearTimeout(t);
+          const html = await r.text();
+          live = /g99-sec|elementor-widget-html/.test(html);
+        } catch (e) { /* keep polling */ }
+        if (!live) { jobStep(job, 6, "running", `Deployed — waiting for the pages to serve (${i + 1}/20)…`); await sleep(10000); }
+      }
+      // Not fatal: the deployment run succeeded, which is the fact this step is
+      // about. Say what was and was not observed rather than inventing either.
+      jobStep(job, 6, "done", live ? "Deployed and serving on " + job.liveUrl : "Deployment succeeded — pages not detected yet on " + job.liveUrl);
+    }
+
+    // The artifact is live. Recorded here rather than after the audit: the audit
+    // is a measurement of what shipped, and a failed audit must not un-ship it.
+    if (row) await HISTORY_DB.setArtifactStatus(row.id, "shipped", { version });
+
+    // 8 — the final score, and the delta if step 2 got a before.
+    jobStep(job, 7, "running", "Auditing the live site");
+    job.after = await localApi("/api/cro-audit-url", { url: job.liveUrl });
+    job.delta = job.before ? job.after.overall - job.before.overall : null;
+    try { job.reportUrl = writeComparisonReport(job); } catch (e) { /* the scores are on the job either way */ }
+    try { if (job.prUrl) await postPrComment(job); } catch (e) { /* a comment is never worth failing a shipped run */ }
+    jobStep(job, 7, "done", job.before
+      ? `${job.before.overall} → ${job.after.overall} (${job.delta >= 0 ? "+" : ""}${job.delta})`
+      : `CRO ${job.after.overall}/100`);
+
+    job.status = "done";
+    notify(`✅ Designer upload live on *${job.businessName}*: CRO ${job.before ? job.before.overall + "→" + job.after.overall : (job.after || {}).overall} · ${job.prUrl || "no PR (no changes)"}`);
+  } catch (e) {
+    if (e && e.cancelled) { job.status = "cancelled"; }
+    else {
+      job.error = e.message; job.status = "error";
+      const cur = job.steps[job.currentStep];
+      if (cur && cur.status === "running") { cur.status = "error"; cur.detail = String(e.message).slice(0, 240); }
+      console.error(`enhancement ${job.draftId} failed at step ${job.currentStep + 1}:`, e.message);
+      notify(`❌ Designer upload for *${job.businessName}* failed: ${e.message}`);
+    }
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    saveJobs();
+    COST_SINK = null;
+    postStatus(job);
+  }
 }
 
 // Steps 7 ("Theme activation watch"), 8 ("CRO after-audit + comparison") and the
@@ -18808,9 +19103,82 @@ const server = http.createServer(async (req, res) => {
     // the whole bug this fixes. So: read the durable list, then let the live
     // copy win per job. A running build stays real-time; a run from before the
     // last restart is finally there at all.
+    // Counts, computed in the database.
+    //
+    // For a screen that only wants "how many running, how many failed", this is
+    // the whole answer in one query — no rows crossing the tunnel at all. The
+    // overview used to fetch every job and count in the browser, which is what
+    // made paging dangerous there: a page of 25 would have produced confidently
+    // wrong figures with nothing to hint they were partial.
+    //
+    // Live jobs are folded in on top, because a build that started a second ago
+    // may not have been flushed to Postgres yet and "running: 0" while one runs
+    // is the one number nobody would forgive.
+    if (p === "/api/jobs/summary") {
+      const rows = await HISTORY_DB.jobRunStats();
+      const byStatus = {};
+      let total = 0, awaiting = 0;
+      for (const r of rows) {
+        byStatus[r.status] = (byStatus[r.status] || 0) + r.n;
+        total += r.n;
+        awaiting += r.awaiting || 0;
+      }
+      for (const j of JOBS.values()) {
+        // Only jobs Postgres has not caught up with, so nothing is double-counted.
+        if (!JOBS_SAVED.has(j.draftId)) {
+          const s = j.status || "(none)";
+          byStatus[s] = (byStatus[s] || 0) + 1;
+          total++;
+          if (j.awaitingApproval) awaiting++;
+        }
+      }
+      return json(res, 200, {
+        total, byStatus, awaiting,
+        running: JOB_RUNNING, queued: JOB_QUEUE.length,
+        byTypeEngine: rows,
+      });
+    }
+
+    // The Activity list: paged, and without the fields only the detail page
+    // reads.
+    //
+    // This response was 3,012kb and took five to nine seconds. `mockups` alone
+    // was 2,306kb of it and the list renders none of it. Stripping the five
+    // heavy fields is the large win; paging is what keeps it that way as the
+    // table grows.
+    //
+    // The in-memory jobs are merged in AFTER paging and are not counted against
+    // the page size. A running build must appear on page one whatever the pager
+    // says — it is the row the person is actually watching, and losing it to an
+    // offset would be a worse bug than a slow page.
     if (p === "/api/jobs") {
-      const list = HISTORY.mergeJobRuns(await HISTORY_DB.listJobRuns({ limit: 200 }), JOBS);
-      return json(res, 200, { running: JOB_RUNNING, queued: JOB_QUEUE.length, jobs: list });
+      const per = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
+      const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
+      // ?per=all keeps the old unpaged behaviour for anything that needs the
+      // whole list (the export route, and a caller written before paging).
+      const all = u.searchParams.get("per") === "all";
+      const [stored, total] = await Promise.all([
+        HISTORY_DB.listJobRuns({ limit: all ? 500 : per, offset: all ? 0 : (page - 1) * per, slim: true }),
+        HISTORY_DB.countJobRuns(),
+      ]);
+      const live = page === 1 || all
+        ? [...JOBS.values()].map((j) => HISTORY.slimJob(j, HISTORY_DB.LIST_OMIT, HISTORY_DB.PAYLOAD_OMIT))
+        : [];
+      const list = HISTORY.mergeJobRuns(stored, live);
+      // "0 runs recorded" on a tool that has run sixty is the exact bug job_runs
+      // was built to fix, and a dropped connection reintroduces it. Checked only
+      // when memory is empty too — a live job is worth showing regardless.
+      if (!list.length && !(await HISTORY_DB.reachable())) {
+        return json(res, 503, { error: "the run history database is not answering — this is a connection problem, not an empty history" });
+      }
+      return json(res, 200, {
+        running: JOB_RUNNING, queued: JOB_QUEUE.length, jobs: list,
+        page: all ? 1 : page, per: all ? total : per, total,
+        pages: all ? 1 : Math.max(1, Math.ceil(total / per)),
+        // Say what was left out, so a screen that needs one of these knows to
+        // fetch the record instead of quietly rendering a blank.
+        omitted: HISTORY_DB.LIST_OMIT,
+      });
     }
     if (p === "/api/job" ) {
       const id = u.searchParams.get("id");
@@ -19219,7 +19587,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/pool") {
       let rows = [];
       let poolError = null;
-      try { rows = await poolList(); } catch (e) { poolError = e.message; }
+      try { rows = await poolListCached(); } catch (e) { poolError = e.message; }
       const bySite = new Map(rows.map((r) => [String(r.siteKey), r]));
       // In-memory jobs are newer than the last coalesced write, so they win — but only the
       // most recent job per site, since the row represents the client, not the run.
@@ -19251,6 +19619,9 @@ const server = http.createServer(async (req, res) => {
       }
       const all = [...bySite.values()].sort((a, b) =>
         String(b.receivedAt || "").localeCompare(String(a.receivedAt || "")));
+      // Totals are over EVERY client, never the page. A summary strip that
+      // counted only the visible 25 would say "3 failed" on page one of
+      // ninety-two clients, and nothing on the screen would say it was lying.
       const totals = {
         clients: all.length,
         done: all.filter((r) => r.status === "done").length,
@@ -19259,7 +19630,25 @@ const server = http.createServer(async (req, res) => {
         pagesBuilt: all.reduce((n, r) => n + (r.pagesBuilt || 0), 0),
         pagesPending: all.reduce((n, r) => n + (r.pagesPending || 0), 0),
       };
-      return json(res, 200, { rows: all, totals, poolError, storedIn: poolError ? "memory only" : "NocoDB" });
+      // Search runs here, not in the browser, for the same reason: filtering a
+      // page would only ever find what was already on screen. It costs nothing
+      // — the rows are in memory from the cache above, no query is issued.
+      const words = String(u.searchParams.get("q") || "").toLowerCase().split(/\s+/).filter(Boolean);
+      const matches = words.length ? all.filter((r) => {
+        const hay = [r.client, r.draftId, r.betaSite, r.repo, r.status, POOL_STATUS_LABEL[r.status]]
+          .filter(Boolean).join(" ").toLowerCase();
+        return words.every((w) => hay.includes(w));
+      }) : all;
+      const per = u.searchParams.get("per") === "all"
+        ? Math.max(1, matches.length)
+        : Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
+      const pages = Math.max(1, Math.ceil(matches.length / per));
+      const page = Math.min(pages, Math.max(1, Number(u.searchParams.get("page")) || 1));
+      return json(res, 200, {
+        rows: matches.slice((page - 1) * per, page * per),
+        totals, poolError, storedIn: poolError ? "memory only" : "NocoDB",
+        page, per, pages, total: all.length, matched: matches.length,
+      });
     }
 
     // ---- generation history --------------------------------------------------
@@ -19272,7 +19661,27 @@ const server = http.createServer(async (req, res) => {
     // Every client we hold history for — the history browser's landing data.
     if (p === "/api/history/clients") {
       if (!HISTORY_DB.enabled()) return json(res, 503, { error: "generation history is off: " + HISTORY_DB.whyDisabled() });
-      return json(res, 200, { clients: await HISTORY_DB.listClients() });
+      const search = String(u.searchParams.get("q") || "").trim();
+      const per = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 30));
+      const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
+      const [clients, matched] = await Promise.all([
+        HISTORY_DB.listClients({ limit: per, offset: (page - 1) * per, q: search }),
+        HISTORY_DB.countClients(search),
+      ]);
+      // An empty history and an unreachable database look identical from here,
+      // and only one of them is worth telling somebody about. The generation
+      // history page said "No generations recorded yet" to a client with fifteen
+      // versions, because an SSH tunnel had dropped.
+      if (!clients.length && !(await HISTORY_DB.reachable())) {
+        return json(res, 503, { error: "the history database is not answering — this is a connection problem, not an empty history" });
+      }
+      return json(res, 200, {
+        clients, page, per, matched,
+        pages: Math.max(1, Math.ceil(matched / per)),
+        // The unfiltered figure too, so the sidebar can say "4 of 92" without a
+        // second request.
+        total: search ? await HISTORY_DB.countClients("") : matched,
+      });
     }
 
     // One client's versions, for the browser's detail pane. Same data as
@@ -19281,8 +19690,30 @@ const server = http.createServer(async (req, res) => {
       if (!HISTORY_DB.enabled()) return json(res, 503, { error: "generation history is off: " + HISTORY_DB.whyDisabled() });
       const key = decodeURIComponent(p.slice("/api/history/client/".length));
       if (!key) return json(res, 400, { error: "client key required" });
-      const versions = await HISTORY_DB.listVersions(key);
-      if (!versions.length) return json(res, 404, { error: `no generations recorded for "${key}"` });
+      const vper = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
+      const vpage = Math.max(1, Number(u.searchParams.get("page")) || 1);
+      const [versions, vtotal] = await Promise.all([
+        HISTORY_DB.listVersions(key, { limit: vper, offset: (vpage - 1) * vper }),
+        HISTORY_DB.countVersions(key),
+      ]);
+      // The client's newest run, for the "Upload a zip" button. Whichever page
+      // of versions is on screen a designer's artifact should attach to the
+      // LATEST run, never to whatever sits at the top of page three.
+      const latestJob = vpage === 1
+        ? ((versions[0] || {}).job_draft_id || "")
+        : (((await HISTORY_DB.listVersions(key, { limit: 1 }))[0] || {}).job_draft_id || "");
+      if (!versions.length) {
+        // Distinguish "we hold nothing for this client" from "you asked for
+        // page nine of four" — the first is a 404, the second is a bad page.
+        // A 404 saying "no generations recorded for X" is a claim about X. With
+        // the connection down it blames the client for our problem.
+        if (!vtotal && !(await HISTORY_DB.reachable())) {
+          return json(res, 503, { error: "the history database is not answering — this is a connection problem, not an empty history" });
+        }
+        return vtotal
+          ? json(res, 200, { client: key, versions: [], page: vpage, per: vper, total: vtotal, pages: Math.max(1, Math.ceil(vtotal / vper)) })
+          : json(res, 404, { error: `no generations recorded for "${key}"` });
+      }
       // Which of these runs can actually be opened. Stored runs plus whatever
       // is live — one query for the lot rather than one per row.
       const openable = await HISTORY_DB.jobRunsExist(versions.map((v) => v.job_draft_id));
@@ -19291,6 +19722,8 @@ const server = http.createServer(async (req, res) => {
         client: key,
         betaSiteUrl: versions[0].beta_site_url,
         existingSite: versions[0].existing_site,
+        page: vpage, per: vper, total: vtotal, pages: Math.max(1, Math.ceil(vtotal / vper)),
+        latestJob,
         versions: versions.map((v) => ({
           version: v.version, engine: v.engine, status: v.status, job: v.job_draft_id,
           createdAt: v.created_at, finishedAt: v.finished_at,
@@ -19322,6 +19755,43 @@ const server = http.createServer(async (req, res) => {
     // each other instead of leaving for the live site. Everything that makes the
     // page look right — CSS, JS, images, fonts — is already inside the document
     // or on an absolute URL, so there is nothing else to serve.
+    // Preview an uploaded artifact, byte for byte.
+    //
+    // Same shape and the same nav rewriting as a stored version's preview, so
+    // what a designer approves is what ships. Reads the unpacked folder rather
+    // than the database, because at this point it is not a version yet.
+    if (p.startsWith("/preview/artifact/")) {
+      const rest = p.slice("/preview/artifact/".length).split("/");
+      const id = Number(rest.shift());
+      if (!id) return send(res, 400, "text/html", previewError("Not an artifact preview", "Artifact previews look like /preview/artifact/12/home."));
+      const row = await HISTORY_DB.readArtifact(id);
+      if (!row) return send(res, 404, "text/html", previewError("No such artifact", "It may have been superseded by a later upload."));
+      if (!row.unpack_dir || !fs.existsSync(row.unpack_dir)) {
+        return send(res, 410, "text/html", previewError("This artifact is no longer on disk", "Upload the zip again to preview it."));
+      }
+      const slug = HISTORY_PREVIEW.slugForPath(rest.join("/")) || "home";
+      const file = slug === "home" ? "index.html" : `${slug}.html`;
+      const full = path.resolve(row.unpack_dir, file);
+      // The unpacker already refused anything that escapes, but the slug comes
+      // from a URL and this is the read that acts on it.
+      if (!full.startsWith(path.resolve(row.unpack_dir) + path.sep)) {
+        return send(res, 400, "text/html", previewError("Bad path", "That is not a page in this artifact."));
+      }
+      if (!fs.existsSync(full)) {
+        const have = ((row.report || {}).pages || []).map((pg) => pg.slug);
+        return send(res, 404, "text/html", previewError(`This artifact has no "${escHtml(slug)}" page`,
+          have.length ? `It has: ${have.join(", ")}.` : "It stored no pages."));
+      }
+      const have = ((row.report || {}).pages || []).map((pg) => pg.slug);
+      const stored = fs.readFileSync(full, "utf8");
+      // An artifact is not a version yet, so its pages do not live under
+      // /preview/<client>/v<n>/. The url builder says where they do live.
+      const { html } = HISTORY_PREVIEW.rewriteNav(stored, "", 0, have,
+        (s) => `/preview/artifact/${id}/${s === "home" ? "" : s}`);
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex, nofollow", "Cache-Control": "no-store" });
+      return res.end(html);
+    }
+
     if (p === "/preview" || p.startsWith("/preview/")) {
       if (!HISTORY_DB.enabled()) return send(res, 503, "text/html", previewError("Generation history is off", HISTORY_DB.whyDisabled()));
       const rest = p.slice("/preview".length).replace(/^\//, "");
@@ -19360,6 +19830,192 @@ const server = http.createServer(async (req, res) => {
 
     if (p === "/history" || p === "/history.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "history.html")));
 
+    // ==================================================== DESIGNER ARTIFACTS
+    // The round trip: the build tool hands a designer the generated site as a
+    // zip, they edit it offline, upload the changed zip here, preview exactly
+    // what will ship, and approve. Before this the hand-back happened by email
+    // and somebody pushed to a repo by hand.
+
+    if (p === "/artifact" || p === "/artifact.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "artifact.html")));
+
+    // Upload one zip against one run.
+    //
+    // Nothing here trusts the upload. The bytes are read as bytes (readBody
+    // would corrupt them — it concatenates chunks into a string), the zip is
+    // judged entry by entry before a byte is written, and the unpacked folder
+    // is validated before it is offered for preview. A rejected artifact is
+    // still recorded: it is the evidence behind its own rejection, and "how
+    // many tries did this take" is worth being able to answer.
+    if (p === "/api/artifact/upload" && req.method === "POST") {
+      const draftId = String(u.searchParams.get("draftId") || "").trim();
+      if (!draftId) return json(res, 400, { error: "draftId is required" });
+      const job = JOBS.get(draftId) || await HISTORY_DB.readJobRun(draftId);
+      if (!job) return json(res, 404, { error: `no run called "${draftId}"` });
+
+      let file;
+      try {
+        ({ file } = await ARTIFACT_UPLOAD.readZipUpload(req, ARTIFACT_UNPACK.LIMITS.zipBytes));
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+
+      const stamp = Date.now();
+      const dir = path.join(GEN, "artifacts", `${draftId}-${stamp}`);
+      let unpacked;
+      try {
+        unpacked = ARTIFACT_UNPACK.unpack(file.data, dir);
+      } catch (e) {
+        // The unpack refused the whole set, so there is nothing on disk to
+        // validate. Record the attempt with the reason and let them retry.
+        const row = await HISTORY_DB.createArtifact({
+          draftId, clientKey: job.betaSiteUrl || (job.payload || {}).betaSiteUrl || job.liveUrl,
+          uploadedBy: req.headers["x-user-email"] || "", fileName: file.filename,
+          sizeBytes: file.data.length, status: "rejected",
+          report: { errors: [e.message], warnings: [], pages: [] }, unpackDir: "",
+        });
+        return json(res, 422, { ok: false, artifactId: row && row.id, status: "rejected", errors: [e.message], warnings: [] });
+      }
+
+      const report = ARTIFACT_VALIDATE.validate(dir);
+      const status = report.ok ? "validated" : "rejected";
+      const row = await HISTORY_DB.createArtifact({
+        draftId, clientKey: job.betaSiteUrl || (job.payload || {}).betaSiteUrl || job.liveUrl,
+        uploadedBy: req.headers["x-user-email"] || "", fileName: file.filename,
+        sizeBytes: file.data.length, status, report, unpackDir: dir,
+      });
+      if (!report.ok) {
+        // Leave the unpacked folder in place: the designer may want to preview
+        // what DID parse while fixing the rest.
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+      }
+      // The worst of these: it answered 200 with status "validated" and a null
+      // artifact id, so the designer was told their zip was accepted when nothing
+      // had been recorded — no id to approve, no preview to open.
+      if (!row) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+        return json(res, 503, {
+          ok: false,
+          error: "the upload could not be recorded — the history database is not answering. Nothing was kept; upload the zip again once it recovers.",
+          errors: ["the history database is not answering"], warnings: [], pages: [],
+        });
+      }
+      return json(res, report.ok ? 200 : 422, {
+        ok: report.ok,
+        artifactId: row && row.id,
+        status,
+        errors: report.errors,
+        warnings: report.warnings,
+        pages: report.pages.map((pg) => ({
+          ...pg,
+          previewUrl: row ? `/preview/artifact/${row.id}/${pg.slug}` : null,
+        })),
+        files: report.files,
+        bytes: report.bytes,
+      });
+    }
+
+    // Every artifact for a run, for the screen and for the job page's status.
+    if (p === "/api/artifact/list") {
+      const draftId = String(u.searchParams.get("draftId") || "").trim();
+      if (!draftId) return json(res, 400, { error: "draftId is required" });
+      const rows = await HISTORY_DB.listArtifacts(draftId);
+      return json(res, 200, {
+        draftId,
+        artifacts: rows.map((r) => ({
+          id: r.id, status: r.status, fileName: r.file_name, size: Number(r.size_bytes),
+          uploadedBy: r.uploaded_by, createdAt: r.created_at, shippedAt: r.shipped_at,
+          version: r.version, report: r.report,
+          pages: ((r.report || {}).pages || []).map((pg) => ({ ...pg, previewUrl: `/preview/artifact/${r.id}/${pg.slug}` })),
+        })),
+      });
+    }
+
+    // Approve → Elementor → beta site.
+    //
+    // The artifact's files are copied into GEN/site and the EXISTING
+    // /api/push-wordpress route is called internally, exactly as the job runner
+    // calls it. That route already compiles a folder to Elementor, opens the
+    // pull request and auto-merges — reusing it means a designer's site ships
+    // through the same tested path as a generated one, rather than a second
+    // implementation that could drift from it.
+    // Ship a validated artifact — as a JOB, not inline.
+    //
+    // This used to do the whole thing here and answer after about eighteen
+    // seconds: convert, push, open a PR. It never merged, so a designer was
+    // told "pushed for review" and had no way to see whether the site actually
+    // changed. Now it queues an enhancement run and hands back its job id, and
+    // the job page shows the route to live: Elementor, PR, merge, deployment,
+    // CRO.
+    //
+    // Deliberately REPLACES the synchronous path rather than joining it. Two
+    // code paths that both write to a client's repository would drift, and the
+    // one that drifts is always the one nobody watches.
+    if (p === "/api/artifact/approve" && req.method === "POST") {
+      const { artifactId, siteId } = JSON.parse(await readBody(req) || "{}");
+      const row = await HISTORY_DB.readArtifact(artifactId);
+      if (!row) return json(res, 404, { error: "no such artifact" });
+      if (row.status === "shipped") return json(res, 409, { error: "this artifact has already shipped" });
+      if (row.status === "rejected") return json(res, 409, { error: "this artifact failed validation — fix it and upload again" });
+      if (!row.unpack_dir || !fs.existsSync(row.unpack_dir)) {
+        return json(res, 410, { error: "the unpacked artifact is no longer on disk — upload the zip again" });
+      }
+
+      // Everything the run needs, resolved HERE so a misconfiguration is an
+      // immediate error on the designer's screen instead of a job that queues,
+      // starts, and dies four steps in.
+      const src = JOBS.get(row.draft_id) || await HISTORY_DB.readJobRun(row.draft_id) || {};
+      const repo = src.repo || (src.payload || {}).betaSiteRepo || "";
+      const liveUrl = src.liveUrl || (src.payload || {}).betaSiteUrl || "";
+      if (!repo) return json(res, 409, { error: `the run "${row.draft_id}" has no repository recorded, so there is nothing to push to` });
+      if (!liveUrl) return json(res, 409, { error: `the run "${row.draft_id}" has no beta site URL recorded, so there is nothing to deploy to or audit` });
+
+      // Resolve the site ourselves when the caller did not name one. The
+      // designer's screen sends an artifact id and nothing else — it has no
+      // reason to know what a siteId is. Without one, push-wordpress cannot
+      // resolve the Elementor target and falls back to a theme-only push: ten
+      // files copied, "0 changed paths", and the designer told their edit
+      // shipped when the page resources were never written.
+      let resolvedSiteId = siteId || "";
+      if (!resolvedSiteId && repo) {
+        try {
+          const sites = await getWebsites(false);
+          const hit = sites.find((s) => s.githubRepo === repo)
+            || (await getWebsites(true)).find((s) => s.githubRepo === repo);
+          if (hit) resolvedSiteId = hit.siteId;
+        } catch (e) { /* fall through to the check below */ }
+      }
+      if (!resolvedSiteId) {
+        return json(res, 409, {
+          error: `no site in the pool matches ${repo}, so there is nothing to push to. Add it under Sites first.`,
+        });
+      }
+
+      const job = enqueueEnhancementJob({
+        artifactId: row.id,
+        fileName: row.file_name || "",
+        draftId: row.draft_id,
+        repo, liveUrl,
+        siteId: resolvedSiteId,
+        businessId: src.businessId || null,
+        businessName: src.businessName || row.client_key || "Client",
+        themeSlug: src.themeSlug || undefined,
+        uploadedBy: row.uploaded_by || "",
+      });
+      // 202: accepted and queued, not done. jobUrl is what the screen redirects
+      // to — the caller should not have to know how to build it.
+      return json(res, 202, {
+        ok: true, artifactId: row.id, jobId: job.draftId,
+        jobUrl: "/job?id=" + encodeURIComponent(job.draftId),
+        queued: JOB_QUEUE.length, running: JOB_RUNNING,
+      });
+    }
+
+    // Which clients are waiting on a designer, for the clients list badge.
+    if (p === "/api/artifact/awaiting") {
+      const rows = await HISTORY_DB.clientsAwaitingDesigner();
+      return json(res, 200, { awaiting: rows.map((r) => ({ clientKey: r.client_key, pending: Number(r.pending), latest: r.latest })) });
+    }
+
     if (p.startsWith("/history/")) {
       if (!HISTORY_DB.enabled()) return json(res, 503, { error: "generation history is off: " + HISTORY_DB.whyDisabled() });
       const parts = p.slice("/history/".length).split("/").filter(Boolean).map(decodeURIComponent);
@@ -19367,6 +20023,9 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client key required — the beta site host, e.g. /history/mcptest2.gogroth.com" });
       const versions = await HISTORY_DB.listVersions(key);
       if (parts.length === 1) {
+        if (!versions.length && !(await HISTORY_DB.reachable())) {
+          return json(res, 503, { error: "the history database is not answering — this is a connection problem, not an empty history" });
+        }
         if (!versions.length) return json(res, 404, { error: `no generations recorded for "${key}"` });
         return json(res, 200, { client: key, betaSiteUrl: versions[0].beta_site_url, existingSite: versions[0].existing_site,
           versions: versions.map((v) => ({ version: v.version, engine: v.engine, status: v.status,

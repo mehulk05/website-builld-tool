@@ -15,6 +15,8 @@
 // recorded in PLAN.md; it needs the RDS and cannot run here.
 
 const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
 const DB = require("./lib/history/db");
 const PREVIEW = require("./lib/history/preview");
 
@@ -123,6 +125,65 @@ t("single quotes are rewritten too", () => {
 t("an empty or absent page does not throw", () => {
   assert.strictEqual(PREVIEW.rewriteNav("", "a.com", 1, ALL).rewrote, 0);
   assert.strictEqual(PREVIEW.rewriteNav(null, "a.com", 1, ALL).html, "");
+});
+
+
+// ---- an empty answer must not mean "you have nothing" ---------------------
+// Every read in db.js answers a failure with an empty array, deliberately:
+// history is a record OF a build and must never break one. But a SCREEN whose
+// whole job is to show history cannot tell an empty history from a dropped
+// connection, and it showed "No generations recorded yet" to a client with
+// fifteen stored versions because an SSH tunnel had died.
+
+t("the db module can say whether it is reachable at all", () => {
+  const DB = require("./lib/history/db");
+  assert.strictEqual(typeof DB.reachable, "function", "reachable() is not exported");
+});
+
+t("reachable() is false when history is switched off", async () => {
+  const DB = require("./lib/history/db");
+  if (DB.enabled()) { console.log("       (skipped — a database IS configured here)"); return; }
+  // Callers want one question answered: can this screen trust an empty result?
+  // Off and unreachable are both "no".
+  assert.strictEqual(await DB.reachable(), false);
+});
+
+t("the screens that can only show history refuse to fake an empty one", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  // Each of these answered success-with-nothing while the database was down.
+  const guards = [
+    ["/api/history/clients", /!clients\.length && !\(await HISTORY_DB\.reachable\(\)\)/],
+    ["/api/jobs", /!list\.length && !\(await HISTORY_DB\.reachable\(\)\)/],
+    ["/api/history/client (paged)", /!vtotal && !\(await HISTORY_DB\.reachable\(\)\)/],
+    ["/history/<key>", /!versions\.length && !\(await HISTORY_DB\.reachable\(\)\)/],
+  ];
+  for (const [name, re] of guards) {
+    assert.ok(re.test(src), name + " still reports an unreachable database as an empty history");
+  }
+});
+
+t("the check is only paid when there is nothing to show", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  // Every guard is an && behind an emptiness test, so a normal page never runs
+  // the extra query. A bare reachable() call would tax every request.
+  const calls = src.match(/await HISTORY_DB\.reachable\(\)/g) || [];
+  const guarded = src.match(/!\w+\.?\w*(\.length)? && !\(await HISTORY_DB\.reachable\(\)\)/g) || [];
+  assert.strictEqual(calls.length, guarded.length,
+    "a reachable() call is not behind an emptiness test — that would query on every request");
+});
+
+t("an upload that could not be recorded is not reported as accepted", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /if \(p === "\/api\/artifact\/upload"[\s\S]*?\n    \}/.exec(src);
+  assert.ok(m, "the upload route is missing");
+  const route = m[0];
+  // It used to answer 200 with status "validated" and artifactId null: accepted,
+  // with no id to approve and no preview to open.
+  assert.match(route, /if \(!row\) \{/, "no guard for a failed artifact insert");
+  assert.match(route, /could not be recorded/, "the failure is not explained to the designer");
+  // And it must not leave the unpacked folder behind, since nothing references it.
+  const guard = /if \(!row\) \{[\s\S]*?\n      \}/.exec(route);
+  assert.match(guard[0], /fs\.rmSync\(dir/, "the orphaned unpack directory is not cleaned up");
 });
 
 console.log(`\n${pass} passed, ${fail} failed\n`);

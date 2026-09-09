@@ -232,6 +232,68 @@ t("the boot path does not race the flush", () => {
     "job writes must be sequential, not fired in parallel");
 });
 
+// ---- slimming the list payload -------------------------------------------
+// The Activity list was 3,085,450 bytes because it sent whole job records for
+// twenty-five rows. The fix is a deny-list, applied in Postgres for the stored
+// half and here for the live half — and the two halves must agree, or the
+// payload is small except for whichever jobs happen to be running, which is a
+// slow page exactly when somebody is watching a build.
+
+t("slimJob drops the listed fields and keeps the rest", () => {
+  const out = REC.slimJob({ draftId: "d1", status: "done", mockups: [1, 2], steps: [{ key: "a" }] },
+    ["mockups", "steps"]);
+  assert.deepStrictEqual(Object.keys(out).sort(), ["draftId", "status"]);
+  assert.strictEqual(out.draftId, "d1");
+});
+
+t("slimJob strips payload sub-keys without touching the job it was given", () => {
+  // The live job is the RUNNING build's own object. Deleting a key here would
+  // delete it from the build, so the copy has to be a copy all the way down to
+  // the payload.
+  const job = { draftId: "d1", payload: { prompt: "p", notes: "long", answers: { a: 1 } } };
+  const out = REC.slimJob(job, [], ["notes", "answers"]);
+  assert.deepStrictEqual(Object.keys(out.payload), ["prompt"]);
+  assert.deepStrictEqual(Object.keys(job.payload).sort(), ["answers", "notes", "prompt"],
+    "slimJob mutated the job it was handed");
+});
+
+t("slimJob leaves a job with no payload alone", () => {
+  // The SQL half guards this with a jsonb_typeof CASE; the JS half must agree,
+  // or one path invents `payload: {}` on a run that never had one.
+  const out = REC.slimJob({ draftId: "d1" }, [], ["notes"]);
+  assert.ok(!("payload" in out), "invented a payload key");
+  assert.strictEqual(REC.slimJob({ draftId: "d", payload: null }, [], ["notes"]).payload, null);
+});
+
+t("the deny-list covers the fields that were measured as heavy", () => {
+  const DB = require("./lib/history/db");
+  // Measured on a real 25-row page: these were 83% of it, and every one is
+  // rendered only by the job detail page, which fetches its job by id.
+  for (const f of ["mockups", "steps", "homeContent", "answers", "_lastReportedSig", "feedbackItems"]) {
+    assert.ok(DB.LIST_OMIT.includes(f), f + " is missing from LIST_OMIT");
+  }
+  for (const f of ["notes", "answers"]) {
+    assert.ok(DB.PAYLOAD_OMIT.includes(f), f + " is missing from PAYLOAD_OMIT");
+  }
+  // payload itself must NOT be denied — the list reads the prompt and the repo
+  // out of it, and dropping it would blank every row's title.
+  assert.ok(!DB.LIST_OMIT.includes("payload"), "payload cannot be in LIST_OMIT");
+});
+
+t("the live half of the list is slimmed the same way as the stored half", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  assert.match(src, /HISTORY\.slimJob\(j, HISTORY_DB\.LIST_OMIT, HISTORY_DB\.PAYLOAD_OMIT\)/,
+    "the in-memory jobs are not stripped with both lists");
+});
+
+t("the slim SQL only rewrites payload when there is one", () => {
+  const src = fs.readFileSync(path.join(__dirname, "lib", "history", "db.js"), "utf8");
+  // NULL minus an array is NULL, and jsonb_build_object would then hand the
+  // browser `payload: null` for a run that never had a payload.
+  assert.match(src, /jsonb_typeof\(record->'payload'\) = 'object'/,
+    "the payload rewrite is unguarded");
+});
+
 t("the db module exposes the job-run api", () => {
   const DB = require("./lib/history/db");
   for (const fn of ["saveJobRun", "saveJobRuns", "listJobRuns", "readJobRun", "jobRunsExist"]) {

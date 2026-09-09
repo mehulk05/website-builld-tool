@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Growth99 · Designer Artifact</title>
+<link rel="stylesheet" href="/theme.css?v=10">
+<style>
+  .wrap { max-width: 900px; margin: 0 auto; padding: 28px 34px 90px; display: flex; flex-direction: column; gap: 20px; }
+  .head h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
+  .head p { margin: 6px 0 0; color: var(--ink-3); font-size: 13.5px; max-width: 66ch; }
+  .head .run { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 8px; display: block; }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); overflow: hidden; }
+  .card > header { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--line-2); }
+  .card > header h2 { margin: 0; font-size: 12.5px; font-weight: 700; }
+  .card > header .right { margin-left: auto; font-size: 11.5px; color: var(--muted); }
+  .card .body { padding: 18px; }
+
+  /* Step 1 — take the site out */
+  .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 720px) { .steps { grid-template-columns: 1fr; } }
+  .step { border: 1px solid var(--line); border-radius: 12px; padding: 15px 17px; background: var(--surface); }
+  .step b { display: block; font-size: 13px; font-weight: 700; }
+  .step p { margin: 5px 0 12px; font-size: 12.5px; color: var(--ink-3); line-height: 1.6; }
+
+  /* Drop zone */
+  .drop {
+    /* A <label> is inline by default, which makes the dashed border wrap the
+       text rather than the drop area — it renders as a thin box beside the
+       content instead of around it. */
+    display: block;
+    border: 2px dashed var(--line); border-radius: 14px; padding: 34px 20px; text-align: center;
+    background: var(--surface-2); transition: border-color var(--transition), background var(--transition);
+    cursor: pointer;
+  }
+  .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop.busy { opacity: .6; pointer-events: none; }
+  .drop b { display: block; font-size: 14px; font-weight: 700; }
+  .drop span { display: block; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .drop input { display: none; }
+
+  /* Report */
+  .rep { display: flex; flex-direction: column; gap: 10px; }
+  .rep ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+  .rep li { font-size: 12.5px; line-height: 1.6; }
+  .bad  { color: var(--bad-ink); }
+  .warn { color: var(--warn-ink); }
+  .ok   { color: var(--good-ink); }
+  .repbox { border-radius: 10px; padding: 12px 14px; font-size: 12.5px; }
+  .repbox.bad  { background: var(--bad-soft); }
+  .repbox.warn { background: var(--warn-soft); }
+  .repbox.ok   { background: var(--good-soft); }
+  .repbox h3 { margin: 0 0 7px; font-size: 12.5px; font-weight: 700; }
+
+  .pagelinks { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pagelinks a {
+    display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; padding: 5px 11px;
+    border-radius: 99px; border: 1px solid var(--line); color: var(--ink-2); text-decoration: none;
+    font-weight: 600; background: var(--surface);
+  }
+  .pagelinks a:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .pagelinks i { font-style: normal; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .acts .grow { flex: 1; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700; padding: 9px 18px; background: var(--surface-2); white-space: nowrap; }
+  td { padding: 10px 18px; border-top: 1px solid var(--line-2); vertical-align: middle; }
+  td.mono { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+  .empty { color: var(--muted); text-align: center; padding: 34px 16px; font-size: 13px; }
+  .spinrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
+</style>
+</head>
+<body data-title="Designer Artifact">
+<main class="wrap">
+  <div class="head">
+    <h1>Designer artifact</h1>
+    <p>Take the generated site out as a zip, edit it however you like, then bring it back here.
+      The upload is checked before anything ships, you can preview exactly what will go live, and
+      approving turns it into Elementor on the beta site.</p>
+    <span class="run" id="run"></span>
+  </div>
+
+  <div class="steps">
+    <div class="step">
+      <b>1 &middot; Take it out</b>
+      <p>The four pages plus their assets, as they were generated.</p>
+      <a class="btn" id="dl" href="#">Download the zip</a>
+    </div>
+    <div class="step">
+      <b>2 &middot; Bring it back</b>
+      <p>Keep <code>index.html</code>, <code>services.html</code>, <code>about.html</code> and
+        <code>contact.html</code> at the top level of the zip, and keep every asset you reference
+        inside it.</p>
+      <span style="font-size:12px;color:var(--muted)">Then drop it below.</span>
+    </div>
+  </div>
+
+  <section class="card">
+    <header><h2>Upload</h2><span class="right" id="limits"></span></header>
+    <div class="body">
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept=".zip,application/zip">
+        <b id="dropTitle">Drop the zip here, or click to choose one</b>
+        <span id="dropHint">One .zip file</span>
+      </label>
+      <div id="report" style="margin-top:16px"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <header><h2>Earlier uploads</h2><span class="right" id="count"></span></header>
+    <div id="history"><p class="empty"><span class="spin"></span>Reading&hellip;</p></div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script src="/nav.js"></script>
+<script>
+(function () {
+  "use strict";
+  var esc = function (s) {
+    return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  };
+  var $ = function (id) { return document.getElementById(id); };
+  var key = function () { return localStorage.getItem("g99AdminKey") || ""; };
+  var kb = function (n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + "mb" : Math.round(n / 1024) + "kb"; };
+  var when = function (iso) {
+    if (!iso) return "—";
+    return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  };
+
+  var draftId = new URLSearchParams(location.search).get("draftId") || "";
+  if (!draftId) {
+    $("run").textContent = "No run given — open this from a job page.";
+    $("drop").classList.add("busy");
+    return;
+  }
+  $("run").textContent = "run " + draftId;
+  $("dl").href = "/api/export-zip?dir=" + encodeURIComponent("exports/" + draftId + "/site") +
+                 "&name=" + encodeURIComponent(draftId);
+  $("limits").textContent = "up to 80mb";
+
+  // ---------------------------------------------------------------- report
+  function renderReport(r) {
+    var out = [];
+    if (r.ok) {
+      out.push('<div class="repbox ok"><h3>Ready to ship</h3>' +
+        esc(r.files + " file(s), " + kb(r.bytes) + ". Preview each page, then approve.") + "</div>");
+    } else {
+      out.push('<div class="repbox bad"><h3>' + (r.errors || []).length + " problem(s) — nothing has shipped</h3>" +
+        "<ul>" + (r.errors || []).map(function (e) { return "<li>" + esc(e) + "</li>"; }).join("") + "</ul>" +
+        '<p style="margin:10px 0 0">Fix these in your zip and upload it again.</p></div>');
+    }
+    if ((r.warnings || []).length) {
+      out.push('<div class="repbox warn"><h3>' + r.warnings.length + " thing(s) worth a look</h3>" +
+        "<ul>" + r.warnings.map(function (w) { return "<li>" + esc(w) + "</li>"; }).join("") + "</ul></div>");
+    }
+    if ((r.pages || []).length) {
+      out.push('<div class="rep"><div class="pagelinks">' + r.pages.map(function (pg) {
+        return '<a href="' + esc(pg.previewUrl) + '" target="_blank" rel="noopener">' +
+          esc(pg.slug) + " <i>" + kb(pg.size) + "</i></a>";
+      }).join("") + "</div></div>");
+    }
+    if (r.ok && r.artifactId) {
+      out.push('<div class="acts" style="margin-top:6px">' +
+        '<button class="btn primary" id="approve" data-id="' + r.artifactId + '">Approve and ship to the beta site</button>' +
+        '<span class="grow"></span>' +
+        '<button class="btn" id="again">Upload a different zip</button></div>');
+    } else if (!r.ok) {
+      out.push('<div class="acts" style="margin-top:6px"><button class="btn primary" id="again">Try again</button></div>');
+    }
+    $("report").innerHTML = out.join("");
+
+    var again = $("again");
+    if (again) again.onclick = function () { $("report").innerHTML = ""; $("file").value = ""; reset(); };
+
+    var ap = $("approve");
+    if (ap) ap.onclick = function () { approve(ap.getAttribute("data-id"), ap); };
+  }
+
+  function reset() {
+    $("dropTitle").textContent = "Drop the zip here, or click to choose one";
+    $("dropHint").textContent = "One .zip file";
+    $("drop").classList.remove("busy", "over");
+  }
+
+  // ---------------------------------------------------------------- upload
+  function upload(file) {
+    if (!file) return;
+    if (!/\.zip$/i.test(file.name)) {
+      renderReport({ ok: false, errors: ['"' + file.name + '" is not a .zip file'], warnings: [], pages: [] });
+      return;
+    }
+    $("drop").classList.add("busy");
+    $("dropTitle").textContent = "Uploading " + file.name + "…";
+    $("dropHint").textContent = kb(file.size);
+    $("report").innerHTML = '<span class="spinrow"><span class="spin"></span>Unpacking and checking it…</span>';
+
+    var fd = new FormData();
+    fd.append("file", file, file.name);
+    fetch("/api/artifact/upload?draftId=" + encodeURIComponent(draftId), {
+      method: "POST", headers: { "x-admin-key": key() }, body: fd,
+    }).then(function (r) { return r.json().then(function (b) { return b; }); })
+      .then(function (b) {
+        reset();
+        if (b.error && !b.errors) { renderReport({ ok: false, errors: [b.error], warnings: [], pages: [] }); }
+        else renderReport(b);
+        loadHistory();
+      })
+      .catch(function (e) {
+        reset();
+        renderReport({ ok: false, errors: ["The upload failed: " + e.message], warnings: [], pages: [] });
+      });
+  }
+
+  function approve(id, btn) {
+    btn.disabled = true;
+    btn.textContent = "Starting the run…";
+    fetch("/api/artifact/approve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-admin-key": key() },
+      body: JSON.stringify({ artifactId: Number(id) }),
+    }).then(function (r) { return r.json(); })
+      .then(function (b) {
+        if (b.ok && b.jobUrl) {
+          // Straight to the job page. Approving no longer finishes anything —
+          // it starts a run that converts, merges, waits for the deployment and
+          // re-audits, and that run reports itself far better than this screen
+          // could. Anything shown here would be a worse copy of it.
+          btn.textContent = "Opening the run…";
+          location.href = b.jobUrl;
+          return;
+        }
+        btn.disabled = false; btn.textContent = "Approve and ship to the beta site";
+        renderReport({ ok: false, errors: b.errors || [b.error || "the run could not be started"], warnings: b.warnings || [], pages: [] });
+        loadHistory();
+      })
+      .catch(function (e) {
+        btn.disabled = false; btn.textContent = "Approve and ship to the beta site";
+        renderReport({ ok: false, errors: ["Could not start the run: " + e.message], warnings: [], pages: [] });
+      });
+  }
+
+  // ---------------------------------------------------------------- history
+  function loadHistory() {
+    fetch("/api/artifact/list?draftId=" + encodeURIComponent(draftId), { headers: { "x-admin-key": key() } })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var rows = d.artifacts || [];
+        $("count").textContent = rows.length ? rows.length + (rows.length === 1 ? " upload" : " uploads") : "";
+        if (!rows.length) { $("history").innerHTML = '<p class="empty">No uploads yet.</p>'; return; }
+        $("history").innerHTML = '<div style="overflow-x:auto"><table><thead><tr>' +
+          "<th>When</th><th>File</th><th>Size</th><th>Status</th><th>By</th><th>Pages</th>" +
+          "</tr></thead><tbody>" + rows.map(function (a) {
+            var cls = a.status === "shipped" ? "good" : a.status === "validated" ? "accent" : a.status === "rejected" ? "bad" : "";
+            var pages = (a.pages || []).length
+              ? '<div class="pagelinks">' + a.pages.map(function (pg) {
+                  return '<a href="' + esc(pg.previewUrl) + '" target="_blank" rel="noopener">' + esc(pg.slug) + "</a>";
+                }).join("") + "</div>"
+              : '<span style="color:var(--muted)">—</span>';
+            return "<tr><td>" + esc(when(a.createdAt)) + "</td>" +
+              '<td class="mono">' + esc(a.fileName || "—") + "</td>" +
+              "<td>" + kb(a.size) + "</td>" +
+              '<td><span class="pill ' + cls + '">' + esc(a.status) + (a.version ? " V" + a.version : "") + "</span></td>" +
+              "<td>" + esc(a.uploadedBy || "—") + "</td>" +
+              "<td>" + pages + "</td></tr>";
+          }).join("") + "</tbody></table></div>";
+      })
+      .catch(function (e) { $("history").innerHTML = '<p class="empty">' + esc(e.message) + "</p>"; });
+  }
+
+  // ---------------------------------------------------------------- wiring
+  var drop = $("drop");
+  $("file").addEventListener("change", function (e) { upload(e.target.files[0]); });
+  ["dragenter", "dragover"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add("over"); });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("over"); });
+  });
+  drop.addEventListener("drop", function (e) {
+    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) upload(f);
+  });
+
+  loadHistory();
+})();
+</script>
+</body>
+</html>
