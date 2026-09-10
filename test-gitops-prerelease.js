@@ -695,8 +695,127 @@ function fullSequence(src) {
   rmrf(root);
 }
 
+// ---- the image task comment -------------------------------------------------
+// It answers three questions and stops: what the photo is called, what it
+// weighs, and whether it has alt text. The comment this replaced printed the
+// seventy naming findings under a verdict line nobody scrolled to.
+function imageComment() {
+  const NL = String.fromCharCode(10);
+  const item = S.PRE_RELEASE_CHECKLIST.find((x) => x.key === "images");
+  const job = () => ({
+    prTasks: [{ label: "Image naming", status: "fixed", detail: "x" },
+              { label: "Image format + weight", status: "fixed", detail: "x" }],
+    prFindings: Array.from({ length: 70 }, () => ({ task: "image-naming" })),
+    imageHotlinked: 17,
+    imageRows: [
+      { page: "home", from: "DSC_0042.jpg", to: "botox-room-nuvo.webp",
+        wasBytes: 356000, nowBytes: 21504, alt: "botox room" },
+      { page: "about", from: "SHELBY-HEADSHOT.webp", to: "team-shelby-nuvo.webp",
+        wasBytes: 512000, nowBytes: 41984, alt: "" },
+    ],
+    imageAltSeen: Array.from({ length: 25 }, (_, i) => ({ alt: i < 6 ? "" : "described" })),
+  });
+
+  ok("the comment leads with rename, weight and alt in one line", () => {
+    const head = S.checklistItemReport(job(), item).text.split(NL)[2];
+    assert.match(head, /Renamed 2/);
+    assert.match(head, /Optimised 2/);
+    assert.match(head, /Alt text 6 of 25 missing/);
+  });
+
+  ok("each image shows its own before and after", () => {
+    const { text } = S.checklistItemReport(job(), item);
+    assert.match(text, /home: DSC_0042\.jpg → botox-room-nuvo\.webp/);
+    assert.match(text, /348KB → 21KB/);
+  });
+
+  ok("an image with no alt text says so on its own line", () => {
+    const lines = S.checklistItemReport(job(), item).text.split(NL);
+    assert.match(lines.find((l) => l.includes("SHELBY")), /alt missing/);
+    assert.match(lines.find((l) => l.includes("DSC_0042")), /alt ok/);
+  });
+
+  ok("seventy findings collapse to one line instead of twelve bullets", () => {
+    const { text } = S.checklistItemReport(job(), item);
+    assert.match(text, /70 finding\(s\) in the full report/);
+    assert.ok(!/does not carry the business name/.test(text));
+    assert.ok(text.split(NL).length < 16, "comment is " + text.split(NL).length + " lines");
+  });
+
+  ok("it still says what was left hotlinked", () => {
+    assert.match(S.checklistItemReport(job(), item).text, /17 still hotlinked in markup/);
+  });
+
+  ok("only the first eight images are listed", () => {
+    const j = job();
+    j.imageRows = Array.from({ length: 11 }, (_, i) => ({
+      page: "p" + i, from: "a" + i + ".jpg", to: "b" + i + ".webp",
+      wasBytes: 2048, nowBytes: 1024, alt: "x" }));
+    assert.match(S.checklistItemReport(j, item).text, /…and 3 more/);
+  });
+
+  ok("Model A keeps the generic report rather than printing three zeroes", () => {
+    const j = job();
+    j.imageRows = [];
+    const { text } = S.checklistItemReport(j, item);
+    assert.ok(!/Renamed 0/.test(text), "fell through to the image report with no rows");
+    assert.match(text, /Images are named for what they show/);
+  });
+}
+
+// ---- scoping a run to one check ---------------------------------------------
+// "Re-run image optimization" must not mean "re-run the release": the other
+// twelve are not audited, not fixed and not commented on, and the release task
+// is left open because one check passing does not make a release.
+function runScope() {
+  const KEYS = S.PRE_RELEASE_CHECKLIST.map((i) => i.key);
+
+  ok("no scope means all thirteen", () => {
+    assert.strictEqual(S.scopedKeys({}).keys.size, 0);
+    assert.strictEqual(S.scopedKeys({ only: [] }).keys.size, 0);
+  });
+
+  ok("one key scopes to that key", () => {
+    assert.deepStrictEqual([...S.scopedKeys({ only: ["images"] }).keys], ["images"]);
+  });
+
+  ok("a comma-separated string is accepted too", () => {
+    assert.deepStrictEqual([...S.scopedKeys({ only: "images, favicon" }).keys].sort(),
+      ["favicon", "images"]);
+  });
+
+  // The failure that matters: a typo must not fall back to "everything" and
+  // start a clone-and-merge nobody asked for.
+  ok("an unknown key is reported, never widened to a full run", () => {
+    const r = S.scopedKeys({ only: ["imagez"] });
+    assert.strictEqual(r.keys.size, 0);
+    assert.deepStrictEqual(r.unknown, ["imagez"]);
+  });
+
+  ok("every checklist key is scopable", () => {
+    for (const k of KEYS) assert.deepStrictEqual([...S.scopedKeys({ only: [k] }).keys], [k]);
+  });
+
+  // A fix knows its label, not its key. A label that maps to nothing would be
+  // skipped on every scoped run, so the map has to cover all fourteen of them.
+  ok("every fix label maps to a checklist key", () => {
+    const labels = ["Business name", "Location + URL structure", "Internal links",
+      "Spelling", "CTA on every page", "Image naming", "Favicon", "Social sharing image",
+      "Custom 404", "Call Now", "BLVD button ID", "Blog sidebar widget",
+      "Blog link colour", "Clickable contact"];
+    for (const l of labels) assert.ok(S.CHECK_KEY_BY_LABEL.get(l), l + " maps to no key");
+  });
+
+  ok("both image labels belong to the images check", () => {
+    assert.strictEqual(S.CHECK_KEY_BY_LABEL.get("Image naming"), "images");
+    assert.strictEqual(S.CHECK_KEY_BY_LABEL.get("Image format + weight"), "images");
+  });
+}
+
 (async () => {
   await imageChecks();
+  runScope();
+  imageComment();
   const arg = process.argv[2];
   if (arg) { realCheckout(path.resolve(arg)); fullSequence(path.resolve(arg)); }
   console.log(`\n${pass} passed, ${failed} failed`);

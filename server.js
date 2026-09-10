@@ -15947,11 +15947,11 @@ async function gitopsFixImages(resAbs, pages, businessName, facts) {
     docs.push({ abs, doc, slug: pg.slug, dir: pg.dir });
     targets.push(...gitopsImageTargets(doc, pg.slug, seen));
   }
-  if (!docs.length) return { changed: [], skipped: true, swaps: [], note: "no Elementor documents to read images from" };
+  if (!docs.length) return { changed: [], skipped: true, swaps: [], rows: [], note: "no Elementor documents to read images from" };
 
   // Pass 2: localise each distinct image once.
   const refs = new Map();
-  const changed = [], swaps = [], notLocalised = [];
+  const changed = [], swaps = [], notLocalised = [], rows = [];
   let bytesBefore = 0, bytesAfter = 0;
   for (const t of targets) {
     if (IMG_SKIP_HOSTS.test(t.src)) continue;
@@ -15997,12 +15997,13 @@ async function gitopsFixImages(resAbs, pages, businessName, facts) {
     refs.set(t.src, ref);
     bytesBefore += was; bytesAfter += encoded.buf.length;
     swaps.push({ page: t.pageSlug, from: t.src, to: `resources/media/${ref}.webp`, wasBytes: was, nowBytes: encoded.buf.length });
+    rows.push({ page: t.pageSlug, from: t.src, to: `${ref}.webp`, wasBytes: was, nowBytes: encoded.buf.length, alt, localised: true });
   }
   if (!refs.size) {
     const why = notLocalised.length
       ? `${notLocalised.length} image(s) could not be localised (${[...new Set(notLocalised)].join(", ")})`
       : "no remote images to localise";
-    return { changed: [], skipped: true, swaps: [], note: why };
+    return { changed: [], skipped: true, swaps: [], rows: [], hotlinked: notLocalised.length, note: why };
   }
 
   // Pass 3: point the markup at the media refs.
@@ -16018,7 +16019,7 @@ async function gitopsFixImages(resAbs, pages, businessName, facts) {
     ? ` \u00b7 ${notLocalised.length} left hotlinked (${[...new Set(notLocalised)].join(", ")})`
     : "";
   return {
-    changed: [...new Set(changed)], swaps,
+    changed: [...new Set(changed)], swaps, rows, hotlinked: notLocalised.length,
     note: `${refs.size} image(s) localised into resources/media as WebP \u00b7 ${Math.round(bytesBefore / 1024)}KB \u2192 ${Math.round(bytesAfter / 1024)}KB${saved > 0 ? ` (\u2212${saved}%)` : ""}${tail}`,
   };
 }
@@ -16068,14 +16069,14 @@ function localMediaRefs(resAbs, pages) {
 const refEdge = (ref) => new RegExp("media:" + ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![A-Za-z0-9_-])", "g");
 async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
   const mediaDir = path.join(resAbs, "media");
-  if (!fs.existsSync(mediaDir)) return { changed: [], skipped: true, swaps: [], note: "no resources/media on this site" };
+  if (!fs.existsSync(mediaDir)) return { changed: [], skipped: true, swaps: [], rows: [], altSeen: [], note: "no resources/media on this site" };
   const refs = localMediaRefs(resAbs, pages);
-  if (!refs.size) return { changed: [], skipped: true, swaps: [], note: "no media-library image is referenced by a page" };
+  if (!refs.size) return { changed: [], skipped: true, swaps: [], rows: [], altSeen: [], note: "no media-library image is referenced by a page" };
 
   const bizSlug = prSlugify(businessName).split("-").slice(0, 3).join("-");
   const loc = facts.city ? `in-${prSlugify(facts.city)}${facts.region ? "-" + prSlugify(facts.region) : ""}` : "";
   const taken = new Set(fs.readdirSync(mediaDir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)));
-  const changed = [], swaps = [], renames = [], fileMoves = [];
+  const changed = [], swaps = [], renames = [], fileMoves = [], rows = [], altSeen = [];
   let bytesBefore = 0, bytesAfter = 0, tooBig = 0, converted = 0;
 
   for (const [ref, ctx] of refs) {
@@ -16086,6 +16087,9 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
     if (!fs.existsSync(fileAbs)) continue;
     const ext = path.extname(sidecar.file).toLowerCase();
     const alt = ctx.alt || sidecar.alt || "";
+    // Every referenced image passes here, touched or not, so this is the one
+    // place that can answer "how many photos have no alt text".
+    altSeen.push({ page: ctx.pageSlug, ref, alt });
 
     // ---- format and weight. A JPEG or PNG is re-encoded to WebP, and an
     // oversized WebP is re-encoded to fit the budget. The format change is what
@@ -16152,6 +16156,10 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
       swaps.push({ page: ctx.pageSlug, from: sidecar.file, to: newFile, wasBytes: was, nowBytes: buf.length });
     }
     if (desired !== ref) renames.push({ from: ref, to: desired });
+    // One row per image the pass actually touched, carrying all three facts a
+    // reviewer signs off on: the name, the weight, and whether it has alt text.
+    rows.push({ page: ctx.pageSlug, from: sidecar.file, to: newFile,
+      wasBytes: was, nowBytes: buf ? buf.length : was, alt });
     // An Elementor control carries the ref in `id` and a URL in `url`. The
     // reconciler overwrites `url` from the resolved attachment, so a stale one is
     // usually invisible — but it is the fallback when a ref does not resolve, and
@@ -16184,7 +16192,7 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
 
   if (!renames.length && !swaps.length) {
     return {
-      changed: [], skipped: true, swaps: [],
+      changed: [], skipped: true, swaps: [], rows: [], altSeen,
       note: `${refs.size} media-library image(s) already named and sized correctly`,
     };
   }
@@ -16194,7 +16202,7 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
   if (converted) parts.push(`${converted} converted to WebP`);
   if (swaps.length) parts.push(`${swaps.length} re-encoded · ${Math.round(bytesBefore / 1024)}KB → ${Math.round(bytesAfter / 1024)}KB${saved > 0 ? ` (−${saved}%)` : ""}`);
   if (tooBig > swaps.length) parts.push(`${tooBig - swaps.length} over budget and could not be re-encoded`);
-  return { changed: [...new Set(changed)], swaps, renames, note: parts.join(" · ") };
+  return { changed: [...new Set(changed)], swaps, renames, rows, altSeen, note: parts.join(" · ") };
 }
 async function performPrFixImages(themeAbs, pages, businessName, facts, themePath) {
   // A GitOps page is Elementor content, and its photos sit inside raw HTML. The
@@ -16834,6 +16842,25 @@ async function createPreReleaseSubtasks(job, parentTaskId) {
   return made;
 }
 
+// A run can be scoped to a subset of the thirteen checks, so "re-run image
+// optimization" does not mean "re-run the release". Everything outside the scope
+// is not audited, not fixed, and not commented on - a check that did not run must
+// never overwrite the verdict of the run that last actually performed it.
+//
+// A fix call site knows its label, not its key, so the map is how it asks.
+const CHECK_KEY_BY_LABEL = new Map();
+for (const it of PRE_RELEASE_CHECKLIST) for (const l of it.labels) CHECK_KEY_BY_LABEL.set(l, it.key);
+// An empty set means "everything", which is what every existing caller wants.
+// An unrecognised key is dropped rather than silently widening the run back to
+// all thirteen - a typo in "images" must not merge a pull request nobody asked for.
+function scopedKeys(payload) {
+  const raw = (payload && payload.only) || [];
+  const asked = (Array.isArray(raw) ? raw : String(raw).split(","))
+    .map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
+  const valid = new Set(PRE_RELEASE_CHECKLIST.map((i) => i.key));
+  return { keys: new Set(asked.filter((k) => valid.has(k))), unknown: asked.filter((k) => !valid.has(k)) };
+}
+
 // A dry run computes its fixes into a temp checkout and throws it away, so a
 // check that "fixed" something has not fixed anything anyone can see yet. Saying
 // "Fixed" here would be a straightforward lie on a task someone signs off.
@@ -16852,6 +16879,62 @@ function checklistVerdict(tasks, dry, findings = []) {
   return "Pass";
 }
 
+// The image task answers three questions and nothing else: what was each photo
+// called, what did it weigh, and does it have alt text. A reviewer signing this
+// off wants the before and the after side by side — not the seventy naming
+// findings that produced them, which is what the generic report printed and
+// which nobody read. The findings stay in the full report, one line from here.
+const IMG_ROWS_SHOWN = 8;
+function imgKb(n) { return Math.round((n || 0) / 1024) + "KB"; }
+function imgName(p) { return String(p || "").split("?")[0].split("/").pop() || String(p || ""); }
+function imageItemReport(job, item, verdict) {
+  const rows = job.imageRows || [];
+  const alts = job.imageAltSeen || [];
+  const findings = (job.prFindings || []).filter((f) => item.slugs.includes(f.task));
+  const dry = !!(job.payload && job.payload.dryRun);
+
+  const renamed = rows.filter((r) => imgName(r.to) !== imgName(r.from)).length;
+  const shrunk = rows.filter((r) => r.nowBytes && r.nowBytes !== r.wasBytes);
+  const before = shrunk.reduce((a, r) => a + (r.wasBytes || 0), 0);
+  const after = shrunk.reduce((a, r) => a + (r.nowBytes || 0), 0);
+  const saved = before && after ? Math.round((1 - after / before) * 100) : 0;
+  const noAlt = alts.filter((a) => !String(a.alt || "").trim()).length;
+
+  const head = [];
+  head.push(renamed ? `Renamed ${renamed}` : "Renamed 0");
+  head.push(shrunk.length
+    ? `Optimised ${shrunk.length} (${imgKb(before)} → ${imgKb(after)}${saved > 0 ? `, −${saved}%` : ""})`
+    : "Optimised 0");
+  // Nothing in this run writes alt text, so this is a count, not a fix. Saying
+  // "0 missing" when we never looked would be worse than saying nothing.
+  head.push(alts.length ? `Alt text ${noAlt} of ${alts.length} missing` : "Alt text not checked");
+
+  const L = [`${item.title}: ${verdict}`, "", head.join(" · ")];
+
+  if (rows.length) {
+    L.push("");
+    for (const r of rows.slice(0, IMG_ROWS_SHOWN)) {
+      const name = imgName(r.to) !== imgName(r.from)
+        ? `${imgName(r.from)} → ${imgName(r.to)}`
+        : imgName(r.from);
+      const size = r.nowBytes && r.nowBytes !== r.wasBytes
+        ? `${imgKb(r.wasBytes)} → ${imgKb(r.nowBytes)}`
+        : imgKb(r.wasBytes);
+      L.push(`- ${r.page ? r.page + ": " : ""}${name} · ${size} · alt ${String(r.alt || "").trim() ? "ok" : "missing"}`);
+    }
+    if (rows.length > IMG_ROWS_SHOWN) L.push(`- …and ${rows.length - IMG_ROWS_SHOWN} more`);
+  }
+
+  const tail = [];
+  if (job.imageHotlinked) tail.push(`${job.imageHotlinked} still hotlinked in markup`);
+  if (findings.length) tail.push(`${findings.length} finding(s) in the full report`);
+  if (tail.length) L.push("", tail.join(" · "));
+  if (dry) L.push("", "Dry run: audited only. Nothing pushed.");
+  if (job.prUrl) L.push("", `Pull request: ${job.prUrl}`);
+  L.push("", runStamp(job));
+  return L.join("\n");
+}
+
 // The report for one checklist line. Everything it needs is already on the job —
 // this only decides which slice belongs to this item and how to say it.
 function checklistItemReport(job, item) {
@@ -16859,6 +16942,11 @@ function checklistItemReport(job, item) {
   const tasks = (job.prTasks || []).filter((t) => item.labels.includes(t.label));
   const findings = (job.prFindings || []).filter((f) => item.slugs.includes(f.task));
   const verdict = checklistVerdict(tasks, dry, findings);
+  // Images gets its own shape. Model A has no rows to show, so it keeps the
+  // generic report rather than printing three zeroes and calling it a summary.
+  if (item.key === "images" && (job.imageRows || []).length) {
+    return { verdict, text: imageItemReport(job, item, verdict) };
+  }
   const L = [`${item.title}: ${verdict}`, "", item.what, ""];
 
   // The check's own one-line summary, which is usually the whole answer.
@@ -16904,8 +16992,13 @@ function runStamp(job) {
 async function postChecklistToTed(job) {
   const subs = job.checklistSubtasks || {};
   const dry = !!(job.payload && job.payload.dryRun);
+  // A scoped run comments on the checks it ran and leaves the rest exactly as
+  // they were. Posting "Not run" onto the other twelve would replace a real
+  // verdict from the last full run with the news that this run ignored them.
+  const scope = scopedKeys(job.payload);
   job.checklistResults = {};
   for (const item of PRE_RELEASE_CHECKLIST) {
+    if (scope.keys.size && !scope.keys.has(item.key)) continue;
     const report = checklistItemReport(job, item);
     job.checklistResults[item.key] = report.verdict;
     const taskId = subs[item.key];
@@ -16957,18 +17050,26 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   if (!taskId) return;
   const f = job.prFindings || [];
   const dry = !!(job.payload && job.payload.dryRun);
+  const scopeNames = (job.scopedTo || [])
+    .map((k) => (PRE_RELEASE_CHECKLIST.find((i) => i.key === k) || {}).title || k);
+  const scopeSuffix = scopeNames.length ? ` — this run covered ${scopeNames.join(", ")} only.` : "";
   const lines = phase === "interim"
-    ? [`Pre-release checks ran for ${job.businessName}. Applying fixes and waiting on CI - each check reports on its own subtask.`]
-    : [`Pre-release checks ${dry ? "dry run" : "completed"} for ${job.businessName}.`];
+    ? [`Pre-release checks ran for ${job.businessName}. Applying fixes and waiting on CI - each check reports on its own subtask.${scopeSuffix}`]
+    : [`Pre-release checks ${dry ? "dry run" : "completed"} for ${job.businessName}.${scopeSuffix}`];
 
   // An index, not a report. The detail deliberately lives on the thirteen
   // subtasks - repeating it here is what made the old single comment unreadable,
   // and it is the thing this rewrite exists to stop doing.
   const results = job.checklistResults || {};
+  // A scoped run indexes only what it ran, and says so. The tally below counts
+  // across all thirteen, which on a one-check run would read "1 fixed, 12 not
+  // run" and look like twelve regressions.
+  const scoped = (job.scopedTo || []).length ? new Set(job.scopedTo) : null;
+  const indexed = scoped ? PRE_RELEASE_CHECKLIST.filter((i) => scoped.has(i.key)) : PRE_RELEASE_CHECKLIST;
   if (phase !== "interim" && Object.keys(results).length) {
-    const tally = (v) => PRE_RELEASE_CHECKLIST.filter((i) => results[i.key] === v).length;
+    const tally = (v) => indexed.filter((i) => results[i.key] === v).length;
     lines.push("", `${tally("Pass")} pass, ${tally(dry ? "Fix ready" : "Fixed")} ${dry ? "fix ready" : "fixed"}, ${tally("Needs attention")} need attention.`, "");
-    lines.push(...PRE_RELEASE_CHECKLIST.map((i) => `- ${i.title}: ${results[i.key] || "not run"}`));
+    lines.push(...indexed.map((i) => `- ${i.title}: ${results[i.key] || "not run"}`));
     lines.push("", "Each check's full report is on its own Pre-Release subtask.");
   }
 
@@ -16982,11 +17083,15 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   if (extra) lines.push("", extra);
   // Say what the run is about to do to the ticket, in the comment that does it.
   // Nobody should have to infer a status change from the sidebar.
-  if (phase === "final" && !dry) {
+  if (phase === "final" && !dry && !scoped) {
     lines.push("", job.prUrl
       ? `Pull request is in - marking this release task Completed.`
       : `No pull request was opened, so this task stays open.`);
   }
+  // The release task closes when the RELEASE is done. A run asked for one check
+  // has not established that, whatever that check found, so it reports and
+  // leaves the task open for the full run that will.
+  if (scoped) lines.push("", "Scoped re-run — this release task is left open.");
   if (job.prUrl) lines.push("", `Pull request: ${job.prUrl}`);
   lines.push("", runStamp(job));
   const text = lines.join("\n");
@@ -16997,12 +17102,12 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   // appears. See the note in postChecklistToTed.
   const ai = await tedAiComment(taskId, text, `perform-pr:${taskId}:${phase}:${runKey(job)}`);
   if (ai.ok) {
-    await closeTedTaskIfFinal(job, taskId, phase);
+    if (!scoped) await closeTedTaskIfFinal(job, taskId, phase);
     return;
   }
   console.warn(`TED AI comment failed (${ai.reason}) — falling back to a normal comment`);
   tedComment(text, null, 0, String(taskId));
-  await closeTedTaskIfFinal(job, taskId, phase);
+  if (!scoped) await closeTedTaskIfFinal(job, taskId, phase);
 }
 
 // Hand the ticket back once the run is actually over: mark it done by the AI so
@@ -17070,6 +17175,15 @@ async function runPerformPrJob(job) {
   job.startedAt = new Date().toISOString();
   COST_SINK = job.cost;
   const P = job.payload, repo = P.githubRepo || WP_REPO;
+  // Scope, resolved once. wants() is the single question every audit, fix and
+  // comment asks before doing anything.
+  const scope = scopedKeys(P);
+  const wants = (key) => !scope.keys.size || scope.keys.has(key);
+  // A label with no checklist key belongs to no check, so a scoped run leaves it
+  // alone: the safe default when scoped is "not in scope", never "run it anyway".
+  const wantsLabel = (label) => wants(CHECK_KEY_BY_LABEL.get(label) || "");
+  job.scopedTo = [...scope.keys];
+  if (scope.keys.size) console.log("pre-release: scoped run - only " + [...scope.keys].join(", "));
   const tmp = path.join(os.tmpdir(), "g99ppr-" + Date.now());
   const ai = { aiModel: "gemini" };
   const run = async (cmd, cwd) => sh(cmd, cwd);
@@ -17079,6 +17193,9 @@ async function runPerformPrJob(job) {
     return r;
   };
   const task = (label, status, detail, findings) => {
+    // Out of scope means no task row and no findings, which is what makes the
+    // verdict for an unrun check read "Not run" instead of a stale "Pass".
+    if (!wantsLabel(label)) return;
     job.prTasks.push({ label, status, detail: String(detail || "").slice(0, 200) });
     if (findings && findings.length) job.prFindings.push(...findings);
     saveJobs();
@@ -17131,7 +17248,11 @@ async function runPerformPrJob(job) {
     // pages the client publishes today. Everything else about the business comes
     // from the site we built.
     jobStep(job, 1, "running", P.existingSiteUrl ? `Reading ${P.existingSiteUrl}...` : "Deriving the client's live domain...");
-    const live = await resolveLiveSite(P.liveUrl, P.businessName, P.existingSiteUrl);
+    // The sitemap exists to answer one check. A scoped run that does not include
+    // it should not be fetching a client's live site at all.
+    const live = wants("sitemap")
+      ? await resolveLiveSite(P.liveUrl, P.businessName, P.existingSiteUrl)
+      : { ok: false, url: "", source: "", reason: "out of scope for this run" };
     job.liveSite = { ok: live.ok, url: live.url, source: live.source, reason: live.reason || "" };
     let liveUrls = [];
     if (live.ok) {
@@ -17207,15 +17328,15 @@ async function runPerformPrJob(job) {
       favF.length ? (gitops ? "site.json sets no site icon" : "not emitted by the theme") : (gitops ? "site.json sets a site icon" : "already emitted"), favF);
     const images = imageSources(contentPages);
     const imgF = findingsImages(images, contentName);
-    const weightF = await findingsImageWeight(images);
+    const weightF = wants("images") ? await findingsImageWeight(images) : [];
     task("Image naming", imgF.filter((f) => f.task === "image-naming").length ? "fail" : "pass", `${images.length} image(s) inspected`, imgF);
     task("Image format + weight", weightF.length ? "fail" : "pass", weightF.length ? `${weightF.length} oversized` : "within budget", weightF);
-    const spellF = await findingsSpelling(contentPages, ai);
+    const spellF = wants("content") ? await findingsSpelling(contentPages, ai) : [];
     task("Spelling", spellF.length ? "fail" : "pass", spellF.length ? `${spellF.length} suspected misspelling(s)` : "no misspellings found", spellF);
     jobStep(job, 4, "done", `${favF.length + imgF.length + weightF.length + spellF.length} finding(s)`);
 
-    jobStep(job, 5, "running", "Reading every page for content problems...");
-    const auditF = await findingsPageAudit(contentPages, contentName, ai);
+    jobStep(job, 5, "running", wants("content") ? "Reading every page for content problems..." : "Page audit is out of scope for this run");
+    const auditF = wants("content") ? await findingsPageAudit(contentPages, contentName, ai) : [];
     // The empty pages, said once each. A published page the repository holds no
     // content for outranks anything a content pass could say about it.
     for (const pg of emptyPages) {
@@ -17232,7 +17353,12 @@ async function runPerformPrJob(job) {
     const applied = [];
     // Which audit each fix answers, so a finding can be told what became of it.
     const fixedTasks = new Set();
-    const record = (label, result, answers) => {
+    // Takes a thunk, not a value: the fix must not run at all when its check is
+    // out of scope, and an argument would already have been evaluated by the
+    // time the gate could refuse it.
+    const record = (label, make, answers) => {
+      if (!wantsLabel(label)) return;
+      const result = typeof make === "function" ? make() : make;
       applied.push({ label, ...result });
       job.prChanged.push(...(result.changed || []));
       if (answers && (result.changed || []).length) fixedTasks.add(answers);
@@ -17241,78 +17367,91 @@ async function runPerformPrJob(job) {
       else task(label, (result.changed || []).length ? "fixed" : "skipped", result.note);
       jobStep(job, 6, "running", label + " — " + result.note);
     };
-    const nameFix = fixBusinessName(themeAbs, contentPages, contentName, facts.name, P.themePath);
-    // blogname is the one place the page-level rename cannot reach: WordPress
-    // prints it in the title tag and the feed, and no page template contains it.
-    if (gitops) {
-      const siteName = GP.fixSiteName(tmp, contentName, facts.name);
-      nameFix.changed = [...(nameFix.changed || []), ...siteName.changed];
-      if (siteName.changed.length) nameFix.note = [nameFix.note, siteName.note].filter(Boolean).join(" · ");
+    if (wantsLabel("Business name")) {
+      const nameFix = fixBusinessName(themeAbs, contentPages, contentName, facts.name, P.themePath);
+      // blogname is the one place the page-level rename cannot reach: WordPress
+      // prints it in the title tag and the feed, and no page template contains it.
+      if (gitops) {
+        const siteName = GP.fixSiteName(tmp, contentName, facts.name);
+        nameFix.changed = [...(nameFix.changed || []), ...siteName.changed];
+        if (siteName.changed.length) nameFix.note = [nameFix.note, siteName.note].filter(Boolean).join(" · ");
+      }
+      record("Business name", nameFix, "business-name");
     }
-    record("Business name", nameFix, "business-name");
     // Redirect map first, then the rename that depends on it.
-    const urlFix = gitops
-      ? GP.fixUrlStructure(tmp, urls.renames || [], URL_RENAME_ENABLED)
-      : fixUrlStructure(themeAbs, muAbs, P.muPath, P.themePath, urls.renames || []);
-    job.urlRenames = urlFix.renamed || [];
-    record("Location + URL structure", urlFix, "url-structure");
+    if (wantsLabel("Location + URL structure")) {
+      const urlFix = gitops
+        ? GP.fixUrlStructure(tmp, urls.renames || [], URL_RENAME_ENABLED)
+        : fixUrlStructure(themeAbs, muAbs, P.muPath, P.themePath, urls.renames || []);
+      job.urlRenames = urlFix.renamed || [];
+      record("Location + URL structure", urlFix, "url-structure");
+    }
     // Where a 301 is written is the only part of the link fix that differs
     // between the models: a PHP map on one, resources/redirections.json on the other.
-    const linkFix = fixInternalLinks(themeAbs, P.themePath, job.prFindings, muPages,
-      gitops ? ((pairs) => GP.writeRedirects(tmp, pairs)) : null);
-    job.linkRedirects = linkFix.redirects || [];
-    record("Internal links", linkFix, "internal-links");
-    record("Spelling", fixSpelling(themeAbs, contentPages, job.prFindings, P.themePath), "spelling");
-    record("CTA on every page", fixCta(themeAbs, contentPages, job.prFindings, P.themePath), "cta");
+    if (wantsLabel("Internal links")) {
+      const linkFix = fixInternalLinks(themeAbs, P.themePath, job.prFindings, muPages,
+        gitops ? ((pairs) => GP.writeRedirects(tmp, pairs)) : null);
+      job.linkRedirects = linkFix.redirects || [];
+      record("Internal links", linkFix, "internal-links");
+    }
+    record("Spelling", () => fixSpelling(themeAbs, contentPages, job.prFindings, P.themePath), "spelling");
+    record("CTA on every page", () => fixCta(themeAbs, contentPages, job.prFindings, P.themePath), "cta");
     // Images last of the content fixes: it rewrites src attributes across every
     // template, so it should not race the edits above on the same files.
-    const imgFix = await performPrFixImages(themeAbs, contentPages, contentName, facts, P.themePath);
-    job.imageSwaps = imgFix.swaps || [];
-    // Then the images that are already the site's own. performPrFixImages only
-    // ever pulls in what is still on another domain, so anything sitting in the
-    // media library — badly named, oversized, or both — is invisible to it. This
-    // is not gated on PERFORM_PR_LOCALISE_IMAGES: nothing here reaches outside the
-    // repository or changes which photo a page shows, it renames and re-encodes
-    // files the site already owns.
-    if (gitops) {
-      // themeAbs, not tmp: on Model B themePath is "resources", and the media
-      // folder hangs off that. Handed the repository root this looked for
-      // <tmp>/media, found nothing, and reported "no resources/media on this
-      // site" — on a site with 25 of them.
-      const groom = await gitopsGroomLocalMedia(themeAbs, contentPages, contentName, facts);
-      job.imageSwaps = [...job.imageSwaps, ...(groom.swaps || [])];
-      job.mediaRenames = groom.renames || [];
-      // The note is appended whatever happened, including when this half did
-      // nothing. Reporting it only on success is how a path bug sat invisible:
-      // the groom said "no resources/media on this site" and the line was
-      // dropped, because the localise half had succeeded and owned the message.
-      imgFix.note = [imgFix.note, groom.note].filter(Boolean).join(" · ");
-      if ((groom.changed || []).length) {
-        imgFix.changed = [...(imgFix.changed || []), ...groom.changed];
-        imgFix.skipped = false;
+    if (wantsLabel("Image naming")) {
+      const imgFix = await performPrFixImages(themeAbs, contentPages, contentName, facts, P.themePath);
+      job.imageSwaps = imgFix.swaps || [];
+      job.imageRows = imgFix.rows || [];
+      job.imageHotlinked = imgFix.hotlinked || 0;
+      job.imageAltSeen = [];
+      // Then the images that are already the site's own. performPrFixImages only
+      // ever pulls in what is still on another domain, so anything sitting in the
+      // media library — badly named, oversized, or both — is invisible to it. This
+      // is not gated on PERFORM_PR_LOCALISE_IMAGES: nothing here reaches outside the
+      // repository or changes which photo a page shows, it renames and re-encodes
+      // files the site already owns.
+      if (gitops) {
+        // themeAbs, not tmp: on Model B themePath is "resources", and the media
+        // folder hangs off that. Handed the repository root this looked for
+        // <tmp>/media, found nothing, and reported "no resources/media on this
+        // site" — on a site with 25 of them.
+        const groom = await gitopsGroomLocalMedia(themeAbs, contentPages, contentName, facts);
+        job.imageSwaps = [...job.imageSwaps, ...(groom.swaps || [])];
+        job.imageRows = [...job.imageRows, ...(groom.rows || [])];
+        job.imageAltSeen = groom.altSeen || [];
+        job.mediaRenames = groom.renames || [];
+        // The note is appended whatever happened, including when this half did
+        // nothing. Reporting it only on success is how a path bug sat invisible:
+        // the groom said "no resources/media on this site" and the line was
+        // dropped, because the localise half had succeeded and owned the message.
+        imgFix.note = [imgFix.note, groom.note].filter(Boolean).join(" · ");
+        if ((groom.changed || []).length) {
+          imgFix.changed = [...(imgFix.changed || []), ...groom.changed];
+          imgFix.skipped = false;
+        }
+      }
+      record("Image naming", imgFix, "image-naming");
+      if ((imgFix.changed || []).length) {
+        fixedTasks.add("image-format");
+        fixedTasks.add("image-weight");
+        // The image fix pulls photos into the theme as sized WebP, so it answers the
+        // weight audit as well as the naming one. Only the findings knew that; the
+        // check itself was left reading "fail" after the thing it flagged was fixed.
+        const weightTask = job.prTasks.find((x) => x.label === "Image format + weight");
+        if (weightTask && weightTask.status === "fail") {
+          weightTask.status = "fixed";
+          weightTask.detail = imgFix.note || weightTask.detail;
+        }
       }
     }
-    record("Image naming", imgFix, "image-naming");
-    if ((imgFix.changed || []).length) {
-      fixedTasks.add("image-format");
-      fixedTasks.add("image-weight");
-      // The image fix pulls photos into the theme as sized WebP, so it answers the
-      // weight audit as well as the naming one. Only the findings knew that; the
-      // check itself was left reading "fail" after the thing it flagged was fixed.
-      const weightTask = job.prTasks.find((x) => x.label === "Image format + weight");
-      if (weightTask && weightTask.status === "fail") {
-        weightTask.status = "fixed";
-        weightTask.detail = imgFix.note || weightTask.detail;
-      }
-    }
-    record("Favicon", gitops ? GP.fixFavicon(tmp) : fixFavicon(themeAbs, contentPages, P.themePath, siteHost), "favicon");
-    record("Social sharing image", gitops ? GP.fixSocialImage(tmp, pages) : fixSocialImage(themeAbs, contentPages, P.themePath, siteHost));
-    record("Custom 404", gitops ? fixGitops404(tmp, brand, contentName) : fix404(themeAbs, P.themePath, brand));
-    record("Call Now", gitops ? fixGitopsCallNow(tmp, contentPages, chrome, facts.phone, brand) : fixCallNow(themeAbs, P.themePath, facts.phone, brand));
-    record("BLVD button ID", fixBlvd(themeAbs, contentPages, P.themePath));
-    record("Blog sidebar widget", gitops ? fixGitopsBlogSidebar(tmp) : fixBlogSidebar(themeAbs));
-    record("Blog link colour", gitops ? GP.fixBlogLinkColor(tmp, brand, PR_MARK) : fixBlogLinkColor(themeAbs, P.themePath, brand));
-    record("Clickable contact", fixClickable(themeAbs, contentPages, P.themePath), "clickable-contact");
+    record("Favicon", () => gitops ? GP.fixFavicon(tmp) : fixFavicon(themeAbs, contentPages, P.themePath, siteHost), "favicon");
+    record("Social sharing image", () => gitops ? GP.fixSocialImage(tmp, pages) : fixSocialImage(themeAbs, contentPages, P.themePath, siteHost));
+    record("Custom 404", () => gitops ? fixGitops404(tmp, brand, contentName) : fix404(themeAbs, P.themePath, brand));
+    record("Call Now", () => gitops ? fixGitopsCallNow(tmp, contentPages, chrome, facts.phone, brand) : fixCallNow(themeAbs, P.themePath, facts.phone, brand));
+    record("BLVD button ID", () => fixBlvd(themeAbs, contentPages, P.themePath));
+    record("Blog sidebar widget", () => gitops ? fixGitopsBlogSidebar(tmp) : fixBlogSidebar(themeAbs));
+    record("Blog link colour", () => gitops ? GP.fixBlogLinkColor(tmp, brand, PR_MARK) : fixBlogLinkColor(themeAbs, P.themePath, brand));
+    record("Clickable contact", () => fixClickable(themeAbs, contentPages, P.themePath), "clickable-contact");
     // Now — and only now — each finding learns what actually happened to it.
     // Kept on the job so the phase-4 findings (links, PageSpeed) get resolved
     // the same way when the report is written.
@@ -17355,8 +17494,11 @@ async function runPerformPrJob(job) {
     const auditWhy = P.dryRun ? "dry run, nothing pushed" : "nothing to change - no pull request needed";
     if (auditOnly) {
       for (const i of [8, 9, 10]) jobStep(job, i, "done", "skipped - " + auditWhy);
-      jobStep(job, 11, "running", "Running PageSpeed on the current site...");
-      const dryPsi = [await pageSpeedRun(P.liveUrl, "mobile"), await pageSpeedRun(P.liveUrl, "desktop")];
+      if (!wants("pagespeed")) jobStep(job, 11, "done", "out of scope for this run");
+      else jobStep(job, 11, "running", "Running PageSpeed on the current site...");
+      const dryPsi = wants("pagespeed")
+        ? [await pageSpeedRun(P.liveUrl, "mobile"), await pageSpeedRun(P.liveUrl, "desktop")]
+        : [];
       job.pageSpeed = dryPsi;
       const dryPsiF = findingsPageSpeed(dryPsi);
       const dryLine = (r) => r.ok ? `${r.strategy}: perf ${r.scores.performance ?? "-"} - a11y ${r.scores.accessibility ?? "-"} - best ${r.scores.bestPractices ?? "-"} - seo ${r.scores.seo ?? "-"}` : `${r.strategy}: ${r.reason}`;
@@ -17502,10 +17644,10 @@ async function runPerformPrJob(job) {
 
     // Last, because it must measure the site as released — after the fixes above
     // are live, not the state we started from.
-    jobStep(job, 11, "running", "Running PageSpeed on mobile...");
-    const psiMobile = await pageSpeedRun(P.liveUrl, "mobile");
-    jobStep(job, 11, "running", "Running PageSpeed on desktop...");
-    const psiDesktop = await pageSpeedRun(P.liveUrl, "desktop");
+    if (wants("pagespeed")) jobStep(job, 11, "running", "Running PageSpeed on mobile...");
+    const psiMobile = wants("pagespeed") ? await pageSpeedRun(P.liveUrl, "mobile") : { ok: false, strategy: "mobile", reason: "out of scope for this run", scores: {} };
+    if (wants("pagespeed")) jobStep(job, 11, "running", "Running PageSpeed on desktop...");
+    const psiDesktop = wants("pagespeed") ? await pageSpeedRun(P.liveUrl, "desktop") : { ok: false, strategy: "desktop", reason: "out of scope for this run", scores: {} };
     job.pageSpeed = [psiMobile, psiDesktop];
     const psiF = findingsPageSpeed(job.pageSpeed);
     const scoreLine = (r) => r.ok ? `${r.strategy}: perf ${r.scores.performance ?? "—"} · a11y ${r.scores.accessibility ?? "—"} · best ${r.scores.bestPractices ?? "—"} · seo ${r.scores.seo ?? "—"}` : `${r.strategy}: ${r.reason}`;
@@ -19650,7 +19792,18 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/perform-pr-run" && req.method === "POST") {
       // tedTaskId: the release task the checklist subtasks hang off, and where the
       // index comment lands. dryRun: audit everything, push nothing.
-      const { siteId, tedTaskId, dryRun } = JSON.parse(await readBody(req) || "{}");
+      // only: run just these checklist keys, e.g. ["images"] to re-run image
+      // optimization on its own. Omit for all thirteen.
+      const { siteId, tedTaskId, dryRun, only } = JSON.parse(await readBody(req) || "{}");
+      // Refused rather than ignored: a typo silently widening a one-check re-run
+      // into a full clone-and-merge is the failure this endpoint must not have.
+      const askedScope = scopedKeys({ only });
+      if (askedScope.unknown.length) {
+        return json(res, 400, {
+          error: "unknown check key(s): " + askedScope.unknown.join(", "),
+          valid: PRE_RELEASE_CHECKLIST.map((i) => i.key),
+        });
+      }
       const site = await findWebsite(siteId);
       if (!site) return json(res, 404, { error: "unknown siteId - refresh the site list" });
       if (!site.githubRepo) return json(res, 409, { error: site.businessName + " has no repository set" });
@@ -19669,8 +19822,9 @@ const server = http.createServer(async (req, res) => {
         muPath: target.muPath, liveUrl: site.liveUrl,
         existingSiteUrl: site.existingSiteUrl || "",
         tedTaskId: tedTaskId ? String(tedTaskId) : "", dryRun: !!dryRun,
+        only: [...askedScope.keys],
       });
-      return json(res, 202, { jobId: job.draftId, dryRun: !!dryRun, monitor: "/jobs" });
+      return json(res, 202, { jobId: job.draftId, dryRun: !!dryRun, only: [...askedScope.keys], monitor: "/jobs" });
     }
     if (p === "/api/enrich-run" && req.method === "POST") {
       const body0 = JSON.parse(await readBody(req) || "{}");
@@ -21024,7 +21178,7 @@ module.exports = {
   performPrReportHtml, performPrPrBody, performPrMarkerUrl, PERFORM_PR_STEPS,
   editReportHtml, writeEditReport, genericJobReportHtml, writeGenericJobReport,
   detectAttachmentKind, unzipEntry, extractDocxText, extractPdfText, isLegacyOfficeFile,
-  PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport,
+  PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport, scopedKeys, CHECK_KEY_BY_LABEL,
   srcRead, srcWrite, findingsGitopsFavicon, fixGitops404, fixGitopsCallNow, fixGitopsBlogSidebar,
   gitopsFixImages, gitopsImageTargets, gitopsRewriteImages, webpUnderBudget,
   gitopsGroomLocalMedia, localMediaRefs,
