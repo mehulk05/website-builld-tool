@@ -9392,12 +9392,18 @@ async function runJob(job) {
     // clone = legacy CLONE_MODE (kept, explicit env only).
     // stitch = the original Stitch generation (BUILD_ENGINE=stitch, for parity tests).
     const CLONE_ON = /^(1|on|true|yes)$/i.test(process.env.CLONE_MODE || "");
-    // webgen is the default engine now — it renders the full 4-page site
-    // (home/services/about/contact) that the GitOps pipeline ships. The older
-    // "editorial" engine is home-only; force it via payload/BUILD_ENGINE only for
-    // a home-only build. CLONE_MODE still wins when explicitly enabled.
+    // designgen is the default engine now — it scrapes the client's reference/existing
+    // site for palette + type and generates a consistent 4-page site (the cross-page
+    // design-consistency pass, unifyChrome/enforceContrast, lives in lib/designgen).
+    // webgen stays the fallback ONLY when there is no reference URL to design from —
+    // designgen throws without one, so a reference-less build must not silently break.
+    // Both are overridable via payload.engine / BUILD_ENGINE; the older "editorial"
+    // engine is home-only; CLONE_MODE still wins when explicitly enabled.
+    const hasDesignRef = !!((job.payload && (job.payload.referenceWebsite || job.payload.designReference))
+      || onb.referenceWebsite || onb.existingWebsite);
     const ENGINE = CLONE_ON ? "clone"
-      : String((job.payload && job.payload.engine) || process.env.BUILD_ENGINE || "webgen").toLowerCase();
+      : String((job.payload && job.payload.engine) || process.env.BUILD_ENGINE
+          || (hasDesignRef ? "designgen" : "webgen")).toLowerCase();
 
     // ---- EDITORIAL ENGINE (step 2, same slot as Stitch generation — the TED
     // constraint: this runs INSIDE the build job, so jobStep(2..) → postStatus fires
