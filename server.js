@@ -4863,15 +4863,42 @@ async function tedUploadTaskMedia(taskId, dataUri, filename) {
   }
 }
 
-/** Upload a whole capture set, one call per shot. Returns a per-shot outcome list. */
-async function tedUploadMockupSet(taskId, mockups) {
+/**
+ * Post one comment per captured page, with the screenshot inside the comment.
+ *
+ * Screenshots used to go to POST /api/tasks/{id}/media, which is TED's "reference images" strip —
+ * the wrong place: those read as inputs to the task, not as the work the tool just produced, and
+ * all four pages piled into one unlabelled gallery.
+ *
+ * TED's own multipart comment endpoint stores an attachment by embedding
+ * `<img src="data:...">` straight into the comment HTML (TaskService.addCommentMultipart), so a
+ * plain AI comment carrying the same markup renders identically — and keeps the author as the AI
+ * agent instead of whoever's token this tool happens to hold.
+ *
+ * One comment per page, each with its own eventKey, so a re-fire updates that page's comment
+ * rather than stacking a second copy.
+ */
+async function tedPostMockupComments(taskId, mockups) {
   const out = [];
   for (const s of mockups || []) {
-    if (!s || !s.dataUri) { out.push({ label: s && s.label, ok: false, error: (s && s.error) || "no image" }); continue; }
-    const ext = /webp/i.test(s.dataUri) ? "webp" : /png/i.test(s.dataUri) ? "png" : "jpg";
-    const slug = String(s.label || "page").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "page";
-    const r = await tedUploadTaskMedia(taskId, s.dataUri, `beta-${slug}.${ext}`);
-    out.push({ label: s.label, url: s.url, engine: s.engine || null, ...r });
+    const label = (s && s.label) || "page";
+    if (!s || !s.dataUri) {
+      out.push({ label, ok: false, error: (s && s.error) || "no image" });
+      continue;
+    }
+    const slug = String(label).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "page";
+    const heading = "<p><b>" + esc(label) + "</b>"
+      + (s.url ? ' &middot; <a href="' + esc(s.url) + '">' + esc(s.url) + "</a>" : "")
+      + (s.engine === "playwright" ? " <i>(Playwright fallback)</i>" : "")
+      + "</p>";
+    // data-attachment-type/data-filename mirror what addCommentMultipart writes, so TED's comment
+    // renderer treats this exactly like a user-uploaded image.
+    const img = '<img src="' + s.dataUri + '" data-attachment-type="image" data-filename="'
+      + esc("beta-" + slug + ".webp") + '" /><p></p>';
+    const r = await tedAiResult(taskId, heading + img, {
+      eventKey: "mockup-capture:" + taskId + ":" + slug,
+    });
+    out.push({ label, url: s.url, engine: s.engine || null, ok: !!r.ok, error: r.ok ? undefined : (r.reason || r.error) });
   }
   return out;
 }
@@ -7227,17 +7254,17 @@ async function runMockupCapture(job) {
       + (viaFallback ? " (" + viaFallback + " via Playwright fallback)" : ""));
 
     // 3 - attach to the task TED resolved for us, and say what happened in a comment.
-    jobStep(job, 2, "running", "Attaching to task " + targetTaskId);
+    jobStep(job, 2, "running", "Posting screenshots to task " + targetTaskId);
     if (!targetTaskId) {
       jobStep(job, 2, "done", "No target task - screenshots captured only");
     } else {
-      const uploads = await tedUploadMockupSet(targetTaskId, shots);
+      const uploads = await tedPostMockupComments(targetTaskId, shots);
       const landed = uploads.filter((u) => u.ok).length;
       const rows = uploads.map((u) => "<li>" + esc(u.label || "page") + " - "
-        + (u.ok ? "attached" + (u.engine === "playwright" ? " (Playwright fallback)" : "")
-                : "not attached: " + esc(String(u.error || "?"))) + "</li>").join("");
+        + (u.ok ? "posted" + (u.engine === "playwright" ? " (Playwright fallback)" : "")
+                : "not posted: " + esc(String(u.error || "?"))) + "</li>").join("");
       const html = "<p><b>Beta site mockups captured</b> - <a href=\"" + esc(root) + "/\">" + esc(root) + "</a></p>"
-        + "<p>" + landed + " of " + uploads.length + " page screenshots attached to this task.</p><ul>" + rows + "</ul>"
+        + "<p>" + landed + " of " + uploads.length + " page screenshots posted as comments above.</p><ul>" + rows + "</ul>"
         + "<p>This task is left <b>In Progress</b> for review - nothing is auto-approved.</p>";
       // tedAiResult, not tedSayAsAi: tedSayAsAi routes through tedHtml, which ESCAPES < > & because
       // it takes plain text and builds the markup itself. Handing it ready-made HTML posted the tags
@@ -7253,8 +7280,8 @@ async function runMockupCapture(job) {
       const commented = aiRes.ok;
       job.result = { betaUrl: root + "/", captured: okShots.length, attempted: shots.length,
                      attached: landed, uploads, commented };
-      if (landed) jobStep(job, 2, "done", landed + " attachment(s) on task " + targetTaskId + " (left In Progress)");
-      else jobStep(job, 2, "error", "No attachment landed: " + ((uploads[0] && uploads[0].error) || "?"));
+      if (landed) jobStep(job, 2, "done", landed + " screenshot comment(s) on task " + targetTaskId + " (left In Progress)");
+      else jobStep(job, 2, "error", "No screenshot comment landed: " + ((uploads[0] && uploads[0].error) || "?"));
     }
     job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs();
   } catch (e) {
