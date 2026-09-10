@@ -38,3 +38,6 @@ ted-subtasks.json
 # a single client's onboarding data and never belong in the repo.
 scratch-*.json
 scratch-*.js
+
+# Personal Claude Code settings (permissions etc). Not team-wide.
+.claude/settings.local.json
