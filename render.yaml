@@ -86,7 +86,7 @@ services:
       # NOTE: this is the API-GATEWAY path. The gateway maps /publicv2/** -> public-api /api/public/v2/**;
       # posting to the raw /api/public/v2/... URL is WAF-blocked (403) and /public/... is 404.
       - key: G99_STATUS_CALLBACK_URL
-        value: https://pub-api-dev.growthemr.com/publicv2/webhook/website-build-status
+        value: https://public-api-prod.growth99.com/publicv2/webhook/website-build-status
       - key: G99_STATUS_SECRET
         sync: false          # same value as WEBHOOK_SECRET (falls back to it when unset)
       # This service's own public base URL — used to turn /site/ and /reports/x.html into absolute
