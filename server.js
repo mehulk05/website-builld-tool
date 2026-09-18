@@ -9633,9 +9633,13 @@ async function runJob(job) {
     // GEN/site/. A main merge on 2026-08-25 dropped this call, which silently
     // reduced every build to home-only. generateWebgenSite writes all 4 pages
     // fresh each run, so the gitops compiler never picks up stale sub-pages.
-    const useWebgen = ENGINE === "webgen" && !isCloneBuild;
-    if (useWebgen) {
-      jobStep(job, 2, "running", "Scanning site + composing content (webgen)…");
+    // Extracted so the designgen branch below can call it too: webgen is both an
+    // engine in its own right and designgen's fallback, and the two must produce
+    // an identical job record apart from the engine name.
+    const runWebgenEngine = async ({ fallbackFrom = "" } = {}) => {
+      jobStep(job, 2, "running", fallbackFrom
+        ? "Composing content with webgen (designgen unavailable)…"
+        : "Scanning site + composing content (webgen)…");
       const existingUrl = job.payload && (job.payload.existingWebsite || job.payload.referenceWebsite);
       const { kit, pages } = await generateWebgenSite({ A, composed, existingUrl, pureScrape: !!(job.payload && job.payload.pureScrape) });
       const siteDir = path.join(GEN, "site");
@@ -9647,8 +9651,12 @@ async function runJob(job) {
         contact: { status: "done", bytes: pages.contact.length, error: "" },
       };
       job.homeContent = (kit.hero && [kit.hero.h1, kit.hero.body].filter(Boolean).join(" — ")) || (composed && composed.brief) || "";
-      jobStep(job, 2, "done", `4 pages generated (webgen · ${kit.theme.accent})`);
-      pushSubtaskStep(job, "generate_pages", "done", { detail: "4 pages generated (webgen)" });
+      // Recorded on the job, not just in the log: a site built by the fallback
+      // must not be read later as a designgen build that simply looks worse.
+      job.brandKit = { engine: "webgen", accent: kit.theme.accent, ...(fallbackFrom ? { fallbackFrom } : {}) };
+      const suffix = fallbackFrom ? ` · fallback from ${fallbackFrom}` : "";
+      jobStep(job, 2, "done", `4 pages generated (webgen · ${kit.theme.accent}${suffix})`);
+      pushSubtaskStep(job, "generate_pages", "done", { detail: `4 pages generated (webgen${suffix})` });
       job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
       try {
         const snapDir = path.join(GEN, "exports", job.draftId, "site");
@@ -9656,8 +9664,11 @@ async function runJob(job) {
         fs.cpSync(siteDir, snapDir, { recursive: true });
         job.zipUrl = `/api/export-zip?dir=${encodeURIComponent(`exports/${job.draftId}/site`)}&name=${encodeURIComponent(siteFolderName(job))}`;
       } catch (e) { console.warn("webgen site snapshot failed (non-fatal):", e.message); }
-      jobStep(job, 3, "done", "Assembled (webgen engine)");
-    }
+      jobStep(job, 3, "done", `Assembled (webgen engine${suffix})`);
+    };
+
+    const useWebgen = ENGINE === "webgen" && !isCloneBuild;
+    if (useWebgen) await runWebgenEngine();
 
     // ---- DESIGNGEN engine — the design-gen methodology ported in-tool
     // (scrape a reference URL → deterministic brand tokens → Gemini design brief
@@ -9665,38 +9676,72 @@ async function runJob(job) {
     // layer). Emits the same GEN/site contract, so the gitops path ships it
     // unchanged; premium.js rides along as GEN/site/assets/site.js → the
     // g99-site-js Elementor snippet (compile.js).
-    const useDesigngen = ENGINE === "designgen" && !isCloneBuild;
+    let useDesigngen = ENGINE === "designgen" && !isCloneBuild;
+    // Set when designgen could not finish and webgen took over, so the run below
+    // knows to build rather than skip.
+    let designgenFellBack = false;
     if (useDesigngen) {
       const { generateDesigngenSite } = require("./lib/designgen");
       const referenceUrl = (job.payload && (job.payload.referenceWebsite || job.payload.designReference)) || onb.referenceWebsite || onb.existingWebsite;
+      // Not a generation failure — the caller asked for designgen without giving it
+      // anything to work from. Falling back here would hide a misconfiguration.
       if (!referenceUrl) throw new Error("designgen engine: a referenceWebsite (design reference URL) is required");
       jobStep(job, 2, "running", `Design-gen: scraping ${String(referenceUrl).replace(/^https?:\/\//, "")} + composing brief…`);
       const siteDir = path.join(GEN, "site");
       fs.rmSync(siteDir, { recursive: true, force: true });   // never mix a prior engine's pages
-      const dg = await generateDesigngenSite({ referenceUrl, siteDir, log: (m) => console.log(`[designgen ${job.draftId}] ${m}`) });
-      for (const w of (dg.warnings || [])) console.warn(`[designgen ${job.draftId}] warning: ${w}`);
-      const bytesOf = (k) => (dg.pages[k] || "").length;
-      job.pages = {
-        home: { status: "done", bytes: bytesOf("home"), error: "" },
-        services: { status: "done", bytes: bytesOf("services"), error: "" },
-        about: { status: "done", bytes: bytesOf("about"), error: "" },
-        contact: { status: "done", bytes: bytesOf("contact"), error: "" },
-      };
-      job.homeContent = (composed && composed.brief) || "";
-      job.brandKit = { engine: "designgen", accent: dg.tokens.brand, ink: dg.tokens.ink, tint: dg.tokens.cream };
-      jobStep(job, 2, "done", `4 pages generated (designgen · brand ${dg.tokens.brand})`);
-      pushSubtaskStep(job, "generate_pages", "done", { detail: "4 pages generated (designgen)" });
-      job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
+      let dg = null;
       try {
-        const snapDir = path.join(GEN, "exports", job.draftId, "site");
-        fs.rmSync(snapDir, { recursive: true, force: true });
-        fs.cpSync(siteDir, snapDir, { recursive: true });
-        job.zipUrl = `/api/export-zip?dir=${encodeURIComponent(`exports/${job.draftId}/site`)}&name=${encodeURIComponent(siteFolderName(job))}`;
-      } catch (e) { console.warn("designgen site snapshot failed (non-fatal):", e.message); }
-      jobStep(job, 3, "done", "Assembled (designgen engine)");
+        dg = await generateDesigngenSite({
+          referenceUrl, siteDir,
+          // Who the client is, so designgen can tell its own logo from the
+          // reference's — see the provenance check in lib/designgen.
+          existingUrl: (job.payload && job.payload.existingWebsite) || onb.existingWebsite || "",
+          clientLogoUrl: onb.logoUrl || (A && (A.logo_file || A.logo)) || "",
+          log: (m) => console.log(`[designgen ${job.draftId}] ${m}`),
+        });
+      } catch (e) {
+        // A provider outage should cost this build its DESIGN, not its existence.
+        // Observed on dev 2026-09-18: one transient "503 model overloaded" ended a
+        // run that had already spent ~20 minutes scraping, screenshotting and
+        // writing the brief. webgen needs the same inputs, and unlike designgen it
+        // wraps every AI call — it degrades to onboarding-driven content instead of
+        // throwing — so it can still finish while Gemini is unwell.
+        console.error(`[designgen ${job.draftId}] generation failed: ${e.message}`);
+        job.designgenError = String(e.message).slice(0, 300);
+        useDesigngen = false;
+        designgenFellBack = true;
+        fs.rmSync(siteDir, { recursive: true, force: true });  // never ship a half-written designgen site
+        jobStep(job, 2, "running", `Design-gen unavailable (${String(e.message).slice(0, 60)}) — falling back to webgen…`);
+        await runWebgenEngine({ fallbackFrom: "designgen" });
+      }
+      if (dg) {
+        for (const w of (dg.warnings || [])) console.warn(`[designgen ${job.draftId}] warning: ${w}`);
+        const bytesOf = (k) => (dg.pages[k] || "").length;
+        job.pages = {
+          home: { status: "done", bytes: bytesOf("home"), error: "" },
+          services: { status: "done", bytes: bytesOf("services"), error: "" },
+          about: { status: "done", bytes: bytesOf("about"), error: "" },
+          contact: { status: "done", bytes: bytesOf("contact"), error: "" },
+        };
+        job.homeContent = (composed && composed.brief) || "";
+        job.brandKit = { engine: "designgen", accent: dg.tokens.brand, ink: dg.tokens.ink, tint: dg.tokens.cream };
+        jobStep(job, 2, "done", `4 pages generated (designgen · brand ${dg.tokens.brand})`);
+        pushSubtaskStep(job, "generate_pages", "done", { detail: "4 pages generated (designgen)" });
+        job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
+        try {
+          const snapDir = path.join(GEN, "exports", job.draftId, "site");
+          fs.rmSync(snapDir, { recursive: true, force: true });
+          fs.cpSync(siteDir, snapDir, { recursive: true });
+          job.zipUrl = `/api/export-zip?dir=${encodeURIComponent(`exports/${job.draftId}/site`)}&name=${encodeURIComponent(siteFolderName(job))}`;
+        } catch (e) { console.warn("designgen site snapshot failed (non-fatal):", e.message); }
+        jobStep(job, 3, "done", "Assembled (designgen engine)");
+      }
     }
 
-    if (!isCloneBuild && !isEditorialBuild && !useWebgen && !useDesigngen) {
+    // designgenFellBack matters here: the fallback clears useDesigngen, and
+    // useWebgen was never set for a designgen run — without it this guard opens
+    // and Stitch regenerates over the site webgen just produced.
+    if (!isCloneBuild && !isEditorialBuild && !useWebgen && !useDesigngen && !designgenFellBack) {
     // 3 — generate all pages with Stitch
     // TEMPORARY (design-quality dev cycle, DESIGN_QUALITY_PLAN.md): while iterating
     // on the generation prompt, DEV_PAGES=on cuts a build to home only — 1 Stitch

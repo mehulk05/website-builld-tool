@@ -130,6 +130,49 @@ t("processes the propagated chrome only when asked", () => {
   assert.ok(/:root\{--brand:#c0ccaa;--on-brand:#000000\}/.test(on.html), "mangled the :root token lock");
 });
 
+console.log("\npickReadable (rendered-contrast colour choice)");
+
+const { pickReadable } = require("./lib/designgen");
+const hexOf = (c) => "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
+
+t("keeps the author's hue rather than jumping to black", () => {
+  // Gold #b69c76 text on white fails at 2.62:1. The fix should be a DARKER GOLD,
+  // not black — the page's design intent survives.
+  const c = pickReadable([182, 156, 118], [255, 255, 255], LIGHT, 4.5);
+  assert.ok(c, "no colour found");
+  assert.ok(contrastRatio(c, [255, 255, 255]) >= 4.5, "still fails: " + hexOf(c));
+  // still recognisably gold: red channel stays ahead of blue
+  assert.ok(c[0] > c[2], "lost the hue, went grey/black: " + hexOf(c));
+});
+
+t("flips to dark text on a mid-luminance brand", () => {
+  // White on #b69c76 is 2.62:1 and no amount of darkening white keeps it white —
+  // the answer there is dark text on the gold button.
+  const c = pickReadable([255, 255, 255], [182, 156, 118], LIGHT, 4.5);
+  assert.ok(c && contrastRatio(c, [182, 156, 118]) >= 4.5, "unreadable: " + (c && hexOf(c)));
+  assert.ok(contrastRatio(c, [182, 156, 118]) > contrastRatio([255, 255, 255], [182, 156, 118]));
+});
+
+t("handles the nav case: light-header grey on a dark nav", () => {
+  // The actual job-217 defect: #3a3a3a on #000000 at 1.85:1.
+  const c = pickReadable([58, 58, 58], [0, 0, 0], LIGHT, 4.5);
+  assert.ok(c && contrastRatio(c, [0, 0, 0]) >= 4.5, "nav still unreadable: " + (c && hexOf(c)));
+});
+
+t("honours the large-text threshold", () => {
+  const strict = pickReadable([182, 156, 118], [255, 255, 255], LIGHT, 4.5);
+  const loose = pickReadable([182, 156, 118], [255, 255, 255], LIGHT, 3);
+  // A 3:1 requirement should permit a lighter (less altered) shade than 4.5:1.
+  assert.ok(contrastRatio(loose, [255, 255, 255]) < contrastRatio(strict, [255, 255, 255]) + 0.01);
+});
+
+t("gives up rather than inventing something unreadable", () => {
+  // Mid-grey background with a mid-grey token set: nothing clears 4.5:1, and
+  // returning null leaves the author's colour instead of a worse guess.
+  const c = pickReadable([137, 137, 137], [138, 138, 138], { onBrand: "#8f8f8f", ink: "#8b8b8b" }, 21);
+  assert.strictEqual(c, null);
+});
+
 console.log("\ncollapseBrokenImageFrames");
 
 t("collapses the wrapper, not just the image", () => {
