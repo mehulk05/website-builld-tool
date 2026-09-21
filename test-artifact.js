@@ -530,6 +530,87 @@ t("the asset route refuses a path that climbs out of the artifact", () => {
     "the asset route must stay public — a visitor loading the client's beta site has no admin key");
 });
 
+
+// ---- a designer's images into the client's own media library ---------------
+// Settled by three deploys against the live beta site, not by reading docs:
+//   - committing to resources/media alone does NOT ingest (29 pairs in the
+//     repo, 4 in the library — only the referenced ones);
+//   - "media:<ref>" inside a raw <img src> does NOT resolve: the deploy went
+//     green and the page shipped src="media:…" verbatim to the browser;
+//   - a STRUCTURED ref DOES ingest it (media id 137);
+//   - and {{SITE_URL}}/wp-content/uploads/<yyyy>/<mm>/<file>.webp then works
+//     anywhere, including inside raw HTML.
+
+const MEDIA = require("./lib/artifact/media");
+
+t("a ref is named for what the picture is, then the business and place", () => {
+  // The filename becomes the media item's title in the client's library, and
+  // "unpacked-023188aca50d" tells nobody anything.
+  const taken = new Set();
+  const ref = MEDIA.refName("Botox bundle", "assets/unpacked-023188aca50d.jpg", "NUVO Aesthetics Clinic", "Lehi UT", taken);
+  assert.match(ref, /^botox-bundle-nuvo-aesthetics-clinic-lehi-ut$/);
+});
+
+t("two images with the same alt text do not collide", () => {
+  const taken = new Set();
+  const a = MEDIA.refName("Hero", "a.jpg", "Biz", "", taken);
+  const b = MEDIA.refName("Hero", "b.jpg", "Biz", "", taken);
+  assert.notStrictEqual(a, b, "the second ref reused the first name: " + a);
+});
+
+t("a ref with no alt text still gets a usable name", () => {
+  const taken = new Set();
+  const ref = MEDIA.refName("", "assets/unpacked-023188aca50d.jpg", "Biz", "", taken);
+  assert.ok(ref.length > 3 && !ref.startsWith("-"), "unusable ref: " + ref);
+});
+
+t("the uploads url is the shape WordPress actually serves", () => {
+  // Measured: this exact URL returned 200 image/webp once the image was ingested.
+  const u = MEDIA.uploadsUrl("botox-bundle-nuvo", "2026/09");
+  assert.strictEqual(u, "{{SITE_URL}}/wp-content/uploads/2026/09/botox-bundle-nuvo.webp");
+});
+
+t("the sidecar carries exactly the four fields the reconciler reads", () => {
+  const s = JSON.parse(MEDIA.sidecar({ ref: "r", file: "r.webp", alt: "A" }));
+  assert.deepStrictEqual(Object.keys(s).sort(), ["alt", "caption", "file", "ref"]);
+  assert.strictEqual(s.file, "r.webp");
+});
+
+t("an anchor is a structured ref, because a raw one does not resolve", () => {
+  const w = MEDIA.anchorWidgets([{ ref: "r", file: "r.webp", alt: "A" }], "2026/09")[0];
+  assert.strictEqual(w.widgetType, "image", "an html widget would not ingest anything");
+  assert.strictEqual(w.settings.image.id, "media:r");
+  assert.strictEqual(w.settings.image.source, "library");
+  assert.match(w.settings.image.url, /^\{\{SITE_URL\}\}\/wp-content\/uploads\//);
+});
+
+t("svg is left alone — WordPress refuses the upload", () => {
+  // Converting it would put a broken image where a working file used to be.
+  assert.ok(!MEDIA.CONVERTIBLE.has(".svg"));
+  assert.ok(MEDIA.CONVERTIBLE.has(".png") && MEDIA.CONVERTIBLE.has(".jpg"));
+});
+
+t("the anchor placer prefers a page the repo has, and can make its own", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /function placeMediaAnchors[\s\S]*?\n\}/.exec(src);
+  assert.ok(m, "placeMediaAnchors is missing");
+  assert.match(m[0], /optimization-test/, "it does not look for the existing page");
+  assert.match(m[0], /g99-media/, "it has no fallback page of its own");
+  // Re-shipping must not pile another copy of every image onto the page.
+  assert.match(m[0], /startsWith\("g99med"\)/, "old anchors are not removed before adding new ones");
+});
+
+t("the ship path no longer points images at the build tool", () => {
+  // An artifact's unpack directory does not survive a container restart, so
+  // those URLs go dead and take the client's images with them.
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /async function runEnhancementJob[\s\S]*?\n\}/.exec(src);
+  assert.ok(m, "runEnhancementJob is missing");
+  assert.ok(!/G99_TOOL_PUBLIC_URL \+ ARTIFACT_ASSETS\.assetBase/.test(m[0]),
+    "the ship path still rewrites images to a build-tool URL");
+  assert.match(m[0], /localiseArtifactImages/, "the ship path does not localise the images");
+});
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* leave it */ }
 process.exit(fail ? 1 : 0);

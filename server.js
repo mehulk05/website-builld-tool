@@ -7410,6 +7410,72 @@ const ARTIFACT_VALIDATE = require("./lib/artifact/validate");
 const ARTIFACT_ASSETS = require("./lib/artifact/assets");
 
 /**
+ * Give every media item one structured reference, so WordPress ingests it.
+ *
+ * A media ref only resolves in a STRUCTURED field — measured: a "media:<ref>"
+ * inside a raw <img src> deployed green and shipped to the browser verbatim.
+ * So each image needs an anchor somewhere, and the pages themselves use the
+ * plain uploads URL.
+ *
+ * Prefers a page the repo already has over creating one. Mehul's call: another
+ * client's repo may not have optimization-test, so the fallback creates a page
+ * of our own. The risk, recorded rather than hidden: optimization-test belongs
+ * to something else, and if it is ever regenerated our anchors go with it and
+ * every page pointing at the uploads URL breaks at once. Switching to
+ * always-our-own is the one-line change of dropping the first branch.
+ *
+ * @returns {string} which page the anchors were written to
+ */
+function placeMediaAnchors(repoRoot, items, monthPath) {
+  const widgets = ARTIFACT_MEDIA.anchorWidgets(items, monthPath);
+  const pagesDir = path.join(repoRoot, "resources", "pages");
+  const existing = path.join(pagesDir, "optimization-test", "elementor.json");
+
+  if (fs.existsSync(existing)) {
+    try {
+      const doc = JSON.parse(fs.readFileSync(existing, "utf8"));
+      // Drop anchors from a previous run before adding this one's, or every
+      // ship would pile another copy of every image onto the page.
+      const strip = (n) => {
+        if (Array.isArray(n)) {
+          for (let i = n.length - 1; i >= 0; i--) {
+            if (n[i] && typeof n[i] === "object" && String(n[i].id || "").startsWith("g99med")) n.splice(i, 1);
+            else strip(n[i]);
+          }
+          return;
+        }
+        if (!n || typeof n !== "object") return;
+        for (const k of Object.keys(n)) strip(n[k]);
+      };
+      strip(doc);
+      // Append to the outermost element list, so nothing about the page's own
+      // layout is assumed.
+      const host = Array.isArray(doc.content) ? doc.content
+        : (Array.isArray(doc.elements) ? doc.elements : null);
+      if (host) {
+        host.push(...widgets);
+        fs.writeFileSync(existing, JSON.stringify(doc, null, 4) + "\n");
+        return "resources/pages/optimization-test";
+      }
+    } catch (e) { /* fall through and make our own */ }
+  }
+
+  // Our own page. Not linked from anywhere and template "elementor_canvas", so
+  // it renders nothing a visitor would find; it exists to hold references.
+  const dir = path.join(pagesDir, "g99-media");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "elementor.json"),
+    JSON.stringify({ schema_version: 1, elementor_version: "3", document_settings: {}, content: widgets }, null, 4) + "\n");
+  fs.writeFileSync(path.join(dir, "resource.json"),
+    JSON.stringify({ git_id: "g99-media", post_title: "Media library (Growth99)",
+      post_name: "g99-media", post_status: "draft", post_type: "page",
+      page_template: "elementor_canvas" }, null, 4) + "\n");
+  return "resources/pages/g99-media";
+}
+
+const ARTIFACT_MEDIA = require("./lib/artifact/media");
+
+/**
  * A preview URL that resolves to nothing, explained in the tab it opened in.
  *
  * Previews open in a new tab, so a JSON body would leave the reader staring at
@@ -8340,28 +8406,46 @@ async function runEnhancementJob(job) {
     fs.rmSync(siteDir, { recursive: true, force: true });
     fs.cpSync(row.unpack_dir, siteDir, { recursive: true });
 
-    // The designer's own images, pointed at somewhere the live site can reach.
+    // The designer's own images, converted and pointed at the client's own site.
     //
     // A relative "assets/hero.jpg" is correct inside the zip and wrong
-    // everywhere it gets displayed: the shipped page is an Elementor widget on
-    // a WordPress site at another origin, so the browser looks for the file
-    // under the PAGE's url and 404s. compileGitops cannot rescue it — the
-    // reconciler only resolves media refs in structured fields, so an <img>
-    // inside a widget has to arrive already carrying an absolute URL.
+    // everywhere it is displayed: the shipped page is an Elementor widget on a
+    // WordPress site at another origin, so the browser looks for the file under
+    // the PAGE's url and 404s.
     //
-    // Absolute, not root-relative, for exactly that reason: this HTML is read
-    // from the client's domain, not ours.
-    let pointed = 0;
-    for (const pg of report.pages) {
-      const f = path.join(siteDir, pg.file);
-      try {
-        const r = ARTIFACT_ASSETS.rewriteAssets(fs.readFileSync(f, "utf8"),
-          G99_TOOL_PUBLIC_URL + ARTIFACT_ASSETS.assetBase(row.id));
-        if (r.rewritten) { fs.writeFileSync(f, r.html); pointed += r.rewritten; }
-      } catch (e) { /* a page we cannot rewrite still ships; its images will not */ }
+    // This used to point them at the build tool instead, which was worse than
+    // it looked — an artifact's unpack directory does not survive a container
+    // restart, so those URLs go dead and take the client's images with them.
+    // Now each image becomes a WebP in resources/media and the page carries the
+    // uploads URL WordPress will serve it from. The write-out and the structured
+    // anchor that gets it ingested happen in /api/push-wordpress, which is the
+    // only place that can see what the client's repo already contains.
+    let mediaRes = { media: [], rewritten: 0, skipped: [], monthPath: ARTIFACT_MEDIA.currentMonthPath() };
+    try {
+      mediaRes = await ARTIFACT_MEDIA.localiseArtifactImages(siteDir, report.pages, {
+        businessName: job.businessName || "",
+        location: ((JOBS.get(row.draft_id) || {}).payload || {}).answers?.location || "",
+      });
+      const mdir = path.join(siteDir, "assets", "_media");
+      fs.mkdirSync(mdir, { recursive: true });
+      for (const m of mediaRes.media) fs.writeFileSync(path.join(mdir, m.file), m.buf);
+      // The manifest is the handshake with push-wordpress: it says which files
+      // are media and what each one's ref and alt text are.
+      fs.writeFileSync(path.join(siteDir, "assets", "_media.json"), JSON.stringify({
+        monthPath: mediaRes.monthPath,
+        media: mediaRes.media.map((m) => ({ ref: m.ref, file: m.file, alt: m.alt })),
+      }, null, 2));
+    } catch (e) {
+      // Images failing is not a reason to lose the designer's copy changes, so
+      // the run continues and the step says what was lost.
+      console.error("artifact media:", e.message);
+      mediaRes.skipped.push("the image pass failed: " + e.message);
     }
-    jobStep(job, 2, "done", report.pages.map((x) => x.slug).join(", ")
-      + (pointed ? ` · ${pointed} asset ref(s) pointed at ${G99_TOOL_PUBLIC_URL}` : ""));
+    const kb = Math.round(mediaRes.media.reduce((n, m) => n + m.buf.length, 0) / 1024);
+    jobStep(job, 2, mediaRes.skipped.length && !mediaRes.media.length ? "error" : "done",
+      report.pages.map((x) => x.slug).join(", ")
+      + (mediaRes.media.length ? ` · ${mediaRes.media.length} image(s) → WebP (${kb}KB), ${mediaRes.rewritten} ref(s) repointed` : "")
+      + (mediaRes.skipped.length ? ` · ${mediaRes.skipped.length} skipped` : ""));
 
     // 4 — store it as a version FIRST, so it is previewable in the history
     // browser even if everything after this fails.
@@ -21436,6 +21520,36 @@ const server = http.createServer(async (req, res) => {
           }
           for (const pslug of pages) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
+          // ---- the artifact's own images -------------------------------------
+          // Written straight into the clone rather than through compileGitops,
+          // because the anchor decision needs to see what this repo already has
+          // and only the clone knows that.
+          //
+          // Proven on the live site before this was written: committing to
+          // resources/media is not enough on its own (29 pairs in the repo, 4 in
+          // the library), and a "media:<ref>" inside a raw <img src> ships to the
+          // browser unresolved. What works is a structured anchor to get the file
+          // ingested, plus a plain uploads URL everywhere it is actually used —
+          // and both can go in the same commit.
+          const mediaManifest = path.join(GEN, "site", "assets", "_media.json");
+          if (fs.existsSync(mediaManifest)) {
+            let man = null;
+            try { man = JSON.parse(fs.readFileSync(mediaManifest, "utf8")); } catch (e) { man = null; }
+            const items = (man && Array.isArray(man.media)) ? man.media : [];
+            for (const it of items) {
+              const src = path.join(GEN, "site", "assets", "_media", it.file);
+              if (!fs.existsSync(src)) continue;
+              const to = path.join(tmpG, "resources", "media", it.file);
+              fs.mkdirSync(path.dirname(to), { recursive: true });
+              fs.writeFileSync(to, fs.readFileSync(src));
+              fs.writeFileSync(path.join(tmpG, "resources", "media", it.ref + ".json"), ARTIFACT_MEDIA.sidecar(it));
+            }
+            if (items.length) {
+              const placed = placeMediaAnchors(tmpG, items, man.monthPath);
+              console.log(`gitops: ${items.length} artifact image(s) into resources/media · anchors in ${placed}`);
+            }
+          }
+
           // Site identity: the tab title / og meta come from site.json (blogname),
           // which otherwise keeps the previous client's name.
           try {
