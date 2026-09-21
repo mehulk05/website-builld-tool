@@ -21704,9 +21704,8 @@ const server = http.createServer(async (req, res) => {
     // General-purpose zip export: any folder under generated/ (guarded against traversal),
     // packaged inside a zip so the top-level folder INSIDE the zip is `name` — e.g. a job's
     // snapshot at generated/exports/<draftId>/site becomes betasite.gogroth.com/index.html,
-    // betasite.gogroth.com/style.css, ... when unzipped. Compress-Archive normally flattens
-    // -Path 'dir\*' straight into the zip root, so the folder is staged under a temp parent
-    // named `name` first and THAT is what gets compressed.
+    // zipDir writes that folder name as each entry's path prefix, so the archive
+    // carries the top-level folder without staging a copy on disk first.
     if (p === "/api/export-zip") {
       const dirParam = (u.searchParams.get("dir") || "site").replace(/^\/+/, "").replace(/\.\./g, "");
       const nameParam = (u.searchParams.get("name") || "beta-site").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 80) || "beta-site";
@@ -21714,24 +21713,15 @@ const server = http.createServer(async (req, res) => {
       const genResolved = path.resolve(GEN);
       if (srcDir !== genResolved && !srcDir.startsWith(genResolved + path.sep)) return json(res, 400, { error: "invalid dir" });
       if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) return json(res, 404, { error: "nothing to export at " + dirParam });
-      const stageRoot = path.join(GEN, "_ziptmp", "z" + Date.now() + Math.floor(Math.random() * 1e6));
-      const stageNamed = path.join(stageRoot, nameParam);
-      const zipPath = stageRoot + ".zip";
-      try {
-        fs.mkdirSync(stageNamed, { recursive: true });
-        fs.cpSync(srcDir, stageNamed, { recursive: true });
-        await new Promise((resolve, reject) => {
-          require("child_process").execFile("powershell.exe",
-            ["-NoProfile", "-Command", `Compress-Archive -Path '${stageNamed}' -DestinationPath '${zipPath}' -Force`],
-            (e) => e ? reject(new Error("zip failed: " + e.message)) : resolve());
-        });
-        const buf = fs.readFileSync(zipPath);
-        res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${nameParam}.zip"` });
-        return res.end(buf);
-      } finally {
-        try { fs.rmSync(stageRoot, { recursive: true, force: true }); } catch (e) { /* ignore */ }
-        try { fs.rmSync(zipPath, { force: true }); } catch (e) { /* ignore */ }
-      }
+      // In-process, no shell. This used to run `powershell.exe Compress-Archive`,
+      // which does not exist in the deployed Linux image (playwright:*-jammy), so
+      // every download on dev answered 500 "spawn powershell.exe ENOENT" while
+      // working fine on a Windows dev box. zipDir also drops the copy-to-staging
+      // step, since it takes the top-level folder name as a prefix.
+      const { zipDir } = require("./lib/zip");
+      const buf = zipDir(srcDir, nameParam);
+      res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${nameParam}.zip"` });
+      return res.end(buf);
     }
 
     if (p === "/export-site") {
@@ -21739,14 +21729,13 @@ const server = http.createServer(async (req, res) => {
       const dirName = engine ? `site-${engine}` : "site";
       const siteDir = path.join(GEN, dirName);
       if (!fs.existsSync(siteDir)) return json(res, 404, { error: "assemble first" });
-      const zip = path.join(GEN, dirName + ".zip");
-      await new Promise((resolve, reject) => {
-        require("child_process").execFile("powershell.exe",
-          ["-NoProfile", "-Command", `Compress-Archive -Path '${siteDir}\\*' -DestinationPath '${zip}' -Force`],
-          (e) => e ? reject(new Error("zip failed: " + e.message)) : resolve());
-      });
+      // Same powershell-on-Linux bug as /api/export-zip. No prefix here: this
+      // route has always zipped the directory's CONTENTS, and a download that
+      // suddenly gained a wrapper folder would break anyone extracting it over
+      // an existing site.
+      const { zipDir } = require("./lib/zip");
       res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="beta-site${engine ? "-" + engine : ""}.zip"` });
-      return res.end(fs.readFileSync(zip));
+      return res.end(zipDir(siteDir, ""));
     }
 
     // What a designer will actually see on a GitOps site, before it is shipped
