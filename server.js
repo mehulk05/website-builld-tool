@@ -21712,16 +21712,61 @@ const server = http.createServer(async (req, res) => {
       const srcDir = path.resolve(path.join(GEN, dirParam));
       const genResolved = path.resolve(GEN);
       if (srcDir !== genResolved && !srcDir.startsWith(genResolved + path.sep)) return json(res, 400, { error: "invalid dir" });
-      if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) return json(res, 404, { error: "nothing to export at " + dirParam });
+      // generated/ is container-local and does not survive a redeploy, so a build
+      // whose pages are safe in Postgres still answered 404 here. Rehydrate from
+      // the stored HTML instead of blaming the caller for our own ephemerality.
+      let exportDir = srcDir;
+      let temp = "";
+      // An EMPTY directory counts as absent. zipDir refuses to build an archive
+      // with no entries, so without this a half-cleaned snapshot turns into a 500
+      // while the pages sit readable in Postgres.
+      const onDisk = fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory()
+        && fs.readdirSync(srcDir).length > 0;
+      if (!onDisk) {
+        const jobId = (dirParam.match(/^exports\/([^/]+)\/site\/?$/) || [])[1] || "";
+        const gen = jobId && HISTORY_DB.enabled() ? await HISTORY_DB.findGenerationByJob(jobId) : null;
+        const slugs = gen ? (gen.slugs || []) : [];
+        if (!slugs.length) return json(res, 404, { error: "nothing to export at " + dirParam });
+        temp = path.join(GEN, "_ziptmp", "z" + Date.now() + Math.floor(Math.random() * 1e6));
+        fs.mkdirSync(temp, { recursive: true });
+        let wrote = 0;
+        for (const slug of slugs) {
+          // The slug becomes a filename. It is ours, but it arrives from a database
+          // row, and a row that ever held a slash or a dot-dot would write outside
+          // the temp directory.
+          if (!/^[a-z0-9][a-z0-9_-]*$/i.test(String(slug))) continue;
+          const html = await HISTORY_DB.readPage(gen.client_key, gen.version, slug);
+          if (html == null) continue;
+          // Same mapping the site itself uses: home is the index, everything else
+          // is <slug>.html.
+          fs.writeFileSync(path.join(temp, slug === "home" ? "index.html" : `${slug}.html`), html);
+          wrote++;
+        }
+        // Rows exist but every page failed to decompress: that is an empty archive,
+        // not a download.
+        if (!wrote) { try { fs.rmSync(temp, { recursive: true, force: true }); } catch (e) { /* ignore */ } return json(res, 404, { error: "nothing to export at " + dirParam }); }
+        // assets/site.js is vendored, not stored per version — reattach it so the
+        // rehydrated download animates like the one built from disk.
+        try {
+          const { SITE_JS } = require("./lib/designgen");
+          fs.mkdirSync(path.join(temp, "assets"), { recursive: true });
+          fs.writeFileSync(path.join(temp, "assets", "site.js"), SITE_JS);
+        } catch (e) { /* the pages are the point; motion is not worth failing over */ }
+        exportDir = temp;
+      }
       // In-process, no shell. This used to run `powershell.exe Compress-Archive`,
       // which does not exist in the deployed Linux image (playwright:*-jammy), so
       // every download on dev answered 500 "spawn powershell.exe ENOENT" while
       // working fine on a Windows dev box. zipDir also drops the copy-to-staging
       // step, since it takes the top-level folder name as a prefix.
       const { zipDir } = require("./lib/zip");
-      const buf = zipDir(srcDir, nameParam);
-      res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${nameParam}.zip"` });
-      return res.end(buf);
+      try {
+        const buf = zipDir(exportDir, nameParam);
+        res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${nameParam}.zip"` });
+        return res.end(buf);
+      } finally {
+        if (temp) { try { fs.rmSync(temp, { recursive: true, force: true }); } catch (e) { /* ignore */ } }
+      }
     }
 
     if (p === "/export-site") {
