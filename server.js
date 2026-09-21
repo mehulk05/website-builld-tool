@@ -255,6 +255,50 @@ if (!STITCH_KEYS.length) console.warn("⚠ STITCH_API_KEY not set — Stitch gen
 else if (STITCH_KEYS.length > 1) console.log(`Stitch: ${STITCH_KEYS.length} keys pooled, will rotate on quota exhaustion`);
 if (!NOCODB_TOKEN) console.warn("⚠ NOCODB_TOKEN not set — the All Sites / Edit Sites website list will be empty until it's added to .env.");
 if (!GEMINI_KEYS.length) console.warn("⚠ GEMINI_KEYS not set — all AI features (CRO, prompt, bind, QC) will fail.");
+
+// Claude through the CLI: subscription capacity rather than metered keys.
+// Declared here, above the boot check that reads it — a `const` further down the
+// file is in its temporal dead zone while this runs, which fails at startup.
+const CLAUDE = require("./lib/llm/claude-call.js");
+const CLAUDE_ENABLED = process.env.CLAUDE_ENABLED !== "0";
+
+// Which provider will actually serve, said once at boot. Silence here is how a
+// misconfigured credential turns into "why is the Gemini bill unchanged".
+(async () => {
+  if (!CLAUDE_ENABLED) return console.log("Claude: disabled (CLAUDE_ENABLED=0) — Gemini serves every call.");
+  if (!CLAUDE.hasBinary()) return console.warn("⚠ Claude: the 'claude' CLI is not on PATH — Gemini serves every call.");
+  const kind = await CLAUDE.credentialKind().catch(() => "none");
+  const where = CLAUDE.credentialStore();
+  const say = {
+    grant:   `Claude: ready (${CLAUDE.DEFAULT_MODEL}) on a subscription grant from ${where} — primary provider, Gemini is the fallback.`,
+    token:   `Claude: ready (${CLAUDE.DEFAULT_MODEL}) on a setup-token from ${where} — long-lived, but it cannot refresh itself, so it must be replaced by hand when it finally expires.`,
+    apikey:  `⚠ Claude: no subscription grant — running on ANTHROPIC_API_KEY, which is METERED billing. Store a 'claude setup-token' grant to use the plan you already pay for.`,
+    ambient: `Claude: ready (${CLAUDE.DEFAULT_MODEL}) on the CLI's own login (CLAUDE_USE_AMBIENT). Smoke tests only — it also loads your ~/.claude, which can corrupt JSON output.`,
+    none:    `⚠ Claude: CLI found but no credential stored — Gemini serves every call. Run 'claude setup-token' and store the result.`,
+  }[kind];
+  console[kind === "grant" || kind === "token" || kind === "ambient" ? "log" : "warn"](say);
+
+  // designgen reaches Gemini directly and never passes through aiCall, so without
+  // this every designgen build stays on metered keys however the credential is set.
+  // Injected rather than imported there so these calls land in this job's cost meter.
+  if (CLAUDE_ENABLED && await CLAUDE.available().catch(() => false)) {
+    try {
+      require("./lib/designgen").setClaudeCall(async (parts, opts) => {
+        // designgen asks for up to 20k output tokens per page and passes no
+        // timeout of its own, so these calls inherit the provider's 2-minute
+        // default -- and a page that streams 70KB of HTML cannot finish inside
+        // it. Every page would be killed mid-answer and silently rewritten by
+        // Gemini, which is the opposite of why this wiring exists. Raised for
+        // this path only, and only as a floor, so a caller that asks for longer
+        // still gets what it asked for.
+        const txt = await CLAUDE.claudeCall(parts, { ...opts, timeoutMs: Math.max(Number(opts.timeoutMs) || 0, 900000) });
+        bumpUsage("claude");
+        return txt;
+      });
+      console.log("Claude: wired into designgen as well.");
+    } catch (e) { console.warn("could not wire Claude into designgen:", e.message); }
+  }
+})();
 // Live per-treatment photo search — real variety instead of the fixed ~14-photo
 // curated pool (which has shipped at least one plainly wrong photo — a
 // construction site under "Medical Weight Loss", a t-shirt elsewhere — because
@@ -379,20 +423,47 @@ async function ollamaCall(parts, opts = {}) {
   } finally { clearTimeout(timer); }
 }
 
-// Single entry point for the edit path. Anything that is not a known Ollama
-// model — including no choice at all — goes to Gemini untouched.
+// Single entry point for every AI call in the tool. Three providers, and the
+// order is deliberate:
+//
+//   1. an Ollama model the operator explicitly picked in the edit chat
+//   2. Claude, via the CLI — subscription capacity Growth99 already pays for
+//   3. Gemini — metered keys, and the safety net that has always been here
+//
+// Claude is tried first for ordinary calls because its capacity is bought and
+// unused, not because it is better at this. Every failure falls through to
+// Gemini, so no provider being down can stop a build. Gemini keeps its own key
+// rotation and model fallback underneath, untouched.
 async function aiCall(parts, opts = {}) {
   const model = String(opts.aiModel || "").trim();
-  if (!model || model === "gemini" || !isOllamaModel(model)) return geminiCall(parts, opts);
-  try {
-    return await ollamaCall(parts, { ...opts, model });
-  } catch (e) {
-    // A model someone picked to experiment with must not kill a real request.
-    // The job records which model actually produced the change.
-    console.warn(`ollama ${model} failed — falling back to Gemini:`, e.message);
-    if (typeof opts.onFallback === "function") opts.onFallback(model, e.message);
-    return geminiCall(parts, opts);
+
+  // An explicit choice in the edit chat outranks the chain — someone picking a
+  // model to compare against wants that model, not our preference order.
+  if (model && model !== "gemini" && isOllamaModel(model)) {
+    try {
+      return await ollamaCall(parts, { ...opts, model });
+    } catch (e) {
+      // A model someone picked to experiment with must not kill a real request.
+      // The job records which model actually produced the change.
+      console.warn(`ollama ${model} failed — falling back to Gemini:`, e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback(model, e.message);
+      return geminiCall(parts, opts);
+    }
   }
+  // "gemini" asked for by name skips Claude, for the same reason.
+  if (model === "gemini") return geminiCall(parts, opts);
+
+  if (CLAUDE_ENABLED && await CLAUDE.available().catch(() => false)) {
+    try {
+      const txt = await CLAUDE.claudeCall(parts, opts);
+      bumpUsage("claude");
+      return txt;
+    } catch (e) {
+      console.warn("claude failed — falling back to Gemini:", e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message);
+    }
+  }
+  return geminiCall(parts, opts);
 }
 
 // A quota-exhausted key answers with 429 (or 403 RESOURCE_EXHAUSTED) — same signal
@@ -1316,7 +1387,7 @@ async function generateWebgenSite({ A = {}, composed = {}, existingUrl = "", pur
   const runDefault = async () => {
     const team = (() => { try { return parseTeamRoster(A) || []; } catch { return []; } })();
     const scrapeP = existingUrl ? webgen.scrapeLite(existingUrl).catch((e) => { console.warn("webgen scrapeLite failed:", e.message); return null; }) : Promise.resolve(null);
-    const k = await webgen.composeBrandKit({ siteStruct: null, A, composed, team, geminiCall });
+    const k = await webgen.composeBrandKit({ siteStruct: null, A, composed, team, geminiCall: aiCall });
     const raw = await scrapeP;
     if (raw && raw.images && raw.images.length) {
       try {
@@ -1435,7 +1506,7 @@ async function generateWebgenSite({ A = {}, composed = {}, existingUrl = "", pur
         const st = struct.pages && struct.pages[key];
         if (!st || !(st.sections || []).length) { console.log(`[webgen] ${key}: no scraped structure — Approach-A fallback`); return null; }
         const shot = await refPageScreenshot(st.url || existingUrl).catch(() => null);
-        const b = await webgen.buildBlueprint({ pageKey: key, title, struct: st, A, geminiCall, screenshotB64: shot });
+        const b = await webgen.buildBlueprint({ pageKey: key, title, struct: st, A, geminiCall: aiCall, screenshotB64: shot });
         if (b) { console.log(`[webgen] ${key}: blueprint from real page — ${b.blocks.length} blocks${shot ? " (design-matched to screenshot)" : ""}`); return webgen.renderFromBlueprint(kit, b, title, imgPool); }
         console.log(`[webgen] ${key}: blueprint empty — Approach-A fallback`); return null;
       };
@@ -2689,7 +2760,7 @@ async function extractPdfText(buf) {
       { text: "Extract the plain text content from this PDF. Return ONLY the extracted text, no commentary, no markdown fences. If it is mostly non-text (e.g. a scanned image with no readable text), say so in one short line instead." },
       { inlineData: { mimeType: "application/pdf", data: buf.toString("base64") } },
     ];
-    return (await geminiCall(parts, { temperature: 0, maxOutputTokens: 4000, timeoutMs: 45000 })).trim();
+    return (await aiCall(parts, { temperature: 0, maxOutputTokens: 4000, timeoutMs: 45000 })).trim();
   } catch (e) { return null; }
 }
 
@@ -3081,7 +3152,7 @@ async function brandGuideHtml(brand, a) {
   const city = (a.location || "").split(",").slice(-2).join(",").trim();
   let c = {};
   try {
-    const t = await geminiCall([{ text:
+    const t = await aiCall([{ text:
       `Write brand-guideline copy for "${a.business_name}", a ${a.brand_aesthetic || "luxury"} medical-aesthetics practice in ${city}. Audience: ${a.ideal_patient || "premium clients"}. Return ONLY JSON: {"tagline":"short brand tagline","story":"2-3 sentence brand story","voice":["4 voice/tone adjectives"],"colorUse":{"primary":"how/where to use","secondary":"...","accent":"..."},"typographyNote":"1-2 sentences on the type system","iconStyle":"1 sentence","imageryStyle":"1-2 sentences on photography style","rationale":"2-3 sentence design rationale for the client"}` }],
       { temperature: 0.6, maxOutputTokens: 1200 });
     c = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
@@ -3143,7 +3214,7 @@ async function seoReportHtml(brand, a, dirName) {
   const kws = a.seo_keywords || [];
   let c = {};
   try {
-    const t = await geminiCall([{ text: `Write an SEO report explanation for "${a.business_name}" (medspa in ${a.location}), target keywords: ${kws.join(", ")}. Return ONLY JSON: {"summary":"2-3 sentence overview of SEO work done","technicalRecs":["5 technical SEO recommendations"],"contentOptimization":"2-3 sentences","explanation":"2-3 sentences explaining the AI SEO work in client-friendly language"}` }], { temperature: 0.5, maxOutputTokens: 1200 });
+    const t = await aiCall([{ text: `Write an SEO report explanation for "${a.business_name}" (medspa in ${a.location}), target keywords: ${kws.join(", ")}. Return ONLY JSON: {"summary":"2-3 sentence overview of SEO work done","technicalRecs":["5 technical SEO recommendations"],"contentOptimization":"2-3 sentences","explanation":"2-3 sentences explaining the AI SEO work in client-friendly language"}` }], { temperature: 0.5, maxOutputTokens: 1200 });
     c = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
   } catch (e) { c = {}; }
   const row = (p) => `<tr><td style="font-weight:600">${esc(p.name)}</td><td>${esc(p.title || "—")}</td><td style="color:var(--mut)">${esc((p.meta || "—").slice(0, 90))}</td><td>${p.jsonld ? "✓" : "—"}</td><td>${esc(p.alt)}</td><td style="font-weight:700;color:${p.score >= 80 ? "#2e7d5b" : p.score >= 65 ? "#a9760f" : "#be382b"}">${p.score}</td></tr>`;
@@ -3274,7 +3345,7 @@ async function croAudit(src) {
   if (shotB64) parts.push({ inline_data: { mime_type: "image/png", data: shotB64 } });
   let obj;
   try {
-    const t = await geminiCall(parts, { temperature: 0.4, maxOutputTokens: 8000 });
+    const t = await aiCall(parts, { temperature: 0.4, maxOutputTokens: 8000 });
     obj = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
   } catch (e) { throw new Error("CRO audit failed: " + e.message); }
   const cats = ["vision", "ux", "cro", "content"];
@@ -4545,7 +4616,7 @@ async function matchSiteAI(text, sites) {
     'Return ONLY JSON: {"siteId":"<exact siteId from the list, or empty if unclear>","instruction":"<the change, 1-3 sentences>","confidence":<0-1>}',
     "If the email does not clearly name one of these websites, return an empty siteId. Never guess.",
   ].join("\n");
-  const raw = await geminiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 500 });
+  const raw = await aiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 500 });
   let d = {}; try { d = JSON.parse(stripFence(raw)); } catch (e) { return null; }
   const site = sites.find(s => s.siteId === String(d.siteId || "").trim());
   if (!site) return null;
@@ -7039,7 +7110,7 @@ async function wqViewportScores(shots) {
   }
   if (parts.length === 1) return {};
   try {
-    const t = await geminiCall(parts, { temperature: 0.3, maxOutputTokens: 1500 });
+    const t = await aiCall(parts, { temperature: 0.3, maxOutputTokens: 1500 });
     return JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
   } catch (e) { return {}; }
 }
@@ -8943,10 +9014,10 @@ ${(raw.text || "").slice(0, 14000)}`;
   for (let i = 0; i < budgets.length && !kit; i++) {
     const cap = budgets[i];
     let rawTxt;
-    try { rawTxt = await geminiCall(parts, { temperature: 0.7, maxOutputTokens: cap, timeoutMs: 90000, model: preferred }); }
+    try { rawTxt = await aiCall(parts, { temperature: 0.7, maxOutputTokens: cap, timeoutMs: 90000, model: preferred }); }
     catch (e) {
       console.warn(`brandkit: model failed @${cap} (${String(e.message).slice(0, 80)}) — default chain`);
-      try { rawTxt = await geminiCall(parts, { temperature: 0.7, maxOutputTokens: cap, timeoutMs: 90000 }); }
+      try { rawTxt = await aiCall(parts, { temperature: 0.7, maxOutputTokens: cap, timeoutMs: 90000 }); }
       catch (e2) { console.warn(`brandkit: default chain also failed @${cap} (${String(e2.message).slice(0, 80)})`); continue; }
     }
     const txt = rawTxt.trim().replace(/^```json?/i, "").replace(/```$/, "").trim();
@@ -9336,7 +9407,7 @@ async function recontentTemplate(html, A) {
   ].join("\n");
 
   let raw;
-  try { raw = await geminiCall([{ text: prompt }], { temperature: 0.45, maxOutputTokens: 32000, timeoutMs: 150000 }); }
+  try { raw = await aiCall([{ text: prompt }], { temperature: 0.45, maxOutputTokens: 32000, timeoutMs: 150000 }); }
   catch (e) { console.warn("  recontent: gemini failed, keeping reskinned template:", e.message.slice(0, 120)); return html; }
   let out = String(raw || "").trim().replace(/^```(?:html)?\s*/i, "").replace(/```\s*$/i, "").trim();
 
@@ -9673,7 +9744,22 @@ async function runJob(job) {
       jobStep(job, 2, "running", `Design-gen: scraping ${String(referenceUrl).replace(/^https?:\/\//, "")} + composing brief…`);
       const siteDir = path.join(GEN, "site");
       fs.rmSync(siteDir, { recursive: true, force: true });   // never mix a prior engine's pages
-      const dg = await generateDesigngenSite({ referenceUrl, siteDir, log: (m) => console.log(`[designgen ${job.draftId}] ${m}`) });
+      // The client's own details, which designgen previously never received — it
+      // was handed only a reference URL, so every page was written from a
+      // competitor's scrape and the business name had to be invented.
+      const dgClient = {
+        name: job.businessName || A.business_name || "",
+        location: A.location || "",
+        phone: A.phone_for_website || "",
+        description: A.business_description || "",
+        why: A.why_patients_choose || "",
+        idealPatient: A.ideal_patient || "",
+        services: Array.isArray(A.services_offered) ? A.services_offered.join(", ") : (A.services_offered || ""),
+        revenueServices: Array.isArray(A.revenue_services) ? A.revenue_services.join(", ") : (A.revenue_services || ""),
+        cta: A.primary_cta || "",
+        aesthetic: A.brand_aesthetic || "",
+      };
+      const dg = await generateDesigngenSite({ referenceUrl, siteDir, client: dgClient, log: (m) => console.log(`[designgen ${job.draftId}] ${m}`) });
       for (const w of (dg.warnings || [])) console.warn(`[designgen ${job.draftId}] warning: ${w}`);
       const bytesOf = (k) => (dg.pages[k] || "").length;
       job.pages = {
@@ -10708,7 +10794,7 @@ async function runFeedbackJob(job) {
       log: (m) => console.log(`[feedback ${job.draftId}] ${m}`),
       // One model call per section. The screenshot rides along when there is
       // one — a note like "this looks cramped" is hard to act on from markup.
-      ai: async (prompt, imagePart) => geminiCall(
+      ai: async (prompt, imagePart) => aiCall(
         imagePart ? [{ text: prompt }, imagePart] : [{ text: prompt }],
         { temperature: 0.25, maxOutputTokens: 12000, timeoutMs: 60000 }),
     });
@@ -12195,7 +12281,7 @@ async function composeCorePagePrompt(key, struct, A, composed, allStruct) {
     `Specify every section in order with concrete copy direction and imagery direction. 300-450 words.`,
   ].filter((x) => x !== "").join("\n");
 
-  return stripFence(await geminiCall([{ text: p }], { temperature: 0.5, maxOutputTokens: 1600, timeoutMs: 60000 }));
+  return stripFence(await aiCall([{ text: p }], { temperature: 0.5, maxOutputTokens: 1600, timeoutMs: 60000 }));
 }
 
 async function scrapeReferenceServiceStructure(refUrl) {
@@ -12230,7 +12316,7 @@ async function composeServicePagePrompt(svc, refStruct, existing, A, composed, c
     `Brand system to obey exactly: primary ${composed.primary}, secondary ${composed.secondary}, accent ${composed.accent}; headings "${composed.headingFont}", body "${composed.bodyFont}".`,
     `The brief must specify every section in order with concrete copy direction, demand rich professional medical-aesthetic photography, and stay conversion-focused. 250-400 words.`,
   ].filter(Boolean).join("\n");
-  return stripFence(await geminiCall([{ text: p }], { temperature: 0.5, maxOutputTokens: 1400, timeoutMs: 60000 }));
+  return stripFence(await aiCall([{ text: p }], { temperature: 0.5, maxOutputTokens: 1400, timeoutMs: 60000 }));
 }
 // Hard technical constraint appended to every service-page prompt (composed or
 // fallback): the page's <head> is stripped for the WP template, so custom
@@ -12287,7 +12373,7 @@ function serviceSectionSpec(svc, A, composed, ref, city) {
 async function generateServiceTemplate(svc, A, composed, ref, city, brief) {
   const spec = (brief && brief.length > 120) ? brief : serviceSectionSpec(svc, A, composed, ref, city);
   const prompt = `${composed.brief || ""}\n\n${spec}${stylingConstraint(composed)}\n\nReturn ONE complete, responsive, production-quality HTML document (<!doctype html> … </html>). No markdown fences, no commentary.`;
-  const html = stripFence(await geminiCall([{ text: prompt }], { temperature: 0.55, maxOutputTokens: 16000, timeoutMs: 120000 }));
+  const html = stripFence(await aiCall([{ text: prompt }], { temperature: 0.55, maxOutputTokens: 16000, timeoutMs: 120000 }));
   // embedPageAssets (not splitPage().main) — the <head>'s fonts/styles/config MUST
   // travel with the markup, or every class defined there dies in the WP template.
   const main = embedPageAssets(html);
@@ -12314,7 +12400,7 @@ async function cloneServicePage(templateMain, svc, A, composed, city) {
     `Output ONLY the rewritten markup (the <main> plus any style/link/script blocks it came with) — no <html>, no <head>, no commentary, no markdown fences.`,
     `\nTEMPLATE <main>:\n${templateMain}`,
   ].join("\n");
-  const out = stripFence(await geminiCall([{ text: prompt }], { temperature: 0.5, maxOutputTokens: 16000, timeoutMs: 120000 }));
+  const out = stripFence(await aiCall([{ text: prompt }], { temperature: 0.5, maxOutputTokens: 16000, timeoutMs: 120000 }));
   const m = out.match(/<main[\s\S]*<\/main>/i);
   return (m ? m[0] : out).trim() || templateMain;
 }
@@ -14584,7 +14670,7 @@ async function inspectMobileScreenshot(capture, sourceContext = "") {
     capture.layout ? `BROWSERLESS DOM GEOMETRY:\n${JSON.stringify(capture.layout)}` : "",
     'Return ONLY minified JSON: {"pass":true|false,"issues":[{"kind":"short stable id","severity":"high|medium|low","description":"specific visible defect","evidence":"what and where in screenshot","fixHint":"precise CSS/layout direction"}]}.',
   ].join("\n");
-  const raw = await geminiCall([{ text: prompt }, { inline_data: { mime_type: mime, data: fs.readFileSync(diskPath).toString("base64") } }],
+  const raw = await aiCall([{ text: prompt }, { inline_data: { mime_type: mime, data: fs.readFileSync(diskPath).toString("base64") } }],
     { temperature: 0.1, maxOutputTokens: 1800, timeoutMs: 60000 });
   const d = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
   const reported = (Array.isArray(d.issues) ? d.issues : []).slice(0, 12).map((x) => ({
@@ -14628,7 +14714,7 @@ async function verifyResponsiveDiff(rows, diff, onlyIds = null) {
     ...issues.map((issue) => `${issue.id} | page=${issue.page} | template=${issue.file} | ${issue.description} | evidence=${issue.evidence || "none"} | requested direction=${issue.fixHint || "none"}`),
     "", 'Return ONLY minified JSON: {"results":[{"id":"slug:number","done":true|false,"lines":[1],"reason":"specific short reason"}]}',
   ].join("\n");
-  const raw = await geminiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 3000, timeoutMs: 60000, json: true });
+  const raw = await aiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 3000, timeoutMs: 60000, json: true });
   const data = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
   const results = Array.isArray(data.results) ? data.results : [];
   const top = Math.min(changes.length, CHANGE_CAP);
@@ -14657,7 +14743,7 @@ async function repairResponsiveFile(rel, current, misses, capture) {
     capture.layout ? `\nMEASURED BROWSERLESS DOM GEOMETRY (authoritative for which elements really overflow/overlap):\n${JSON.stringify(capture.layout)}` : "",
     "", "CURRENT SOURCE:", "-----", current, "-----", "", "Return the complete modified file now.",
   ].join("\n");
-  return stripFence(await geminiCall([
+  return stripFence(await aiCall([
     { text: prompt },
     { inline_data: { mime_type: mime, data: fs.readFileSync(diskPath).toString("base64") } },
   ], { temperature: 0.1, maxOutputTokens: 16000, timeoutMs: 90000 }));
@@ -20811,7 +20897,7 @@ const server = http.createServer(async (req, res) => {
         `{"primary":"#hex","secondary":"#hex","accent":"#hex","headingFont":"a Google serif display font name","bodyFont":"a clean Google sans font name","imageryDirection":"2-3 sentences of concrete photographic art direction","brief":"a DETAILED, multi-paragraph art-direction + build brief (250-400 words) written as concrete design directives: overall look & feel, layout sophistication and section rhythm, typographic system, color usage, component styling, the specific imagery to use per section, and the exact CRO fixes this new site must implement based on the audit above. Be specific, not vague."}`,
       ].join("\n");
       try {
-        const t = await geminiCall([{ text: prompt }], { temperature: 0.6, maxOutputTokens: 4000 });
+        const t = await aiCall([{ text: prompt }], { temperature: 0.6, maxOutputTokens: 4000 });
         const obj = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
         // Fold imagery direction into the brief so downstream generation always sees it.
         if (obj.imageryDirection && obj.brief && !obj.brief.includes(obj.imageryDirection.slice(0, 30))) {
@@ -21607,7 +21693,7 @@ const server = http.createServer(async (req, res) => {
           `File: ${f}\n----- FILE CONTENT START -----\n${content}\n----- FILE CONTENT END -----`,
           `Return ONLY the complete corrected file content. No markdown fences, no commentary.`,
         ].join("\n\n");
-        let fixedContent = await geminiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 16000, timeoutMs: 60000 });
+        let fixedContent = await aiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 16000, timeoutMs: 60000 });
         fixedContent = fixedContent.replace(/^```(?:php)?\n?/, "").replace(/\n?```\s*$/, "");
         if (!fixedContent.trim().startsWith("<?php") && content.trim().startsWith("<?php")) continue; // sanity: don't commit garbage
         // Exact comparison, not trimmed: a Pint fix is often JUST a trailing-newline/whitespace

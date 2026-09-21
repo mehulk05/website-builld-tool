@@ -1,4 +1,76 @@
-# Plan: Ship a designer's upload as a job, end to end  (started 2026-09-08)
+# Plan: Claude as primary LLM, via the CLI (g99-desk pattern)  (started 2026-09-18)
+
+Goal: beta-site builds run on Claude through the Claude Code CLI — spending the
+Growth99 Max subscription instead of metered Gemini keys — with Gemini kept as
+the automatic fallback, so no provider outage and no expired credential can stop
+the build queue.
+
+Definition of done: a real build job from the onboarding webhook completes with
+the job record showing `provider: claude`, and killing the Claude credential
+makes the same job complete on Gemini without operator intervention.
+
+## What exists already (read out of the code, not assumed)
+
+| Piece | Where | State |
+|---|---|---|
+| Single AI entry point | `geminiCall(parts, opts)`, server.js:285 | 22 direct call sites |
+| Second-provider precedent | `ollamaCall` + `aiCall`, server.js:384 | same signature, try/catch → Gemini fallback. This is the pattern to copy |
+| Key rotation + model fallback | `geminiCall` | rotates `GEMINI_KEYS`, falls through `GEMINI_FALLBACK_MODELS` on 429/503/404/hang |
+| Cost meter | `bumpUsage("gemini")` | one counter; provider recorded on the job |
+| Vision already in use | `blueprint.js` passes `screenshotB64` | so the Claude path must carry images |
+| Durable store across redeploys | NocoDB (`NOCODB_TOKEN`) | where a rotating grant can live |
+| Local-vs-deployed check | `isLocalRequest`, server.js | already used to refuse launching processes on the server |
+| `ANTHROPIC_API_KEY` in .env | .env | **currently dead config — nothing reads it** |
+| Runtime is Docker | Dockerfile (Playwright jammy base) | has Node + npm, so `npm i -g @anthropic-ai/claude-code` is one line |
+
+| # | Task | Files / area | Status | Notes |
+|---|------|--------------|--------|-------|
+| 1 | Parts adapter: Gemini → Claude | lib/llm/claude-parts.js | ✅ done | 8 unit tests pass; unsupported image types and empty parts dropped rather than sent |
+| 2 | `claudeCall(parts, opts)` over the CLI | lib/llm/claude-call.js | ✅ done | Live run: JSON text in 8s, vision correctly read a generated PNG. `--tools ""` verified to block file reads by canary test (control leaked, guarded run did not) |
+| 3 | Credential storage | lib/llm/claude-credential.js | ✅ done | 22 unit tests. Three backends: NocoDB, `CLAUDE_CREDENTIAL` in .env (rotation rewrites the line in place), local file. Grant detection, rotation read-back, older-grant-ignored race guard |
+| 4 | Availability check | lib/llm/claude-call.js | ✅ done | Verified both ways at boot; 60s TTL cache so the chain doesn't hit NocoDB per call |
+| 5 | Chain it: Claude → Gemini | server.js | ✅ done | 19 call sites renamed to `aiCall`; both webgen injection points routed too; `geminiCall` left as the pure-Gemini leaf. Explicit model choices still bypass the chain |
+| 6 | Meter + record the real provider | server.js | ✅ done | `bumpUsage("claude")`; boot line names the credential kind, so a metered key can't masquerade as the subscription |
+| 7 | Install the CLI in the image | Dockerfile | ✅ done | `npm i -g @anthropic-ai/claude-code` behind `INSTALL_PROVIDER_CLIS`, default true |
+| 8 | Config plumbing | .env.example | ✅ done | Documented. Grant now outranks `ANTHROPIC_API_KEY` so a stale key cannot silently move builds onto metered billing |
+| 9 | Concurrency guard on rotation | lib/llm/claude-credential.js | ✅ done | `expiresAt` comparison + in-process serialisation, tested to survive a rejection. Cross-instance racing still open — see below |
+| 10 | Test a real build end to end | run | ✅ done | Onboarding sample → brand kit → 4 pages, `served by CLAUDE`, 22.4s, claude 1 / gemini 0. Fallback also proven live: before the token was stored the same demo failed over to Gemini in 4.4s and still completed |
+| 12 | JSON parity with Gemini's response mime type | lib/llm/claude-parts.js | ✅ done | `trimToJsonValue` — Claude appended a closing remark after valid JSON, `composeBrandKit` swallowed the parse error and shipped **placeholder copy** with no warning. 10 tests incl. the real 4,978-char capture |
+| 11 | Role scoping for designers | server.js, TED ticket | ⏳ pending | **Carried over** from the closed 2026-09-08 plan; unrelated to this feature but still open |
+
+## Known limits
+
+- **Cross-instance rotation is still a race.** Two containers refreshing in the same moment can orphan a grant. Narrowed by the `expiresAt` comparison and closed *within* one process; closing it across instances needs a real lock. Loud and recoverable by re-pasting, so not worth a distributed lock today.
+- **`temperature` and `maxOutputTokens` are accepted and ignored** on the Claude path — the headless CLI exposes no flag for either. Call sites pass them for Gemini; the signature stays identical so nothing has to know.
+- **Ambient mode is smoke-test only.** It loads the developer's own `~/.claude`, so a personal CLAUDE.md or hook lands in model output. Measured, not feared: the model-picker footer from a personal CLAUDE.md corrupted JSON on this provider's first run.
+| 11 | Role scoping for designers | server.js, TED ticket | ⏳ pending | **Carried over** from the closed 2026-09-08 plan; unrelated to this feature but still open. TED SSO hands every user the full admin key |
+
+## Decision taken (2026-09-18)
+
+**Credential storage: option B** — the whole grant lives in NocoDB, is written to
+`.credentials.json` for each call, and whatever the CLI rotates it to is read back
+and persisted. This is the full g99-desk pattern.
+
+Rejected: a bare `CLAUDE_CODE_OAUTH_TOKEN` env var (option A) — g99-desk
+established by experiment that it carries an access token with no refresh token
+beside it, so on expiry it stays dead until a human re-pastes, which on a build
+queue is silent stoppage. Also rejected: Claude for local runs only (option C),
+which would leave the subscription mostly unspent.
+
+## Notes
+
+- **Licensing.** Same caveat g99-desk documents: Anthropic doesn't allow third-party developers to offer claude.ai login or resell subscription rate limits. This is Growth99 building its own client sites on its own subscription with no client ever seeing a Claude login — the internal-automation reading. Worth re-checking if build volume grows, since a Max plan is sized for one person working, not a queue.
+- **Tier aliases over pinned IDs** — `sonnet` / `opus` rather than a dated model ID, so a new release doesn't need a redeploy.
+- **Gemini is not being removed.** It keeps its key rotation and model fallback and remains the safety net.
+
+---
+
+## Archive
+
+### Completed: Plan: Ship a designer's upload as a job, end to end  (started 2026-09-08, closed 2026-09-18)
+
+Closed with row 9 (role scoping for designers) still open — carried forward as
+row 11 of the active plan above so it is not lost.
 
 Goal: a designer uploads a zip and lands on a job page that shows the whole
 route to the live beta site - Elementor conversion, PR, merge checks, merge,
@@ -88,7 +160,6 @@ My suggestion: keep the machine type `enhancement` exactly as you asked - so
 that is what the run actually is. Say the word if you would rather it read
 "Enhancements".
 
-## Archive
 ### Completed: Plan: Make every list page fast  (started 2026-09-08)  - closed 2026-09-08
 Goal: no screen in the tool waits on the database for a page of rows it is not
 going to show — done = every list is paged, every count is counted where the
