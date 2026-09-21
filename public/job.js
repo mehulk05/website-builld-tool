@@ -426,6 +426,65 @@ const jobBeta = (j) => j.liveUrl || (j.payload && (j.payload.liveUrl || j.payloa
 
 // Who this run is for, and where it builds to — the information the onboarding
 // form brought in. Sits at the top so a run is identifiable at a glance.
+
+// What a designer-upload run produced, in the three forms worth looking at.
+//
+// They are genuinely different things and the difference is the point: the zip
+// is what the designer handed over, the version is what the tool made of it
+// (flattened, images extracted and repointed), and the live site is what a
+// visitor sees once the deploy has run. When they disagree, which pair
+// disagrees is the whole diagnosis — that is how the "R / Unpacking..." bug was
+// found, and the job page could not show it.
+function artifactCard(j) {
+  if (j.type !== "enhancement") return "";
+  const key = String(j.liveUrl || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+  const links = [];
+  if (key && j.version) {
+    links.push({
+      href: assembledUrl(j),
+      title: "Assembled site — V" + j.version,
+      sub: "What the build tool produced from the zip: pages flattened, images extracted and repointed",
+      primary: true,
+    });
+  }
+  if (j.artifactId) {
+    links.push({
+      href: "/preview/artifact/" + encodeURIComponent(j.artifactId) + "/home",
+      title: "The uploaded zip, as it arrived",
+      sub: "Byte for byte, before the tool touched it — compare against the assembled site",
+    });
+  }
+  if (j.liveUrl) {
+    links.push({ href: j.liveUrl, title: "The live beta site", sub: "What a visitor sees now", external: true });
+  }
+  if (!links.length) return "";
+  return `<div class="card pad"><div class="card-h"><h2>What this run produced</h2></div>
+    <div class="artlinks">${links.map((l) => `<a class="artlink${l.primary ? " primary" : ""}" href="${esc(l.href)}"${l.external || l.primary || l.href.indexOf("/preview/") === 0 ? ' target="_blank" rel="noopener"' : ""}>
+      <span class="al-t">${esc(l.title)}</span><span class="al-s">${esc(l.sub)}</span></a>`).join("")}</div></div>`;
+}
+
+
+/**
+ * Where this run's assembled site can actually be looked at.
+ *
+ * job.siteUrl is "/view/<draftId>/", which serves generated/exports/<draftId>/
+ * from LOCAL DISK. It answers only on the machine that ran the build and only
+ * until that disk is wiped — so on any dev/ECS run, and on any run older than
+ * the container, the button 404s. That is what it was doing.
+ *
+ * The stored version is the copy that survives: /preview/<client>/v<n>/ reads
+ * the pages table. The build job stows its version number on the record as
+ * _histVersion, so the link can be rebuilt from the job alone.
+ */
+function assembledUrl(j) {
+  const version = j.version || j._histVersion;
+  const key = String(j.liveUrl || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+  if (version && key) return "/preview/" + encodeURIComponent(key) + "/v" + version + "/";
+  // No stored version — a run that failed before its pages were written, or one
+  // from before history existed. The local snapshot is all there is.
+  return j.siteUrl || "";
+}
+
 function clientCard(j) {
   const repo = jobRepo(j), beta = jobBeta(j);
   const ex = j.payload && j.payload.existingWebsite;
@@ -589,6 +648,8 @@ function render() {
 
     ${clientCard(j)}
 
+    ${artifactCard(j)}
+
     ${scoresCard(j)}
 
     ${isEnrich && j.servicePages ? enrichDetailCard(j) : ""}
@@ -603,8 +664,8 @@ function render() {
       <div style="padding-top:10px">${stepper(j)}</div>
       ${emissionCard(j)}
       ${j.editPlan && j.editPlan.length ? `<div class="filebox"><div class="fhead">${j.editPlan.length} file${j.editPlan.length > 1 ? "s" : ""} changed</div>${j.editPlan.map((f) => `<div class="frow"><span class="fop ${esc((f.op || "edit").toLowerCase())}">${esc(f.op || "edit")}</span><span class="fpath">${esc(f.path)}</span></div>`).join("")}</div>` : ""}
-      ${(j.siteUrl || j.reportUrl || j.enrichJobId || (j.payload && j.payload.parentDraftId)) ? `<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:14px;align-items:center">
-        ${j.siteUrl ? `<a class="linkbtn" href="${esc(j.siteUrl)}" target="_blank" rel="noopener">Assembled site${svg("ext", 13)}</a>` : ""}
+      ${(assembledUrl(j) || j.reportUrl || j.enrichJobId || (j.payload && j.payload.parentDraftId)) ? `<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:14px;align-items:center">
+        ${assembledUrl(j) ? `<a class="linkbtn" href="${esc(assembledUrl(j))}" target="_blank" rel="noopener">Assembled site${svg("ext", 13)}</a>` : ""}
         ${j.reportUrl ? `<a class="linkbtn" href="${esc(j.reportUrl)}" target="_blank" rel="noopener">Comparison report${svg("ext", 13)}</a>` : ""}
         ${j.enrichJobId ? `<a class="btn sm" href="/job?id=${encodeURIComponent(j.enrichJobId)}">${svg("spark", 14)}View service pages run</a>` : ""}
         ${(j.payload && j.payload.parentDraftId) ? `<a class="btn sm" href="/job?id=${encodeURIComponent(j.payload.parentDraftId)}">${svg("back", 14)}Back to the build run</a>` : ""}
