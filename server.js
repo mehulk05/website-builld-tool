@@ -8531,7 +8531,14 @@ async function runEnhancementJob(job) {
         if (gen) {
           version = gen.version;
           for (const pg of report.pages) {
-            await HISTORY_DB.savePage(gen.id, pg.slug, fs.readFileSync(path.join(row.unpack_dir, pg.file), "utf8"));
+            // From the STAGED directory, not the raw upload. A version is meant
+            // to be a record of what shipped, and the two are no longer the same
+            // file: a bundled export has been flattened by now, its images are
+            // real files, and every src points at the client's uploads URL. The
+            // raw copy stored here before was worse than useless for a preview —
+            // its images were relative paths that resolve nowhere, which is
+            // exactly what /preview/<client>/v<n>/ was showing.
+            await HISTORY_DB.savePage(gen.id, pg.slug, fs.readFileSync(path.join(siteDir, pg.file), "utf8"));
           }
           await HISTORY_DB.finishGeneration(gen.id, { status: "done", brand: {}, error: "" });
           // Recorded on the artifact NOW rather than at ship time: if the push
@@ -20304,7 +20311,13 @@ const server = http.createServer(async (req, res) => {
         return send(res, 404, "text/html", previewError(`V${version} has no "${escHtml(slug)}" page`,
           have.length ? `It stored: ${have.join(", ")}.` : "This version stored no pages — the run failed before the pages were written."));
       }
-      const { html } = HISTORY_PREVIEW.rewriteNav(stored, key, version, have);
+      // {{SITE_URL}} is a deploy-time placeholder, so a stored page carries it
+      // literally and every image would be a broken link in the preview. The
+      // client's own beta URL is what WordPress substitutes, so substitute the
+      // same thing here — which also means the preview shows the images from
+      // where they really live once the deploy has run.
+      const site = String(versions[0].beta_site_url || ("https://" + key)).replace(/\/+$/, "");
+      const { html } = HISTORY_PREVIEW.rewriteNav(stored.split("{{SITE_URL}}").join(site), key, version, have);
       // noindex because these are client sites, and no-store because a version's
       // bytes are immutable but the version a link points at is not worth caching
       // across a redeploy.
