@@ -7514,6 +7514,7 @@ function placeMediaAnchors(repoRoot, items, monthPath) {
 }
 
 const ARTIFACT_MEDIA = require("./lib/artifact/media");
+const ARTIFACT_RENDER = require("./lib/artifact/render");
 
 /**
  * A preview URL that resolves to nothing, explained in the tab it opened in.
@@ -8446,6 +8447,28 @@ async function runEnhancementJob(job) {
     fs.rmSync(siteDir, { recursive: true, force: true });
     fs.cpSync(row.unpack_dir, siteDir, { recursive: true });
 
+    // Some exports are self-extracting: the real page is gzipped inside a
+    // script and unpacked in the browser. compileGitops reads the file
+    // statically AND deletes every <script> before converting, so what shipped
+    // from one was the loader stub — an SVG reading "R" and "Unpacking...".
+    //
+    // Flattened here rather than at upload time for two reasons: rendering four
+    // pages takes over a minute and an upload is a single HTTP request that a
+    // load balancer will cut at sixty seconds; and it has to happen BEFORE the
+    // image pass, because the unpacker only hands its images to the DOM and
+    // they become files during the render.
+    let flat = { rendered: [], images: 0, note: "" };
+    try {
+      flat = await ARTIFACT_RENDER.renderBundledPages(siteDir, report.pages,
+        { log: (m) => console.log(`[artifact ${row.id}] ${m}`) });
+      if (flat.rendered.length) jobStep(job, 2, "running", flat.note);
+    } catch (e) {
+      // A page that will not render still ships as it is — which is what
+      // happened before this existed, so this can only be an improvement.
+      console.error("artifact render:", e.message);
+      flat.note = "could not flatten: " + e.message;
+    }
+
     // The designer's own images, converted and pointed at the client's own site.
     //
     // A relative "assets/hero.jpg" is correct inside the zip and wrong
@@ -8484,6 +8507,7 @@ async function runEnhancementJob(job) {
     const kb = Math.round(mediaRes.media.reduce((n, m) => n + m.buf.length, 0) / 1024);
     jobStep(job, 2, mediaRes.skipped.length && !mediaRes.media.length ? "error" : "done",
       report.pages.map((x) => x.slug).join(", ")
+      + (flat.rendered.length ? ` · ${flat.rendered.length} bundled page(s) flattened` : "")
       + (mediaRes.media.length ? ` · ${mediaRes.media.length} image(s) → WebP (${kb}KB), ${mediaRes.rewritten} ref(s) repointed` : "")
       + (mediaRes.skipped.length ? ` · ${mediaRes.skipped.length} skipped` : ""));
 
