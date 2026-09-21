@@ -298,6 +298,44 @@ t("an empty folder is an error, not a pass", () => {
 });
 
 
+
+// ---- a link is not a missing file ----------------------------------------
+// A real contact page carrying <a href="sms:6478044843"> was told its phone
+// number was a file it had forgotten to include, and that single false error
+// blocked the whole upload. The skip list was a list of schemes somebody had
+// thought of; anything newer failed the same way.
+
+t("a link with any URI scheme is not reported as a missing asset", () => {
+  const dir = freshDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const links = ['<a href="sms:6478044843">Text us</a>',
+    '<a href="whatsapp://send?phone=1">WhatsApp</a>',
+    '<a href="geo:43.6,-79.3">Directions</a>',
+    '<a href="tel:+16478044843">Call</a>',
+    '<a href="mailto:hi@example.com">Email</a>'].join("");
+  for (const f of ["index.html", "services.html", "about.html", "contact.html"]) {
+    fs.writeFileSync(path.join(dir, f), page(f, f === "contact.html" ? links : ""));
+  }
+  const r = validate(dir);
+  assert.deepStrictEqual(r.errors, [], "a scheme'd link was mistaken for a file: " + r.errors.join(" | "));
+  assert.strictEqual(r.ok, true);
+});
+
+t("a blob: url IS still an error — it dies with the tab that made it", () => {
+  // The one scheme that must not be skipped. HTML carrying a blob: URL was
+  // snapshotted from a running page, and its images resolve nowhere else —
+  // which is exactly what a self-extracting bundled export produces.
+  const dir = freshDir();
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of ["index.html", "services.html", "about.html", "contact.html"]) {
+    fs.writeFileSync(path.join(dir, f), page(f,
+      f === "index.html" ? '<img src="blob:http://127.0.0.1:8802/7fbe6601-dc4e-428e">' : ""));
+  }
+  const r = validate(dir);
+  assert.strictEqual(r.ok, false, "a blob: url was accepted");
+  assert.ok(r.errors.some((e) => /blob:/.test(e)), "the blob url was not named: " + r.errors.join(" | "));
+});
+
 // ---- shipping the artifact as a job ---------------------------------------
 // The designer's approval used to convert, push and answer inline, so the
 // person who clicked was told "pushed for review" and had no way to see whether
