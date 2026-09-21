@@ -424,6 +424,112 @@ t("the designer's screen sends them to the run", () => {
   assert.match(html, /location\.href = b\.jobUrl/, "approving does not open the job page");
 });
 
+
+// ---- a designer's own images have to be reachable -------------------------
+// "assets/hero.jpg" is correct inside the zip and wrong everywhere the artifact
+// is shown: the preview answered asset requests with index.html (a browser
+// asking for a JPEG got 96kb of HTML), and the shipped page is an Elementor
+// widget on a WordPress site at another origin, where a relative path 404s.
+
+const ASSETS = require("./lib/artifact/assets");
+
+t("local asset references are pointed at the artifact route", () => {
+  const r = ASSETS.rewriteAssets('<img src="assets/hero.jpg">', ASSETS.assetBase(16));
+  assert.match(r.html, /src="\/artifact-assets\/16\/assets\/hero\.jpg"/);
+  assert.strictEqual(r.rewritten, 1);
+});
+
+t("everything already resolvable is left alone", () => {
+  // Rewriting any of these would either break a working image or bury a defect.
+  const cases = [
+    '<img src="https://cdn.example.com/x.jpg">',
+    '<img src="//cdn.example.com/x.jpg">',
+    '<img src="data:image/png;base64,AAA">',
+    // blob: is broken, but the VALIDATOR reports it — hiding it here would mean
+    // shipping a page whose images die with the tab that made them.
+    '<img src="blob:http://127.0.0.1/abc">',
+  ];
+  for (const c of cases) {
+    const r = ASSETS.rewriteAssets(c, ASSETS.assetBase(16));
+    assert.strictEqual(r.html, c, "rewrote something it should not have: " + c);
+    assert.strictEqual(r.rewritten, 0);
+  }
+});
+
+t("page links stay page links", () => {
+  // The four pages are nav, and rewriteNav owns them. Sending index.html
+  // through the asset route would break every link in the header.
+  const r = ASSETS.rewriteAssets('<a href="about.html">About</a><a href="index.html#top">Home</a>', ASSETS.assetBase(16));
+  assert.match(r.html, /href="about\.html"/);
+  assert.match(r.html, /href="index\.html#top"/);
+  assert.strictEqual(r.rewritten, 0);
+});
+
+t("srcset and CSS url() are rewritten too, not just src", () => {
+  // Images hide in more places than <img src>; missing one of these is a
+  // half-working page, which is harder to spot than a broken one.
+  const r = ASSETS.rewriteAssets(
+    '<img srcset="assets/a.png 1x, assets/b.png 2x">' +
+    '<div style="background-image:url(assets/bg.jpg)"></div>' +
+    '<style>.h{background:url("assets/deep/c.png")}</style>', ASSETS.assetBase(9));
+  assert.match(r.html, /\/artifact-assets\/9\/assets\/a\.png 1x/);
+  assert.match(r.html, /\/artifact-assets\/9\/assets\/b\.png 2x/);
+  assert.match(r.html, /url\(\/artifact-assets\/9\/assets\/bg\.jpg\)/);
+  assert.match(r.html, /\/artifact-assets\/9\/assets\/deep\/c\.png/);
+  assert.strictEqual(r.rewritten, 4);
+});
+
+t("an already-encoded filename is not encoded twice", () => {
+  // "my%20file.png" encoded again is "my%2520file.png", and the route would
+  // then look for a file with a literal "%20" in its name.
+  const r = ASSETS.rewriteAssets('<img src="assets/my%20file.png">', ASSETS.assetBase(3));
+  assert.match(r.html, /assets\/my%20file\.png/);
+  assert.ok(!/%2520/.test(r.html), "double-encoded: " + r.html);
+});
+
+t("the shipped page gets an ABSOLUTE url, the preview a relative one", () => {
+  // The shipped HTML is read from the client's domain. A root-relative path
+  // would look for the image on THEIR server.
+  const abs = ASSETS.rewriteAssets('<img src="assets/x.jpg">', "https://buildtool.gogroth.com" + ASSETS.assetBase(16));
+  assert.match(abs.html, /src="https:\/\/buildtool\.gogroth\.com\/artifact-assets\/16\/assets\/x\.jpg"/);
+  const rel = ASSETS.rewriteAssets('<img src="assets/x.jpg">', ASSETS.assetBase(16));
+  assert.match(rel.html, /src="\/artifact-assets\/16\//);
+});
+
+t("the preview rewrites assets BEFORE nav, or nav links are eaten", () => {
+  // rewriteNav turns "about.html" into "/preview/artifact/16/about", which is
+  // root-relative and looks exactly like an asset path. Run the passes the
+  // other way round and every nav link becomes
+  // "/artifact-assets/16/preview/artifact/16/about". The Renovo page that
+  // caught this had only in-page anchors, so it very nearly shipped.
+  const NAV = require("./lib/history/preview");
+  const page = '<a href="about.html">About</a><img src="assets/x.jpg">';
+  const have = ["home", "services", "about", "contact"];
+  const url = (s) => "/preview/artifact/16/" + (s === "home" ? "" : s);
+
+  const assetsFirst = NAV.rewriteNav(ASSETS.rewriteAssets(page, ASSETS.assetBase(16)).html, "", 0, have, url).html;
+  assert.match(assetsFirst, /href="\/preview\/artifact\/16\/about"/, "nav link did not survive");
+  assert.match(assetsFirst, /src="\/artifact-assets\/16\/assets\/x\.jpg"/, "asset was not rewritten");
+
+  // And the server does it in that order.
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /const pointed = ARTIFACT_ASSETS\.rewriteAssets\(stored[\s\S]{0,500}?rewriteNav\(pointed/.exec(src);
+  assert.ok(m, "the artifact preview no longer runs the asset pass before rewriteNav");
+});
+
+
+t("the asset route refuses a path that climbs out of the artifact", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /if \(p\.startsWith\("\/artifact-assets\/"\)\)[\s\S]*?\n    \}/.exec(src);
+  assert.ok(m, "the asset route is missing");
+  // The unpacker already refused "..", but this path comes from a URL a
+  // stranger can type, so it is checked again where it is used.
+  assert.match(m[0], /full !== root && !full\.startsWith\(root \+ path\.sep\)/,
+    "the asset route does not check containment");
+  assert.ok(!/x-admin-key/.test(m[0]),
+    "the asset route must stay public — a visitor loading the client's beta site has no admin key");
+});
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* leave it */ }
 process.exit(fail ? 1 : 0);

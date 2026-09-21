@@ -7407,6 +7407,7 @@ const HISTORY_PREVIEW = require("./lib/history/preview");
 const ARTIFACT_UPLOAD = require("./lib/artifact/upload");
 const ARTIFACT_UNPACK = require("./lib/artifact/unpack");
 const ARTIFACT_VALIDATE = require("./lib/artifact/validate");
+const ARTIFACT_ASSETS = require("./lib/artifact/assets");
 
 /**
  * A preview URL that resolves to nothing, explained in the tab it opened in.
@@ -8338,7 +8339,29 @@ async function runEnhancementJob(job) {
     const siteDir = path.join(GEN, "site");
     fs.rmSync(siteDir, { recursive: true, force: true });
     fs.cpSync(row.unpack_dir, siteDir, { recursive: true });
-    jobStep(job, 2, "done", report.pages.map((x) => x.slug).join(", "));
+
+    // The designer's own images, pointed at somewhere the live site can reach.
+    //
+    // A relative "assets/hero.jpg" is correct inside the zip and wrong
+    // everywhere it gets displayed: the shipped page is an Elementor widget on
+    // a WordPress site at another origin, so the browser looks for the file
+    // under the PAGE's url and 404s. compileGitops cannot rescue it — the
+    // reconciler only resolves media refs in structured fields, so an <img>
+    // inside a widget has to arrive already carrying an absolute URL.
+    //
+    // Absolute, not root-relative, for exactly that reason: this HTML is read
+    // from the client's domain, not ours.
+    let pointed = 0;
+    for (const pg of report.pages) {
+      const f = path.join(siteDir, pg.file);
+      try {
+        const r = ARTIFACT_ASSETS.rewriteAssets(fs.readFileSync(f, "utf8"),
+          G99_TOOL_PUBLIC_URL + ARTIFACT_ASSETS.assetBase(row.id));
+        if (r.rewritten) { fs.writeFileSync(f, r.html); pointed += r.rewritten; }
+      } catch (e) { /* a page we cannot rewrite still ships; its images will not */ }
+    }
+    jobStep(job, 2, "done", report.pages.map((x) => x.slug).join(", ")
+      + (pointed ? ` · ${pointed} asset ref(s) pointed at ${G99_TOOL_PUBLIC_URL}` : ""));
 
     // 4 — store it as a version FIRST, so it is previewable in the history
     // browser even if everything after this fails.
@@ -20007,6 +20030,64 @@ const server = http.createServer(async (req, res) => {
     // Same shape and the same nav rewriting as a stored version's preview, so
     // what a designer approves is what ships. Reads the unpacked folder rather
     // than the database, because at this point it is not a version yet.
+    // An uploaded artifact's own files, served as a real website would serve
+    // them. This is what makes a designer's images appear at all.
+    //
+    // Nothing else in the tool can host them. The preview resolves any non-slug
+    // path to the home page, so an <img> asking for a JPEG was handed 96kb of
+    // HTML; and on the live site a relative path 404s, because compileGitops
+    // emits the <img> into an Elementor html widget where the reconciler never
+    // rewrites it — the format header says images must carry "their absolute
+    // source URL — a hotlink". img-map.json cannot help: it maps a local path
+    // back to the REMOTE url an image was downloaded from, and a designer's
+    // images were never downloaded from anywhere.
+    //
+    // So the build tool hosts them itself and hands out that absolute URL. It
+    // is deliberately OUTSIDE /api/ — the admin gate only covers /api/*, and a
+    // visitor's browser loading a client's beta site has no admin key and never
+    // will. The artifact id is the only secret, and these are images a designer
+    // is about to publish anyway.
+    if (p.startsWith("/artifact-assets/")) {
+      const rest = p.slice("/artifact-assets/".length).split("/");
+      const id = Number(rest.shift());
+      const rel = rest.map(decodeURIComponent).join("/");
+      if (!id || !rel) return send(res, 400, "text/plain", "not an artifact asset path");
+      const row = await HISTORY_DB.readArtifact(id);
+      if (!row || !row.unpack_dir || !fs.existsSync(row.unpack_dir)) {
+        return send(res, 404, "text/plain", "no such artifact");
+      }
+      const root = path.resolve(row.unpack_dir);
+      const full = path.resolve(root, rel);
+      // The unpacker already refused anything that escapes, but this path comes
+      // from a URL a stranger can type, so it is checked where it is used.
+      if (full !== root && !full.startsWith(root + path.sep)) {
+        return send(res, 400, "text/plain", "that is not a file in this artifact");
+      }
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return send(res, 404, "text/plain", "not found");
+      const TYPES = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
+        ".webp": "image/webp", ".avif": "image/avif", ".svg": "image/svg+xml", ".ico": "image/x-icon",
+        ".bmp": "image/bmp", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
+        ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
+        ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".pdf": "application/pdf",
+        ".txt": "text/plain", ".xml": "application/xml", ".webmanifest": "application/manifest+json",
+      };
+      const type = TYPES[path.extname(full).toLowerCase()] || "application/octet-stream";
+      // A shipped page hotlinks these on every visit, so they are worth caching
+      // hard. The path carries the artifact id and a content-hashed filename, so
+      // a new upload is a new URL — immutable is true here.
+      res.writeHead(200, {
+        "Content-Type": type,
+        "Content-Length": fs.statSync(full).size,
+        "Cache-Control": "public, max-age=31536000, immutable",
+        // The point of this route is being loadable from the client's own
+        // domain, which is a different origin.
+        "Access-Control-Allow-Origin": "*",
+      });
+      return res.end(fs.readFileSync(full));
+    }
+
+
     if (p.startsWith("/preview/artifact/")) {
       const rest = p.slice("/preview/artifact/".length).split("/");
       const id = Number(rest.shift());
@@ -20033,7 +20114,19 @@ const server = http.createServer(async (req, res) => {
       const stored = fs.readFileSync(full, "utf8");
       // An artifact is not a version yet, so its pages do not live under
       // /preview/<client>/v<n>/. The url builder says where they do live.
-      const { html } = HISTORY_PREVIEW.rewriteNav(stored, "", 0, have,
+      // Assets FIRST, then nav — the order is load-bearing.
+      //
+      // rewriteNav turns "about.html" into "/preview/artifact/16/about", which
+      // is root-relative and indistinguishable from an asset path by shape. Run
+      // the other way round, the asset pass mangles every nav link into
+      // "/artifact-assets/16/preview/artifact/16/about". Done in this order the
+      // asset pass sees "about.html", which it skips as a page, and hands nav
+      // links to rewriteNav untouched.
+      const pointed = ARTIFACT_ASSETS.rewriteAssets(stored, ARTIFACT_ASSETS.assetBase(id)).html;
+      // Without the asset pass the preview answered every asset request with
+      // index.html — a browser asking for a JPEG got 96kb of HTML, so a designer
+      // saw a page with no pictures and no error to explain it.
+      const { html } = HISTORY_PREVIEW.rewriteNav(pointed, "", 0, have,
         (s) => `/preview/artifact/${id}/${s === "home" ? "" : s}`);
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex, nofollow", "Cache-Control": "no-store" });
       return res.end(html);
