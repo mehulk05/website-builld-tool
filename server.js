@@ -7426,6 +7426,46 @@ const ARTIFACT_ASSETS = require("./lib/artifact/assets");
  *
  * @returns {string} which page the anchors were written to
  */
+/**
+ * Copy the artifact's converted images into a resources tree and anchor them.
+ *
+ * Called for the real clone AND for the dry run's output directory, so what a
+ * dry run shows is what a push writes. Images are most of what a designer's
+ * artifact adds; a dry run that omitted them would check the least interesting
+ * half.
+ *
+ * The staging step in runEnhancementJob leaves assets/_media.json as the
+ * handshake: which files are media, and each one's ref and alt text.
+ *
+ * @param {string} rootDir  a repo root — the clone, or the dry-run output dir
+ * @returns {{count: number, placed: string}|null}
+ */
+function writeArtifactMedia(rootDir) {
+  const manifest = path.join(GEN, "site", "assets", "_media.json");
+  if (!fs.existsSync(manifest)) return null;
+  let man = null;
+  try { man = JSON.parse(fs.readFileSync(manifest, "utf8")); } catch (e) { return null; }
+  const items = (man && Array.isArray(man.media)) ? man.media : [];
+  if (!items.length) return null;
+
+  const mediaDir = path.join(rootDir, "resources", "media");
+  fs.mkdirSync(mediaDir, { recursive: true });
+  let count = 0;
+  for (const it of items) {
+    const src = path.join(GEN, "site", "assets", "_media", it.file);
+    if (!fs.existsSync(src)) continue;
+    fs.writeFileSync(path.join(mediaDir, it.file), fs.readFileSync(src));
+    fs.writeFileSync(path.join(mediaDir, it.ref + ".json"), ARTIFACT_MEDIA.sidecar(it));
+    count++;
+  }
+  // Each image needs ONE structured reference or WordPress never ingests it —
+  // measured, not assumed: twenty-nine pairs sat in a repo and four were in the
+  // library, and those four were the referenced ones.
+  const placed = placeMediaAnchors(rootDir, items, man.monthPath);
+  console.log(`gitops: ${count} artifact image(s) into resources/media · anchors in ${placed}`);
+  return { count, placed };
+}
+
 function placeMediaAnchors(repoRoot, items, monthPath) {
   const widgets = ARTIFACT_MEDIA.anchorWidgets(items, monthPath);
   const pagesDir = path.join(repoRoot, "resources", "pages");
@@ -21510,6 +21550,12 @@ const server = http.createServer(async (req, res) => {
             const outDir = path.join(GEN, "gitops", slug);
             fs.rmSync(outDir, { recursive: true, force: true });
             for (const [rel, content] of files) { const to = path.join(outDir, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
+            // The media too, for the reason stated just below about the zip: a
+            // dry run that skipped what the real push writes is not a dry run of
+            // the real push. Images are most of what a designer's artifact adds,
+            // so leaving them out would have made this the least useful part to
+            // check locally.
+            writeArtifactMedia(outDir);
             // Build the archive here too — a dry run that skipped it would not
             // actually verify the artifact the real push is going to commit.
             const zipDry = writeSiteZip(outDir);
@@ -21520,35 +21566,7 @@ const server = http.createServer(async (req, res) => {
           }
           for (const pslug of pages) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
-          // ---- the artifact's own images -------------------------------------
-          // Written straight into the clone rather than through compileGitops,
-          // because the anchor decision needs to see what this repo already has
-          // and only the clone knows that.
-          //
-          // Proven on the live site before this was written: committing to
-          // resources/media is not enough on its own (29 pairs in the repo, 4 in
-          // the library), and a "media:<ref>" inside a raw <img src> ships to the
-          // browser unresolved. What works is a structured anchor to get the file
-          // ingested, plus a plain uploads URL everywhere it is actually used —
-          // and both can go in the same commit.
-          const mediaManifest = path.join(GEN, "site", "assets", "_media.json");
-          if (fs.existsSync(mediaManifest)) {
-            let man = null;
-            try { man = JSON.parse(fs.readFileSync(mediaManifest, "utf8")); } catch (e) { man = null; }
-            const items = (man && Array.isArray(man.media)) ? man.media : [];
-            for (const it of items) {
-              const src = path.join(GEN, "site", "assets", "_media", it.file);
-              if (!fs.existsSync(src)) continue;
-              const to = path.join(tmpG, "resources", "media", it.file);
-              fs.mkdirSync(path.dirname(to), { recursive: true });
-              fs.writeFileSync(to, fs.readFileSync(src));
-              fs.writeFileSync(path.join(tmpG, "resources", "media", it.ref + ".json"), ARTIFACT_MEDIA.sidecar(it));
-            }
-            if (items.length) {
-              const placed = placeMediaAnchors(tmpG, items, man.monthPath);
-              console.log(`gitops: ${items.length} artifact image(s) into resources/media · anchors in ${placed}`);
-            }
-          }
+          writeArtifactMedia(tmpG);
 
           // Site identity: the tab title / og meta come from site.json (blogname),
           // which otherwise keeps the previous client's name.
