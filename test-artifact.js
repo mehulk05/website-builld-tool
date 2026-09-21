@@ -611,6 +611,98 @@ t("the ship path no longer points images at the build tool", () => {
   assert.match(m[0], /localiseArtifactImages/, "the ship path does not localise the images");
 });
 
+
+// ---- self-extracting exports ----------------------------------------------
+// A design tool can export a page that is 99.9% JavaScript: the document is
+// gzipped inside a script and unpacked at load. A browser shows it; the
+// converter does not, and it DELETES every <script> before converting, so what
+// shipped from one was the loader stub — an SVG reading "R" and "Unpacking...".
+// Measured on that export: 69 characters of static text against 3,953 rendered.
+
+const RENDER = require("./lib/artifact/render");
+
+const bundledPage = '<!doctype html><html><head><title>x</title></head><body>' +
+  '<div id="__bundler_thumbnail"><svg><text>R</text></svg></div>' +
+  '<div id="__bundler_loading">Unpacking...</div>' +
+  '<script>' + "x".repeat(50000) + '</scr' + 'ipt></body></html>';
+
+t("a bundled page is detected by BOTH halves, not one", () => {
+  const v = RENDER.isBundled(bundledPage);
+  assert.strictEqual(v.bundled, true);
+  assert.ok(v.textLength < RENDER.MIN_STATIC_TEXT, "static text should be tiny: " + v.textLength);
+  assert.ok(v.biggestScript >= RENDER.BUNDLE_SCRIPT_BYTES);
+});
+
+t("a normal page is left alone even when it carries a big script", () => {
+  // Re-rendering a page that already says something risks catching an
+  // animation mid-flight, for no gain.
+  const normal = page("Home", "<p>" + "Real sentences about the clinic. ".repeat(40) + "</p>"
+    + "<script>" + "y".repeat(50000) + "</scr" + "ipt>");
+  assert.strictEqual(RENDER.isBundled(normal).bundled, false);
+});
+
+t("a sparse page with no big script is not mistaken for a bundle", () => {
+  assert.strictEqual(RENDER.isBundled("<!doctype html><html><body><p>Hi</p></body></html>").bundled, false);
+});
+
+t("cross-page links are repointed by WORD, not by similarity", () => {
+  // A flattened export links to its own filenames, which do not survive into
+  // the four we ship, so every one of them is dead until repointed.
+  const dir = freshDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const pages = [{ slug: "home", file: "index.html" }, { slug: "services", file: "services.html" },
+    { slug: "about", file: "about.html" }, { slug: "contact", file: "contact.html" }];
+  const links = '<a href="Renovo Homepage.dc.html#book">Book</a>' +
+    '<a href="Renovo About Us.dc.html">About</a>' +
+    '<a href="Renovo Specials.dc.html">Specials</a>' +
+    '<a href="Renovo Financing.dc.html">Financing</a>' +
+    '<a href="https://example.com/x.html">External</a><a href="#top">Top</a>';
+  for (const p of pages) fs.writeFileSync(path.join(dir, p.file), page(p.slug, links));
+  const r = RENDER.relinkPages(dir, pages);
+  const out = fs.readFileSync(path.join(dir, "index.html"), "utf8");
+
+  assert.match(out, /href="index\.html#book"/, "the fragment must survive the rewrite");
+  assert.match(out, /href="about\.html"/);
+  assert.match(out, /href="services\.html"/, "Specials is the services page");
+  // Financing matches none of the four. Inventing a destination would send a
+  // visitor somewhere the designer did not choose, so it is left for the
+  // validator to report.
+  assert.match(out, /href="Renovo Financing\.dc\.html"/, "an unmatched target was silently redirected");
+  assert.ok(r.unmatched.includes("Renovo Financing.dc.html"), "the unmatched target was not reported");
+  assert.match(out, /href="https:\/\/example\.com\/x\.html"/, "an external link was rewritten");
+  assert.match(out, /href="#top"/);
+});
+
+t("a missing PAGE warns, a missing ASSET still fails", () => {
+  // Four pages is the contract, so an export that also had a Financing page
+  // will always link to one — that is a dead link to fix, not a reason to
+  // refuse the ship. A missing image is a hole in the design and nothing else
+  // can fix it.
+  const dir = freshDir();
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of ["index.html", "services.html", "about.html", "contact.html"]) {
+    fs.writeFileSync(path.join(dir, f), page(f,
+      f === "index.html" ? '<a href="financing.html">Financing</a><img src="assets/missing.jpg">' : ""));
+  }
+  const r = validate(dir);
+  assert.strictEqual(r.ok, false, "the missing image should still fail");
+  assert.ok(r.errors.some((e) => /missing\.jpg/.test(e)), "the missing asset was not an error");
+  assert.ok(!r.errors.some((e) => /financing\.html/.test(e)), "a dead page link was treated as an error");
+  assert.ok(r.warnings.some((w) => /financing\.html/.test(w)), "the dead page link was not reported at all");
+});
+
+t("flattening happens before the image pass, and in the job not the upload", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /async function runEnhancementJob[\s\S]*?\n\}/.exec(src);
+  assert.ok(m, "runEnhancementJob is missing");
+  const body = m[0];
+  const render = body.indexOf("renderBundledPages");
+  const media = body.indexOf("localiseArtifactImages");
+  assert.ok(render > -1, "the job never flattens a bundled export");
+  assert.ok(media > -1 && render < media,
+    "the render must come first — the unpacker only hands its images to the DOM, and they become files during it");
+});
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* leave it */ }
 process.exit(fail ? 1 : 0);
