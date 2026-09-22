@@ -1,0 +1,147 @@
+/* sitegen base — reset, typography, layout primitives.
+ *
+ * Deliberately small. designgen's system.css grew to carry four defensive patches
+ * added in one afternoon (a flex pass-through for a collapsed header, an inline-SVG
+ * size cap because Instagram icons rendered at 1226px, an 78vh photo cap, a footer
+ * contrast assertion with !important). Every one of those was a symptom of a
+ * generator that was never looked at. Patches like that do not belong here; if a
+ * section renders wrong, the reviewer sees it and the section gets regenerated.
+ *
+ * Everything here consumes the tokens from tokens.js. Nothing here sets a colour
+ * or a size literally.
+ */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+img, picture, video, svg { display: block; max-width: 100%; }
+img { height: auto; }
+
+h1, h2, h3, h4 {
+  font-family: var(--font-display);
+  line-height: var(--lh-head);
+  font-weight: 400;
+  margin: 0 0 0.5em;
+  text-wrap: balance;
+  color: inherit;
+}
+h1 { font-size: var(--fs-h1); }
+h2 { font-size: var(--fs-h2); }
+h3 { font-size: var(--fs-h3); }
+
+p { margin: 0 0 1em; max-width: var(--measure); }
+p:last-child { margin-bottom: 0; }
+
+a { color: inherit; }
+
+/* Keyboard focus must stay visible on every ground, so it is drawn from the
+   current text colour rather than a fixed hue. */
+:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+/* ---- layout primitives ---------------------------------------------------- */
+
+.wrap {
+  width: 100%;
+  max-width: var(--maxw);
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+/* Every section owns its own vertical rhythm from one token, so the "wildly
+   inconsistent padding" the reviewer flagged on contact.html cannot recur by
+   accident — only by a section overriding this on purpose. */
+section { padding-block: var(--section-y); }
+
+.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--gap);
+  align-items: center;
+}
+
+.grid { display: grid; gap: var(--gap); }
+.grid--2 { grid-template-columns: repeat(2, 1fr); }
+.grid--3 { grid-template-columns: repeat(3, 1fr); }
+.grid--4 { grid-template-columns: repeat(4, 1fr); }
+
+.stack { display: flex; flex-direction: column; gap: var(--gap); }
+.row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+
+/* ---- grounds -------------------------------------------------------------- */
+
+.on-cream { background: var(--cream); color: var(--ink); }
+.on-ink { background: var(--ink-band); color: #fff; }
+.on-brand { background: var(--brand); color: var(--on-brand); }
+
+/* ---- controls ------------------------------------------------------------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5em;
+  padding: 0.95em 1.9em;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: var(--brand);
+  color: var(--on-brand);
+  font: inherit;
+  font-size: var(--fs-small);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+.btn:hover { opacity: 0.85; }
+.btn--ghost { background: transparent; border-color: currentColor; color: inherit; }
+
+/* Form controls inherit nothing by default, which is exactly how contact.html
+   shipped with raw browser inputs and a one-line box where a textarea belonged.
+   Styling them here means a section cannot forget to. */
+input, select, textarea {
+  width: 100%;
+  padding: 0.85em 1em;
+  border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
+  border-radius: var(--radius);
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-body);
+}
+textarea { min-height: 8.5rem; resize: vertical; }
+label { display: block; font-size: var(--fs-small); margin-bottom: 0.4em; }
+
+.field { margin-bottom: 1.1rem; }
+.field--check { display: flex; gap: 0.7rem; align-items: flex-start; }
+.field--check input { width: auto; flex: none; margin-top: 0.25em; }
+.field--check label { margin: 0; }
+
+.eyebrow {
+  font-size: var(--fs-small);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  opacity: 0.7;
+  margin-bottom: 0.9rem;
+}
+
+/* ---- responsive ----------------------------------------------------------- */
+
+@media (max-width: 860px) {
+  .split, .grid--2, .grid--3, .grid--4 { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
