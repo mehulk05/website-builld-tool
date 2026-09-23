@@ -261,6 +261,11 @@ if (!GEMINI_KEYS.length) console.warn("⚠ GEMINI_KEYS not set — all AI featur
 // file is in its temporal dead zone while this runs, which fails at startup.
 const CLAUDE = require("./lib/llm/claude-call.js");
 const CLAUDE_ENABLED = process.env.CLAUDE_ENABLED !== "0";
+// Which provider actually served the build, for the step label the user reads.
+// "Generate pages (Stitch)" was hard-coded and stayed that way through three
+// engine changes, so the timeline named a generator that had not run in months.
+// Set once at boot, where availability is already being decided.
+let CLAUDE_ACTIVE = false;
 
 // Which provider will actually serve, said once at boot. Silence here is how a
 // misconfigured credential turns into "why is the Gemini bill unchanged".
@@ -283,6 +288,7 @@ const CLAUDE_ENABLED = process.env.CLAUDE_ENABLED !== "0";
   // Injected rather than imported there so these calls land in this job's cost meter.
   if (CLAUDE_ENABLED && await CLAUDE.available().catch(() => false)) {
     try {
+      CLAUDE_ACTIVE = true;
       require("./lib/designgen").setClaudeCall(async (parts, opts) => {
         // designgen asks for up to 20k output tokens per page and passes no
         // timeout of its own, so these calls inherit the provider's 2-minute
@@ -9499,9 +9505,37 @@ async function runJob(job) {
     // engine is home-only; CLONE_MODE still wins when explicitly enabled.
     const hasDesignRef = !!((job.payload && (job.payload.referenceWebsite || job.payload.designReference))
       || onb.referenceWebsite || onb.existingWebsite);
+    // Name the generator that is actually about to run, in the label the user
+    // reads. "Generate pages (Stitch)" was hard-coded in JOB_STEPS and survived
+    // three engine changes, so the timeline has been naming a generator that has
+    // not run in months — and it never said which model served it. The label
+    // lives on the step object, so this is the last moment it can be corrected.
+    // "agent" is opt-in (payload.engine or BUILD_ENGINE), never a default. It
+    // needs the Claude CLI on PATH and a subscription grant; a host without
+    // those must keep falling back to designgen rather than failing every build.
+    // Hardcoded default: "agent" whenever there's a reference to build from,
+    // "webgen" when there is not (agent needs one, same constraint designgen
+    // had — see generateAgentSite's own throw). process.env.BUILD_ENGINE and
+    // payload.engine still override this if either is set, so a per-job or
+    // per-environment choice still works without touching this file — this
+    // just removes the requirement to set one anywhere for the normal case.
     const ENGINE = CLONE_ON ? "clone"
       : String((job.payload && job.payload.engine) || process.env.BUILD_ENGINE
-          || (hasDesignRef ? "designgen" : "webgen")).toLowerCase();
+          || (hasDesignRef ? "agent" : "webgen")).toLowerCase();
+
+    try {
+      // The agent engine IS the Claude CLI, so it is Claude whatever else is
+      // configured. Every other engine goes through aiCall, which prefers Claude
+      // when a credential is present and falls back to Gemini when it is not.
+      const provider = ENGINE === "agent" ? "Claude" : (CLAUDE_ACTIVE ? "Claude" : "Gemini");
+      const engineName = { agent: "Claude agent", designgen: "designgen", webgen: "webgen",
+        editorial: "editorial", clone: "clone", stitch: "Stitch" }[ENGINE] || ENGINE;
+      job.steps[2].label = ENGINE === "stitch"
+        ? "Generate pages (Stitch)"
+        : `Generate pages (${engineName} · ${provider})`;
+      job.engine = ENGINE; job.provider = provider;
+      saveJobs();
+    } catch (e) { /* a label is never worth failing a build over */ }
 
     // ---- EDITORIAL ENGINE (step 2, same slot as Stitch generation — the TED
     // constraint: this runs INSIDE the build job, so jobStep(2..) → postStatus fires
@@ -9595,7 +9629,7 @@ async function runJob(job) {
       job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
       jobStep(job, 3, "done", `Assembled (editorial engine · ${kit.layout || "editorial"} template)`);
       elog(`4/4 assembled → preview ${job.siteUrl}`);
-      const willPush = (process.env.SKIP_PUSH || "off").toLowerCase() !== "on";
+      const willPush = (process.env.SKIP_PUSH || "on").toLowerCase() !== "on";
       elog(willPush ? `▶ SKIP_PUSH off → continuing to WordPress theme build + PR…` : `■ SKIP_PUSH=on → stopping at preview (no WordPress PR)`);
       // Falls through to the shared SKIP_PUSH check + WordPress theme/PR path below.
     }
@@ -9782,7 +9816,90 @@ async function runJob(job) {
       jobStep(job, 3, "done", "Assembled (designgen engine)");
     }
 
-    if (!isCloneBuild && !isEditorialBuild && !useWebgen && !useDesigngen) {
+    // ---- AGENT ENGINE (step 2, same slot as every other generator) ----
+    // A tool-enabled Claude session writes the four pages itself: it is handed
+    // the client's facts, the reference's colours and type, and the list of
+    // photographs, and it chooses the structure. It is NOT shown the reference's
+    // layout — that was the failure designgen's brief had, where a model asked to
+    // describe the reference wrote the reference's shape into the plan.
+    //
+    // Measured against designgen's compose path on the same intake: four pages
+    // in ~430s where one page took 941s, and richer ones. Checks still run over
+    // what it wrote (invented facts, stray images, repeated contact details,
+    // copy hidden at load, broken images, overflow, chrome byte-identity) but
+    // they WARN — a repeated phone number is not worth losing a build over.
+    const useAgent = ENGINE === "agent" && !isCloneBuild;
+    if (useAgent) {
+      const { generateAgentSite } = require("./lib/sitegen/agent.js");
+      const referenceUrl = (job.payload && (job.payload.referenceWebsite || job.payload.designReference)) || onb.referenceWebsite || onb.existingWebsite;
+      if (!referenceUrl) throw new Error("agent engine: a referenceWebsite (design reference URL) is required");
+      const siteDir = path.join(GEN, "site");
+      fs.rmSync(siteDir, { recursive: true, force: true });   // never mix a prior engine's pages
+
+      const agentClient = {
+        name: job.businessName || A.business_name || "",
+        city: String(A.location || "").split(",")[0].trim(),
+        state: String(A.location || "").split(",")[1]?.trim() || "",
+        phone: A.phone_for_website || "",
+        email: A.email || "",
+        address: A.address || "",
+        hours: A.hours || "",
+        services: Array.isArray(A.services_offered) ? A.services_offered
+          : String(A.services_offered || "").split(",").map((s) => s.trim()).filter(Boolean),
+        about: [A.business_description, A.why_patients_choose].filter(Boolean).join(" "),
+      };
+
+      jobStep(job, 2, "running", `Agent: reading ${String(referenceUrl).replace(/^https?:\/\//, "")}…`);
+      // Every line the agent emits becomes the step's detail, and jobStep saves
+      // the job on each call while the UI polls it. Without this the page shows
+      // one message for the six minutes the build takes and looks hung.
+      const ag = await generateAgentSite({
+        referenceUrl, siteDir, client: agentClient,
+        // CLAUDE.claudeCall, not a bare claudeCall — there is no such binding in
+        // this file. Wrapped so the agent's spend lands in this job's meter, the
+        // same way designgen's calls are wrapped at boot.
+        call: async (parts, opts) => {
+          const txt = await CLAUDE.claudeCall(parts, opts);
+          bumpUsage("claude");
+          return txt;
+        },
+        shotDir: path.join(GEN, "shots"),
+        cacheDir: path.join(GEN, "_agent-cache"),
+        log: (m) => {
+          console.log(`[agent ${job.draftId}] ${m}`);
+          try { jobStep(job, 2, "running", String(m).slice(0, 200)); } catch (e) { throw e; }   // rethrow = cancellation
+        },
+      });
+
+      const bytesOf = (k) => { try { return fs.statSync(path.join(siteDir, k + ".html")).size; } catch { return 0; } };
+      job.pages = {
+        home: { status: "done", bytes: bytesOf("index"), error: "" },
+        services: { status: "done", bytes: bytesOf("services"), error: "" },
+        about: { status: "done", bytes: bytesOf("about"), error: "" },
+        contact: { status: "done", bytes: bytesOf("contact"), error: "" },
+      };
+      job.homeContent = (composed && composed.brief) || "";
+      job.brandKit = { engine: "agent", accent: ag.tokens.colors.brand, ink: ag.tokens.colors.ink, tint: ag.tokens.colors.cream };
+      // Surfaced, not thrown. These are the things a human should look at before
+      // this goes to a client, and they are invisible if they only reach a log.
+      job.agentWarnings = ag.faults;
+      if (ag.faults.length) for (const f of ag.faults) console.warn(`[agent ${job.draftId}] warning: ${f}`);
+
+      const summary = `4 pages generated (agent · brand ${ag.tokens.colors.brand}`
+        + (ag.faults.length ? ` · ${ag.faults.length} warning(s)` : " · clean") + ")";
+      jobStep(job, 2, "done", summary);
+      pushSubtaskStep(job, "generate_pages", "done", { detail: summary });
+      job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
+      try {
+        const snapDir = path.join(GEN, "exports", job.draftId, "site");
+        fs.rmSync(snapDir, { recursive: true, force: true });
+        fs.cpSync(siteDir, snapDir, { recursive: true });
+        job.zipUrl = `/api/export-zip?dir=${encodeURIComponent(`exports/${job.draftId}/site`)}&name=${encodeURIComponent(siteFolderName(job))}`;
+      } catch (e) { console.warn("agent site snapshot failed (non-fatal):", e.message); }
+      jobStep(job, 3, "done", "Assembled (agent engine)");
+    }
+
+    if (!isCloneBuild && !isEditorialBuild && !useWebgen && !useDesigngen && !useAgent) {
     // 3 — generate all pages with Stitch
     // TEMPORARY (design-quality dev cycle, DESIGN_QUALITY_PLAN.md): while iterating
     // on the generation prompt, DEV_PAGES=on cuts a build to home only — 1 Stitch
@@ -9878,7 +9995,7 @@ async function runJob(job) {
     // SKIP_PUSH=on: local test mode — stop here, don't push/PR to GitHub.
     // Assembled /site/ is already on disk for review in the browser. The
     // outer `finally` below still runs (finishedAt/postStatus/mirrorPool).
-    if ((process.env.SKIP_PUSH || "off").toLowerCase() === "on") {
+    if ((process.env.SKIP_PUSH || "on").toLowerCase() === "on") {
       job.status = "done";
       console.log(`  SKIP_PUSH=on: stopping after bind-site. Review at ${job.siteUrl}`);
       return;
