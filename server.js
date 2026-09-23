@@ -4857,11 +4857,39 @@ const jobSignature = (job) => [
   job.before ? job.before.overall : "", job.after ? job.after.overall : "",
 ].join("|");
 
+// Median wall-clock time (seconds) recent completed jobs on this engine spent on
+// step i, read straight off their own steps[i].startedAt/doneAt — no separate
+// metrics store, the job history already has it. Used to show "usually ~9 min"
+// instead of a spinner with no sense of how long is normal. Falls back to null
+// (UI just doesn't show an estimate) rather than a guess when there's no history
+// yet — a wrong number is worse than none.
+function medianStepSeconds(engine, i) {
+  const samples = [];
+  for (const j of JOBS.values()) {
+    if (j.engine !== engine) continue;
+    const s = (j.steps || [])[i];
+    if (!s || !s.startedAt || !s.doneAt || s.doneAt <= s.startedAt) continue;
+    samples.push((s.doneAt - s.startedAt) / 1000);
+  }
+  if (samples.length < 2) return null;   // one sample is an anecdote, not a median
+  samples.sort((a, b) => a - b);
+  return Math.round(samples[Math.floor(samples.length / 2)]);
+}
+
 function jobStep(job, i, status, detail) {
   // Cancellation lands at step boundaries: refuse to start a new step if asked to cancel.
   if (status === "running" && job.cancelRequested) throw Object.assign(new Error("cancelled by user"), { cancelled: true });
   job.currentStep = i;
+  const prevStatus = job.steps[i].status;
   job.steps[i].status = status;
+  if (status === "running" && prevStatus !== "running") {
+    job.steps[i].startedAt = Date.now();
+    delete job.steps[i].doneAt;
+    const est = medianStepSeconds(job.engine, i);
+    if (est) job.steps[i].etaSeconds = est;
+  } else if ((status === "done" || status === "error") && prevStatus === "running") {
+    job.steps[i].doneAt = Date.now();
+  }
   if (detail != null) {
     job.steps[i].detail = String(detail).slice(0, 240);
     // job.steps[i].detail is overwritten on every call — a fast-moving step (the
@@ -9932,6 +9960,14 @@ async function runJob(job) {
       };
 
       jobStep(job, 2, "running", `Agent: reading ${String(referenceUrl).replace(/^https?:\/\//, "")}…`);
+      // Reused from the Stitch path (GEN_PROGRESS / genProg / pageRows() in job.js)
+      // rather than a second per-page UI: the agent writes all four pages inside
+      // ONE call, so there is no true "queued" state to show, but "done" the moment
+      // each file lands on disk is real progress, not guessed.
+      GEN_PROGRESS = { phase: "generating", pages: {} };
+      // The tool works in index/services/about/contact; job.pages (and the browser)
+      // call the first one "home" — same rename bytesOf()/job.pages already do below.
+      const AGENT_PAGE_LABEL = { index: "home", services: "services", about: "about", contact: "contact" };
       // Every line the agent emits becomes the step's detail, and jobStep saves
       // the job on each call while the UI polls it. Without this the page shows
       // one message for the six minutes the build takes and looks hung.
@@ -9951,6 +9987,7 @@ async function runJob(job) {
           console.log(`[agent ${job.draftId}] ${m}`);
           try { jobStep(job, 2, "running", String(m).slice(0, 200)); } catch (e) { throw e; }   // rethrow = cancellation
         },
+        onPage: (key, status, extra) => genProg(AGENT_PAGE_LABEL[key] || key, status, extra),
       });
 
       const bytesOf = (k) => { try { return fs.statSync(path.join(siteDir, k + ".html")).size; } catch { return 0; } };

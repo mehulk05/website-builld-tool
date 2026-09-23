@@ -117,6 +117,19 @@ function pageName(p) {
   return last.replace(/-/g, " ").replace(/ [a-z]/g, (c) => c.toUpperCase());
 }
 
+// "~9 min" for a step just starting, "~3 min left" once elapsed time eats into
+// the historical median — server-computed from real past runs on this engine
+// (medianStepSeconds() in server.js), not a guess baked into the frontend.
+function fmtMin(sec) { const m = Math.round(sec / 60); return m < 1 ? "<1 min" : `~${m} min`; }
+function etaBadge(s) {
+  if (!s.etaSeconds || !s.startedAt) return "";
+  const elapsed = (Date.now() - s.startedAt) / 1000;
+  const remaining = s.etaSeconds - elapsed;
+  return remaining > 15
+    ? `<span class="eta">${fmtMin(remaining)} left</span>`
+    : `<span class="eta">usually ${fmtMin(s.etaSeconds)}</span>`;
+}
+
 function stepper(j) {
 // One row per note: what was asked, which part of which page it was left on,
 // and what became of it.
@@ -202,7 +215,7 @@ function noteRows(j) {
     <div class="jstep ${s.status}">
       <span class="ic">${ic[s.status] || ""}</span>
       <div class="jb">
-        <span class="lb">${esc(s.label)}</span>
+        <span class="lb">${esc(s.label)}${s.status === "running" ? etaBadge(s) : ""}</span>
         ${s.detail ? `<span class="dt"${s.status === "error" ? ' style="color:var(--bad)"' : ""}>${esc(s.detail)}</span>` : ""}
         ${canRetryStep ? `<button class="btn sm" data-act="retry-step" data-step="theme_activation_watch" style="margin-top:8px">${svg("refresh", 14)}Retry this step</button>` : ""}
         ${extra}
