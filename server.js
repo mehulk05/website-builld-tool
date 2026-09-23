@@ -3321,6 +3321,49 @@ async function croScreenshot(url) {
   const shot = await siteScreenshot(url, { width: 1280 });
   return shot ? shot.buf.toString("base64") : null;
 }
+// The schema croAudit() needs its answer shaped as. Moved out of the prompt
+// text and into --json-schema: the prompt version ("Return ONLY valid JSON")
+// broke on a different byte position every time it broke (124, 2528, mid-
+// "weaknesses") — a model occasionally drifting off strict JSON while writing
+// a few thousand words of findings. A schema enforced at the CLI level is not
+// "worded more carefully", it is a different guarantee: the response cannot
+// be anything else.
+const CRO_DISCIPLINE_SCHEMA = {
+  type: "object",
+  properties: {
+    score: { type: "integer" },
+    severity: { type: "string", enum: ["low", "medium", "high", "critical"] },
+    observations: { type: "array", items: { type: "string" } },
+    issues: { type: "array", items: { type: "string" } },
+    recommendations: { type: "array", items: { type: "string" } },
+    checks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { label: { type: "string" }, status: { type: "string", enum: ["pass", "fail"] }, note: { type: "string" } },
+        required: ["label", "status", "note"],
+      },
+    },
+  },
+  required: ["score", "severity", "observations", "issues", "recommendations", "checks"],
+};
+const CRO_SCHEMA = {
+  type: "object",
+  properties: {
+    vision: CRO_DISCIPLINE_SCHEMA, ux: CRO_DISCIPLINE_SCHEMA, cro: CRO_DISCIPLINE_SCHEMA, content: CRO_DISCIPLINE_SCHEMA,
+    summary: {
+      type: "object",
+      properties: {
+        strengths: { type: "array", items: { type: "string" } },
+        weaknesses: { type: "array", items: { type: "string" } },
+        topRecommendations: { type: "array", items: { type: "string" } },
+      },
+      required: ["strengths", "weaknesses", "topRecommendations"],
+    },
+  },
+  required: ["vision", "ux", "cro", "content", "summary"],
+};
+
 async function croAudit(src) {
   let html = src.html || "", shotB64 = null, label = src.label || src.url || "page";
   if (src.url) {
@@ -3350,10 +3393,26 @@ async function croAudit(src) {
   const parts = [{ text: prompt }];
   if (shotB64) parts.push({ inline_data: { mime_type: "image/png", data: shotB64 } });
   let obj;
-  try {
-    const t = await aiCall(parts, { temperature: 0.4, maxOutputTokens: 8000 });
-    obj = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
-  } catch (e) { throw new Error("CRO audit failed: " + e.message); }
+  // Schema-enforced path first — text only (claudeCallJSON has no image support
+  // yet, see its own comment). The prompt already has a working HTML-only mode
+  // (the "shotB64 ?" branch above), so this loses nothing when there IS a
+  // screenshot except the screenshot itself, not the audit's reliability.
+  // Falls back to the old prompt-and-parse path — which DOES support the
+  // screenshot, and DOES reach Gemini — on any failure, so a schema rejection
+  // or a missing CLI degrades the audit rather than losing it.
+  if (CLAUDE_ENABLED) {
+    try {
+      obj = await CLAUDE.claudeCallJSON([{ text: prompt }], CRO_SCHEMA, { timeoutMs: 120000 });
+    } catch (e) {
+      console.warn("croAudit: schema-enforced call failed, falling back:", e.message.slice(0, 160));
+    }
+  }
+  if (!obj) {
+    try {
+      const t = await aiCall(parts, { temperature: 0.4, maxOutputTokens: 8000 });
+      obj = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
+    } catch (e) { throw new Error("CRO audit failed: " + e.message); }
+  }
   const cats = ["vision", "ux", "cro", "content"];
   cats.forEach(c => { obj[c] = obj[c] || { score: 0, issues: [], recommendations: [], observations: [], checks: [] }; });
   const overall = Math.round(cats.reduce((s, c) => s + (Number(obj[c].score) || 0) * CRO_WEIGHTS[c], 0));
@@ -4803,7 +4862,16 @@ function jobStep(job, i, status, detail) {
   if (status === "running" && job.cancelRequested) throw Object.assign(new Error("cancelled by user"), { cancelled: true });
   job.currentStep = i;
   job.steps[i].status = status;
-  if (detail != null) job.steps[i].detail = String(detail).slice(0, 240);
+  if (detail != null) {
+    job.steps[i].detail = String(detail).slice(0, 240);
+    // job.steps[i].detail is overwritten on every call — a fast-moving step (the
+    // agent engine can emit a line every few seconds for ten minutes) only ever
+    // shows its last message. job.log keeps the trail so a live popover can show
+    // it scrolling, not just the current line. Bounded so a long build can't grow
+    // the job JSON without limit.
+    (job.log ||= []).push({ t: Date.now(), step: i, label: (job.steps[i] || {}).label || "", detail: String(detail).slice(0, 500) });
+    if (job.log.length > 500) job.log.splice(0, job.log.length - 500);
+  }
   saveJobs();                       // local state always current — the UI polls this
   const sig = jobSignature(job);
   if (sig === job._lastReportedSig) return;   // detail-only churn: nothing to report outward
@@ -9836,6 +9904,15 @@ async function runJob(job) {
       const siteDir = path.join(GEN, "site");
       fs.rmSync(siteDir, { recursive: true, force: true });   // never mix a prior engine's pages
 
+      // team_roster arrives as onboarding stored it — an array of {name, role} (or
+      // {firstName,lastName,role}), or occasionally bare name strings. Normalise to
+      // {name, role} so factsBlock() can print it without caring which shape it got.
+      const teamFrom = (v) => (Array.isArray(v) ? v : []).map((t) => {
+        if (typeof t === "string") return { name: t };
+        const name = t.name || [t.firstName, t.lastName].filter(Boolean).join(" ");
+        return name ? { name, role: t.role || t.title || "" } : null;
+      }).filter(Boolean);
+
       const agentClient = {
         name: job.businessName || A.business_name || "",
         city: String(A.location || "").split(",")[0].trim(),
@@ -9847,6 +9924,11 @@ async function runJob(job) {
         services: Array.isArray(A.services_offered) ? A.services_offered
           : String(A.services_offered || "").split(",").map((s) => s.trim()).filter(Boolean),
         about: [A.business_description, A.why_patients_choose].filter(Boolean).join(" "),
+        whyPatientsChoose: A.why_patients_choose || "",
+        idealPatient: A.ideal_patient || "",
+        featuredReview: A.featured_review || "",
+        contentStrategy: A.content_strategy || "",
+        team: teamFrom(A.team_roster),
       };
 
       jobStep(job, 2, "running", `Agent: reading ${String(referenceUrl).replace(/^https?:\/\//, "")}…`);

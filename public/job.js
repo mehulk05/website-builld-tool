@@ -285,6 +285,7 @@ function actions(j) {
   const b = [];
   if (j.awaitingApproval && !j.approved) b.push(`<button class="btn primary" data-act="approve">${svg("check", 15, 2.2)}Approve &amp; ship</button>`);
   if (j.status === "running" || j.status === "queued") b.push(`<button class="btn danger" data-act="cancel">Cancel</button>`);
+  if ((j.log || []).length) b.push(`<button class="btn" data-act="logs">${svg("refresh", 15)}Logs</button>`);
   // A snapshot taken the moment pages were generated/assembled (or service pages were added) —
   // survives the NEXT build overwriting generated/site/, so nothing gets silently lost between runs.
   // data-act="zip", not a bare href: /api/* is gated on the x-admin-key HEADER, which a
@@ -628,6 +629,7 @@ function render() {
       if (b.dataset.act === "edit-job") { e.stopPropagation(); closeJobMenu(); openDrawer(); return; }
       if (b.dataset.act === "stitch-key") { e.stopPropagation(); closeJobMenu(); openKeyModal(); return; }
       if (b.dataset.act === "zip") { e.preventDefault(); downloadZip(b.getAttribute("href"), b); return; }
+      if (b.dataset.act === "logs") { e.stopPropagation(); openLogDrawer(); return; }
       act(b.dataset.act, b, b.dataset.step);
     };
   });
@@ -786,6 +788,7 @@ async function load() {
   }
   document.title = "Growth99 · " + JOB.businessName;
   render();
+  renderLogDrawer(JOB);
   // Keep polling while anything can still change. A build can be "done" while its
   // enrichment run is still going (that step mirrors it), so don't stop on status
   // alone — otherwise the page goes stale and needs a manual refresh.
@@ -852,6 +855,55 @@ function injectDrawer() {
   $("drawerCancel").onclick = closeDrawer;
   $("drawerSave").onclick = () => saveDrawer(false);
   $("drawerSaveRun").onclick = () => saveDrawer(true);
+}
+
+// Live log popover — a side panel reading job.log (appended in jobStep() on the
+// server, one entry per step-detail change). Reuses the drawer's CSS so it looks
+// native, but is a second, independent panel: opening it must not interfere with
+// the edit-job drawer, and it has to re-render on every 3s poll tick while open,
+// not just once on click, or it goes stale exactly like the steps view used to.
+let LOG_OPEN = false;
+function injectLogDrawer() {
+  if ($("logDrawer")) return;
+  const el = document.createElement("div");
+  el.innerHTML = `
+    <div class="drawer-overlay" id="logOverlay"></div>
+    <div class="drawer" id="logDrawer" role="dialog" aria-modal="true" aria-label="Job logs">
+      <div class="drawer-head">
+        <h2>Logs</h2>
+        <button id="logClose" title="Close">&#10005;</button>
+      </div>
+      <div class="drawer-body" id="logBody" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;gap:2px"></div>
+    </div>`;
+  document.body.appendChild(el);
+  $("logOverlay").onclick = closeLogDrawer;
+  $("logClose").onclick = closeLogDrawer;
+}
+function openLogDrawer() {
+  injectLogDrawer();
+  LOG_OPEN = true;
+  $("logOverlay").classList.add("open");
+  $("logDrawer").classList.add("open");
+  renderLogDrawer(JOB);
+}
+function closeLogDrawer() {
+  LOG_OPEN = false;
+  const ov = $("logOverlay"), dr = $("logDrawer");
+  if (ov) ov.classList.remove("open");
+  if (dr) dr.classList.remove("open");
+}
+function renderLogDrawer(j) {
+  if (!LOG_OPEN) return;
+  const body = $("logBody");
+  if (!body) return;
+  const lines = j.log || [];
+  const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+  body.innerHTML = lines.length
+    ? lines.map((l) => `<div style="white-space:pre-wrap;word-break:break-word;padding:3px 0;border-bottom:1px solid var(--line-2)">`
+        + `<span style="color:var(--muted)">${new Date(l.t).toLocaleTimeString()}</span> `
+        + `<span style="font-weight:700">${esc(l.label || "")}</span> — ${esc(l.detail || "")}</div>`).join("")
+    : `<p class="empty">No log lines yet.</p>`;
+  if (atBottom) body.scrollTop = body.scrollHeight;   // stick to the tail unless the user scrolled up to read something
 }
 
 // Server-side (mapG99Answers, runJob) stores answers as a plain object keyed by
