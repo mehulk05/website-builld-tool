@@ -298,6 +298,44 @@ t("an empty folder is an error, not a pass", () => {
 });
 
 
+
+// ---- a link is not a missing file ----------------------------------------
+// A real contact page carrying <a href="sms:6478044843"> was told its phone
+// number was a file it had forgotten to include, and that single false error
+// blocked the whole upload. The skip list was a list of schemes somebody had
+// thought of; anything newer failed the same way.
+
+t("a link with any URI scheme is not reported as a missing asset", () => {
+  const dir = freshDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const links = ['<a href="sms:6478044843">Text us</a>',
+    '<a href="whatsapp://send?phone=1">WhatsApp</a>',
+    '<a href="geo:43.6,-79.3">Directions</a>',
+    '<a href="tel:+16478044843">Call</a>',
+    '<a href="mailto:hi@example.com">Email</a>'].join("");
+  for (const f of ["index.html", "services.html", "about.html", "contact.html"]) {
+    fs.writeFileSync(path.join(dir, f), page(f, f === "contact.html" ? links : ""));
+  }
+  const r = validate(dir);
+  assert.deepStrictEqual(r.errors, [], "a scheme'd link was mistaken for a file: " + r.errors.join(" | "));
+  assert.strictEqual(r.ok, true);
+});
+
+t("a blob: url IS still an error — it dies with the tab that made it", () => {
+  // The one scheme that must not be skipped. HTML carrying a blob: URL was
+  // snapshotted from a running page, and its images resolve nowhere else —
+  // which is exactly what a self-extracting bundled export produces.
+  const dir = freshDir();
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of ["index.html", "services.html", "about.html", "contact.html"]) {
+    fs.writeFileSync(path.join(dir, f), page(f,
+      f === "index.html" ? '<img src="blob:http://127.0.0.1:8802/7fbe6601-dc4e-428e">' : ""));
+  }
+  const r = validate(dir);
+  assert.strictEqual(r.ok, false, "a blob: url was accepted");
+  assert.ok(r.errors.some((e) => /blob:/.test(e)), "the blob url was not named: " + r.errors.join(" | "));
+});
+
 // ---- shipping the artifact as a job ---------------------------------------
 // The designer's approval used to convert, push and answer inline, so the
 // person who clicked was told "pushed for review" and had no way to see whether
@@ -384,6 +422,285 @@ t("the deployment watch is matched to the merge commit", () => {
 t("the designer's screen sends them to the run", () => {
   const html = fs.readFileSync(path.join(__dirname, "public", "artifact.html"), "utf8");
   assert.match(html, /location\.href = b\.jobUrl/, "approving does not open the job page");
+});
+
+
+// ---- a designer's own images have to be reachable -------------------------
+// "assets/hero.jpg" is correct inside the zip and wrong everywhere the artifact
+// is shown: the preview answered asset requests with index.html (a browser
+// asking for a JPEG got 96kb of HTML), and the shipped page is an Elementor
+// widget on a WordPress site at another origin, where a relative path 404s.
+
+const ASSETS = require("./lib/artifact/assets");
+
+t("local asset references are pointed at the artifact route", () => {
+  const r = ASSETS.rewriteAssets('<img src="assets/hero.jpg">', ASSETS.assetBase(16));
+  assert.match(r.html, /src="\/artifact-assets\/16\/assets\/hero\.jpg"/);
+  assert.strictEqual(r.rewritten, 1);
+});
+
+t("everything already resolvable is left alone", () => {
+  // Rewriting any of these would either break a working image or bury a defect.
+  const cases = [
+    '<img src="https://cdn.example.com/x.jpg">',
+    '<img src="//cdn.example.com/x.jpg">',
+    '<img src="data:image/png;base64,AAA">',
+    // blob: is broken, but the VALIDATOR reports it — hiding it here would mean
+    // shipping a page whose images die with the tab that made them.
+    '<img src="blob:http://127.0.0.1/abc">',
+  ];
+  for (const c of cases) {
+    const r = ASSETS.rewriteAssets(c, ASSETS.assetBase(16));
+    assert.strictEqual(r.html, c, "rewrote something it should not have: " + c);
+    assert.strictEqual(r.rewritten, 0);
+  }
+});
+
+t("page links stay page links", () => {
+  // The four pages are nav, and rewriteNav owns them. Sending index.html
+  // through the asset route would break every link in the header.
+  const r = ASSETS.rewriteAssets('<a href="about.html">About</a><a href="index.html#top">Home</a>', ASSETS.assetBase(16));
+  assert.match(r.html, /href="about\.html"/);
+  assert.match(r.html, /href="index\.html#top"/);
+  assert.strictEqual(r.rewritten, 0);
+});
+
+t("srcset and CSS url() are rewritten too, not just src", () => {
+  // Images hide in more places than <img src>; missing one of these is a
+  // half-working page, which is harder to spot than a broken one.
+  const r = ASSETS.rewriteAssets(
+    '<img srcset="assets/a.png 1x, assets/b.png 2x">' +
+    '<div style="background-image:url(assets/bg.jpg)"></div>' +
+    '<style>.h{background:url("assets/deep/c.png")}</style>', ASSETS.assetBase(9));
+  assert.match(r.html, /\/artifact-assets\/9\/assets\/a\.png 1x/);
+  assert.match(r.html, /\/artifact-assets\/9\/assets\/b\.png 2x/);
+  assert.match(r.html, /url\(\/artifact-assets\/9\/assets\/bg\.jpg\)/);
+  assert.match(r.html, /\/artifact-assets\/9\/assets\/deep\/c\.png/);
+  assert.strictEqual(r.rewritten, 4);
+});
+
+t("an already-encoded filename is not encoded twice", () => {
+  // "my%20file.png" encoded again is "my%2520file.png", and the route would
+  // then look for a file with a literal "%20" in its name.
+  const r = ASSETS.rewriteAssets('<img src="assets/my%20file.png">', ASSETS.assetBase(3));
+  assert.match(r.html, /assets\/my%20file\.png/);
+  assert.ok(!/%2520/.test(r.html), "double-encoded: " + r.html);
+});
+
+t("the shipped page gets an ABSOLUTE url, the preview a relative one", () => {
+  // The shipped HTML is read from the client's domain. A root-relative path
+  // would look for the image on THEIR server.
+  const abs = ASSETS.rewriteAssets('<img src="assets/x.jpg">', "https://buildtool.gogroth.com" + ASSETS.assetBase(16));
+  assert.match(abs.html, /src="https:\/\/buildtool\.gogroth\.com\/artifact-assets\/16\/assets\/x\.jpg"/);
+  const rel = ASSETS.rewriteAssets('<img src="assets/x.jpg">', ASSETS.assetBase(16));
+  assert.match(rel.html, /src="\/artifact-assets\/16\//);
+});
+
+t("the preview rewrites assets BEFORE nav, or nav links are eaten", () => {
+  // rewriteNav turns "about.html" into "/preview/artifact/16/about", which is
+  // root-relative and looks exactly like an asset path. Run the passes the
+  // other way round and every nav link becomes
+  // "/artifact-assets/16/preview/artifact/16/about". The Renovo page that
+  // caught this had only in-page anchors, so it very nearly shipped.
+  const NAV = require("./lib/history/preview");
+  const page = '<a href="about.html">About</a><img src="assets/x.jpg">';
+  const have = ["home", "services", "about", "contact"];
+  const url = (s) => "/preview/artifact/16/" + (s === "home" ? "" : s);
+
+  const assetsFirst = NAV.rewriteNav(ASSETS.rewriteAssets(page, ASSETS.assetBase(16)).html, "", 0, have, url).html;
+  assert.match(assetsFirst, /href="\/preview\/artifact\/16\/about"/, "nav link did not survive");
+  assert.match(assetsFirst, /src="\/artifact-assets\/16\/assets\/x\.jpg"/, "asset was not rewritten");
+
+  // And the server does it in that order.
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /const pointed = ARTIFACT_ASSETS\.rewriteAssets\(stored[\s\S]{0,500}?rewriteNav\(pointed/.exec(src);
+  assert.ok(m, "the artifact preview no longer runs the asset pass before rewriteNav");
+});
+
+
+t("the asset route refuses a path that climbs out of the artifact", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /if \(p\.startsWith\("\/artifact-assets\/"\)\)[\s\S]*?\n    \}/.exec(src);
+  assert.ok(m, "the asset route is missing");
+  // The unpacker already refused "..", but this path comes from a URL a
+  // stranger can type, so it is checked again where it is used.
+  assert.match(m[0], /full !== root && !full\.startsWith\(root \+ path\.sep\)/,
+    "the asset route does not check containment");
+  assert.ok(!/x-admin-key/.test(m[0]),
+    "the asset route must stay public — a visitor loading the client's beta site has no admin key");
+});
+
+
+// ---- a designer's images into the client's own media library ---------------
+// Settled by three deploys against the live beta site, not by reading docs:
+//   - committing to resources/media alone does NOT ingest (29 pairs in the
+//     repo, 4 in the library — only the referenced ones);
+//   - "media:<ref>" inside a raw <img src> does NOT resolve: the deploy went
+//     green and the page shipped src="media:…" verbatim to the browser;
+//   - a STRUCTURED ref DOES ingest it (media id 137);
+//   - and {{SITE_URL}}/wp-content/uploads/<yyyy>/<mm>/<file>.webp then works
+//     anywhere, including inside raw HTML.
+
+const MEDIA = require("./lib/artifact/media");
+
+t("a ref is named for what the picture is, then the business and place", () => {
+  // The filename becomes the media item's title in the client's library, and
+  // "unpacked-023188aca50d" tells nobody anything.
+  const taken = new Set();
+  const ref = MEDIA.refName("Botox bundle", "assets/unpacked-023188aca50d.jpg", "NUVO Aesthetics Clinic", "Lehi UT", taken);
+  assert.match(ref, /^botox-bundle-nuvo-aesthetics-clinic-lehi-ut$/);
+});
+
+t("two images with the same alt text do not collide", () => {
+  const taken = new Set();
+  const a = MEDIA.refName("Hero", "a.jpg", "Biz", "", taken);
+  const b = MEDIA.refName("Hero", "b.jpg", "Biz", "", taken);
+  assert.notStrictEqual(a, b, "the second ref reused the first name: " + a);
+});
+
+t("a ref with no alt text still gets a usable name", () => {
+  const taken = new Set();
+  const ref = MEDIA.refName("", "assets/unpacked-023188aca50d.jpg", "Biz", "", taken);
+  assert.ok(ref.length > 3 && !ref.startsWith("-"), "unusable ref: " + ref);
+});
+
+t("the uploads url is the shape WordPress actually serves", () => {
+  // Measured: this exact URL returned 200 image/webp once the image was ingested.
+  const u = MEDIA.uploadsUrl("botox-bundle-nuvo", "2026/09");
+  assert.strictEqual(u, "{{SITE_URL}}/wp-content/uploads/2026/09/botox-bundle-nuvo.webp");
+});
+
+t("the sidecar carries exactly the four fields the reconciler reads", () => {
+  const s = JSON.parse(MEDIA.sidecar({ ref: "r", file: "r.webp", alt: "A" }));
+  assert.deepStrictEqual(Object.keys(s).sort(), ["alt", "caption", "file", "ref"]);
+  assert.strictEqual(s.file, "r.webp");
+});
+
+t("an anchor is a structured ref, because a raw one does not resolve", () => {
+  const w = MEDIA.anchorWidgets([{ ref: "r", file: "r.webp", alt: "A" }], "2026/09")[0];
+  assert.strictEqual(w.widgetType, "image", "an html widget would not ingest anything");
+  assert.strictEqual(w.settings.image.id, "media:r");
+  assert.strictEqual(w.settings.image.source, "library");
+  assert.match(w.settings.image.url, /^\{\{SITE_URL\}\}\/wp-content\/uploads\//);
+});
+
+t("svg is left alone — WordPress refuses the upload", () => {
+  // Converting it would put a broken image where a working file used to be.
+  assert.ok(!MEDIA.CONVERTIBLE.has(".svg"));
+  assert.ok(MEDIA.CONVERTIBLE.has(".png") && MEDIA.CONVERTIBLE.has(".jpg"));
+});
+
+t("the anchor placer prefers a page the repo has, and can make its own", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /function placeMediaAnchors[\s\S]*?\n\}/.exec(src);
+  assert.ok(m, "placeMediaAnchors is missing");
+  assert.match(m[0], /optimization-test/, "it does not look for the existing page");
+  assert.match(m[0], /g99-media/, "it has no fallback page of its own");
+  // Re-shipping must not pile another copy of every image onto the page.
+  assert.match(m[0], /startsWith\("g99med"\)/, "old anchors are not removed before adding new ones");
+});
+
+t("the ship path no longer points images at the build tool", () => {
+  // An artifact's unpack directory does not survive a container restart, so
+  // those URLs go dead and take the client's images with them.
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /async function runEnhancementJob[\s\S]*?\n\}/.exec(src);
+  assert.ok(m, "runEnhancementJob is missing");
+  assert.ok(!/G99_TOOL_PUBLIC_URL \+ ARTIFACT_ASSETS\.assetBase/.test(m[0]),
+    "the ship path still rewrites images to a build-tool URL");
+  assert.match(m[0], /localiseArtifactImages/, "the ship path does not localise the images");
+});
+
+
+// ---- self-extracting exports ----------------------------------------------
+// A design tool can export a page that is 99.9% JavaScript: the document is
+// gzipped inside a script and unpacked at load. A browser shows it; the
+// converter does not, and it DELETES every <script> before converting, so what
+// shipped from one was the loader stub — an SVG reading "R" and "Unpacking...".
+// Measured on that export: 69 characters of static text against 3,953 rendered.
+
+const RENDER = require("./lib/artifact/render");
+
+const bundledPage = '<!doctype html><html><head><title>x</title></head><body>' +
+  '<div id="__bundler_thumbnail"><svg><text>R</text></svg></div>' +
+  '<div id="__bundler_loading">Unpacking...</div>' +
+  '<script>' + "x".repeat(50000) + '</scr' + 'ipt></body></html>';
+
+t("a bundled page is detected by BOTH halves, not one", () => {
+  const v = RENDER.isBundled(bundledPage);
+  assert.strictEqual(v.bundled, true);
+  assert.ok(v.textLength < RENDER.MIN_STATIC_TEXT, "static text should be tiny: " + v.textLength);
+  assert.ok(v.biggestScript >= RENDER.BUNDLE_SCRIPT_BYTES);
+});
+
+t("a normal page is left alone even when it carries a big script", () => {
+  // Re-rendering a page that already says something risks catching an
+  // animation mid-flight, for no gain.
+  const normal = page("Home", "<p>" + "Real sentences about the clinic. ".repeat(40) + "</p>"
+    + "<script>" + "y".repeat(50000) + "</scr" + "ipt>");
+  assert.strictEqual(RENDER.isBundled(normal).bundled, false);
+});
+
+t("a sparse page with no big script is not mistaken for a bundle", () => {
+  assert.strictEqual(RENDER.isBundled("<!doctype html><html><body><p>Hi</p></body></html>").bundled, false);
+});
+
+t("cross-page links are repointed by WORD, not by similarity", () => {
+  // A flattened export links to its own filenames, which do not survive into
+  // the four we ship, so every one of them is dead until repointed.
+  const dir = freshDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const pages = [{ slug: "home", file: "index.html" }, { slug: "services", file: "services.html" },
+    { slug: "about", file: "about.html" }, { slug: "contact", file: "contact.html" }];
+  const links = '<a href="Renovo Homepage.dc.html#book">Book</a>' +
+    '<a href="Renovo About Us.dc.html">About</a>' +
+    '<a href="Renovo Specials.dc.html">Specials</a>' +
+    '<a href="Renovo Financing.dc.html">Financing</a>' +
+    '<a href="https://example.com/x.html">External</a><a href="#top">Top</a>';
+  for (const p of pages) fs.writeFileSync(path.join(dir, p.file), page(p.slug, links));
+  const r = RENDER.relinkPages(dir, pages);
+  const out = fs.readFileSync(path.join(dir, "index.html"), "utf8");
+
+  assert.match(out, /href="index\.html#book"/, "the fragment must survive the rewrite");
+  assert.match(out, /href="about\.html"/);
+  assert.match(out, /href="services\.html"/, "Specials is the services page");
+  // Financing matches none of the four. Inventing a destination would send a
+  // visitor somewhere the designer did not choose, so it is left for the
+  // validator to report.
+  assert.match(out, /href="Renovo Financing\.dc\.html"/, "an unmatched target was silently redirected");
+  assert.ok(r.unmatched.includes("Renovo Financing.dc.html"), "the unmatched target was not reported");
+  assert.match(out, /href="https:\/\/example\.com\/x\.html"/, "an external link was rewritten");
+  assert.match(out, /href="#top"/);
+});
+
+t("a missing PAGE warns, a missing ASSET still fails", () => {
+  // Four pages is the contract, so an export that also had a Financing page
+  // will always link to one — that is a dead link to fix, not a reason to
+  // refuse the ship. A missing image is a hole in the design and nothing else
+  // can fix it.
+  const dir = freshDir();
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of ["index.html", "services.html", "about.html", "contact.html"]) {
+    fs.writeFileSync(path.join(dir, f), page(f,
+      f === "index.html" ? '<a href="financing.html">Financing</a><img src="assets/missing.jpg">' : ""));
+  }
+  const r = validate(dir);
+  assert.strictEqual(r.ok, false, "the missing image should still fail");
+  assert.ok(r.errors.some((e) => /missing\.jpg/.test(e)), "the missing asset was not an error");
+  assert.ok(!r.errors.some((e) => /financing\.html/.test(e)), "a dead page link was treated as an error");
+  assert.ok(r.warnings.some((w) => /financing\.html/.test(w)), "the dead page link was not reported at all");
+});
+
+t("flattening happens before the image pass, and in the job not the upload", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const m = /async function runEnhancementJob[\s\S]*?\n\}/.exec(src);
+  assert.ok(m, "runEnhancementJob is missing");
+  const body = m[0];
+  const render = body.indexOf("renderBundledPages");
+  const media = body.indexOf("localiseArtifactImages");
+  assert.ok(render > -1, "the job never flattens a bundled export");
+  assert.ok(media > -1 && render < media,
+    "the render must come first — the unpacker only hands its images to the DOM, and they become files during it");
 });
 
 console.log(`\n${pass} passed, ${fail} failed\n`);

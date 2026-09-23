@@ -276,6 +276,19 @@
   .chip-add-row { display: flex; gap: 7px; align-items: center; margin-top: 4px; }
   .chip-input { flex: 1; font: inherit; font-size: 13px; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; outline: none; }
   .chip-input:focus { border-color: var(--accent); background: var(--surface); }
+
+  /* "What this run produced" — three views of the same run, so the differences
+     between them are readable at a glance rather than inferred. */
+  .artlinks { display: flex; flex-direction: column; gap: 8px; }
+  .artlink {
+    display: flex; flex-direction: column; gap: 3px; padding: 11px 14px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--surface); text-decoration: none; color: inherit;
+    transition: border-color var(--transition), background var(--transition);
+  }
+  .artlink:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .artlink.primary { border-color: var(--ink-btn); }
+  .al-t { font-size: 13px; font-weight: 700; }
+  .al-s { font-size: 11.5px; color: var(--muted); }
 </style>
 </head>
 <body data-title="Run detail">

@@ -5890,6 +5890,29 @@ function saveTedSeen() {
   try { fs.writeFileSync(TED_SEEN_FILE, JSON.stringify({ seen: [...TED_STARTED] }, null, 2)); }
   catch (e) { console.warn("could not persist ted-subtasks.json:", e.message); }
 }
+// Which sub-task a TED webhook is about. TED's Subtask Activity subscription
+// sends { event, trigger: { subtaskId, parentTaskId, parentTemplateKey, ... },
+// target: {...} } — no `data` at all — so trigger.subtaskId comes first. It was
+// not read: every real delivery carried no id this handler knew and no `data`,
+// so it answered 200 as a reachability check and ran nothing.
+// `target` goes last: it describes some other task, never the sub-task itself.
+function tedSubtaskIdFromPayload(body) {
+  const b = body && typeof body === "object" ? body : {};
+  const obj = (v) => (v && typeof v === "object" ? v : {});
+  const dat = obj(b.data), trig = obj(b.trigger), tgt = obj(b.target);
+  const taskId = String(
+    trig.subtaskId || dat.subtaskId || b.subtaskId
+    || b.taskId || dat.taskId || dat.id || (dat.task && (dat.task.id || dat.task.taskId))
+    || (dat.comment && dat.comment.taskId) || trig.taskId || trig.id
+    || (b.task && b.task.id) || (b.comment && b.comment.taskId) || b.id
+    || tgt.taskId || tgt.id || ""
+  ).trim();
+  // Only an empty skeleton is a ping. A trigger or target with no id we can
+  // read is a real event we failed to parse — that has to be loud, not a 200.
+  const isPing = !Object.keys(dat).length && !Object.keys(trig).length && !Object.keys(tgt).length;
+  return { taskId, dat, isPing };
+}
+
 async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   const r = await tedResolveSubtaskRequest(taskId);   // throws; .ignore marks a refusal
   const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
@@ -7580,6 +7603,114 @@ const HISTORY_PREVIEW = require("./lib/history/preview");
 const ARTIFACT_UPLOAD = require("./lib/artifact/upload");
 const ARTIFACT_UNPACK = require("./lib/artifact/unpack");
 const ARTIFACT_VALIDATE = require("./lib/artifact/validate");
+const ARTIFACT_ASSETS = require("./lib/artifact/assets");
+
+/**
+ * Give every media item one structured reference, so WordPress ingests it.
+ *
+ * A media ref only resolves in a STRUCTURED field — measured: a "media:<ref>"
+ * inside a raw <img src> deployed green and shipped to the browser verbatim.
+ * So each image needs an anchor somewhere, and the pages themselves use the
+ * plain uploads URL.
+ *
+ * Prefers a page the repo already has over creating one. Mehul's call: another
+ * client's repo may not have optimization-test, so the fallback creates a page
+ * of our own. The risk, recorded rather than hidden: optimization-test belongs
+ * to something else, and if it is ever regenerated our anchors go with it and
+ * every page pointing at the uploads URL breaks at once. Switching to
+ * always-our-own is the one-line change of dropping the first branch.
+ *
+ * @returns {string} which page the anchors were written to
+ */
+/**
+ * Copy the artifact's converted images into a resources tree and anchor them.
+ *
+ * Called for the real clone AND for the dry run's output directory, so what a
+ * dry run shows is what a push writes. Images are most of what a designer's
+ * artifact adds; a dry run that omitted them would check the least interesting
+ * half.
+ *
+ * The staging step in runEnhancementJob leaves assets/_media.json as the
+ * handshake: which files are media, and each one's ref and alt text.
+ *
+ * @param {string} rootDir  a repo root — the clone, or the dry-run output dir
+ * @returns {{count: number, placed: string}|null}
+ */
+function writeArtifactMedia(rootDir) {
+  const manifest = path.join(GEN, "site", "assets", "_media.json");
+  if (!fs.existsSync(manifest)) return null;
+  let man = null;
+  try { man = JSON.parse(fs.readFileSync(manifest, "utf8")); } catch (e) { return null; }
+  const items = (man && Array.isArray(man.media)) ? man.media : [];
+  if (!items.length) return null;
+
+  const mediaDir = path.join(rootDir, "resources", "media");
+  fs.mkdirSync(mediaDir, { recursive: true });
+  let count = 0;
+  for (const it of items) {
+    const src = path.join(GEN, "site", "assets", "_media", it.file);
+    if (!fs.existsSync(src)) continue;
+    fs.writeFileSync(path.join(mediaDir, it.file), fs.readFileSync(src));
+    fs.writeFileSync(path.join(mediaDir, it.ref + ".json"), ARTIFACT_MEDIA.sidecar(it));
+    count++;
+  }
+  // Each image needs ONE structured reference or WordPress never ingests it —
+  // measured, not assumed: twenty-nine pairs sat in a repo and four were in the
+  // library, and those four were the referenced ones.
+  const placed = placeMediaAnchors(rootDir, items, man.monthPath);
+  console.log(`gitops: ${count} artifact image(s) into resources/media · anchors in ${placed}`);
+  return { count, placed };
+}
+
+function placeMediaAnchors(repoRoot, items, monthPath) {
+  const widgets = ARTIFACT_MEDIA.anchorWidgets(items, monthPath);
+  const pagesDir = path.join(repoRoot, "resources", "pages");
+  const existing = path.join(pagesDir, "optimization-test", "elementor.json");
+
+  if (fs.existsSync(existing)) {
+    try {
+      const doc = JSON.parse(fs.readFileSync(existing, "utf8"));
+      // Drop anchors from a previous run before adding this one's, or every
+      // ship would pile another copy of every image onto the page.
+      const strip = (n) => {
+        if (Array.isArray(n)) {
+          for (let i = n.length - 1; i >= 0; i--) {
+            if (n[i] && typeof n[i] === "object" && String(n[i].id || "").startsWith("g99med")) n.splice(i, 1);
+            else strip(n[i]);
+          }
+          return;
+        }
+        if (!n || typeof n !== "object") return;
+        for (const k of Object.keys(n)) strip(n[k]);
+      };
+      strip(doc);
+      // Append to the outermost element list, so nothing about the page's own
+      // layout is assumed.
+      const host = Array.isArray(doc.content) ? doc.content
+        : (Array.isArray(doc.elements) ? doc.elements : null);
+      if (host) {
+        host.push(...widgets);
+        fs.writeFileSync(existing, JSON.stringify(doc, null, 4) + "\n");
+        return "resources/pages/optimization-test";
+      }
+    } catch (e) { /* fall through and make our own */ }
+  }
+
+  // Our own page. Not linked from anywhere and template "elementor_canvas", so
+  // it renders nothing a visitor would find; it exists to hold references.
+  const dir = path.join(pagesDir, "g99-media");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "elementor.json"),
+    JSON.stringify({ schema_version: 1, elementor_version: "3", document_settings: {}, content: widgets }, null, 4) + "\n");
+  fs.writeFileSync(path.join(dir, "resource.json"),
+    JSON.stringify({ git_id: "g99-media", post_title: "Media library (Growth99)",
+      post_name: "g99-media", post_status: "draft", post_type: "page",
+      page_template: "elementor_canvas" }, null, 4) + "\n");
+  return "resources/pages/g99-media";
+}
+
+const ARTIFACT_MEDIA = require("./lib/artifact/media");
+const ARTIFACT_RENDER = require("./lib/artifact/render");
 
 /**
  * A preview URL that resolves to nothing, explained in the tab it opened in.
@@ -8511,7 +8642,70 @@ async function runEnhancementJob(job) {
     const siteDir = path.join(GEN, "site");
     fs.rmSync(siteDir, { recursive: true, force: true });
     fs.cpSync(row.unpack_dir, siteDir, { recursive: true });
-    jobStep(job, 2, "done", report.pages.map((x) => x.slug).join(", "));
+
+    // Some exports are self-extracting: the real page is gzipped inside a
+    // script and unpacked in the browser. compileGitops reads the file
+    // statically AND deletes every <script> before converting, so what shipped
+    // from one was the loader stub — an SVG reading "R" and "Unpacking...".
+    //
+    // Flattened here rather than at upload time for two reasons: rendering four
+    // pages takes over a minute and an upload is a single HTTP request that a
+    // load balancer will cut at sixty seconds; and it has to happen BEFORE the
+    // image pass, because the unpacker only hands its images to the DOM and
+    // they become files during the render.
+    let flat = { rendered: [], images: 0, note: "" };
+    try {
+      flat = await ARTIFACT_RENDER.renderBundledPages(siteDir, report.pages,
+        { log: (m) => console.log(`[artifact ${row.id}] ${m}`) });
+      if (flat.rendered.length) jobStep(job, 2, "running", flat.note);
+    } catch (e) {
+      // A page that will not render still ships as it is — which is what
+      // happened before this existed, so this can only be an improvement.
+      console.error("artifact render:", e.message);
+      flat.note = "could not flatten: " + e.message;
+    }
+
+    // The designer's own images, converted and pointed at the client's own site.
+    //
+    // A relative "assets/hero.jpg" is correct inside the zip and wrong
+    // everywhere it is displayed: the shipped page is an Elementor widget on a
+    // WordPress site at another origin, so the browser looks for the file under
+    // the PAGE's url and 404s.
+    //
+    // This used to point them at the build tool instead, which was worse than
+    // it looked — an artifact's unpack directory does not survive a container
+    // restart, so those URLs go dead and take the client's images with them.
+    // Now each image becomes a WebP in resources/media and the page carries the
+    // uploads URL WordPress will serve it from. The write-out and the structured
+    // anchor that gets it ingested happen in /api/push-wordpress, which is the
+    // only place that can see what the client's repo already contains.
+    let mediaRes = { media: [], rewritten: 0, skipped: [], monthPath: ARTIFACT_MEDIA.currentMonthPath() };
+    try {
+      mediaRes = await ARTIFACT_MEDIA.localiseArtifactImages(siteDir, report.pages, {
+        businessName: job.businessName || "",
+        location: ((JOBS.get(row.draft_id) || {}).payload || {}).answers?.location || "",
+      });
+      const mdir = path.join(siteDir, "assets", "_media");
+      fs.mkdirSync(mdir, { recursive: true });
+      for (const m of mediaRes.media) fs.writeFileSync(path.join(mdir, m.file), m.buf);
+      // The manifest is the handshake with push-wordpress: it says which files
+      // are media and what each one's ref and alt text are.
+      fs.writeFileSync(path.join(siteDir, "assets", "_media.json"), JSON.stringify({
+        monthPath: mediaRes.monthPath,
+        media: mediaRes.media.map((m) => ({ ref: m.ref, file: m.file, alt: m.alt })),
+      }, null, 2));
+    } catch (e) {
+      // Images failing is not a reason to lose the designer's copy changes, so
+      // the run continues and the step says what was lost.
+      console.error("artifact media:", e.message);
+      mediaRes.skipped.push("the image pass failed: " + e.message);
+    }
+    const kb = Math.round(mediaRes.media.reduce((n, m) => n + m.buf.length, 0) / 1024);
+    jobStep(job, 2, mediaRes.skipped.length && !mediaRes.media.length ? "error" : "done",
+      report.pages.map((x) => x.slug).join(", ")
+      + (flat.rendered.length ? ` · ${flat.rendered.length} bundled page(s) flattened` : "")
+      + (mediaRes.media.length ? ` · ${mediaRes.media.length} image(s) → WebP (${kb}KB), ${mediaRes.rewritten} ref(s) repointed` : "")
+      + (mediaRes.skipped.length ? ` · ${mediaRes.skipped.length} skipped` : ""));
 
     // 4 — store it as a version FIRST, so it is previewable in the history
     // browser even if everything after this fails.
@@ -8533,7 +8727,14 @@ async function runEnhancementJob(job) {
         if (gen) {
           version = gen.version;
           for (const pg of report.pages) {
-            await HISTORY_DB.savePage(gen.id, pg.slug, fs.readFileSync(path.join(row.unpack_dir, pg.file), "utf8"));
+            // From the STAGED directory, not the raw upload. A version is meant
+            // to be a record of what shipped, and the two are no longer the same
+            // file: a bundled export has been flattened by now, its images are
+            // real files, and every src points at the client's uploads URL. The
+            // raw copy stored here before was worse than useless for a preview —
+            // its images were relative paths that resolve nowhere, which is
+            // exactly what /preview/<client>/v<n>/ was showing.
+            await HISTORY_DB.savePage(gen.id, pg.slug, fs.readFileSync(path.join(siteDir, pg.file), "utf8"));
           }
           await HISTORY_DB.finishGeneration(gen.id, { status: "done", brand: {}, error: "" });
           // Recorded on the artifact NOW rather than at ship time: if the push
@@ -9834,9 +10035,13 @@ async function runJob(job) {
     // GEN/site/. A main merge on 2026-08-25 dropped this call, which silently
     // reduced every build to home-only. generateWebgenSite writes all 4 pages
     // fresh each run, so the gitops compiler never picks up stale sub-pages.
-    const useWebgen = ENGINE === "webgen" && !isCloneBuild;
-    if (useWebgen) {
-      jobStep(job, 2, "running", "Scanning site + composing content (webgen)…");
+    // Extracted so the designgen branch below can call it too: webgen is both an
+    // engine in its own right and designgen's fallback, and the two must produce
+    // an identical job record apart from the engine name.
+    const runWebgenEngine = async ({ fallbackFrom = "" } = {}) => {
+      jobStep(job, 2, "running", fallbackFrom
+        ? "Composing content with webgen (designgen unavailable)…"
+        : "Scanning site + composing content (webgen)…");
       const existingUrl = job.payload && (job.payload.existingWebsite || job.payload.referenceWebsite);
       const { kit, pages } = await generateWebgenSite({ A, composed, existingUrl, pureScrape: !!(job.payload && job.payload.pureScrape) });
       const siteDir = path.join(GEN, "site");
@@ -9848,8 +10053,12 @@ async function runJob(job) {
         contact: { status: "done", bytes: pages.contact.length, error: "" },
       };
       job.homeContent = (kit.hero && [kit.hero.h1, kit.hero.body].filter(Boolean).join(" — ")) || (composed && composed.brief) || "";
-      jobStep(job, 2, "done", `4 pages generated (webgen · ${kit.theme.accent})`);
-      pushSubtaskStep(job, "generate_pages", "done", { detail: "4 pages generated (webgen)" });
+      // Recorded on the job, not just in the log: a site built by the fallback
+      // must not be read later as a designgen build that simply looks worse.
+      job.brandKit = { engine: "webgen", accent: kit.theme.accent, ...(fallbackFrom ? { fallbackFrom } : {}) };
+      const suffix = fallbackFrom ? ` · fallback from ${fallbackFrom}` : "";
+      jobStep(job, 2, "done", `4 pages generated (webgen · ${kit.theme.accent}${suffix})`);
+      pushSubtaskStep(job, "generate_pages", "done", { detail: `4 pages generated (webgen${suffix})` });
       job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
       try {
         const snapDir = path.join(GEN, "exports", job.draftId, "site");
@@ -9857,8 +10066,11 @@ async function runJob(job) {
         fs.cpSync(siteDir, snapDir, { recursive: true });
         job.zipUrl = `/api/export-zip?dir=${encodeURIComponent(`exports/${job.draftId}/site`)}&name=${encodeURIComponent(siteFolderName(job))}`;
       } catch (e) { console.warn("webgen site snapshot failed (non-fatal):", e.message); }
-      jobStep(job, 3, "done", "Assembled (webgen engine)");
-    }
+      jobStep(job, 3, "done", `Assembled (webgen engine${suffix})`);
+    };
+
+    const useWebgen = ENGINE === "webgen" && !isCloneBuild;
+    if (useWebgen) await runWebgenEngine();
 
     // ---- DESIGNGEN engine — the design-gen methodology ported in-tool
     // (scrape a reference URL → deterministic brand tokens → Gemini design brief
@@ -9866,10 +10078,15 @@ async function runJob(job) {
     // layer). Emits the same GEN/site contract, so the gitops path ships it
     // unchanged; premium.js rides along as GEN/site/assets/site.js → the
     // g99-site-js Elementor snippet (compile.js).
-    const useDesigngen = ENGINE === "designgen" && !isCloneBuild;
+    let useDesigngen = ENGINE === "designgen" && !isCloneBuild;
+    // Set when designgen could not finish and webgen took over, so the run below
+    // knows to build rather than skip.
+    let designgenFellBack = false;
     if (useDesigngen) {
       const { generateDesigngenSite } = require("./lib/designgen");
       const referenceUrl = (job.payload && (job.payload.referenceWebsite || job.payload.designReference)) || onb.referenceWebsite || onb.existingWebsite;
+      // Not a generation failure — the caller asked for designgen without giving it
+      // anything to work from. Falling back here would hide a misconfiguration.
       if (!referenceUrl) throw new Error("designgen engine: a referenceWebsite (design reference URL) is required");
       jobStep(job, 2, "running", `Design-gen: scraping ${String(referenceUrl).replace(/^https?:\/\//, "")} + composing brief…`);
       const siteDir = path.join(GEN, "site");
@@ -9889,27 +10106,53 @@ async function runJob(job) {
         cta: A.primary_cta || "",
         aesthetic: A.brand_aesthetic || "",
       };
-      const dg = await generateDesigngenSite({ referenceUrl, siteDir, client: dgClient, log: (m) => console.log(`[designgen ${job.draftId}] ${m}`) });
-      for (const w of (dg.warnings || [])) console.warn(`[designgen ${job.draftId}] warning: ${w}`);
-      const bytesOf = (k) => (dg.pages[k] || "").length;
-      job.pages = {
-        home: { status: "done", bytes: bytesOf("home"), error: "" },
-        services: { status: "done", bytes: bytesOf("services"), error: "" },
-        about: { status: "done", bytes: bytesOf("about"), error: "" },
-        contact: { status: "done", bytes: bytesOf("contact"), error: "" },
-      };
-      job.homeContent = (composed && composed.brief) || "";
-      job.brandKit = { engine: "designgen", accent: dg.tokens.brand, ink: dg.tokens.ink, tint: dg.tokens.cream };
-      jobStep(job, 2, "done", `4 pages generated (designgen · brand ${dg.tokens.brand})`);
-      pushSubtaskStep(job, "generate_pages", "done", { detail: "4 pages generated (designgen)" });
-      job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
+      let dg = null;
       try {
-        const snapDir = path.join(GEN, "exports", job.draftId, "site");
-        fs.rmSync(snapDir, { recursive: true, force: true });
-        fs.cpSync(siteDir, snapDir, { recursive: true });
-        job.zipUrl = `/api/export-zip?dir=${encodeURIComponent(`exports/${job.draftId}/site`)}&name=${encodeURIComponent(siteFolderName(job))}`;
-      } catch (e) { console.warn("designgen site snapshot failed (non-fatal):", e.message); }
-      jobStep(job, 3, "done", "Assembled (designgen engine)");
+        dg = await generateDesigngenSite({
+          referenceUrl, siteDir, client: dgClient,
+          // Who the client is, so designgen can tell its own logo from the
+          // reference's — see the provenance check in lib/designgen.
+          existingUrl: (job.payload && job.payload.existingWebsite) || onb.existingWebsite || "",
+          clientLogoUrl: onb.logoUrl || (A && (A.logo_file || A.logo)) || "",
+          log: (m) => console.log(`[designgen ${job.draftId}] ${m}`),
+        });
+      } catch (e) {
+        // A provider outage should cost this build its DESIGN, not its existence.
+        // Observed on dev 2026-09-18: one transient "503 model overloaded" ended a
+        // run that had already spent ~20 minutes scraping, screenshotting and
+        // writing the brief. webgen needs the same inputs, and unlike designgen it
+        // wraps every AI call — it degrades to onboarding-driven content instead of
+        // throwing — so it can still finish while Gemini is unwell.
+        console.error(`[designgen ${job.draftId}] generation failed: ${e.message}`);
+        job.designgenError = String(e.message).slice(0, 300);
+        useDesigngen = false;
+        designgenFellBack = true;
+        fs.rmSync(siteDir, { recursive: true, force: true });  // never ship a half-written designgen site
+        jobStep(job, 2, "running", `Design-gen unavailable (${String(e.message).slice(0, 60)}) — falling back to webgen…`);
+        await runWebgenEngine({ fallbackFrom: "designgen" });
+      }
+      if (dg) {
+        for (const w of (dg.warnings || [])) console.warn(`[designgen ${job.draftId}] warning: ${w}`);
+        const bytesOf = (k) => (dg.pages[k] || "").length;
+        job.pages = {
+          home: { status: "done", bytes: bytesOf("home"), error: "" },
+          services: { status: "done", bytes: bytesOf("services"), error: "" },
+          about: { status: "done", bytes: bytesOf("about"), error: "" },
+          contact: { status: "done", bytes: bytesOf("contact"), error: "" },
+        };
+        job.homeContent = (composed && composed.brief) || "";
+        job.brandKit = { engine: "designgen", accent: dg.tokens.brand, ink: dg.tokens.ink, tint: dg.tokens.cream };
+        jobStep(job, 2, "done", `4 pages generated (designgen · brand ${dg.tokens.brand})`);
+        pushSubtaskStep(job, "generate_pages", "done", { detail: "4 pages generated (designgen)" });
+        job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
+        try {
+          const snapDir = path.join(GEN, "exports", job.draftId, "site");
+          fs.rmSync(snapDir, { recursive: true, force: true });
+          fs.cpSync(siteDir, snapDir, { recursive: true });
+          job.zipUrl = `/api/export-zip?dir=${encodeURIComponent(`exports/${job.draftId}/site`)}&name=${encodeURIComponent(siteFolderName(job))}`;
+        } catch (e) { console.warn("designgen site snapshot failed (non-fatal):", e.message); }
+        jobStep(job, 3, "done", "Assembled (designgen engine)");
+      }
     }
 
     // ---- AGENT ENGINE (step 2, same slot as every other generator) ----
@@ -10018,7 +10261,10 @@ async function runJob(job) {
       jobStep(job, 3, "done", "Assembled (agent engine)");
     }
 
-    if (!isCloneBuild && !isEditorialBuild && !useWebgen && !useDesigngen && !useAgent) {
+    // designgenFellBack matters here: the fallback clears useDesigngen, and
+    // useWebgen was never set for a designgen run — without it this guard opens
+    // and Stitch regenerates over the site webgen just produced.
+    if (!isCloneBuild && !isEditorialBuild && !useWebgen && !useDesigngen && !useAgent && !designgenFellBack) {
     // 3 — generate all pages with Stitch
     // TEMPORARY (design-quality dev cycle, DESIGN_QUALITY_PLAN.md): while iterating
     // on the generation prompt, DEV_PAGES=on cuts a build to home only — 1 Stitch
@@ -19407,24 +19653,14 @@ const server = http.createServer(async (req, res) => {
       TED_WEBHOOK_SEEN = true;
       let body = {};
       try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
-      // TED wraps task events as { event, timestamp, source, data, subscriptionId }
-      // — the task rides in `data`, which is where the id actually lives. The
-      // flatter shapes are kept behind it because the pre-release webhook sends
-      // trigger/target instead, and a test delivery sends neither.
-      const dat = body.data || {}, tgt = body.target || {}, trig = body.trigger || {};
-      const taskId = String(
-        body.taskId || dat.taskId || dat.id || (dat.task && (dat.task.id || dat.task.taskId))
-        || (dat.comment && dat.comment.taskId) || tgt.taskId || tgt.id || trig.taskId || trig.id
-        || (body.task && body.task.id) || (body.comment && body.comment.taskId) || body.id || ""
-      ).trim();
+      const { taskId, dat, isPing } = tedSubtaskIdFromPayload(body);
       if (!taskId) {
         // Same as the pre-release hook: TED's "Test Webhook" button sends a
         // skeleton with an empty `data`, and answering 422 to it makes a
-        // correctly wired endpoint report a fault. An empty data object is a
+        // correctly wired endpoint report a fault. An empty skeleton is a
         // reachability check; a populated one that still hides the id is a real
         // payload we failed to read, and that must stay loud.
-        const dataEmpty = !dat || typeof dat !== "object" || !Object.keys(dat).length;
-        if (dataEmpty) {
+        if (isPing) {
           console.log("ted-subtask webhook: reachability check (no task id, empty data) — answered 200");
 
           return json(res, 200, {
@@ -19439,7 +19675,7 @@ const server = http.createServer(async (req, res) => {
           error: "no task id in payload",
           seen: Object.keys(body),
           dataKeys: dat && typeof dat === "object" ? Object.keys(dat) : null,
-          hint: "expected the task id at data.id, data.taskId or data.task.id",
+          hint: "expected the sub-task id at trigger.subtaskId, data.id or data.taskId",
         });
       }
       let r;
@@ -20284,6 +20520,64 @@ const server = http.createServer(async (req, res) => {
     // Same shape and the same nav rewriting as a stored version's preview, so
     // what a designer approves is what ships. Reads the unpacked folder rather
     // than the database, because at this point it is not a version yet.
+    // An uploaded artifact's own files, served as a real website would serve
+    // them. This is what makes a designer's images appear at all.
+    //
+    // Nothing else in the tool can host them. The preview resolves any non-slug
+    // path to the home page, so an <img> asking for a JPEG was handed 96kb of
+    // HTML; and on the live site a relative path 404s, because compileGitops
+    // emits the <img> into an Elementor html widget where the reconciler never
+    // rewrites it — the format header says images must carry "their absolute
+    // source URL — a hotlink". img-map.json cannot help: it maps a local path
+    // back to the REMOTE url an image was downloaded from, and a designer's
+    // images were never downloaded from anywhere.
+    //
+    // So the build tool hosts them itself and hands out that absolute URL. It
+    // is deliberately OUTSIDE /api/ — the admin gate only covers /api/*, and a
+    // visitor's browser loading a client's beta site has no admin key and never
+    // will. The artifact id is the only secret, and these are images a designer
+    // is about to publish anyway.
+    if (p.startsWith("/artifact-assets/")) {
+      const rest = p.slice("/artifact-assets/".length).split("/");
+      const id = Number(rest.shift());
+      const rel = rest.map(decodeURIComponent).join("/");
+      if (!id || !rel) return send(res, 400, "text/plain", "not an artifact asset path");
+      const row = await HISTORY_DB.readArtifact(id);
+      if (!row || !row.unpack_dir || !fs.existsSync(row.unpack_dir)) {
+        return send(res, 404, "text/plain", "no such artifact");
+      }
+      const root = path.resolve(row.unpack_dir);
+      const full = path.resolve(root, rel);
+      // The unpacker already refused anything that escapes, but this path comes
+      // from a URL a stranger can type, so it is checked where it is used.
+      if (full !== root && !full.startsWith(root + path.sep)) {
+        return send(res, 400, "text/plain", "that is not a file in this artifact");
+      }
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return send(res, 404, "text/plain", "not found");
+      const TYPES = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
+        ".webp": "image/webp", ".avif": "image/avif", ".svg": "image/svg+xml", ".ico": "image/x-icon",
+        ".bmp": "image/bmp", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
+        ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
+        ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".pdf": "application/pdf",
+        ".txt": "text/plain", ".xml": "application/xml", ".webmanifest": "application/manifest+json",
+      };
+      const type = TYPES[path.extname(full).toLowerCase()] || "application/octet-stream";
+      // A shipped page hotlinks these on every visit, so they are worth caching
+      // hard. The path carries the artifact id and a content-hashed filename, so
+      // a new upload is a new URL — immutable is true here.
+      res.writeHead(200, {
+        "Content-Type": type,
+        "Content-Length": fs.statSync(full).size,
+        "Cache-Control": "public, max-age=31536000, immutable",
+        // The point of this route is being loadable from the client's own
+        // domain, which is a different origin.
+        "Access-Control-Allow-Origin": "*",
+      });
+      return res.end(fs.readFileSync(full));
+    }
+
+
     if (p.startsWith("/preview/artifact/")) {
       const rest = p.slice("/preview/artifact/".length).split("/");
       const id = Number(rest.shift());
@@ -20310,7 +20604,19 @@ const server = http.createServer(async (req, res) => {
       const stored = fs.readFileSync(full, "utf8");
       // An artifact is not a version yet, so its pages do not live under
       // /preview/<client>/v<n>/. The url builder says where they do live.
-      const { html } = HISTORY_PREVIEW.rewriteNav(stored, "", 0, have,
+      // Assets FIRST, then nav — the order is load-bearing.
+      //
+      // rewriteNav turns "about.html" into "/preview/artifact/16/about", which
+      // is root-relative and indistinguishable from an asset path by shape. Run
+      // the other way round, the asset pass mangles every nav link into
+      // "/artifact-assets/16/preview/artifact/16/about". Done in this order the
+      // asset pass sees "about.html", which it skips as a page, and hands nav
+      // links to rewriteNav untouched.
+      const pointed = ARTIFACT_ASSETS.rewriteAssets(stored, ARTIFACT_ASSETS.assetBase(id)).html;
+      // Without the asset pass the preview answered every asset request with
+      // index.html — a browser asking for a JPEG got 96kb of HTML, so a designer
+      // saw a page with no pictures and no error to explain it.
+      const { html } = HISTORY_PREVIEW.rewriteNav(pointed, "", 0, have,
         (s) => `/preview/artifact/${id}/${s === "home" ? "" : s}`);
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex, nofollow", "Cache-Control": "no-store" });
       return res.end(html);
@@ -20340,7 +20646,13 @@ const server = http.createServer(async (req, res) => {
         return send(res, 404, "text/html", previewError(`V${version} has no "${escHtml(slug)}" page`,
           have.length ? `It stored: ${have.join(", ")}.` : "This version stored no pages — the run failed before the pages were written."));
       }
-      const { html } = HISTORY_PREVIEW.rewriteNav(stored, key, version, have);
+      // {{SITE_URL}} is a deploy-time placeholder, so a stored page carries it
+      // literally and every image would be a broken link in the preview. The
+      // client's own beta URL is what WordPress substitutes, so substitute the
+      // same thing here — which also means the preview shows the images from
+      // where they really live once the deploy has run.
+      const site = String(versions[0].beta_site_url || ("https://" + key)).replace(/\/+$/, "");
+      const { html } = HISTORY_PREVIEW.rewriteNav(stored.split("{{SITE_URL}}").join(site), key, version, have);
       // noindex because these are client sites, and no-store because a version's
       // bytes are immutable but the version a link points at is not worth caching
       // across a redeploy.
@@ -21610,6 +21922,12 @@ const server = http.createServer(async (req, res) => {
             const outDir = path.join(GEN, "gitops", slug);
             fs.rmSync(outDir, { recursive: true, force: true });
             for (const [rel, content] of files) { const to = path.join(outDir, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
+            // The media too, for the reason stated just below about the zip: a
+            // dry run that skipped what the real push writes is not a dry run of
+            // the real push. Images are most of what a designer's artifact adds,
+            // so leaving them out would have made this the least useful part to
+            // check locally.
+            writeArtifactMedia(outDir);
             // Build the archive here too — a dry run that skipped it would not
             // actually verify the artifact the real push is going to commit.
             const zipDry = writeSiteZip(outDir);
@@ -21620,6 +21938,8 @@ const server = http.createServer(async (req, res) => {
           }
           for (const pslug of pages) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
+          writeArtifactMedia(tmpG);
+
           // Site identity: the tab title / og meta come from site.json (blogname),
           // which otherwise keeps the previous client's name.
           try {
@@ -21981,33 +22301,68 @@ const server = http.createServer(async (req, res) => {
     // General-purpose zip export: any folder under generated/ (guarded against traversal),
     // packaged inside a zip so the top-level folder INSIDE the zip is `name` — e.g. a job's
     // snapshot at generated/exports/<draftId>/site becomes betasite.gogroth.com/index.html,
-    // betasite.gogroth.com/style.css, ... when unzipped. Compress-Archive normally flattens
-    // -Path 'dir\*' straight into the zip root, so the folder is staged under a temp parent
-    // named `name` first and THAT is what gets compressed.
+    // zipDir writes that folder name as each entry's path prefix, so the archive
+    // carries the top-level folder without staging a copy on disk first.
     if (p === "/api/export-zip") {
       const dirParam = (u.searchParams.get("dir") || "site").replace(/^\/+/, "").replace(/\.\./g, "");
       const nameParam = (u.searchParams.get("name") || "beta-site").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 80) || "beta-site";
       const srcDir = path.resolve(path.join(GEN, dirParam));
       const genResolved = path.resolve(GEN);
       if (srcDir !== genResolved && !srcDir.startsWith(genResolved + path.sep)) return json(res, 400, { error: "invalid dir" });
-      if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) return json(res, 404, { error: "nothing to export at " + dirParam });
-      const stageRoot = path.join(GEN, "_ziptmp", "z" + Date.now() + Math.floor(Math.random() * 1e6));
-      const stageNamed = path.join(stageRoot, nameParam);
-      const zipPath = stageRoot + ".zip";
+      // generated/ is container-local and does not survive a redeploy, so a build
+      // whose pages are safe in Postgres still answered 404 here. Rehydrate from
+      // the stored HTML instead of blaming the caller for our own ephemerality.
+      let exportDir = srcDir;
+      let temp = "";
+      // An EMPTY directory counts as absent. zipDir refuses to build an archive
+      // with no entries, so without this a half-cleaned snapshot turns into a 500
+      // while the pages sit readable in Postgres.
+      const onDisk = fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory()
+        && fs.readdirSync(srcDir).length > 0;
+      if (!onDisk) {
+        const jobId = (dirParam.match(/^exports\/([^/]+)\/site\/?$/) || [])[1] || "";
+        const gen = jobId && HISTORY_DB.enabled() ? await HISTORY_DB.findGenerationByJob(jobId) : null;
+        const slugs = gen ? (gen.slugs || []) : [];
+        if (!slugs.length) return json(res, 404, { error: "nothing to export at " + dirParam });
+        temp = path.join(GEN, "_ziptmp", "z" + Date.now() + Math.floor(Math.random() * 1e6));
+        fs.mkdirSync(temp, { recursive: true });
+        let wrote = 0;
+        for (const slug of slugs) {
+          // The slug becomes a filename. It is ours, but it arrives from a database
+          // row, and a row that ever held a slash or a dot-dot would write outside
+          // the temp directory.
+          if (!/^[a-z0-9][a-z0-9_-]*$/i.test(String(slug))) continue;
+          const html = await HISTORY_DB.readPage(gen.client_key, gen.version, slug);
+          if (html == null) continue;
+          // Same mapping the site itself uses: home is the index, everything else
+          // is <slug>.html.
+          fs.writeFileSync(path.join(temp, slug === "home" ? "index.html" : `${slug}.html`), html);
+          wrote++;
+        }
+        // Rows exist but every page failed to decompress: that is an empty archive,
+        // not a download.
+        if (!wrote) { try { fs.rmSync(temp, { recursive: true, force: true }); } catch (e) { /* ignore */ } return json(res, 404, { error: "nothing to export at " + dirParam }); }
+        // assets/site.js is vendored, not stored per version — reattach it so the
+        // rehydrated download animates like the one built from disk.
+        try {
+          const { SITE_JS } = require("./lib/designgen");
+          fs.mkdirSync(path.join(temp, "assets"), { recursive: true });
+          fs.writeFileSync(path.join(temp, "assets", "site.js"), SITE_JS);
+        } catch (e) { /* the pages are the point; motion is not worth failing over */ }
+        exportDir = temp;
+      }
+      // In-process, no shell. This used to run `powershell.exe Compress-Archive`,
+      // which does not exist in the deployed Linux image (playwright:*-jammy), so
+      // every download on dev answered 500 "spawn powershell.exe ENOENT" while
+      // working fine on a Windows dev box. zipDir also drops the copy-to-staging
+      // step, since it takes the top-level folder name as a prefix.
+      const { zipDir } = require("./lib/zip");
       try {
-        fs.mkdirSync(stageNamed, { recursive: true });
-        fs.cpSync(srcDir, stageNamed, { recursive: true });
-        await new Promise((resolve, reject) => {
-          require("child_process").execFile("powershell.exe",
-            ["-NoProfile", "-Command", `Compress-Archive -Path '${stageNamed}' -DestinationPath '${zipPath}' -Force`],
-            (e) => e ? reject(new Error("zip failed: " + e.message)) : resolve());
-        });
-        const buf = fs.readFileSync(zipPath);
+        const buf = zipDir(exportDir, nameParam);
         res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${nameParam}.zip"` });
         return res.end(buf);
       } finally {
-        try { fs.rmSync(stageRoot, { recursive: true, force: true }); } catch (e) { /* ignore */ }
-        try { fs.rmSync(zipPath, { force: true }); } catch (e) { /* ignore */ }
+        if (temp) { try { fs.rmSync(temp, { recursive: true, force: true }); } catch (e) { /* ignore */ } }
       }
     }
 
@@ -22016,14 +22371,13 @@ const server = http.createServer(async (req, res) => {
       const dirName = engine ? `site-${engine}` : "site";
       const siteDir = path.join(GEN, dirName);
       if (!fs.existsSync(siteDir)) return json(res, 404, { error: "assemble first" });
-      const zip = path.join(GEN, dirName + ".zip");
-      await new Promise((resolve, reject) => {
-        require("child_process").execFile("powershell.exe",
-          ["-NoProfile", "-Command", `Compress-Archive -Path '${siteDir}\\*' -DestinationPath '${zip}' -Force`],
-          (e) => e ? reject(new Error("zip failed: " + e.message)) : resolve());
-      });
+      // Same powershell-on-Linux bug as /api/export-zip. No prefix here: this
+      // route has always zipped the directory's CONTENTS, and a download that
+      // suddenly gained a wrapper folder would break anyone extracting it over
+      // an existing site.
+      const { zipDir } = require("./lib/zip");
       res.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="beta-site${engine ? "-" + engine : ""}.zip"` });
-      return res.end(fs.readFileSync(zip));
+      return res.end(zipDir(siteDir, ""));
     }
 
     // What a designer will actually see on a GitOps site, before it is shipped
@@ -22188,6 +22542,7 @@ if (require.main === module) {
 // The job/postStatus entries are for the local test harness that drives the per-step emission audit
 // against a stub product-service without running a real build.
 module.exports = {
+  tedSubtaskIdFromPayload,
   seoEnhance, audit, sharpenStitchImages, injectCanonicalNav, qcStitchImages, fixImages,
   JOBS, postStatus, jobStatusSnapshot, saveJobs, loadJobs, emitAudit,
   // Design-quality pass (DESIGN_QUALITY_PLAN.md) — exported for test-design.js.
