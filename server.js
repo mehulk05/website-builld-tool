@@ -5717,6 +5717,29 @@ function saveTedSeen() {
   try { fs.writeFileSync(TED_SEEN_FILE, JSON.stringify({ seen: [...TED_STARTED] }, null, 2)); }
   catch (e) { console.warn("could not persist ted-subtasks.json:", e.message); }
 }
+// Which sub-task a TED webhook is about. TED's Subtask Activity subscription
+// sends { event, trigger: { subtaskId, parentTaskId, parentTemplateKey, ... },
+// target: {...} } — no `data` at all — so trigger.subtaskId comes first. It was
+// not read: every real delivery carried no id this handler knew and no `data`,
+// so it answered 200 as a reachability check and ran nothing.
+// `target` goes last: it describes some other task, never the sub-task itself.
+function tedSubtaskIdFromPayload(body) {
+  const b = body && typeof body === "object" ? body : {};
+  const obj = (v) => (v && typeof v === "object" ? v : {});
+  const dat = obj(b.data), trig = obj(b.trigger), tgt = obj(b.target);
+  const taskId = String(
+    trig.subtaskId || dat.subtaskId || b.subtaskId
+    || b.taskId || dat.taskId || dat.id || (dat.task && (dat.task.id || dat.task.taskId))
+    || (dat.comment && dat.comment.taskId) || trig.taskId || trig.id
+    || (b.task && b.task.id) || (b.comment && b.comment.taskId) || b.id
+    || tgt.taskId || tgt.id || ""
+  ).trim();
+  // Only an empty skeleton is a ping. A trigger or target with no id we can
+  // read is a real event we failed to parse — that has to be loud, not a 200.
+  const isPing = !Object.keys(dat).length && !Object.keys(trig).length && !Object.keys(tgt).length;
+  return { taskId, dat, isPing };
+}
+
 async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   const r = await tedResolveSubtaskRequest(taskId);   // throws; .ignore marks a refusal
   const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
@@ -19308,24 +19331,14 @@ const server = http.createServer(async (req, res) => {
       TED_WEBHOOK_SEEN = true;
       let body = {};
       try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
-      // TED wraps task events as { event, timestamp, source, data, subscriptionId }
-      // — the task rides in `data`, which is where the id actually lives. The
-      // flatter shapes are kept behind it because the pre-release webhook sends
-      // trigger/target instead, and a test delivery sends neither.
-      const dat = body.data || {}, tgt = body.target || {}, trig = body.trigger || {};
-      const taskId = String(
-        body.taskId || dat.taskId || dat.id || (dat.task && (dat.task.id || dat.task.taskId))
-        || (dat.comment && dat.comment.taskId) || tgt.taskId || tgt.id || trig.taskId || trig.id
-        || (body.task && body.task.id) || (body.comment && body.comment.taskId) || body.id || ""
-      ).trim();
+      const { taskId, dat, isPing } = tedSubtaskIdFromPayload(body);
       if (!taskId) {
         // Same as the pre-release hook: TED's "Test Webhook" button sends a
         // skeleton with an empty `data`, and answering 422 to it makes a
-        // correctly wired endpoint report a fault. An empty data object is a
+        // correctly wired endpoint report a fault. An empty skeleton is a
         // reachability check; a populated one that still hides the id is a real
         // payload we failed to read, and that must stay loud.
-        const dataEmpty = !dat || typeof dat !== "object" || !Object.keys(dat).length;
-        if (dataEmpty) {
+        if (isPing) {
           console.log("ted-subtask webhook: reachability check (no task id, empty data) — answered 200");
 
           return json(res, 200, {
@@ -19340,7 +19353,7 @@ const server = http.createServer(async (req, res) => {
           error: "no task id in payload",
           seen: Object.keys(body),
           dataKeys: dat && typeof dat === "object" ? Object.keys(dat) : null,
-          hint: "expected the task id at data.id, data.taskId or data.task.id",
+          hint: "expected the sub-task id at trigger.subtaskId, data.id or data.taskId",
         });
       }
       let r;
@@ -22207,6 +22220,7 @@ if (require.main === module) {
 // The job/postStatus entries are for the local test harness that drives the per-step emission audit
 // against a stub product-service without running a real build.
 module.exports = {
+  tedSubtaskIdFromPayload,
   seoEnhance, audit, sharpenStitchImages, injectCanonicalNav, qcStitchImages, fixImages,
   JOBS, postStatus, jobStatusSnapshot, saveJobs, loadJobs, emitAudit,
   // Design-quality pass (DESIGN_QUALITY_PLAN.md) — exported for test-design.js.

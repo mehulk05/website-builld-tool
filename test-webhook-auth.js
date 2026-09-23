@@ -282,6 +282,50 @@ const post = (headers, body) => fetch(`http://127.0.0.1:${PORT}/api/webhook/ted-
     });
   } finally { s.child.kill(); }
 
+  // ---- reading the sub-task id out of what TED really sends -----------------
+  // Mehul pulled this from TED's delivery log (2026-09-22): the Subtask Activity
+  // subscription sends trigger.subtaskId and no `data`. The handler did not read
+  // subtaskId, found no data, and answered every real delivery 200 as a ping.
+  console.log("\nted-subtask payload shape\n");
+  const { tedSubtaskIdFromPayload: idOf } = require("./server.js");
+  const tedReal = {
+    event: "SUBTASK_CREATED",
+    trigger: { subtaskId: "74016", title: "Change Book a Visit button text", status: "Not Started",
+      parentTaskId: "74015", parentTemplateKey: "beta_site.revision_cycle" },
+    target: { id: "74015", templateKey: "beta_site.revision_cycle" }, targetTemplateKey: "beta_site.revision_cycle",
+  };
+
+  await t("TED's real Subtask Activity payload yields the sub-task, not the parent", async () => {
+    const r = idOf(tedReal);
+    assert.strictEqual(r.taskId, "74016", "trigger.subtaskId is the sub-task; target is the parent");
+    assert.strictEqual(r.isPing, false);
+  });
+
+  await t("the older data-wrapped shape still reads", async () => {
+    assert.strictEqual(idOf({ event: "SUBTASK_CREATED", data: { id: "66648" } }).taskId, "66648");
+  });
+
+  await t("only an empty skeleton counts as a ping", async () => {
+    assert.strictEqual(idOf({ event: "SUBTASK_CREATED", data: {} }).isPing, true);
+    const hidden = idOf({ event: "SUBTASK_CREATED", trigger: { title: "x" } });
+    assert.strictEqual(hidden.taskId, "");
+    assert.strictEqual(hidden.isPing, false, "a trigger we cannot read is a real event, not a ping");
+  });
+
+  s = boot({ WEBHOOK_SECRET: "shape-s3cret" });
+  try {
+    await ready();
+    await t("over HTTP, TED's real payload reaches the task lookup instead of a 200 ping", async () => {
+      // TED_BASE points nowhere, so reaching the lookup shows up as a 502 (TED
+      // unreachable, retry) — the old handler answered this exact body with 200.
+      const r = await post({ "x-webhook-secret": "shape-s3cret" }, tedReal);
+      const body = await r.json();
+      assert.notStrictEqual(body.test, true, "a real delivery must not be answered as a reachability check");
+      assert.strictEqual(r.status, 502);
+      assert.match(body.error, /74016/);
+    });
+  } finally { s.child.kill(); }
+
   console.log(`\n${pass} passed, ${fail} failed\n`);
   process.exitCode = fail ? 1 : 0;
 })();
