@@ -10384,6 +10384,12 @@ async function runJob(job) {
     // outer `finally` below still runs (finishedAt/postStatus/mirrorPool).
     if ((process.env.SKIP_PUSH || "on").toLowerCase() === "on") {
       job.status = "done";
+      // Everything after this point never runs under SKIP_PUSH — mark those
+      // steps "skipped" rather than leaving them "pending" forever, which
+      // reads as "still queued to happen" on a job that's actually done.
+      for (let i = job.currentStep + 1; i < job.steps.length; i++) {
+        if (job.steps[i].status === "pending") { job.steps[i].status = "skipped"; job.steps[i].detail = "SKIP_PUSH=on — not run"; }
+      }
       console.log(`  SKIP_PUSH=on: stopping after bind-site. Review at ${job.siteUrl}`);
       return;
     }
@@ -13408,6 +13414,11 @@ function enqueueServicesJob(payload) {
 async function runServicesJob(job) {
   job.status = "running"; job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   const P = job.payload;
+  // Mirrors onto the parent build's own "Service pages + brand guide" step —
+  // same mechanism the legacy enrich job already uses (mirrorToParent()) — so
+  // the build's own page shows real progress instead of that step sitting on
+  // "pending" forever even while this job is actively running.
+  mirrorToParent(job, "running", "Reading core pages + tokens…");
   try {
     jobStep(job, 0, "running", "Reading core pages + tokens…");
     // Deliberately the CORE job's own export folder, not the shared GEN/site/ —
@@ -13441,12 +13452,14 @@ async function runServicesJob(job) {
       existingChrome: chrome,
     };
     jobStep(job, 1, "running", "Agent: writing service pages…");
+    mirrorToParent(job, "running", `Writing ${services.length} service page(s)…`);
     const r = await buildSiteAgent({
       tokens, client,
       call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
       log: (m) => {
         console.log(`[services ${job.draftId}] ${m}`);
         try { jobStep(job, 1, "running", String(m).slice(0, 200)); } catch (e) { throw e; }   // rethrow = cancellation
+        mirrorToParent(job, "running", String(m).slice(0, 200));
       },
       siteDir, shotDir: path.join(GEN, "shots"),
       pages: services.map((s) => s.slug), rounds: 1, selfAudit: true,
@@ -13548,9 +13561,11 @@ async function runServicesJob(job) {
     }
     jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — same folder as the core pages`);
     job.status = "done";
+    mirrorToParent(job, "done", `${services.length} service page(s) added`);
   } catch (e) {
     job.status = "error"; job.error = String(e.message || e);
     if (job.steps[job.currentStep] && job.steps[job.currentStep].status === "running") job.steps[job.currentStep].status = "error";
+    mirrorToParent(job, "error", String(e.message || e).slice(0, 200));
   } finally {
     job.finishedAt = new Date().toISOString(); saveJobs();
   }

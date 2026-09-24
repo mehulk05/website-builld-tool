@@ -187,7 +187,7 @@ function noteRows(j) {
     + `</div></div>`).join("")}</div>`;
 }
 
-  const ic = { done: svg("check", 13, 3), running: `<span class="spin" style="margin:0;border-color:var(--accent);border-top-color:transparent"></span>`, error: svg("close", 13, 3), pending: "" };
+  const ic = { done: svg("check", 13, 3), running: `<span class="spin" style="margin:0;border-color:var(--accent);border-top-color:transparent"></span>`, error: svg("close", 13, 3), pending: "", skipped: svg("minus", 13, 3) };
   const isBuild = j.type === "build";
   return `<div class="steps">${(j.steps || []).map((s, i) => {
     let extra = "";
@@ -205,6 +205,13 @@ function noteRows(j) {
         const key = "fb-step-notes";
         extra = `<details class="brief notes-d" data-k="${key}"${OPEN.has(key) ? " open" : ""}><summary>View note breakdown (${done} of ${items.length} applied)</summary>${noteRows(j)}</details>`;
       }
+    }
+    // The build's own step only ever shows "pending" or a mirrored status
+    // line — the actual live job is a separate record (runServicesJob), so
+    // this is where a link down to it belongs, right at the step a user
+    // reading top-to-bottom would expect it, not just in the top action bar.
+    if (isBuild && s.key === "service_pages" && j.servicesJobId) {
+      extra += `<a class="btn sm" href="/job?id=${encodeURIComponent(j.servicesJobId)}" style="margin-top:8px">${svg("ext", 14)}View service pages job</a>`;
     }
     extra += stepEvents(j, i, s);
     // A build most often stalls waiting on the mu-plugin to flip the live theme —
@@ -314,11 +321,11 @@ function actions(j) {
   // on N more page generations — but that means a build that DID trigger one
   // has to say so, or "where did my service pages go" is a dead end.
   if (j.servicesJobId) b.push(`<a class="btn" href="/job?id=${encodeURIComponent(j.servicesJobId)}">${svg("ext", 15)}Service pages job</a>`);
-  // The services job writes into the CORE build's own exports/ folder (see
-  // PLAN.md row 5b) — once it's done there's a real assembled site to look
-  // at, same URL the build's own "View site" points to.
+  // A finished services job also gets a real inline preview lower on the page
+  // (sitePreviewCard, in render()) — this stays as a quick "open it now" link
+  // in the action bar, the card below is where it's actually shown properly.
   if (j.type === "services" && j.status === "done" && j.payload && j.payload.parentDraftId) {
-    b.push(`<a class="btn primary" href="/view/${encodeURIComponent(j.payload.parentDraftId)}/" target="_blank" rel="noopener">${svg("ext", 15)}View assembled site</a>`);
+    b.push(`<a class="btn primary" href="/view/${encodeURIComponent(j.payload.parentDraftId)}/" target="_blank" rel="noopener">${svg("ext", 15)}Open site</a>`);
   }
   if (["done", "error", "cancelled"].includes(j.status)) b.push(`<button class="btn" data-act="retry">${svg("refresh", 15)}Run again</button>`);
   b.push(`<div style="position:relative">
@@ -331,7 +338,7 @@ function actions(j) {
   return b.join("");
 }
 
-const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload" };
+const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload" };
 
 // ---- SEO run detail ----------------------------------------------------------
 // What the run decided, page by page, plus the two things it deliberately did
@@ -538,6 +545,21 @@ function clientCard(j) {
 
 // Green all-done banner with the clickable live URL (+ deep links once the
 // enrichment shipped service pages and the brand guide).
+// A real inline preview, not just a link — this is the assembled site
+// (core pages + whatever this job added), served straight off the same
+// /view/<parentDraftId>/ route the "View assembled site" button also opens.
+function sitePreviewCard(j) {
+  const parent = j.payload && j.payload.parentDraftId;
+  if (!parent) return "";
+  const url = `/view/${encodeURIComponent(parent)}/`;
+  return `<div class="card">
+    <div class="card-h"><h2>Preview</h2><a class="right" href="${esc(url)}" target="_blank" rel="noopener" style="font-size:12.5px;font-weight:700;display:inline-flex;align-items:center;gap:5px">Open full site${svg("ext", 13)}</a></div>
+    <div style="border-radius:10px;overflow:hidden;border:1px solid var(--line)">
+      <iframe src="${esc(url)}" style="width:100%;height:440px;border:0;display:block" loading="lazy" title="Assembled site preview"></iframe>
+    </div>
+  </div>`;
+}
+
 function successBanner(j) {
   const base = String(j.liveUrl).replace(/\/+$/, "");
   const enriched = j.type === "enrich" || (j.steps || []).some((s) => /^Service pages/.test(s.label) && s.status === "done");
@@ -656,13 +678,15 @@ function render() {
     <a class="back" href="${site ? "/site?id=" + encodeURIComponent(site) : "/jobs"}">${svg("back", 14, 2.2)}${site ? "Back to site" : "All activity"}</a>
 
     <div class="hero">
-      <span class="ava lg" style="width:42px;height:42px;border-radius:11px;font-size:15px;background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
-      <div style="min-width:0;flex:1">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <h1>${esc(j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : "Build " + j.businessName))}</h1>
-          <span class="pill ${st.cls}">${esc(st.label)}</span>
+      <div class="hero-top">
+        <span class="ava lg" style="width:42px;height:42px;border-radius:11px;font-size:15px;background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <h1>${esc(j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : "Build " + j.businessName))}</h1>
+            <span class="pill ${st.cls}">${esc(st.label)}</span>
+          </div>
+          <div class="meta">${TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
         </div>
-        <div class="meta">${TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
       </div>
       <div class="acts">${actions(j)}</div>
     </div>
@@ -670,6 +694,7 @@ function render() {
     ${j.awaitingApproval && !j.approved ? `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused for your approval${j.verification ? ` — ${j.verification.done} of ${j.verification.total} item(s) done` : ""}</div><div class="bd">${j.verification && j.verification.missed ? `${j.verification.missed} requested item(s) could not be found in the changes — listed above.` : "The change is written and the pull request is open — it merges only once you approve."}</div></div></div>` : ""}
     ${j.status === "error" ? `<div class="banner bad">${svg("warn", 18)}<div style="flex:1"><div class="bt">This run failed</div><div class="bd">${esc((j.error || "").slice(0, 240))}</div></div></div>` : ""}
     ${j.status === "done" && j.liveUrl ? successBanner(j) : ""}
+    ${j.type === "services" && j.status === "done" ? sitePreviewCard(j) : ""}
 
     ${clientCard(j)}
 

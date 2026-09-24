@@ -11,10 +11,17 @@
   .back { font-size: 12.5px; color: var(--muted); font-weight: 600; display: inline-flex; align-items: center; gap: 5px; width: fit-content; }
   .back:hover { color: var(--ink); }
 
-  .hero { display: flex; align-items: center; gap: 13px; flex-wrap: wrap; }
+  /* Two predictable rows — title/meta on top, actions below — rather than one
+     wrapping row with margin-left:auto on .acts. That combination has a known
+     flexbox trap: once the title wraps to several lines, .acts can snap up
+     next to the FIRST wrapped line instead of moving below the whole title
+     block, because auto-margin placement is computed per-line, not per-item.
+     A long business name plus enough action buttons is exactly when it shows. */
+  .hero { display: flex; flex-direction: column; gap: 12px; }
+  .hero-top { display: flex; align-items: center; gap: 13px; flex-wrap: wrap; }
   .hero h1 { margin: 0; font-size: 20px; font-weight: 800; }
   .hero .meta { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
-  .hero .acts { margin-left: auto; display: flex; gap: 9px; flex-wrap: wrap; }
+  .hero .acts { display: flex; gap: 9px; flex-wrap: wrap; }
 
   .scores { display: flex; align-items: center; gap: 16px; padding: 18px 22px; flex-wrap: wrap; }
   .scores .n { text-align: center; }
