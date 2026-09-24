@@ -167,6 +167,41 @@ async function ghCloneUrl(repo) {
   return t ? `https://x-access-token:${t}@github.com/${repo}.git` : `https://github.com/${repo}.git`;
 }
 
+// Which branch a site's changes are cut from, merged into and deployed from.
+// The client repos carry two WordPress installs on one repository: the beta
+// site reconciles `beta`, an older install reconciles `main`, and the two have
+// drifted far apart — btyco.com's redesigned home page exists only on beta. A
+// revision cut from main edits content the beta site does not show, and ships
+// it to the wrong install. So: beta whenever the repository has one, main
+// otherwise. Never guessed: an unreadable remote throws rather than falling
+// back to main, because main is exactly the wrong answer for a beta site.
+// Cached briefly so one run's several lookups cost one ls-remote.
+const DEPLOY_BRANCH_CACHE = new Map();
+async function resolveDeployBranch(repo) {
+  const hit = DEPLOY_BRANCH_CACHE.get(repo);
+  if (hit && Date.now() - hit.at < 5 * 60e3) return hit.branch;
+  const r = await sh(`git ls-remote --heads "${await ghCloneUrl(repo)}" beta`);
+  if (r.code) throw new Error(`could not read ${repo}'s branches to pick the deploy branch: ${String(r.stderr || "").replace(/x-access-token:[^@]+@/g, "").slice(-160)}`);
+  const branch = /\trefs\/heads\/beta\s*$/m.test(r.stdout) ? "beta" : "main";
+  DEPLOY_BRANCH_CACHE.set(repo, { branch, at: Date.now() });
+  return branch;
+}
+// The clone every revision job starts from, on the deploy branch. Shallow by
+// default; a restore passes depth 0 because it needs the history its sha is in.
+async function cloneDeployBranch(repo, dir, branch, { depth = 1, retry = sh } = {}) {
+  const d = depth ? ` --depth ${depth}` : "";
+  let r = await retry(`gh repo clone ${repo} "${dir}" --${d} --branch ${branch}`);
+  const cloneUrl = await ghCloneUrl(repo);
+  if (r.code) r = await retry(`git clone${d} --branch ${branch} "${cloneUrl}" "${dir}"`);
+  if (r.code) throw new Error(`clone of ${branch} failed: ` + r.stderr.slice(-200));
+  if (/x-access-token:/.test(cloneUrl)) await sh(`git remote set-url origin "${cloneUrl}"`, dir);
+}
+// The commit a merged pull request landed as — the one the site is asked about.
+async function prMergeSha(prUrl) {
+  const r = await sh(`gh pr view "${prUrl}" --json mergeCommit -q .mergeCommit.oid`);
+  return String(r.stdout || "").trim();
+}
+
 // Run a shell command. `gh` reads GH_TOKEN from the environment; when the App is in use its
 // installation token is injected here so every gh call is authenticated as the App.
 function sh(cmd, cwd) {
@@ -244,7 +279,6 @@ const TED_SCREENSHOTS = (process.env.TED_SCREENSHOTS || "on").toLowerCase() !== 
 // jpeg/q40/1400px lands around 110KB (~150KB inlined) on both providers — wide
 // enough to read a hero at a glance, nowhere near the ceiling.
 const TED_SHOT_WIDTH = Number(process.env.TED_SHOT_WIDTH || 1400);
-const TED_SHOT_PARAMS = `&type=jpeg&quality=40&viewport.width=${TED_SHOT_WIDTH}`;
 const TED_SHOT_MAX_BYTES = 400 * 1024;
 // Optional, but effectively required once deployed: microlink's free quota is
 // 25/day counted per calling IP, and a shared host's IP is spent by other
@@ -4246,8 +4280,8 @@ async function findWebsite(siteId) {
 }
 // Real theme dirs in a repo (no clone — one contents API call). Excludes the
 // .gitkeep placeholder and any dotfiles; accepts any theme name, not just g99-*.
-async function listRepoThemes(repo) {
-  const r = await sh(`gh api "repos/${repo}/contents/web/app/themes?ref=main" --jq ".[]|select(.type==\\"dir\\")|.name"`);
+async function listRepoThemes(repo, ref = "main") {
+  const r = await sh(`gh api "repos/${repo}/contents/web/app/themes?ref=${ref}" --jq ".[]|select(.type==\\"dir\\")|.name"`);
   // gh writes its error body to stdout, not stderr, so a repository that does
   // not exist comes back as the single line {"message":"Not Found",...}. Read
   // without this check it is one plausible-looking theme name, and the caller
@@ -4256,7 +4290,7 @@ async function listRepoThemes(repo) {
   if (r.code !== 0) return [];
   return (r.stdout || "").split("\n").map(s => s.trim()).filter(s => s && !s.startsWith("."));
 }
-// Does one file exist on main? One contents call, no clone. Returns null rather
+// Does one file exist on a branch (main unless told)? One contents call, no clone. Returns null rather
 // than false when the repository itself could not be read, so a caller can tell
 // "the file is missing" apart from "GitHub did not answer" — they warrant
 // different things to say to the person reading the result.
@@ -4271,9 +4305,9 @@ async function listRepoThemes(repo) {
 // web/app/themes/hello-elementor" — a message about the one thing that was not
 // wrong. Throwing costs nothing where the answer is genuinely unknown and the
 // caller has no safe default; a caller that does have one says so with .catch().
-async function repoFileExists(repo, filePath) {
+async function repoFileExists(repo, filePath, ref = "main") {
   if (!repo) return null;
-  const r = await sh(`gh api "repos/${repo}/contents/${filePath}?ref=main" --jq ".name"`);
+  const r = await sh(`gh api "repos/${repo}/contents/${filePath}?ref=${ref}" --jq ".name"`);
   if (r.code === 0) return true;
   const out = String(r.stdout || "") + String(r.stderr || "");
   if (/Not Found/i.test(out)) return false;
@@ -4314,7 +4348,9 @@ async function resolveEditTarget(website) {
   // and the theme the live domain reports (hello-elementor) is a stock theme
   // this pipeline must never write to. resources/site.json is the marker — it is
   // the one file every imported site has and no classic theme repo does.
-  if (await repoFileExists(website.githubRepo, "resources/site.json")) {
+  // Read off the branch the job will actually clone, not off main.
+  const ref = website.githubRepo ? await resolveDeployBranch(website.githubRepo) : "main";
+  if (await repoFileExists(website.githubRepo, "resources/site.json", ref)) {
     const slug = String(website.businessName || "site").toLowerCase()
       .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "site";
     // themePath is "resources" so that everything scoped to it downstream —
@@ -4323,7 +4359,7 @@ async function resolveEditTarget(website) {
     return { kind: "gitops", themeSlug: slug, themePath: "resources", muPath: "", themes: [] };
   }
   const liveSlug = website.liveUrl ? await detectActiveTheme(website.liveUrl) : null;
-  const themes = await listRepoThemes(website.githubRepo).catch(() => []);
+  const themes = await listRepoThemes(website.githubRepo, ref).catch(() => []);
   let slug = null;
   if (liveSlug && themes.includes(liveSlug)) slug = liveSlug;       // best: live theme, confirmed in repo
   else if (themes.length === 1) slug = themes[0];                   // only one theme → unambiguous
@@ -5975,9 +6011,17 @@ async function pollTedSubtasks() {
 // says how it ended. Both carry the same job id so they read as a pair.
 function tedOutcomeComment(job, outcome) {
   const P = (job && job.payload) || {};
-  const head = outcome.ok
-    ? `Change is live — ${P.businessName || "site"}`
-    : `Change could not be completed — ${P.businessName || "site"}`;
+  // "Live" is claimed only when it is known: the site confirmed the deploy and
+  // every requested item was found in the change. Anything less is said as
+  // exactly that, so nobody closes a task on a change they cannot see.
+  const unconfirmed = (outcome.ok && outcome.unconfirmed) || [];
+  const head = !outcome.ok ? `Change could not be completed — ${P.businessName || "site"}`
+    : job && job.deployUnconfirmed ? `Change merged, deploy not confirmed — ${P.businessName || "site"}`
+    : unconfirmed.length ? `Change deployed, but not confirmed — please check — ${P.businessName || "site"}`
+    : `Change is live — ${P.businessName || "site"}`;
+  const notFound = unconfirmed.length
+    ? "\nCould not be found in the change, even after a retry:\n" + unconfirmed.map((w) => `- ${String(w).slice(0, 120)}`).join("\n")
+    : "";
   // A swap held back for being too widespread is worth saying out loud. The
   // change still went ahead — the planner handled it — but "this would have been
   // applied in 10 places" is exactly the detail that tells someone their request
@@ -5994,6 +6038,7 @@ function tedOutcomeComment(job, outcome) {
     outcome.ok && P.liveUrl ? P.liveUrl : "",
     "",
     outcome.detail,
+    notFound,
     held,
   ].filter((l, i) => l !== "" || i === 3).join("\n");
 }
@@ -6069,6 +6114,122 @@ function tedReviewOutcomeComment(job, outcome) {
   ].filter((l) => l !== null).join("\n");
 }
 
+// ---- the outcome screenshot: the part of the site that changed ---------------
+// The capture used to be the site root's first screen whatever was edited, so a
+// change further down the home page, or on any other page, arrived with a
+// picture of the hero and nothing that showed it. Now the page comes from the
+// files the run changed, and the section from finding the new wording in the
+// deployed HTML. Nothing to look for (a colour, a spacing change) means the
+// whole page rather than a guess at the top of it.
+function changedPagePath(job) {
+  const P = (job && job.payload) || {};
+  if (P.reviewPath) return P.reviewPath;
+  const files = [...((job && job.editPlan) || []).map((f) => f && f.path), ...((job && job.swapFiles) || [])];
+  for (const f of files) {
+    const m = String(f || "").match(/^resources\/pages\/([^/]+)\//);
+    if (m) return m[1] === "home" ? "/" : `/${m[1]}/`;
+  }
+  return "/";
+}
+function changedTexts(job) {
+  return (((job && job.workOrder) || {}).changes || [])
+    .map((c) => String((c && c.literal) || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim())
+    .filter((t) => t.length >= 3);
+}
+// The top-level Elementor container (or legacy top section) holding the first
+// visible occurrence of any of the texts, as a CSS selector. Matches inside a
+// tag (alt, title, data-*) are not what a reader sees, and a header or footer
+// match loses to one in the page body — "ABOUT US" is also a menu item.
+function sectionSelectorFor(html, texts) {
+  const src = String(html || ""), low = src.toLowerCase();
+  const tops = [];
+  const topRe = /<(?:div|section)\b[^>]*\bclass="[^"]*\b(?:e-parent|elementor-top-section)\b[^"]*"[^>]*>/gi;
+  for (let m; (m = topRe.exec(src));) {
+    const id = (m[0].match(/\bdata-id="([A-Za-z0-9]+)"/) || [])[1];
+    if (id) tops.push({ at: m.index, id });
+  }
+  const regionRe = /data-elementor-type="([a-z-]+)"/gi;
+  const regions = [];
+  for (let m; (m = regionRe.exec(src));) regions.push({ at: m.index, type: m[1].toLowerCase() });
+  const lastBefore = (list, pos) => { let hit = null; for (const x of list) { if (x.at < pos) hit = x; else break; } return hit; };
+  const escape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  let fallback = null;
+  for (const t of texts || []) {
+    const words = t.split(" ");
+    const variants = [...new Set([t, escape(t), words.length > 6 ? words.slice(0, 6).join(" ") : ""].filter(Boolean).map((v) => v.toLowerCase()))];
+    for (const v of variants) {
+      for (let pos = low.indexOf(v); pos > -1; pos = low.indexOf(v, pos + v.length)) {
+        if (low.lastIndexOf("<", pos) > low.lastIndexOf(">", pos)) continue;   // inside a tag
+        const top = lastBefore(tops, pos);
+        if (!top) continue;
+        const region = lastBefore(regions, pos);
+        const chrome = region && /^(header|footer|popup)$/.test(region.type);
+        const sel = `[data-id="${top.id}"]`;
+        if (!chrome) return sel;
+        fallback = fallback || sel;
+      }
+    }
+  }
+  return fallback;
+}
+// Elementor keeps entrance-animated widgets hidden until they scroll into view,
+// and a capture never scrolls — so without this a section shot has holes where
+// its images should be.
+const SHOT_REVEAL_CSS = ".elementor-invisible,.animated{visibility:visible!important;opacity:1!important;animation:none!important;transform:none!important}";
+async function tedOutcomeShot(job) {
+  const P = (job && job.payload) || {};
+  const root = String(P.liveUrl || "").replace(/\/+$/, "");
+  const bust = (u) => u + (u.includes("?") ? "&" : "?") + "g99shot=" + Date.now();
+  const UA = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36" };
+  let pageUrl = root + changedPagePath(job);
+  let html = "";
+  try {
+    let r = await fetch(bust(pageUrl), { headers: UA, redirect: "follow" });
+    // A page folder is not always its URL slug; the home page is the safe answer.
+    if (!r.ok && pageUrl !== root + "/") { pageUrl = root + "/"; r = await fetch(bust(pageUrl), { headers: UA, redirect: "follow" }); }
+    if (r.ok) html = await r.text();
+  } catch (e) { console.warn(`TED screenshot: could not read ${pageUrl} — ${e.message}`); }
+  const selector = html ? sectionSelectorFor(html, changedTexts(job)) : null;
+  const target = bust(pageUrl);   // also keeps a capture service's URL cache from answering with an old picture
+  const scope = selector ? `section ${selector}` : "full page";
+
+  // Browserless when configured: paid, no shared-IP quota.
+  if (BROWSERLESS_TOKEN) {
+    try {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), Math.min(BROWSERLESS_TIMEOUT_MS, 45000));
+      const body = {
+        url: target,
+        viewport: { width: TED_SHOT_WIDTH, height: 900, deviceScaleFactor: selector ? 1 : 0.5 },
+        gotoOptions: { waitUntil: "networkidle2", timeout: 40000 }, waitForTimeout: 2500, bestAttempt: true,
+        addStyleTag: [{ content: SHOT_REVEAL_CSS }],
+        ...(selector ? { selector } : {}),
+        options: { type: "jpeg", quality: 40, fullPage: !selector },
+      };
+      let res;
+      try { res = await fetch(`${BROWSERLESS_URL}/screenshot?token=${encodeURIComponent(BROWSERLESS_TOKEN)}`, { method: "POST", signal: ctl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+      finally { clearTimeout(timer); }
+      if (res.ok) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > 1000) { console.log(`TED screenshot for ${job.draftId}: ${scope} of ${pageUrl} (browserless)`); return { buf, contentType: "image/jpeg", scope }; }
+      } else console.warn(`TED screenshot: browserless HTTP ${res.status} — trying microlink`);
+    } catch (e) { console.warn(`TED screenshot: browserless failed — ${e.message}`); }
+  }
+  // microlink: the section by selector, else the whole page at half scale —
+  // ~190KB for a long home page, inside TED's inline limit.
+  const e = encodeURIComponent;
+  const common = `&type=jpeg&quality=40&viewport.width=${TED_SHOT_WIDTH}&waitForTimeout=2500&styles=${e(SHOT_REVEAL_CSS)}`;
+  const full = `${common}&viewport.deviceScaleFactor=0.5&fullPage=true`;
+  for (const [extra, what] of selector ? [[`${common}&viewport.deviceScaleFactor=1&element=${e(selector)}`, scope], [full, "full page"]] : [[full, "full page"]]) {
+    const shot = await microlinkShot(target, extra, 30000);
+    if (shot) { console.log(`TED screenshot for ${job.draftId}: ${what} of ${pageUrl} (microlink)`); return { ...shot, scope: what }; }
+  }
+  // Last resort, and the only thing mShots can do: the top of the right page.
+  console.warn(`TED screenshot for ${job.draftId}: falling back to the top of ${pageUrl} (mShots)`);
+  const top = await mshotsShot(target, TED_SHOT_WIDTH);
+  return top ? { ...top, scope: "top of page" } : null;
+}
+
 // Fired after a job finishes, never awaited by it. The wait exists because the
 // deploy lands a moment after the merge and a screenshot taken immediately would
 // show the old page — worse than no screenshot at all.
@@ -6112,7 +6273,7 @@ function tedPostOutcome(job, outcome) {
   setTimeout(async () => {
     let image = null;
     try {
-      const shot = await siteScreenshot(P.liveUrl, { extra: TED_SHOT_PARAMS, width: TED_SHOT_WIDTH, timeoutMs: 25000 });
+      const shot = await tedOutcomeShot(job);
       if (shot && shot.buf.length <= TED_SHOT_MAX_BYTES) image = shot;
       else if (shot) console.warn(`TED screenshot ${(shot.buf.length / 1024).toFixed(0)}KB exceeds the inline limit — posting without it`);
     } catch (e) { console.warn("TED screenshot failed:", e.message); }
@@ -10891,6 +11052,7 @@ async function runFeedbackJob(job) {
   // that could not possibly touch it makes the ledger lie about what happened.
   const repo = localRepo ? `(local) ${localRepo}` : (P.githubRepo || WP_REPO);
   const tmp = localRepo || path.join(os.tmpdir(), "g99fb-" + Date.now());
+  let base = "main";                     // the deploy branch, resolved at clone time
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
 
@@ -10930,15 +11092,13 @@ async function runFeedbackJob(job) {
       if (!fs.existsSync(localRepo)) throw new Error(`REVIEW_LOCAL_REPO points at ${localRepo}, which does not exist`);
       jobStep(job, 0, "running", "Using local checkout");
     } else {
-      jobStep(job, 0, "running", "Cloning " + repo);
-      let r = await runRetry(`gh repo clone ${repo} "${tmp}" -- --depth 1`);
-      const cloneUrl = await ghCloneUrl(repo);
-      if (r.code) r = await runRetry(`git clone --depth 1 "${cloneUrl}" "${tmp}"`);
-      if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
-      if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
+      base = await resolveDeployBranch(repo);
+      job.baseBranch = base;
+      jobStep(job, 0, "running", `Cloning ${repo} (${base})`);
+      await cloneDeployBranch(repo, tmp, base, { retry: (c) => runRetry(c) });
     }
     if (!GJ.isGitopsRoot(tmp)) throw new Error("this site is not a GitOps content site, so an element note has nothing to resolve against");
-    jobStep(job, 0, "done", localRepo ? "Local checkout" : "Latest content pulled");
+    jobStep(job, 0, "done", localRepo ? "Local checkout" : `Latest content pulled from ${base}`);
 
     // A copy of the pages as they are, so the render check has a baseline to
     // compare against rather than only an absolute judgement.
@@ -11063,7 +11223,7 @@ async function runFeedbackJob(job) {
       reviewer: P.reviewer, applied: out.applied, refused: out.refused,
       batchId: batch.id, siteName: P.businessName,
     }));
-    r = await runRetry(`gh pr create --repo ${repo} --base main --head "${branch}" `
+    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" `
       + `--title "Design feedback: ${out.applied.length} change(s) on ${P.businessName || P.siteId}" `
       + `--body-file "${bodyFile}"`, tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
@@ -11090,11 +11250,14 @@ async function runFeedbackJob(job) {
       await sleep(10000);
     }
     if (!merged) throw new Error("CI watch timed out after ~40 min — " + job.prUrl);
+    // Merged is not deployed: the site can still reject the tree. Fatal when it
+    // does, so no item is marked live that WordPress never applied.
+    await awaitRevisionDeploy(job, 5, P.liveUrl, base);
 
     // 7 — and is it actually out there? Reported, never fatal: the change is
     // merged by now, and a flaky check must not make a landed edit read as lost.
     jobStep(job, 6, "running", "Checking the live page…");
-    let liveNote = "Merged — live once the deploy lands";
+    let liveNote = job.deployUnconfirmed ? "Merged — deploy not confirmed" : "Deployed";
     if (P.liveUrl) {
       const firstPage = (out.applied[0] && out.applied[0].item.page) || "/";
       const url = P.liveUrl.replace(/\/$/, "") + (firstPage === "/" ? "/" : firstPage + "/");
@@ -11153,6 +11316,7 @@ async function runEditJob(job) {
   // content-review batches, not a typed request.
   const localRepo = (process.env.EDIT_LOCAL_REPO || "").trim();
   const tmp = localRepo || path.join(os.tmpdir(), "g99edit-" + Date.now());
+  let base = "main";                     // the deploy branch, resolved at clone time
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
   try {
@@ -11162,12 +11326,10 @@ async function runEditJob(job) {
       if (!fs.existsSync(localRepo)) throw new Error(`EDIT_LOCAL_REPO points at ${localRepo}, which does not exist`);
       jobStep(job, 0, "running", "Using local checkout");
     } else {
-    jobStep(job, 0, "running", "Cloning " + repo);
-    r = await runRetry(`gh repo clone ${repo} "${tmp}" -- --depth 1`);
-    const cloneUrl = await ghCloneUrl(repo);
-    if (r.code) r = await runRetry(`git clone --depth 1 "${cloneUrl}" "${tmp}"`);
-    if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
-    if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
+    base = await resolveDeployBranch(repo);
+    job.baseBranch = base;
+    jobStep(job, 0, "running", `Cloning ${repo} (${base})`);
+    await cloneDeployBranch(repo, tmp, base, { retry: (c) => runRetry(c) });
     }
     // Which site model this repository uses. The payload says so (resolveEditTarget
     // decided it), but the checkout is re-read as well: a job queued before a site
@@ -11175,7 +11337,7 @@ async function runEditJob(job) {
     const gitops = P.kind === "gitops" || GJ.isGitopsRoot(tmp);
     const themeAbs = path.join(tmp, P.themePath);
     if (!fs.existsSync(themeAbs)) throw new Error(`${gitops ? "resources tree" : "theme"} not found in ${localRepo ? "EDIT_LOCAL_REPO" : "repo"}: ${P.themePath}`);
-    jobStep(job, 0, "done", localRepo ? `Local checkout · ${gitops ? "GitOps JSON site" : "classic theme"}` : (gitops ? "Latest content pulled" : "Latest code pulled"));
+    jobStep(job, 0, "done", localRepo ? `Local checkout · ${gitops ? "GitOps JSON site" : "classic theme"}` : `${gitops ? "Latest content" : "Latest code"} pulled from ${base}`);
 
     // 2 — plan
     // Which model does the thinking. Set only by the edit chat; an email
@@ -11360,6 +11522,8 @@ async function runEditJob(job) {
       if (!plan.files.length && !swaps.length) throw new Error("planner produced no in-scope file changes");
     }
     job.editPlan = plan.files.map(f => ({ path: f.path, op: f.op }));
+    // Where the exact swaps landed — the outcome screenshot reads the page off these.
+    job.swapFiles = swaps.flatMap((s) => (s.files || []).map((f) => (typeof f === "string" ? f : f && (f.rel || f.path)))).filter(Boolean);
     job.editSummary = plan.summary || swapsText(swaps);
     // Client-facing version of the same summary: what changed, never which file it
     // lives in — file names are implementation detail, not something to put in a
@@ -11511,7 +11675,7 @@ async function runEditJob(job) {
         + check.results.map((r2) => `\\n- ${r2.done === true ? "[x]" : r2.done === false ? "[ ] NOT DONE —" : "[ ] unverified —"} ${String(r2.what).replace(/"/g, "'").slice(0, 120)}`).join("")
       : "";
     const prBody = `Automated edit for **${P.businessName}**.\\n\\n**Request:** ${P.prompt.replace(/"/g, "'").slice(0, 300)}\\n\\n**Plan:** ${(plan.summary || "").replace(/"/g, "'")}\\n\\nFiles: ${plan.files.map(f => `${f.op} ${f.path}`).join(", ")}${checkLine}`;
-    r = await runRetry(`gh pr create --repo ${repo} --base main --head "${branch}" --title "Edit ${P.businessName}: ${(plan.summary || "AI change").replace(/"/g, "'").slice(0, 60)}" --body "${prBody}"`, tmp);
+    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "Edit ${P.businessName}: ${(plan.summary || "AI change").replace(/"/g, "'").slice(0, 60)}" --body "${prBody}"`, tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -11544,11 +11708,16 @@ async function runEditJob(job) {
       await sleep(10000);
     }
     if (!merged) throw new Error("CI watch timed out after ~40 min — " + job.prUrl);
+    // A green pull request is not a deployed one. On a GitOps site the deploy
+    // runs after the merge, on the branch, and can still reject the whole tree
+    // over a file this edit never touched — which is how a run once reported
+    // "live" to TED while WordPress applied nothing. So ask the site itself.
+    if (gitops) await awaitRevisionDeploy(job, 5, P.liveUrl, base);
 
     // 7 — refresh registry so lastChange reflects this edit
     jobStep(job, 6, "running", "Updating site registry…");
     try { await syncSiteRegistry(); } catch (e) { /* non-fatal */ }
-    jobStep(job, 6, "done", "Done — change is live on merge/deploy");
+    jobStep(job, 6, "done", gitops ? `Done — deployed to the ${base} site` : "Done — change is live on merge/deploy");
     await postEditPrComment(job);
     job.status = "done";
     // Anything skipped has to be said out loud — otherwise "done" reads as "all
@@ -11561,7 +11730,7 @@ async function runEditJob(job) {
     // site. No pull request link: internal plumbing, and merged by now anyway.
     // The summary already reads as a sentence, so nothing is appended to it.
     queueEmailReply(job, [
-      "The change is live now " + String.fromCharCode(8212) + " " + (job.editSummaryEmail || "your requested update").trim(),
+      (job.deployUnconfirmed ? "The change has been merged " : "The change is live now ") + String.fromCharCode(8212) + " " + (job.editSummaryEmail || "your requested update").trim(),
       P.liveUrl ? "\n" + P.liveUrl : "",
     ].join("\n").trim());
     // A separate, brand-new email (not a reply buried under the above) for
@@ -11573,7 +11742,7 @@ async function runEditJob(job) {
     ]);
     // Same news to TED, with a screenshot of the updated page. Detached: it
     // waits for the deploy to land, and the job is finished by then.
-    tedPostOutcome(job, { ok: true, detail: (job.editSummary || "Your requested update.").trim() });
+    tedPostOutcome(job, { ok: true, detail: (job.editSummary || "Your requested update.").trim(), unconfirmed: notDone.map((r2) => r2.what).filter(Boolean) });
     notify(`✏️ Edit merged for *${job.businessName}*: ${job.editSummary || ""} · ${job.prUrl || ""}`
       + (check ? `\n${check.done}/${check.total} item(s) confirmed in the diff${job.retried ? " (after one retry)" : ""}` : "")
       + (notDone.length ? `\n⚠️ ${notDone.map((r2) => `${r2.done === false ? "not done" : "unverified"}: ${r2.what}`).join("; ")}` : "")
@@ -11623,13 +11792,11 @@ async function runRestoreJob(job) {
   const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
   try {
     // 1 — full clone: unlike an edit, this needs the history the sha lives in.
-    jobStep(job, 0, "running", "Cloning " + repo);
-    let r = await runRetry(`gh repo clone ${repo} "${tmp}"`);
-    const cloneUrl = await ghCloneUrl(repo);
-    if (r.code) r = await runRetry(`git clone "${cloneUrl}" "${tmp}"`);
-    if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
-    if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
-    r = await run(`git rev-parse --verify --quiet ${P.sha}`, tmp);
+    const base = await resolveDeployBranch(repo);
+    job.baseBranch = base;
+    jobStep(job, 0, "running", `Cloning ${repo} (${base})`);
+    await cloneDeployBranch(repo, tmp, base, { depth: 0, retry: (c) => runRetry(c) });
+    let r = await run(`git rev-parse --verify --quiet ${P.sha}`, tmp);
     if (r.code || !r.stdout.trim()) throw new Error(`commit ${P.sha.slice(0, 7)} isn't in ${repo}`);
     const full = r.stdout.trim();
     // An undo reverses one commit; a restore replaces the whole tree. Only the
@@ -11719,7 +11886,7 @@ async function runRestoreJob(job) {
     const prBody = P.undo
       ? `Undoes a content-review change for **${P.businessName}**.\\n\\nReverses \`${P.sha.slice(0, 7)}\`${P.versionLabel ? ` (${P.versionLabel.replace(/"/g, "'")})` : ""}, putting that wording back as it was. Nothing else is touched.\\n\\nFiles: ${touched.length}`
       : `Snapshot restore for **${P.businessName}**.\\n\\nPuts \`${P.themePath}\` back exactly as it was at \`${P.sha.slice(0, 7)}\`${P.versionLabel ? ` (${P.versionLabel.replace(/"/g, "'")})` : ""}, discarding theme changes made after it.\\n\\nFiles: ${touched.length}`;
-    r = await runRetry(`gh pr create --repo ${repo} --base main --head "${branch}" --title "${title}" --body "${prBody}"`, tmp);
+    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "${title}" --body "${prBody}"`, tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -11739,11 +11906,16 @@ async function runRestoreJob(job) {
       await sleep(10000);
     }
     if (!merged) throw new Error("CI watch timed out after ~40 min — " + job.prUrl);
+    // Same rule as an edit: an undo that TED hears about must have deployed.
+    const gitops = P.kind === "gitops" || P.themePath === "resources";
+    if (gitops) await awaitRevisionDeploy(job, 3, P.liveUrl, base);
 
     // 5 — registry
     jobStep(job, 4, "running", "Updating site registry…");
     try { await syncSiteRegistry(); } catch (e) { /* non-fatal */ }
-    jobStep(job, 4, "done", P.undo ? "Done — the previous wording is live on merge/deploy" : "Done — the restored version is live on merge/deploy");
+    jobStep(job, 4, "done", gitops
+      ? (job.deployUnconfirmed ? `Merged into ${base} — deploy not confirmed` : `Done — deployed to the ${base} site`)
+      : P.undo ? "Done — the previous wording is live on merge/deploy" : "Done — the restored version is live on merge/deploy");
     job.status = "done";
     notify(`⏪ ${P.undo ? "Undo" : "Restore"} merged for *${job.businessName}*: ${job.editSummary} · ${job.prUrl || ""}`);
     // Answer on the task the undo was started from, so the thread reads in
@@ -15006,10 +15178,10 @@ async function runPreReleaseJob(job) {
   };
   try {
     jobStep(job, 0, "running", "Cloning " + repo);
-    let r = await runRetry(`gh repo clone ${repo} "${tmp}" -- --depth 1`);
-    const cloneUrl = await ghCloneUrl(repo);
-    if (r.code) r = await runRetry(`git clone --depth 1 "${cloneUrl}" "${tmp}"`);
-    if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
+    const base = await resolveDeployBranch(repo);
+    job.baseBranch = base;
+    await cloneDeployBranch(repo, tmp, base, { retry: (c) => runRetry(c) });
+    let r = { code: 0, stdout: "", stderr: "" };
     if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
     const themeAbs = path.join(tmp, P.themePath);
     const muAbs = P.muPath ? path.join(tmp, P.muPath) : "";
@@ -15157,7 +15329,7 @@ async function runPreReleaseJob(job) {
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
     const bodyFile = path.join(os.tmpdir(), `pre-release-pr-${Date.now()}.md`);
     fs.writeFileSync(bodyFile, mobilePrBody(job, audited, job.editPlan));
-    r = await runRetry(`gh pr create --repo ${repo} --base main --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
+    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
     fs.rmSync(bodyFile, { force: true });
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
@@ -17124,6 +17296,28 @@ async function waitForGitopsDeployment(liveUrl, sha, branch = "main") {
   }
   throw new Error(`WordPress did not report ${sha.slice(0, 8)} deployed within ${Math.round(timeoutMs / 60000)} minute(s): ${last}`);
 }
+// The revision jobs' use of the same wait: the commit the merge landed as,
+// asked about on the branch it landed on, with the answer written onto the
+// job's merge step. Throws when the site rejects or never reports it, so the
+// job's error path — not its success path — is what reaches TED and the
+// requester. A site with no live URL cannot be asked; that is recorded rather
+// than thrown, and the outcome says "not confirmed" instead of "live".
+async function awaitRevisionDeploy(job, stepIdx, liveUrl, branch) {
+  const sha = await prMergeSha(job.prUrl);
+  if (!liveUrl) {
+    job.deployUnconfirmed = true;
+    jobStep(job, stepIdx, "done", `Merged into ${branch} — no live URL on this site, so the deploy could not be confirmed`);
+    return;
+  }
+  jobStep(job, stepIdx, "running", `Merged into ${branch} — waiting for WordPress to deploy ${sha.slice(0, 8) || "the merge"}…`);
+  try {
+    const dep = await waitForGitopsDeployment(liveUrl, sha, branch);
+    job.deployedSha = dep.sha;
+  } catch (e) {
+    throw new Error(`merged into ${branch}, but WordPress did not deploy it: ${e.message} — ${job.prUrl}`);
+  }
+  jobStep(job, stepIdx, "done", `Merged into ${branch} · deployed ${sha.slice(0, 8)}`);
+}
 
 // Runs after merge because renaming or relinking anything above changes URLs —
 // a link check against pre-merge source would be checking the wrong site.
@@ -17813,10 +18007,10 @@ async function runPerformPrJob(job) {
 
     // ---- phase 0 -------------------------------------------------------------
     jobStep(job, 0, "running", "Cloning " + repo);
-    let r = await runRetry(`gh repo clone ${repo} "${tmp}" -- --depth 1`);
-    const cloneUrl = await ghCloneUrl(repo);
-    if (r.code) r = await runRetry(`git clone --depth 1 "${cloneUrl}" "${tmp}"`);
-    if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
+    const base = await resolveDeployBranch(repo);
+    job.baseBranch = base;
+    await cloneDeployBranch(repo, tmp, base, { retry: (c) => runRetry(c) });
+    let r = { code: 0, stdout: "", stderr: "" };
     if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
     // Which model this repository is, read off the checkout rather than off the
     // payload: resolveEditTarget already answered the same question over the
@@ -18139,7 +18333,7 @@ async function runPerformPrJob(job) {
     job.reportUrl = writePerformPrReport(job);
     const bodyFile = path.join(os.tmpdir(), `perform-pr-${Date.now()}.md`);
     fs.writeFileSync(bodyFile, performPrPrBody(job, absUrl(job.reportUrl)));
-    r = await runRetry(`gh pr create --repo ${repo} --base main --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
+    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
     fs.rmSync(bodyFile, { force: true });
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     if (!job.prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
@@ -18226,12 +18420,12 @@ async function runPerformPrJob(job) {
     // ---- phase 4 -------------------------------------------------------------
     jobStep(job, 10, "running", `Waiting for release ${job.draftId} to deploy...`);
     if (gitops) {
-      // Which commit landed on main, so the site can be asked about that one
+      // Which commit landed on the deploy branch, so the site can be asked about that one
       // rather than about whatever it happens to be serving now.
       const v = await run(`gh pr view "${job.prUrl}" --json mergeCommit -q .mergeCommit.oid`);
       const sha = String(v.stdout || "").trim();
       jobStep(job, 10, "running", `Waiting for ${sha.slice(0, 8) || "the merge commit"} to reconcile into WordPress...`);
-      const dep = await waitForGitopsDeployment(P.liveUrl, sha);
+      const dep = await waitForGitopsDeployment(P.liveUrl, sha, base);
       job.deployedSha = dep.sha;
     } else {
       await waitForPerformPrDeployment(P.liveUrl, P.themeSlug, job.draftId);
@@ -22239,6 +22433,7 @@ module.exports = {
   closeSupersededPerformPrs,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
+  resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
   applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
   tedClients, tedClientIdFor, tedSiteFields, tedRepoUsable, withTedFields, resolveClientSite,

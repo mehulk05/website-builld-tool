@@ -149,5 +149,50 @@ t("a run with nothing held back says nothing about it", () => {
   assert.doesNotMatch(text, /Held back/i);
 });
 
+// edit-1790223652168: 0 of 1 items confirmed, and TED was still told
+// "Change is live". An unconfirmed item must change the headline.
+t("an item not found in the change is never reported as live", () => {
+  const job = { draftId: "edit-test", payload: { businessName: "Beauty Co", liveUrl: "https://btyco.gogroth.com" } };
+  const text = S.tedOutcomeComment(job, { ok: true, detail: "done", unconfirmed: ["Change the title"] });
+  assert.doesNotMatch(text, /Change is live/);
+  assert.match(text, /not confirmed/i);
+  assert.match(text, /- Change the title/);
+});
+
+t("a merge whose deploy could not be checked is not reported as live", () => {
+  const job = { draftId: "edit-test", payload: { businessName: "Beauty Co", liveUrl: "" }, deployUnconfirmed: true };
+  const text = S.tedOutcomeComment(job, { ok: true, detail: "done" });
+  assert.doesNotMatch(text, /Change is live/);
+  assert.match(text, /deploy not confirmed/i);
+});
+
+// The TED screenshot used to be the site root's hero whatever was edited.
+const PAGE = [
+  '<div data-elementor-type="header"><div class="elementor-element e-con e-parent" data-id="hdr1">',
+  '<a href="/about-us/" title="About Us">About Us</a></div></div>',
+  '<div data-elementor-type="wp-page">',
+  '<div class="elementor-element e-con e-parent" data-id="hero1"><h1>Welcome</h1></div>',
+  '<div class="elementor-element e-con e-parent" data-id="sec2"><div class="e-con e-child" data-id="kid">',
+  '<h2>ABOUT US</h2><p>Skin &amp; body care</p></div></div></div>',
+].join("");
+
+t("the screenshot targets the section holding the new wording, not the hero", () => {
+  assert.strictEqual(S.sectionSelectorFor(PAGE, ["Skin & body care"]), '[data-id="sec2"]');
+});
+
+t("a body match beats the same words in the header menu", () => {
+  assert.strictEqual(S.sectionSelectorFor(PAGE, ["About Us"]), '[data-id="sec2"]');
+});
+
+t("wording that is not on the page gives no section, so the whole page is taken", () => {
+  assert.strictEqual(S.sectionSelectorFor(PAGE, ["nowhere to be found"]), null);
+});
+
+t("the page comes from the files the run changed", () => {
+  assert.strictEqual(S.changedPagePath({ payload: {}, editPlan: [{ path: "resources/pages/about-us/elementor.json" }] }), "/about-us/");
+  assert.strictEqual(S.changedPagePath({ payload: {}, editPlan: [{ path: "resources/pages/home/elementor.json::doc" }] }), "/");
+  assert.strictEqual(S.changedPagePath({ payload: {}, editPlan: [], swapFiles: ["resources/pages/contact/elementor.json"] }), "/contact/");
+});
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exitCode = fail ? 1 : 0;
