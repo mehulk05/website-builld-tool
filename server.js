@@ -5800,6 +5800,17 @@ async function extractPageText(html) {
 // own media upload only accepts png/jpeg/gif/webp/pdf — a .txt would be
 // rejected there, so we serve it ourselves at /content/<draftId>/<slug>.txt)
 // plus the page link and a short preview, in the comment body.
+// "Core pages" for the build job itself, "Service pages" for a services job —
+// the only two kinds commentTargetFor() ever resolves a target for.
+function pageGroupLabel(job) {
+  return job.type === "services" ? "Service pages" : "Core pages";
+}
+
+// One comment for the whole run (all pages together) rather than one per page —
+// a 4-page build used to leave 4 near-identical comments on the task, and a
+// client onboarding through core pages + a service page left 5+ per task. Same
+// underlying per-page work (txt file written, text extracted), just folded into
+// a single tedSayAsAi() call instead of one per page.
 async function postContentComment(job) {
   if (!job || job.tedContentCommentPosted) return;
   const target = commentTargetFor(job);
@@ -5817,7 +5828,7 @@ async function postContentComment(job) {
   const contentDir = path.join(GEN, "exports", exportDraftId, "content");
   fs.mkdirSync(contentDir, { recursive: true });
 
-  let posted = 0;
+  const blocks = [];
   for (const p of pages) {
     // p.url's file segment is the slug — reconstruct rather than pass a third
     // parallel array, since betaSitePages() already derived label<->file once.
@@ -5834,33 +5845,37 @@ async function postContentComment(job) {
     if (!text) { console.warn(`TED content comment: ${file} extracted to empty text — skipping this page`); continue; }
     fs.writeFileSync(path.join(contentDir, slug + ".txt"), `${job.businessName || "Client"} — ${p.label}\nPage URL: ${p.url}\n\n${text}`);
     const txtUrl = absUrl(`/content/${encodeURIComponent(exportDraftId)}/${encodeURIComponent(slug + ".txt")}`);
-    const jobUrl = `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`;
     const preview = text.replace(/^SECTION:[^\n]*\n?/gm, "").replace(/\s+/g, " ").trim().slice(0, 250);
-    const html2 = `<p><strong>${esc(p.label)} — content ready</strong></p>`
-      + `<p>Page: <a href="${esc(p.url)}">${esc(p.url)}</a></p>`
-      + `<p>Content file: <a href="${esc(txtUrl)}">${esc(slug)}.txt</a></p>`
-      + `<p>${esc(preview)}${preview.length >= 250 ? "…" : ""}</p>`
-      + `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(job.draftId)}</a></small></p>`;
-    const eventKey = `content-ready:${job.draftId}:${slug}`;
-    const ai = await tedSayAsAi(contentTaskId, html2, eventKey, { rawHtml: true });
-    console.log(`[ted-content-comment] task ${contentTaskId} <- ${slug} (${ai ? "AI Agent" : "named fallback"})`);
-    posted++;
+    blocks.push(`<p><b>${esc(p.label)}</b> — <a href="${esc(p.url)}">view page</a> · <a href="${esc(txtUrl)}">${esc(slug)}.txt</a><br>`
+      + `${esc(preview)}${preview.length >= 250 ? "…" : ""}</p>`);
   }
-  if (posted) { job.tedContentCommentPosted = { at: new Date().toISOString(), pages: posted }; saveJobs(); }
+  if (!blocks.length) {
+    console.warn(`TED: every page failed content extraction for ${job.draftId} — skipping the content comment`);
+    return;
+  }
+  const jobUrl = `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`;
+  const groupLabel = pageGroupLabel(job);
+  const html2 = `<p><strong>Content ready — ${esc(groupLabel)} (${blocks.length})</strong></p>`
+    + blocks.join("")
+    + `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(job.draftId)}</a></small></p>`;
+  const eventKey = `content-ready:${job.draftId}`;
+  const ai = await tedSayAsAi(contentTaskId, html2, eventKey, { rawHtml: true });
+  console.log(`[ted-content-comment] task ${contentTaskId} <- ${blocks.length} page(s), 1 comment (${ai ? "AI Agent" : "named fallback"})`);
+  job.tedContentCommentPosted = { at: new Date().toISOString(), pages: blocks.length };
+  saveJobs();
 }
 
-// One comment per page on the mockup.create task, reusing the existing
-// tedPostMockupComments() as-is — no new comment-building code. Only new work
-// here is capturing a screenshot per page (the existing function's caller used
-// to hand it a fixed single "Home" shot; this hands it the full dynamic list).
+// One comment for the whole run's screenshots, each still its own clickable
+// attachment inside it (TED's comment renderer opens a full-preview lightbox
+// per data-attachment-type="image" element regardless of how many share a
+// comment) — replaces the old one-comment-per-page posting.
 async function postMockupComment(job) {
-  console.log(`[ted-mockup-comment] DEBUG entered for ${job && job.draftId}`);
-  if (!job || job.tedMockupCommentPosted) { console.log("[ted-mockup-comment] DEBUG bail: no job or already posted"); return; }
+  if (!job || job.tedMockupCommentPosted) return;
   const target = commentTargetFor(job);
-  if (!target) { console.log("[ted-mockup-comment] DEBUG bail: no target"); return; }
+  if (!target) return;
   const { siteJob, kind, exportDraftId, explicitFiles } = target;
   const mockupTaskId = await tedMockupTask(siteJob);
-  if (!mockupTaskId) { console.log("[ted-mockup-comment] DEBUG bail: no mockupTaskId"); return; }
+  if (!mockupTaskId) return;
 
   const pages = betaSitePages(siteJob, kind, exportDraftId, explicitFiles);
   if (!pages.length) {
@@ -5870,16 +5885,35 @@ async function postMockupComment(job) {
   const mockups = [];
   for (const p of pages) {
     try {
-      const shot = await captureMockup(p.label, p.url);
+      // WithFallback, not plain captureMockup(): PSI is Google fetching the URL
+      // from Google's own network, so it can never reach a local/private URL
+      // (localhost during dev, or any URL not yet DNS-public) — Playwright is
+      // the only engine that can shoot those, and that's exactly this function.
+      const shot = await captureMockupWithFallback(p.label, p.url);
       mockups.push(shot);
     } catch (e) {
       mockups.push({ label: p.label, url: p.url, error: String(e.message || e).slice(0, 140) });
     }
   }
-  const results = await tedPostMockupComments(mockupTaskId, mockups, job.draftId);
-  const ok = results.filter((r) => r.ok).length;
-  console.log(`[ted-mockup-comment] task ${mockupTaskId} <- ${ok}/${mockups.length} page(s) for ${job.draftId}`);
-  if (ok) { job.tedMockupCommentPosted = { at: new Date().toISOString(), pages: ok }; saveJobs(); }
+  const ok = mockups.filter((m) => m && m.dataUri);
+  const failed = mockups.filter((m) => !m || !m.dataUri);
+  if (!ok.length) {
+    console.warn(`TED: every screenshot capture failed for ${job.draftId} — skipping the mockup comment`);
+    return;
+  }
+  const blocks = ok.map((s) => `<p><b>${esc(s.label)}</b>${s.url ? ` · <a href="${esc(s.url)}">${esc(s.url)}</a>` : ""}</p>`
+    + `<img src="${s.dataUri}" data-attachment-type="image" data-filename="${esc("beta-" + String(s.label).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""))}.webp" />`);
+  const jobUrl = `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`;
+  const groupLabel = pageGroupLabel(job);
+  const failNote = failed.length
+    ? `<p><small>Could not be captured: ${esc(failed.map((f) => f.label).join(", "))}</small></p>` : "";
+  const html2 = `<p><strong>Mockups ready — ${esc(groupLabel)} (${ok.length})</strong></p>`
+    + blocks.join("") + failNote
+    + `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(job.draftId)}</a></small></p>`;
+  const eventKey = `mockup-capture:${mockupTaskId}:${job.draftId}`;
+  const r = await tedAiResult(mockupTaskId, html2, { eventKey });
+  console.log(`[ted-mockup-comment] task ${mockupTaskId} <- ${ok.length}/${mockups.length} page(s), 1 comment (${r.ok ? "posted" : "failed: " + r.reason})`);
+  if (r.ok) { job.tedMockupCommentPosted = { at: new Date().toISOString(), pages: ok.length }; saveJobs(); }
 }
 
 // What TED holds for a client, or null. Never throws: TED being unreachable has
