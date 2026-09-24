@@ -23880,6 +23880,18 @@ const server = http.createServer(async (req, res) => {
       return send(res, 404, "text/html", `<h1>No build snapshot for draft ${escHtml(draftId)}</h1><p>It may not have finished assembling yet.</p>`);
     }
 
+    // Extracted page content .txt files, linked from the TED content.create comment
+    // (TED's own media upload only accepts png/jpeg/gif/webp/pdf, so a .txt can't go
+    // there — this serves it ourselves instead). e.g. /content/<draftId>/index.txt
+    const contentM = p.match(/^\/content\/([a-z0-9_-]+)\/([a-z0-9_-]+\.txt)$/i);
+    if (contentM) {
+      const draftId = contentM[1].replace(/[^a-z0-9_-]/gi, "");
+      const file = contentM[2].replace(/[^a-z0-9_.-]/gi, "");
+      const f = path.join(GEN, "exports", draftId, "content", file);
+      if (fs.existsSync(f) && fs.statSync(f).isFile()) return send(res, 200, "text/plain; charset=utf-8", fs.readFileSync(f));
+      return send(res, 404, "text/plain", "not found");
+    }
+
     const siteM = p.match(/^\/(site(?:-gemini)?)(?:\/(.*))?$/);
     if (siteM) {
       const rel = (siteM[2] || "index.html").replace(/[^a-z0-9._-]/gi, "") || "index.html";
