@@ -5124,8 +5124,15 @@ async function tedUploadTaskMedia(taskId, dataUri, filename) {
  *
  * One comment per page, each with its own eventKey, so a re-fire updates that page's comment
  * rather than stacking a second copy.
+ *
+ * jobDraftId is optional and, when given, is folded into the eventKey
+ * (mockup-capture:<taskId>:<slug>:<jobDraftId>) — without it, two different
+ * builds for the same client collide on the same key (same taskId+slug) and
+ * TED just keeps the first comment rather than posting a fresh one for the
+ * rebuild. Existing callers that don't pass it keep the original key
+ * unchanged, so this is additive, not a behavior change for them.
  */
-async function tedPostMockupComments(taskId, mockups) {
+async function tedPostMockupComments(taskId, mockups, jobDraftId) {
   const out = [];
   for (const s of mockups || []) {
     const label = (s && s.label) || "page";
@@ -5143,7 +5150,7 @@ async function tedPostMockupComments(taskId, mockups) {
     const img = '<img src="' + s.dataUri + '" data-attachment-type="image" data-filename="'
       + esc("beta-" + slug + ".webp") + '" /><p></p>';
     const r = await tedAiResult(taskId, heading + img, {
-      eventKey: "mockup-capture:" + taskId + ":" + slug,
+      eventKey: "mockup-capture:" + taskId + ":" + slug + (jobDraftId ? ":" + jobDraftId : ""),
     });
     out.push({ label, url: s.url, engine: s.engine || null, ok: !!r.ok, error: r.ok ? undefined : (r.reason || r.error) });
   }
@@ -5425,7 +5432,6 @@ async function tedClientIdFor(clientName, hubspotId) {
 // friends on any comment. beta_site.develop is in neither set, so a comment there
 // is only a comment. Repoint this with care.
 const TED_BUILD_PARENT_KEY = process.env.TED_BUILD_PARENT_KEY || "beta_site.develop";
-const TED_BUILD_PARENTS = new Map();   // clientId -> { id, at }
 
 // Resolved by HubSpot company id ONLY — never by name. tedClientIdFor falls back
 // to a normalised name, and tedNorm strips anything parenthesised, so "Acme
@@ -5451,25 +5457,51 @@ async function tedBuildClientId(job) {
   return String(hit[0].id);
 }
 
-async function tedBuildParentTask(job) {
-  if (!TED_API_TOKEN || !job) return null;
+// Same shape as tedBuildParentTask below, generalized to any templateKey — a
+// client's workflow has one step per template, and every parent-task lookup
+// this file does (beta_site.develop, content.create, mockup.create, ...) is
+// the same client-id → workflow → find-by-templateKey walk. Cached per
+// clientId+templateKey so three lookups for the same client in one job cost
+// one workflow fetch, not three.
+//
+// SAFETY NOTE for any future caller: verify the target templateKey is safe to
+// plain-comment on before pointing this at it. TED auto-closes/advances the
+// workflow on a comment landing on some templateKeys (beta_site.env,
+// basecamp.project, content.approval, mockup.approval, beta_site.revision_cycle
+// and friends) — beta_site.develop/content.create/mockup.create are confirmed
+// safe (comment-only, no auto-transition); a new key needs the same check
+// before use, not an assumption.
+const TED_TASK_CACHE = new Map();   // "clientId:templateKey" -> { id, at }
+async function tedResolveTaskByKey(job, templateKey) {
+  if (!TED_API_TOKEN || !job || !templateKey) return null;
   try {
     const clientId = await tedBuildClientId(job);
     if (!clientId) return null;
-    const cached = TED_BUILD_PARENTS.get(clientId);
+    const cacheKey = clientId + ":" + templateKey;
+    const cached = TED_TASK_CACHE.get(cacheKey);
     if (cached && Date.now() - cached.at < 600000) return cached.id;
     const wf = await tedFetchJson(`/api/clients/${encodeURIComponent(clientId)}/workflow`);
-    const step = (wf && wf.steps || []).find((s) => s && s.templateKey === TED_BUILD_PARENT_KEY);
+    const step = (wf && wf.steps || []).find((s) => s && s.templateKey === templateKey);
     // A step with no task comes back as {taskId: null, status: "Missing"} — this
     // client's workflow simply has not created it yet, which is not an error.
     if (!step || !step.taskId) return null;
     const id = String(step.taskId);
-    TED_BUILD_PARENTS.set(clientId, { id, at: Date.now() });
+    TED_TASK_CACHE.set(cacheKey, { id, at: Date.now() });
     return id;
   } catch (e) {
-    console.warn(`TED: could not resolve the ${TED_BUILD_PARENT_KEY} task for ${job.businessName}: ${String(e.message || e).slice(0, 120)}`);
+    console.warn(`TED: could not resolve the ${templateKey} task for ${job.businessName}: ${String(e.message || e).slice(0, 120)}`);
     return null;
   }
+}
+
+async function tedBuildParentTask(job) {
+  return tedResolveTaskByKey(job, TED_BUILD_PARENT_KEY);
+}
+async function tedContentTask(job) {
+  return tedResolveTaskByKey(job, "content.create");
+}
+async function tedMockupTask(job) {
+  return tedResolveTaskByKey(job, "mockup.create");
 }
 
 // What went to the client's repository, as the sanitized subset TED's comment
@@ -5571,18 +5603,23 @@ function betaSitePages(siteJob, kind, exportDraftId, explicitFiles) {
 
 // jobLabel names which job produced this comment (draftId shown to a human
 // reader in TED, per Mehul's ask — two comments on the same task need to be
-// tellable apart at a glance without opening the Build Tool).
-function betaSiteCommentHtml(kind, pages, reason, jobLabel) {
+// tellable apart at a glance without opening the Build Tool), linked to that
+// job's own page on this tool so a designer/reviewer can click through rather
+// than just seeing an unclickable id. Internal deployment mechanics (SKIP_PUSH,
+// push/CI failures) are deliberately never surfaced here — that's an internal
+// engineering detail, not something a reviewer needs to see on the client-facing
+// TED thread; still logged server-side by the caller for our own diagnostics.
+function betaSiteCommentHtml(kind, pages, jobLabel) {
   const rows = pages.map((p) => `<li>${esc(p.label)}: <a href="${esc(p.url)}">${esc(p.url)}</a></li>`).join("");
-  const foot = jobLabel ? `<p><small>Build Tool job: ${esc(jobLabel)}</small></p>` : "";
+  const jobUrl = jobLabel ? `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(jobLabel)}` : "";
+  const foot = jobLabel ? `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(jobLabel)}</a></small></p>` : "";
   if (kind === "final") {
     return `<p><strong>Beta site is ready.</strong></p><ul>${rows}</ul>` + foot;
   }
   if (kind === "services") {
     return `<p><strong>New service page(s) added.</strong></p><ul>${rows}</ul>` + foot;
   }
-  return `<p><strong>Assembled site is ready for review.</strong></p><ul>${rows}</ul>`
-    + `<p><em>Note: Final Beta Site deployment is unavailable${reason ? " — " + esc(reason) : ""}.</em></p>` + foot;
+  return `<p><strong>Assembled site is ready for review.</strong></p><ul>${rows}</ul>` + foot;
 }
 
 // Posts once per BUILD job: final URLs if the deploy-watch step
@@ -5617,13 +5654,16 @@ async function postBetaSiteComment(job) {
     console.warn(`TED: no generated page(s) found for ${job.draftId} — skipping the beta-site comment`);
     return;
   }
+  // Never shown to TED (client-facing thread) — logged here only, for our own
+  // diagnostics when a job unexpectedly came back "assembled" instead of "final".
   const reason = job.deployConfirmed ? null
     : job.error
       ? job.error
       : (process.env.SKIP_PUSH || "on").toLowerCase() === "on"
         ? "SKIP_PUSH is enabled for this deployment (no GitHub push/CI run)"
         : "the pipeline did not confirm a live deployment";
-  const text = betaSiteCommentHtml(kind, pages, reason, job.draftId);
+  if (reason) console.log(`[ted-beta-comment] ${job.draftId} is "assembled" not "final" because: ${reason}`);
+  const text = betaSiteCommentHtml(kind, pages, job.draftId);
   const eventKey = `beta-site-ready:${job.draftId}:${kind}`;
   const ai = await tedSayAsAi(parentTaskId, text, eventKey, { rawHtml: true });
   // Set regardless of ai — tedSayAsAi already retries via its own named-comment
@@ -5664,12 +5704,182 @@ async function postServicesComment(job) {
     console.warn(`TED: could not build page URLs for services job ${job.draftId} — skipping its comment`);
     return;
   }
-  const text = betaSiteCommentHtml(kind, pages, null, job.draftId);
+  const text = betaSiteCommentHtml(kind, pages, job.draftId);
   const eventKey = `beta-site-ready:${job.draftId}:services`;
   const ai = await tedSayAsAi(parentTaskId, text, eventKey, { rawHtml: true });
   job.tedBetaCommentPosted = { kind: "services", at: new Date().toISOString() };
   saveJobs();
   console.log(`[ted-beta-comment] task ${parentTaskId} <- services (${pages.length} page(s), ${ai ? "AI Agent" : "named fallback"})`);
+}
+
+// ---- content.create + mockup.create TED comments -----------------------------
+//
+// Same choke points as postBetaSiteComment/postServicesComment above, but on the
+// client's content.create and mockup.create tasks instead. Both confirmed safe
+// to plain-comment on (see tedResolveTaskByKey's own safety note) — the thing
+// that is NOT safe is tedPushArtifacts("MOCKUPS_CAPTURED", ...), which TED's own
+// automation maps to mockup.create -> COMPLETE. Never call that for this feature.
+//
+// Resolves the same {siteJob, kind, exportDraftId, explicitFiles} shape
+// betaSitePages() already reads, for a build job or its services job — a small
+// deliberate duplication of postServicesComment's own parent-lookup rather than
+// refactoring that already-verified function, to keep this change's blast
+// radius contained to new code.
+function commentTargetFor(job) {
+  if (!job) return null;
+  if (job.type === "build") {
+    return { siteJob: job, kind: job.deployConfirmed ? "final" : "assembled", exportDraftId: job.draftId, explicitFiles: null };
+  }
+  if (job.type === "services") {
+    const parentId = (job.payload || {}).parentDraftId;
+    const parentJob = parentId && JOBS.get(String(parentId));
+    if (!parentJob || !Array.isArray(job.newPageSlugs) || !job.newPageSlugs.length) return null;
+    const explicitFiles = job.newPageSlugs.map((s) => ({ file: s.slug + ".html", label: s.label }));
+    return { siteJob: parentJob, kind: parentJob.deployConfirmed ? "final" : "assembled", exportDraftId: parentJob.draftId, explicitFiles };
+  }
+  return null;
+}
+
+// Two-step, deliberately not one Claude call over raw HTML: (1) a free regex
+// strip to plain text, marking <section> boundaries with a plain-text
+// (non-HTML) delimiter, (2) one claudeCall() asking it to label each section
+// and repeat the text verbatim. Tested live — see PLAN.md row 17.
+//
+// TWO real traps, both hit while building this, both worth keeping documented
+// here rather than only in PLAN.md:
+// 1. Raw HTML/CSS in the prompt is fine size-wise but a <style> block alone
+//    can be more than half the "body" — always strip <script>/<style> BEFORE
+//    building the prompt, or the model has almost no real content to work with.
+// 2. Never ask the model to start its answer with a bracket (e.g. "[HERO]").
+//    claude-parts.js's cleanModelOutput() auto-detects JSON by checking for a
+//    leading "["/"{" and silently trims the response down to "the first JSON
+//    value" — discarding everything real. "SECTION: HERO" (no leading bracket)
+//    avoids it.
+async function extractPageText(html) {
+  const { chromeOf } = require("./lib/sitegen/agent.js");
+  const { header, footer } = chromeOf(html);
+  let body = html;
+  if (header) body = body.replace(header, "");
+  if (footer) body = body.replace(footer, "");
+  body = body.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "");
+  const marked = body.replace(/<section[^>]*>/gi, "\n=====SECTION=====\n");
+  const plain = marked
+    .replace(/<(br|p|div|h[1-6]|li|tr)[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, "\"").replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n\n")
+    .split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
+  if (!plain.trim()) return "";
+
+  const prompt = [
+    "Below is the plain-text content of one web page, already stripped of HTML — sections are",
+    "separated by a line reading =====SECTION=====.",
+    "For each section, add a label naming what kind of section it is, in the format",
+    "\"SECTION: HERO\" (not brackets) as its first line, then the section's text exactly as given",
+    "below on the following lines — word-for-word, do not summarize, paraphrase or invent anything.",
+    "Separate labeled sections with a blank line. Return nothing but this — no preamble. Your",
+    "response must start with the word SECTION, not with any bracket or brace character.",
+    "",
+    "=== PAGE TEXT ===",
+    plain,
+  ].join("\n");
+
+  try {
+    const out = await CLAUDE.claudeCall([{ text: prompt }], { timeoutMs: 120000 });
+    bumpUsage("claude");
+    const clean = String(out || "").trim();
+    return clean || plain;   // model call failed to produce anything usable — fall back to the plain-stripped text rather than an empty file
+  } catch (e) {
+    console.warn(`extractPageText: model call failed (${e.message}) — using the plain-stripped text without section labels`);
+    return plain;
+  }
+}
+
+// One comment per page on the content.create task: a hosted .txt file (TED's
+// own media upload only accepts png/jpeg/gif/webp/pdf — a .txt would be
+// rejected there, so we serve it ourselves at /content/<draftId>/<slug>.txt)
+// plus the page link and a short preview, in the comment body.
+async function postContentComment(job) {
+  if (!job || job.tedContentCommentPosted) return;
+  const target = commentTargetFor(job);
+  if (!target) return;
+  const { siteJob, kind, exportDraftId, explicitFiles } = target;
+  const contentTaskId = await tedContentTask(siteJob);
+  if (!contentTaskId) return;
+
+  const pages = betaSitePages(siteJob, kind, exportDraftId, explicitFiles);
+  if (!pages.length) {
+    console.warn(`TED: no generated page(s) found for ${job.draftId} — skipping the content comment`);
+    return;
+  }
+  const siteDir = path.join(GEN, "exports", exportDraftId, "site");
+  const contentDir = path.join(GEN, "exports", exportDraftId, "content");
+  fs.mkdirSync(contentDir, { recursive: true });
+
+  let posted = 0;
+  for (const p of pages) {
+    // p.url's file segment is the slug — reconstruct rather than pass a third
+    // parallel array, since betaSitePages() already derived label<->file once.
+    const file = p.label === "Home" ? "index.html" : (explicitFiles
+      ? (explicitFiles.find((e) => e.label === p.label) || {}).file
+      : `${p.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.html`);
+    if (!file) continue;
+    const slug = file.replace(/\.html$/i, "");
+    let html;
+    try { html = fs.readFileSync(path.join(siteDir, file), "utf8"); }
+    catch (e) { console.warn(`TED content comment: could not read ${file} for ${job.draftId} — skipping this page`); continue; }
+
+    const text = await extractPageText(html);
+    if (!text) { console.warn(`TED content comment: ${file} extracted to empty text — skipping this page`); continue; }
+    fs.writeFileSync(path.join(contentDir, slug + ".txt"), `${job.businessName || "Client"} — ${p.label}\nPage URL: ${p.url}\n\n${text}`);
+    const txtUrl = absUrl(`/content/${encodeURIComponent(exportDraftId)}/${encodeURIComponent(slug + ".txt")}`);
+    const jobUrl = `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`;
+    const preview = text.replace(/^SECTION:[^\n]*\n?/gm, "").replace(/\s+/g, " ").trim().slice(0, 250);
+    const html2 = `<p><strong>${esc(p.label)} — content ready</strong></p>`
+      + `<p>Page: <a href="${esc(p.url)}">${esc(p.url)}</a></p>`
+      + `<p>Content file: <a href="${esc(txtUrl)}">${esc(slug)}.txt</a></p>`
+      + `<p>${esc(preview)}${preview.length >= 250 ? "…" : ""}</p>`
+      + `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(job.draftId)}</a></small></p>`;
+    const eventKey = `content-ready:${job.draftId}:${slug}`;
+    const ai = await tedSayAsAi(contentTaskId, html2, eventKey, { rawHtml: true });
+    console.log(`[ted-content-comment] task ${contentTaskId} <- ${slug} (${ai ? "AI Agent" : "named fallback"})`);
+    posted++;
+  }
+  if (posted) { job.tedContentCommentPosted = { at: new Date().toISOString(), pages: posted }; saveJobs(); }
+}
+
+// One comment per page on the mockup.create task, reusing the existing
+// tedPostMockupComments() as-is — no new comment-building code. Only new work
+// here is capturing a screenshot per page (the existing function's caller used
+// to hand it a fixed single "Home" shot; this hands it the full dynamic list).
+async function postMockupComment(job) {
+  console.log(`[ted-mockup-comment] DEBUG entered for ${job && job.draftId}`);
+  if (!job || job.tedMockupCommentPosted) { console.log("[ted-mockup-comment] DEBUG bail: no job or already posted"); return; }
+  const target = commentTargetFor(job);
+  if (!target) { console.log("[ted-mockup-comment] DEBUG bail: no target"); return; }
+  const { siteJob, kind, exportDraftId, explicitFiles } = target;
+  const mockupTaskId = await tedMockupTask(siteJob);
+  if (!mockupTaskId) { console.log("[ted-mockup-comment] DEBUG bail: no mockupTaskId"); return; }
+
+  const pages = betaSitePages(siteJob, kind, exportDraftId, explicitFiles);
+  if (!pages.length) {
+    console.warn(`TED: no generated page(s) found for ${job.draftId} — skipping the mockup comment`);
+    return;
+  }
+  const mockups = [];
+  for (const p of pages) {
+    try {
+      const shot = await captureMockup(p.label, p.url);
+      mockups.push(shot);
+    } catch (e) {
+      mockups.push({ label: p.label, url: p.url, error: String(e.message || e).slice(0, 140) });
+    }
+  }
+  const results = await tedPostMockupComments(mockupTaskId, mockups, job.draftId);
+  const ok = results.filter((r) => r.ok).length;
+  console.log(`[ted-mockup-comment] task ${mockupTaskId} <- ${ok}/${mockups.length} page(s) for ${job.draftId}`);
+  if (ok) { job.tedMockupCommentPosted = { at: new Date().toISOString(), pages: ok }; saveJobs(); }
 }
 
 // What TED holds for a client, or null. Never throws: TED being unreachable has
@@ -9158,6 +9368,12 @@ async function processJobQueue() {
     // postServicesComment()'s own comment for why).
     if (job && job.type === "services" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
       postServicesComment(job).catch((e) => console.warn(`TED services comment failed for ${job.draftId}:`, e.message));
+    }
+    // Same choke point again, for content.create + mockup.create — fires for
+    // both a build job and its services job, same terminal-status gate.
+    if (job && (job.type === "build" || job.type === "services") && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
+      postContentComment(job).catch((e) => console.warn(`TED content comment failed for ${job.draftId}:`, e.message));
+      postMockupComment(job).catch((e) => console.warn(`TED mockup comment failed for ${job.draftId}:`, e.message));
     }
     processJobQueue();
   }
@@ -13203,7 +13419,10 @@ function slugify(s) {
 // services_offered arrives dirty — a name with a comma inside parens gets split
 // across array items ("Neurotoxins (Botox", "Dysport)"). Rejoin unclosed parens.
 function cleanServiceList(raw) {
-  const arr = Array.isArray(raw) ? raw.slice() : (raw ? [String(raw)] : []);
+  // A plain string arrives comma-joined ("Botox, Dermal Fillers, Morpheus8") — split
+  // it into items first, same as if it had come in as an array, before the
+  // paren-rejoin pass below runs.
+  const arr = Array.isArray(raw) ? raw.slice() : (raw ? String(raw).split(",") : []);
   const out = []; let buf = null;
   for (let t of arr) {
     t = String(t).trim(); if (!t) continue;
@@ -19792,6 +20011,15 @@ const server = http.createServer(async (req, res) => {
       const f = path.join(GEN, "pre-release", ...parts);
       if (!fs.existsSync(f) || !fs.statSync(f).isFile()) return send(res, 404, "text/plain", "not found");
       return send(res, 200, MIME[path.extname(f).toLowerCase()] || "application/octet-stream", fs.readFileSync(f));
+    }
+    // Per-page extracted content, written by postContentComment() alongside the
+    // content.create TED comment — same segment allow-list as /pr-artifacts/.
+    if (p.startsWith("/content/")) {
+      const parts = p.slice("/content/".length).split("/").map(decodeURIComponent);
+      if (parts.length !== 2 || parts.some((x) => !isSafeArtifactSegment(x)) || !parts[1].endsWith(".txt")) return send(res, 404, "text/plain", "not found");
+      const f = path.join(GEN, "exports", parts[0], "content", parts[1]);
+      if (!fs.existsSync(f) || !fs.statSync(f).isFile()) return send(res, 404, "text/plain", "not found");
+      return send(res, 200, "text/plain; charset=utf-8", fs.readFileSync(f));
     }
     if (p === "/styles.css") return send(res, 200, "text/css", fs.readFileSync(path.join(DIR, "public", "styles.css")));
     if (p === "/dashboard" || p === "/dashboard.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "dashboard.html")));
