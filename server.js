@@ -8060,6 +8060,7 @@ const G99_STATUS_SECRET = process.env.G99_STATUS_SECRET || process.env.WEBHOOK_S
 const HISTORY = require("./lib/history/record");
 const HISTORY_DB = require("./lib/history/db");
 const HISTORY_PREVIEW = require("./lib/history/preview");
+const REVISIONS = require("./lib/history/revisions");
 // The designer round trip. Kept in three files because they are three
 // different kinds of risk: upload reads untrusted bytes, unpack writes them to
 // disk, validate decides whether they may reach a client's repository.
@@ -20867,6 +20868,46 @@ const server = http.createServer(async (req, res) => {
         omitted: HISTORY_DB.LIST_OMIT,
       });
     }
+    // Beta-site revisions only, by the channel they came in on. Its own route
+    // rather than a flag on /api/jobs, so Activity's list is untouched by it.
+    //
+    // Filtered in the database for the same reason /api/jobs is paged there: a
+    // channel filter over one page of every run would find only the revisions
+    // that happen to be on that page.
+    if (p === "/api/revisions") {
+      const src = REVISIONS.normaliseChannel(u.searchParams.get("src"));
+      const per = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
+      const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
+      // Each row says which channel it is, so the screen does not carry a
+      // second copy of the rule. slimJob returns a copy, and a stored record is
+      // parsed fresh per request, so tagging never touches a live job.
+      const slim = (j) => HISTORY.slimJob(j, HISTORY_DB.LIST_OMIT, HISTORY_DB.PAYLOAD_OMIT);
+      const tag = (j) => Object.assign(j, { revisionSource: REVISIONS.revisionSource(j) });
+      const counts = await HISTORY_DB.revisionCounts();
+      if (!counts) {
+        // No database (a local run) or it did not answer. What this server
+        // holds in memory is still worth showing, and `durable: false` lets the
+        // screen say that is all it is.
+        const mem = HISTORY.mergeJobRuns([], JOBS).filter((j) => REVISIONS.matches(j, src));
+        const memCounts = REVISIONS.countBy([...JOBS.values()]);
+        return json(res, 200, {
+          src, durable: false, counts: memCounts,
+          jobs: mem.slice((page - 1) * per, page * per).map(slim).map(tag),
+          page, per, total: mem.length, pages: Math.max(1, Math.ceil(mem.length / per)),
+        });
+      }
+      const stored = await HISTORY_DB.listJobRuns({ limit: per, offset: (page - 1) * per, slim: true, revision: src });
+      // Page one carries the live runs too, exactly as Activity does: the stored
+      // copy of a running edit lags it by a debounce, and this is the list
+      // someone watches while their change goes out.
+      const live = page === 1 ? [...JOBS.values()].filter((j) => REVISIONS.matches(j, src)).map(slim) : [];
+      const total = src === "all" ? counts.all : counts[src];
+      return json(res, 200, {
+        src, durable: true, counts,
+        jobs: HISTORY.mergeJobRuns(stored, live).map(tag),
+        page, per, total, pages: Math.max(1, Math.ceil(total / per)),
+      });
+    }
     // A practice run of the TED checklist: read a task, understand it, and hand
     // back the checklist and the comment it would post — without posting,
     // cloning or changing anything. For judging how well a request was
@@ -22325,6 +22366,8 @@ const server = http.createServer(async (req, res) => {
     if (p === "/sites.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "sites.js")));
 
     if (p === "/jobs" || p === "/jobs.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "jobs.html")));
+    if (p === "/revisions" || p === "/revisions.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "revisions.html")));
+    if (p === "/revisions.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "revisions.js")));
 
     // Stock image library (image-pool/), served from this tool's own origin.
     // Generated sites reference these photos by absolute URL, so a published
