@@ -13,6 +13,8 @@
 
 process.env.TED_API_TOKEN = "";
 process.env.TED_SUBTASK_POLL_MS = "0";
+// Undo links are only minted when there is a secret to sign them with.
+process.env.REVIEW_SECRET = process.env.REVIEW_SECRET || "test-review-secret";
 
 const assert = require("assert");
 const S = require("./server.js");
@@ -164,6 +166,70 @@ t("a merge whose deploy could not be checked is not reported as live", () => {
   const text = S.tedOutcomeComment(job, { ok: true, detail: "done" });
   assert.doesNotMatch(text, /Change is live/);
   assert.match(text, /deploy not confirmed/i);
+});
+
+// A TED-task outcome had no way back: the undo link only ever went on
+// content-review comments. Every merged outcome now carries one.
+const undoFrom = (text) => {
+  const m = text.match(/Undo this change: \S+\/undo\?t=(\S+)/);
+  return m ? S.verifyUndoToken(m[1]) : null;
+};
+const shipped = (extra) => ({
+  draftId: "edit-1790228189956", prUrl: "https://github.com/G99agency/btyco.com/pull/6",
+  editSummary: '"OUR PHILOSOPHY" -> "ABOUT US" in elementor.json::doc',
+  payload: {
+    businessName: "Beauty Co", liveUrl: "https://btyco.gogroth.com", githubRepo: "G99agency/btyco.com",
+    siteId: "s1", themeSlug: "beauty-co", kind: "gitops", themePath: "resources", muPath: "",
+    tedSubtaskId: "4242", requestedBy: "Yashwant",
+  },
+  ...extra,
+});
+
+for (const [name, job, outcome] of [
+  ["live", shipped(), { ok: true, detail: "done" }],
+  ["deployed but not confirmed", shipped(), { ok: true, detail: "done", unconfirmed: ["Change the title"] }],
+  ["merged, deploy not confirmed", shipped({ deployUnconfirmed: true }), { ok: true, detail: "done" }],
+]) {
+  t(`a "${name}" outcome carries a working undo link`, () => {
+    const d = undoFrom(S.tedOutcomeComment(job, outcome));
+    assert.ok(d, "no verifiable undo link in the comment");
+    assert.strictEqual(d.src, "edit");
+    assert.strictEqual(d.repo, "G99agency/btyco.com");
+    assert.strictEqual(d.pr, "6");
+    assert.strictEqual(d.taskId, "4242", "the undo must answer on the subtask the outcome went to");
+    // The GitOps shape rides along — guessing web/app/themes/<slug> is what
+    // made every undo on a GitOps site abort as "outside the theme".
+    assert.strictEqual(d.siteKind, "gitops");
+    assert.strictEqual(d.themePath, "resources");
+    assert.strictEqual(d.jobId, "edit-1790228189956");
+  });
+}
+
+t("a failed run has nothing to undo and offers no link", () => {
+  const text = S.tedOutcomeComment(shipped(), { ok: false, detail: "boom" });
+  assert.doesNotMatch(text, /Undo this change/);
+});
+
+t("a run with no pull request offers no link", () => {
+  const text = S.tedOutcomeComment(shipped({ prUrl: "" }), { ok: true, detail: "done" });
+  assert.doesNotMatch(text, /Undo this change/);
+});
+
+t("the content-review undo link now carries the site's shape too", () => {
+  const job = shipped({ reviewRefused: [] });
+  job.payload = { ...job.payload, tedTaskId: "77", reviewPath: "/", workOrder: { changes: [{ replaces: "a", literal: "b" }] } };
+  const d = undoFrom(S.tedReviewOutcomeComment(job, { ok: true }));
+  assert.ok(d, "no verifiable undo link in the review comment");
+  assert.strictEqual(d.src, undefined, "review links keep their original wording");
+  assert.strictEqual(d.themePath, "resources");
+});
+
+t("an undo token that has been tampered with is refused", () => {
+  const tok = S.mintUndoToken({ repo: "a/b", pr: 1, src: "edit" });
+  const [body, sig] = tok.split(".");
+  const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, "base64url")), repo: "evil/x" })).toString("base64url");
+  assert.strictEqual(S.verifyUndoToken(`${forged}.${sig}`), null);
+  assert.ok(S.verifyUndoToken(tok));
 });
 
 // The TED screenshot used to be the site root's hero whatever was edited.

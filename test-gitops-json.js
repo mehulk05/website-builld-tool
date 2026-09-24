@@ -118,6 +118,46 @@ console.log("\nwriteback: a repeater row");
   eq("the row's own _id survived", j.elements[1].elements[1].settings.icon_list[1]._id, "x2");
 }
 
+console.log("\nwriteback: the exporter's \\u escaping is kept");
+{
+  // edit-1790228189956: one heading changed on btyco, and the PR also rewrote
+  // every paragraph holding ® ™ or an emoji, because the exporter writes them
+  // as \u escapes and JSON.stringify writes them raw. The same text, but a diff
+  // (and a revert) far bigger than the change.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gj-esc-"));
+  const pg = path.join(dir, "resources", "pages", "home");
+  fs.mkdirSync(pg, { recursive: true });
+  const doc = {
+    elements: [{ id: "c1", elType: "container", settings: {}, elements: [
+      { id: "h1", elType: "widget", widgetType: "heading", settings: { title: "OUR PHILOSOPHY" }, elements: [] },
+      { id: "t1", elType: "widget", widgetType: "text-editor", settings: { editor: "<p>Botox® and SkinVive™   so good 💛</p>" }, elements: [] },
+    ] }],
+  };
+  // What PHP's json_encode(JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) writes.
+  const php = G.toPhpAscii(JSON.stringify(doc, null, 4));
+  ok("fixture really is \\u-escaped", php.includes("Botox\\u00ae") && php.includes("\\ud83d\\udc9b") && !/[^\x00-\x7f]/.test(php));
+  fs.writeFileSync(path.join(pg, "elementor.json"), php);
+  const rel = "resources/pages/home/elementor.json" + G.SEP + "doc";
+  G.writeVirtual(dir, rel, G.readVirtual(dir, rel).replace("OUR PHILOSOPHY", "ABOUT US"));
+  const after = fs.readFileSync(path.join(pg, "elementor.json"), "utf8");
+  const changed = after.split("\n").filter((l, i) => l !== php.split("\n")[i]);
+  eq("only the heading line differs", changed.length, 1);
+  ok("and it is the heading", /"title": "ABOUT US"/.test(changed[0] || ""), changed[0]);
+  ok("the untouched paragraph kept its escapes", after.includes("Botox\\u00ae and SkinVive\\u2122 \\u00a0 so good \\ud83d\\udc9b"));
+  eq("and still means the same text", JSON.parse(after).elements[0].elements[1].settings.editor, doc.elements[0].elements[1].settings.editor);
+
+  // A file that already stores raw characters is left raw — its own convention wins.
+  fs.writeFileSync(path.join(pg, "elementor.json"), JSON.stringify(doc, null, 4));
+  G.writeVirtual(dir, rel, G.readVirtual(dir, rel).replace("OUR PHILOSOPHY", "ABOUT US"));
+  const rawAfter = fs.readFileSync(path.join(pg, "elementor.json"), "utf8");
+  ok("a raw-UTF-8 file stays raw", rawAfter.includes("Botox®") && !rawAfter.includes("\\u00ae"));
+
+  // A newly typed ® goes in the way the exporter would write it.
+  fs.writeFileSync(path.join(pg, "elementor.json"), php);
+  G.writeVirtual(dir, rel, G.readVirtual(dir, rel).replace("OUR PHILOSOPHY", "OUR PHILOSOPHY®"));
+  ok("new non-ASCII in an escaped file is escaped too", fs.readFileSync(path.join(pg, "elementor.json"), "utf8").includes('"OUR PHILOSOPHY\\u00ae"'));
+}
+
 console.log("\nwriteback: a partial view (model returns only what it changed)");
 {
   const before = readJson("resources/pages/home/elementor.json");

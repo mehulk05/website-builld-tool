@@ -6031,6 +6031,24 @@ function tedOutcomeComment(job, outcome) {
     ? "\nHeld back from a blanket replace, and left to the planner instead:\n"
       + declined.map((d) => `- "${String(d.replaces).slice(0, 60)}" appears ${d.hits} times on this site`).join("\n")
     : "";
+  // Every ok outcome is a merged pull request — live, deployed-but-unconfirmed,
+  // or merged-but-deploy-unconfirmed alike — so each has something to reverse.
+  // A failed run merged nothing, and gets no link.
+  let undo = "";
+  const prNum = outcome.ok && job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
+  if (prNum && P.githubRepo) {
+    try {
+      undo = `\nUndo this change: ${G99_TOOL_PUBLIC_URL}/undo?t=` + mintUndoToken({
+        src: "edit", repo: P.githubRepo, pr: prNum,
+        // The thread the outcome lands on. Empty for an email run with no
+        // subtask, whose outcome went to the shared revisions task instead.
+        taskId: P.tedSubtaskId || "",
+        siteId: P.siteId, themeSlug: P.themeSlug, reviewer: P.requestedBy,
+        siteKind: P.kind, themePath: P.themePath, muPath: P.muPath,
+        summary: job.editSummary || P.prompt, jobId: job.draftId,
+      });
+    } catch (e) { console.warn("undo link not minted:", e.message); }
+  }
 
   return [
     head,
@@ -6040,6 +6058,7 @@ function tedOutcomeComment(job, outcome) {
     outcome.detail,
     notFound,
     held,
+    undo,
   ].filter((l, i) => l !== "" || i === 3).join("\n");
 }
 
@@ -6083,6 +6102,7 @@ function tedReviewOutcomeComment(job, outcome) {
       undoLink = `${G99_TOOL_PUBLIC_URL}/undo?t=` + mintUndoToken({
         repo: P.githubRepo, pr: prNum, taskId: P.tedTaskId,
         siteId: P.siteId, themeSlug: P.themeSlug, reviewer: P.requestedBy, path: P.reviewPath,
+        siteKind: P.kind, themePath: P.themePath, muPath: P.muPath,
       });
     } catch (e) { console.warn("undo link not minted:", e.message); }
   }
@@ -6545,11 +6565,23 @@ function mintReviewToken({ siteId, themeSlug, reviewer, email, dept, minutes, ta
 //
 // It carries the pull request number, not the commit: the squash sha is only
 // known after the merge, and GitHub can always turn one into the other.
-function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pagePath }) {
+//
+// The site's shape (gitops or theme, and the path the change lives under) rides
+// in the token too. Without it the undo guessed web/app/themes/<slug>, and on a
+// GitOps site — whose change is under resources/ — refused every revert as
+// "outside the theme". src says which kind of comment the link came from, so
+// the answer can be worded for it: a content-review pair, or a Studio edit.
+function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pagePath, src, siteKind, themePath, muPath, summary, jobId }) {
   if (!REVIEW_SECRET) throw new Error("REVIEW_SECRET not set — cannot mint undo links");
   const body = Buffer.from(JSON.stringify({
     v: 1, kind: "undo", repo, pr: String(pr), taskId: String(taskId || ""),
     siteId: siteId || "", themeSlug: themeSlug || "", reviewer: reviewer || "", path: pagePath || "/",
+    ...(src ? { src } : {}),
+    ...(siteKind ? { siteKind } : {}),
+    ...(themePath ? { themePath } : {}),
+    ...(muPath ? { muPath } : {}),
+    ...(summary ? { summary: String(summary).slice(0, 140) } : {}),
+    ...(jobId ? { jobId: String(jobId) } : {}),
   })).toString("base64url");
   return `${body}.${reviewSign(body)}`;
 }
@@ -11823,11 +11855,17 @@ async function runRestoreJob(job) {
       const prior = await run(`git log --grep="This reverts commit ${full}" --format=%h`, tmp);
       if (prior.stdout.trim()) throw new Error(`that change was already undone (${prior.stdout.trim().split("\n")[0]}) — nothing to do`);
       await run(`git checkout -b "${branch}"`, tmp);
-      r = await run(`git revert --no-commit ${full}`, tmp);
+      // This tool squash-merges, but a PR merged by hand on GitHub may be a true
+      // merge commit, which git refuses to revert without being told which side
+      // was the mainline. Left alone, that refusal read as "edited again since".
+      const parents = (await run(`git rev-list --parents -n 1 ${full}`, tmp)).stdout.trim().split(/\s+/).length - 1;
+      r = await run(`git revert --no-commit ${parents > 1 ? "-m 1 " : ""}${full}`, tmp);
       if (r.code) {
         await run("git revert --abort", tmp).catch(() => {});
         await run("git reset --hard", tmp).catch(() => {});
-        throw new Error("this change cannot be undone automatically — the wording has been edited again since. Correct it directly on the page instead.");
+        throw new Error(P.undoSrc === "edit"
+          ? "this change cannot be undone automatically — the same part of the site has been changed again since. Ask for the fix as a new change instead."
+          : "this change cannot be undone automatically — the wording has been edited again since. Correct it directly on the page instead.");
       }
     } else {
     // 2 — swap the theme tree for the one at that commit. Removing first is what
@@ -11872,7 +11910,7 @@ async function runRestoreJob(job) {
     jobStep(job, 2, "running", "Pushing + opening PR…");
     await run(`git add -A "${P.themePath}" ${P.muPath ? `"${P.muPath}"` : ""}`, tmp);
     const title = P.undo
-      ? `Undo content change ${P.sha.slice(0, 7)} for ${P.businessName}`
+      ? `Undo ${P.undoSrc === "edit" ? "" : "content "}change ${P.sha.slice(0, 7)} for ${P.businessName}`
       : `Restore ${P.businessName} to ${P.sha.slice(0, 7)}`;
     // "This reverts commit <sha>." is written by hand because --no-commit throws
     // away the message git would have generated, and that line is the whole
@@ -11884,7 +11922,7 @@ async function runRestoreJob(job) {
     r = await runRetry(`git push -u origin "${branch}"`, tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
     const prBody = P.undo
-      ? `Undoes a content-review change for **${P.businessName}**.\\n\\nReverses \`${P.sha.slice(0, 7)}\`${P.versionLabel ? ` (${P.versionLabel.replace(/"/g, "'")})` : ""}, putting that wording back as it was. Nothing else is touched.\\n\\nFiles: ${touched.length}`
+      ? `Undoes a ${P.undoSrc === "edit" ? `Studio edit${P.undoOfJob ? ` (${P.undoOfJob})` : ""}` : "content-review change"} for **${P.businessName}**.\\n\\nReverses \`${P.sha.slice(0, 7)}\`${P.versionLabel ? ` (${P.versionLabel.replace(/"/g, "'")})` : ""}, putting ${P.undoSrc === "edit" ? "that part of the site" : "that wording"} back as it was. Nothing else is touched.\\n\\nFiles: ${touched.length}`
       : `Snapshot restore for **${P.businessName}**.\\n\\nPuts \`${P.themePath}\` back exactly as it was at \`${P.sha.slice(0, 7)}\`${P.versionLabel ? ` (${P.versionLabel.replace(/"/g, "'")})` : ""}, discarding theme changes made after it.\\n\\nFiles: ${touched.length}`;
     r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "${title}" --body "${prBody}"`, tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
@@ -11920,7 +11958,23 @@ async function runRestoreJob(job) {
     notify(`⏪ ${P.undo ? "Undo" : "Restore"} merged for *${job.businessName}*: ${job.editSummary} · ${job.prUrl || ""}`);
     // Answer on the task the undo was started from, so the thread reads in
     // order: here is the link, here is what changed, that change is undone.
-    if (P.undo && P.tedTaskId) {
+    // A Studio edit's undo answers on the subtask its outcome went to — or, for
+    // an email run that had none, on the shared revisions task (taskId null),
+    // which is where that outcome and its link were posted.
+    if (P.undo && P.undoSrc === "edit") {
+      tedComment([
+        job.deployUnconfirmed
+          ? `Change undone, deploy not confirmed - ${P.businessName}`
+          : `Change undone - ${P.businessName}`,
+        P.undoOfJob ? `Undid Studio job: ${P.undoOfJob}` : "",
+        `Undo job: ${job.draftId}`,
+        P.liveUrl || "",
+        "",
+        P.undoSummary ? `Reversed: ${P.undoSummary}` : `Reversed ${P.sha.slice(0, 7)}.`,
+        job.prUrl ? `Pull request: ${job.prUrl}` : "",
+        job.deployUnconfirmed ? "\nThe revert is merged, but the site did not confirm the deploy - please check the page." : "",
+      ].filter((l, i) => l !== "" || i === 4).join("\n"), null, 0, P.tedTaskId ? String(P.tedTaskId) : null);
+    } else if (P.undo && P.tedTaskId) {
       tedComment([
         `Content change undone on ${P.reviewPath && P.reviewPath !== "/" ? P.reviewPath : "the home page"}.`,
         "",
@@ -11941,7 +11995,21 @@ async function runRestoreJob(job) {
       notify(`❌ ${P.undo ? "Undo" : "Restore"} failed for *${job.businessName}*: ${e.message}`);
       // A refused undo is the reviewer's answer, not just an ops log line — they
       // are the one waiting to hear whether the wording went back.
-      if (P.undo && P.tedTaskId) {
+      if (P.undo && P.undoSrc === "edit") {
+        tedComment([
+          `Change could not be undone - ${P.businessName}`,
+          P.undoOfJob ? `Studio job: ${P.undoOfJob}` : "",
+          `Undo job: ${job.draftId}`,
+          "",
+          String(e.message).slice(0, 400),
+          "",
+          // awaitRevisionDeploy throws AFTER the merge, so a failure is not
+          // always a no-op — saying "nothing changed" then would be false.
+          /^merged into /i.test(String(e.message))
+            ? "The revert was merged but the site did not deploy it - please check the page."
+            : "Nothing was changed on the live site.",
+        ].filter((l, i) => l !== "" || i === 3 || i === 5).join("\n"), null, 0, P.tedTaskId ? String(P.tedTaskId) : null);
+      } else if (P.undo && P.tedTaskId) {
         tedComment([
           `That content change could not be undone.`,
           "",
@@ -16784,7 +16852,10 @@ async function gitopsFixImages(resAbs, pages, businessName, facts) {
     const before = JSON.stringify(d.doc);
     const after = gitopsRewriteImages(d.doc, refs);
     if (JSON.stringify(after) === before) continue;
-    fs.writeFileSync(d.abs, JSON.stringify(after, null, 4) + "\n");
+    // Written in the exporter's own encoding: raw JSON.stringify re-encodes
+    // every ® and ™ on the page, turning an image swap into a diff of
+    // paragraphs nobody touched.
+    GJ.writeJson(d.abs, after);
     changed.push(`resources/pages/${d.dir}/elementor.json`);
   }
   const saved = bytesBefore && bytesAfter ? Math.round((1 - bytesAfter / bytesBefore) * 100) : 0;
@@ -19099,11 +19170,19 @@ const server = http.createServer(async (req, res) => {
           + `<p style="color:#555">It may have been altered in transit. Open the task in TED and use the most recent link there.</p>`);
       }
       const page = d.path && d.path !== "/" ? d.path : "the home page";
+      // A Studio edit is not always wording — it can be a colour or a layout —
+      // so it is described by what the run said it did, not as "the wording".
+      const intro = d.src === "edit"
+        ? `<h1 style="font-size:1.3rem;margin-bottom:.25rem">Undo this change?</h1>`
+          + `<p style="color:#555;margin-top:0">This reverses the change Studio made${d.jobId ? ` in ${esc(d.jobId)}` : ""}, and publishes that to the site.</p>`
+          + (d.summary ? `<p style="color:#333;background:#f4f4f4;border-radius:.4rem;padding:.6rem .8rem">${esc(d.summary)}</p>` : "")
+          + `<p style="color:#555">Nothing else is touched. If the same part of the site has been changed again since, this will stop and tell you instead of guessing.</p>`
+        : `<h1 style="font-size:1.3rem;margin-bottom:.25rem">Undo this content change?</h1>`
+          + `<p style="color:#555;margin-top:0">This puts the wording on ${esc(page)} back as it was, and publishes that to the site.</p>`
+          + `<p style="color:#555">Nothing else is touched. If the text has been edited again since, this will stop and tell you instead of guessing.</p>`;
       return send(res, 200, "text/html", `<!doctype html><meta charset="utf-8"><title>Undo this change</title>`
         + `<body style="font:16px/1.6 system-ui;max-width:34rem;margin:10vh auto;padding:0 1.5rem;color:#111">`
-        + `<h1 style="font-size:1.3rem;margin-bottom:.25rem">Undo this content change?</h1>`
-        + `<p style="color:#555;margin-top:0">This puts the wording on ${esc(page)} back as it was, and publishes that to the site.</p>`
-        + `<p style="color:#555">Nothing else is touched. If the text has been edited again since, this will stop and tell you instead of guessing.</p>`
+        + intro
         + `<form method="POST" action="/api/undo">`
         + `<input type="hidden" name="t" value="${esc(u.searchParams.get("t"))}">`
         + `<button type="submit" style="font:inherit;background:#111;color:#fff;border:0;border-radius:.4rem;padding:.7rem 1.2rem;cursor:pointer">Yes, undo it</button>`
@@ -19130,14 +19209,23 @@ const server = http.createServer(async (req, res) => {
       if (!pr || !pr.mergeCommitSha) return page("That change cannot be undone", "Its pull request could not be read on GitHub. A developer will need to look.");
       if (pr.state !== "MERGED") return page("There is nothing to undo yet", "That change never reached the site.");
 
-      let site;
+      let site, target = null;
       try {
-        site = d.siteId && /^ted-\d+$/i.test(d.siteId)
-          ? (await resolveReviewSite(d.siteId)).site
-          : await findWebsite(d.siteId);
+        if (d.siteId && /^ted-\d+$/i.test(d.siteId)) ({ site, target } = await resolveReviewSite(d.siteId));
+        else site = await findWebsite(d.siteId);
       } catch (e) { site = null; }
       const themeSlug = d.themeSlug || (site && site.themeSlug) || "";
       if (!themeSlug) return page("That change cannot be undone", "The site it belongs to could not be resolved. A developer will need to look.");
+      // Where the change lives. The token says, when it was minted by a build
+      // that knew; older links did not, so the site's shape is looked up the
+      // same way an edit looks it up. Guessing the theme path is what made every
+      // GitOps undo abort on "files outside the theme".
+      if (!d.themePath && !target && site && site.githubRepo) {
+        try { target = await resolveEditTarget(site); } catch (e) { target = null; }
+      }
+      const siteKind = d.siteKind || (target && target.kind) || "";
+      const themePath = d.themePath || (target && target.themePath) || `web/app/themes/${themeSlug}`;
+      const muPath = d.themePath ? (d.muPath || "") : ((target && target.muPath) || (site && site.muPath) || "");
 
       const running = [...JOBS.values()].find((j) => j.type === "restore" && j.payload && j.payload.undo
         && String(j.payload.sha) === String(pr.mergeCommitSha) && (j.status === "queued" || j.status === "running"));
@@ -19147,12 +19235,11 @@ const server = http.createServer(async (req, res) => {
         jobId: "undo-" + Date.now(),
         undo: true, sha: String(pr.mergeCommitSha), versionLabel: String(pr.title || "").slice(0, 120),
         siteId: d.siteId || (site && site.siteId) || "", businessName: (site && site.businessName) || d.repo,
-        githubRepo: d.repo, themeSlug,
-        themePath: `web/app/themes/${themeSlug}`,
-        muPath: (site && site.muPath) || "",
+        githubRepo: d.repo, themeSlug, kind: siteKind, themePath, muPath,
         // Where the result is reported, and who to name when reporting it.
-        tedTaskId: d.taskId || "", requestedBy: d.reviewer || "Content Team",
+        tedTaskId: d.taskId || "", requestedBy: d.reviewer || (d.src === "edit" ? "TED" : "Content Team"),
         reviewPath: d.path || "/", liveUrl: (site && site.liveUrl) || "",
+        undoSrc: d.src || "review", undoOfJob: d.jobId || "", undoSummary: d.summary || "",
       });
       console.log(`undo: ${d.repo}#${d.pr} (${String(pr.mergeCommitSha).slice(0, 7)}) queued as ${job.draftId}`);
       return page("Undoing that change now",
@@ -22433,6 +22520,7 @@ module.exports = {
   closeSupersededPerformPrs,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
+  tedReviewOutcomeComment, mintUndoToken, verifyUndoToken,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
   applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,

@@ -272,10 +272,30 @@ function readJson(abs) { return JSON.parse(fs.readFileSync(abs, "utf8")); }
 // NO trailing newline. Writing them back any other way turns a one-word copy fix
 // into a diff that also touches the last line of the file — so the file's own
 // convention is read off disk rather than assumed.
+//
+// The same goes for non-ASCII. The exporter is PHP's json_encode, which writes
+// ® as ®, ™ as ™, a non-breaking space as   and an emoji as a
+// surrogate pair. JSON.stringify writes all of them as raw characters, so
+// changing one heading re-encoded every ® and ™ on the page: the same text,
+// but a diff full of paragraphs nobody asked to change, and a larger revert
+// that is more likely to collide with the next edit. So the file's escaping
+// is matched too. A file that already holds raw non-ASCII keeps it raw.
+function toPhpAscii(json) {
+  // Only string contents can hold non-ASCII in JSON.stringify output, so a
+  // blanket replace is safe. It works on UTF-16 code units, which turns an
+  // emoji into the same 💛 pair PHP writes.
+  return json.replace(/[\u0080-￿]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+function stringifyLike(abs, obj) {
+  let before = null;
+  try { before = fs.readFileSync(abs, "utf8"); } catch (_) { /* new file */ }
+  const tail = before === null || /\n$/.test(before) ? "\n" : "";
+  const raw = before !== null && /[^\x00-\x7f]/.test(before);
+  const out = JSON.stringify(obj, null, 4);
+  return (raw ? out : toPhpAscii(out)) + tail;
+}
 function writeJson(abs, obj) {
-  let tail = "\n";
-  try { tail = /\n$/.test(fs.readFileSync(abs, "utf8")) ? "\n" : ""; } catch (_) { /* new file: end it properly */ }
-  fs.writeFileSync(abs, JSON.stringify(obj, null, 4) + tail);
+  fs.writeFileSync(abs, stringifyLike(abs, obj));
 }
 
 // Which selectors a given real file offers.
@@ -478,6 +498,7 @@ module.exports = {
   SEP, isGitopsRoot, expandResources, isVirtual, splitVirtual,
   readVirtual, writeVirtual, existsVirtual, selectorsFor,
   isVirtualAbs, readVirtualAbs, writeVirtualAbs, realPath,
+  writeJson, stringifyLike, toPhpAscii,
   // The feedback resolver needs to find one element by its Elementor id and
   // read/replace that node's own settings, which is a narrower thing than the
   // ::doc text view — it must not rewrite the whole page to change one section.
