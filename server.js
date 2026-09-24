@@ -5846,10 +5846,18 @@ async function postContentComment(job) {
 
     const text = await extractPageText(html);
     if (!text) { console.warn(`TED content comment: ${file} extracted to empty text — skipping this page`); continue; }
-    fs.writeFileSync(path.join(contentDir, slug + ".txt"), `${job.businessName || "Client"} — ${p.label}\nPage URL: ${p.url}\n\n${text}`);
-    const txtUrl = absUrl(`/content/${encodeURIComponent(exportDraftId)}/${encodeURIComponent(slug + ".txt")}`);
+    const fileBody = `${job.businessName || "Client"} — ${p.label}\nPage URL: ${p.url}\n\n${text}`;
+    fs.writeFileSync(path.join(contentDir, slug + ".txt"), fileBody);
+    // A data: URI, not a link back to our own /content/ route: the exports/
+    // directory is local container disk, wiped on every redeploy, so a hosted
+    // link goes stale the moment the next deploy lands — same failure this
+    // page's own screenshot already avoids by embedding its bytes directly.
+    // Base64'd here rather than left as UTF-8 text so it survives inside an
+    // href attribute without re-escaping every quote/angle-bracket in the page's
+    // own content.
+    const txtDataUri = "data:text/plain;charset=utf-8;base64," + Buffer.from(fileBody, "utf8").toString("base64");
     const preview = text.replace(/^SECTION:[^\n]*\n?/gm, "").replace(/\s+/g, " ").trim().slice(0, 250);
-    blocks.push(`<p><b>${esc(p.label)}</b> — <a href="${esc(p.url)}">view page</a> · <a href="${esc(txtUrl)}">${esc(slug)}.txt</a><br>`
+    blocks.push(`<p><b>${esc(p.label)}</b> — <a href="${esc(p.url)}">view page</a> · <a href="${txtDataUri}" download="${esc(slug)}.txt">${esc(slug)}.txt</a><br>`
       + `${esc(preview)}${preview.length >= 250 ? "…" : ""}</p>`);
   }
   if (!blocks.length) {
