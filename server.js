@@ -5481,6 +5481,159 @@ function buildPushComment(job) {
     + (job.prUrl ? `<p><a href="${esc(job.prUrl)}">Open the pull request</a></p>` : "");
 }
 
+// ---- Beta Site Develop TED comment: final URLs, or assembled as a fallback --
+//
+// Page list is derived from what this job actually wrote to its own export
+// snapshot (exports/<draftId>/site/*.html — the same folder the zip download
+// and the WordPress push both read), never a hardcoded page-name list, so a
+// client with 4 pages or 8 gets exactly that many lines.
+//
+// "final" links assume WordPress/GitOps permalinks (no .html, index -> "/"),
+// matching how job.liveUrl is actually served once deployed. "assembled" links
+// keep the .html filename, matching how /site/ and /view/<draftId>/ actually
+// serve these files locally (see the route comment at the top of this file).
+// siteJob is whichever job's liveUrl/siteUrl/deployConfirmed decide "final" vs
+// "assembled" (always the core BUILD job — a services job has none of its own,
+// it shares the build's export folder and deploy outcome). exportDraftId is
+// whose exports/<id>/site folder to read filenames from (also always the
+// build job's draftId, since that's the shared folder both jobs write into).
+// explicitFiles, when given, skips the directory scan and reports exactly
+// these files with their given labels — used by the services comment so it
+// lists only the pages THAT job added, not the core pages too.
+function betaSitePages(siteJob, kind, exportDraftId, explicitFiles) {
+  let entries;
+  if (explicitFiles) {
+    entries = explicitFiles;
+  } else {
+    let files;
+    try {
+      files = fs.readdirSync(path.join(GEN, "exports", exportDraftId, "site"))
+        .filter((f) => /\.html$/i.test(f) && !["branding.html", "seo.html"].includes(f));
+    } catch (e) { return []; }
+    const isIndex = (f) => f.replace(/\.html$/i, "").toLowerCase() === "index";
+    entries = files.map((f) => ({
+      file: f,
+      label: isIndex(f) ? "Home" : f.replace(/\.html$/i, "").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+    }));
+  }
+  if (!entries.length) return [];
+  const isIndex = (f) => f.replace(/\.html$/i, "").toLowerCase() === "index";
+  let base, urlFor;
+  if (kind === "final") {
+    base = String(siteJob.liveUrl || "").replace(/\/+$/, "");
+    urlFor = (f) => (isIndex(f) ? base + "/" : `${base}/${f.replace(/\.html$/i, "")}`);
+  } else {
+    base = absUrl(siteJob.siteUrl);
+    urlFor = (f) => (isIndex(f) ? base : `${String(base || "").replace(/\/+$/, "")}/${f}`);
+  }
+  if (!base) return [];
+  return entries.map((e) => ({ label: e.label, url: urlFor(e.file) }))
+    .sort((a, b) => (a.label === "Home" ? -1 : b.label === "Home" ? 1 : 0));
+}
+
+// jobLabel names which job produced this comment (draftId shown to a human
+// reader in TED, per Mehul's ask — two comments on the same task need to be
+// tellable apart at a glance without opening the Build Tool).
+function betaSiteCommentHtml(kind, pages, reason, jobLabel) {
+  const rows = pages.map((p) => `<li>${esc(p.label)}: <a href="${esc(p.url)}">${esc(p.url)}</a></li>`).join("");
+  const foot = jobLabel ? `<p><small>Build Tool job: ${esc(jobLabel)}</small></p>` : "";
+  if (kind === "final") {
+    return `<p><strong>Beta site is ready.</strong></p><ul>${rows}</ul>` + foot;
+  }
+  if (kind === "services") {
+    return `<p><strong>New service page(s) added.</strong></p><ul>${rows}</ul>` + foot;
+  }
+  return `<p><strong>Assembled site is ready for review.</strong></p><ul>${rows}</ul>`
+    + `<p><em>Note: Final Beta Site deployment is unavailable${reason ? " — " + esc(reason) : ""}.</em></p>` + foot;
+}
+
+// Posts once per BUILD job: final URLs if the deploy-watch step
+// (runThemeActivationTail) confirmed the site live, assembled URLs otherwise
+// (SKIP_PUSH on, or a push/CI failure anywhere before that point) — never
+// both, never silently neither.
+//
+// Deliberately does NOT wait for the services job that starts right after a
+// build finishes (see postServicesComment below) — by explicit instruction,
+// these are two separate comments, each naming its own job id, rather than
+// one comment held back until both jobs are done.
+//
+// Idempotency is the eventKey, same convention as buildPushComment's
+// build-push:<draftId>:<commit> above: `beta-site-ready:<draftId>:<kind>` is
+// stable across retries of the SAME outcome (TED's own dedup then updates
+// rather than duplicates), but a job that later reaches "final" after an
+// earlier "assembled" fallback gets a NEW key, so the improved outcome always
+// gets its own comment instead of being swallowed by the old one's key.
+//
+// Called from processJobQueue()'s shared finally block (see below), so it runs
+// exactly once no matter which branch a build job actually finishes on —
+// success, SKIP_PUSH stop, or any failure — and a downstream pipeline problem
+// can never permanently block this comment from being attempted.
+async function postBetaSiteComment(job) {
+  if (!job || job.type !== "build" || job.tedBetaCommentPosted) return;
+  const parentTaskId = await tedBuildParentTask(job);
+  if (!parentTaskId) return;   // tedBuildParentTask/tedBuildClientId already logged why
+
+  const kind = job.deployConfirmed ? "final" : "assembled";
+  const pages = betaSitePages(job, kind, job.draftId);
+  if (!pages.length) {
+    console.warn(`TED: no generated page(s) found for ${job.draftId} — skipping the beta-site comment`);
+    return;
+  }
+  const reason = job.deployConfirmed ? null
+    : job.error
+      ? job.error
+      : (process.env.SKIP_PUSH || "on").toLowerCase() === "on"
+        ? "SKIP_PUSH is enabled for this deployment (no GitHub push/CI run)"
+        : "the pipeline did not confirm a live deployment";
+  const text = betaSiteCommentHtml(kind, pages, reason, job.draftId);
+  const eventKey = `beta-site-ready:${job.draftId}:${kind}`;
+  const ai = await tedSayAsAi(parentTaskId, text, eventKey, { rawHtml: true });
+  // Set regardless of ai — tedSayAsAi already retries via its own named-comment
+  // fallback (tedComment has its own backoff/retry), matching how buildPushComment
+  // is fire-and-forget above. This flag is a cheap skip for an already-attempted
+  // job, not the source of truth for delivery (the eventKey is).
+  job.tedBetaCommentPosted = { kind, at: new Date().toISOString() };
+  saveJobs();
+  console.log(`[ted-beta-comment] task ${parentTaskId} <- ${kind} (${pages.length} page(s), ${ai ? "AI Agent" : "named fallback"})`);
+}
+
+// Posts once per SERVICES job, as its OWN comment on the same parent task —
+// not merged into the build job's comment, and not waited on by it (explicit
+// instruction: two comments, each naming its own job id). Lists only the pages
+// THIS job added (job.newPageSlugs, recorded in runServicesJob at the point it
+// chose them), using the parent build job's liveUrl/siteUrl/deployConfirmed to
+// decide final vs assembled — a services job has none of its own, it shares
+// the build's export folder and deploy outcome.
+async function postServicesComment(job) {
+  if (!job || job.type !== "services" || job.tedBetaCommentPosted) return;
+  const parentId = (job.payload || {}).parentDraftId;
+  const parentJob = parentId && JOBS.get(String(parentId));
+  if (!parentJob) {
+    console.warn(`TED: services job ${job.draftId} has no resolvable parent build job (${parentId}) — skipping its comment`);
+    return;
+  }
+  const parentTaskId = await tedBuildParentTask(parentJob);
+  if (!parentTaskId) return;
+
+  if (!Array.isArray(job.newPageSlugs) || !job.newPageSlugs.length) {
+    console.warn(`TED: services job ${job.draftId} recorded no new pages — skipping its comment`);
+    return;
+  }
+  const kind = parentJob.deployConfirmed ? "final" : "assembled";
+  const explicitFiles = job.newPageSlugs.map((s) => ({ file: s.slug + ".html", label: s.label }));
+  const pages = betaSitePages(parentJob, kind, parentJob.draftId, explicitFiles);
+  if (!pages.length) {
+    console.warn(`TED: could not build page URLs for services job ${job.draftId} — skipping its comment`);
+    return;
+  }
+  const text = betaSiteCommentHtml(kind, pages, null, job.draftId);
+  const eventKey = `beta-site-ready:${job.draftId}:services`;
+  const ai = await tedSayAsAi(parentTaskId, text, eventKey, { rawHtml: true });
+  job.tedBetaCommentPosted = { kind: "services", at: new Date().toISOString() };
+  saveJobs();
+  console.log(`[ted-beta-comment] task ${parentTaskId} <- services (${pages.length} page(s), ${ai ? "AI Agent" : "named fallback"})`);
+}
+
 // What TED holds for a client, or null. Never throws: TED being unreachable has
 // to leave the NocoDB path behaving exactly as it did before.
 async function tedSiteFields(clientName, hubspotId) {
@@ -5601,6 +5754,36 @@ async function resolveClientSite(clientName, hubspotId) {
     };
   }
   throw new Error(hits.length ? `"${clientName}" matches ${hits.length} sites` : `no site matches "${clientName}"`);
+}
+
+// A build job's repo/liveUrl arrive on the onboarding webhook from product-service
+// (see newJob()). Before this ran, that was the ONLY source, with no verification —
+// if product-service ever sent a stale or wrong repo, nothing caught it.
+//
+// Same "prefer TED, verify before trusting, fall back" shape as withTedFields()
+// above, just applied to a job instead of a NocoDB site row, and keyed by the
+// hubspotCompanyId already on the payload (tedSiteFields also accepts a name match,
+// used here only as a second chance when the id lookup finds nothing).
+async function resolveBuildTarget(job) {
+  const hubspotId = (job.payload || {}).hubspotCompanyId || null;
+  try {
+    const ted = await tedSiteFields(job.businessName, hubspotId);
+    if (ted && ted.githubRepo && await tedRepoUsable(ted.githubRepo)) {
+      const changed = ted.githubRepo !== job.repo || (ted.betaSiteUrl && ted.betaSiteUrl !== job.liveUrl);
+      if (changed) {
+        console.log(`ted: build target for ${job.businessName} resolved from TED client ${ted.clientId} (${ted.githubRepo}${ted.betaSiteUrl ? ", " + ted.betaSiteUrl : ""}) — overriding product-service's webhook values`);
+      }
+      job.repo = ted.githubRepo;
+      if (ted.betaSiteUrl) job.liveUrl = ted.betaSiteUrl;
+      job.payload.tedClientId = ted.clientId;
+      return;
+    }
+    console.warn(`ted: no usable repo/URL for ${job.businessName} (hubspotCompanyId=${hubspotId || "none"}) — keeping product-service's webhook repo/URL`);
+    notify(`⚠️ Beta site *${job.businessName}*: TED has no usable repo/URL for this client — building against product-service's webhook values instead (verify this is the right repo)`);
+  } catch (e) {
+    console.warn(`ted: build-target resolution failed for ${job.businessName}: ${String(e.message || e).slice(0, 140)} — keeping product-service's webhook repo/URL`);
+    notify(`⚠️ Beta site *${job.businessName}*: TED lookup failed (${String(e.message || e).slice(0, 100)}) — building against product-service's webhook values instead`);
+  }
 }
 
 // The client's own revision-cycle task, which the request's subtask hangs off.
@@ -8704,6 +8887,18 @@ async function processJobQueue() {
     if (job && !job.reportUrl && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
       try { job.reportUrl = writeGenericJobReport(job); saveJobs(); } catch (e) { console.warn("fallback report write failed:", e.message); }
     }
+    // One place, guaranteed to run for every build job regardless of which branch
+    // it finished on (SKIP_PUSH stop, full success, or any failure) — see
+    // postBetaSiteComment()'s own comment for why this is the single call site.
+    if (job && job.type === "build" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
+      postBetaSiteComment(job).catch((e) => console.warn(`TED beta-site comment failed for ${job.draftId}:`, e.message));
+    }
+    // Same choke point, for the services job that runs right after a build —
+    // its own separate comment, not merged with the build's (see
+    // postServicesComment()'s own comment for why).
+    if (job && job.type === "services" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
+      postServicesComment(job).catch((e) => console.warn(`TED services comment failed for ${job.draftId}:`, e.message));
+    }
     processJobQueue();
   }
 }
@@ -9089,6 +9284,10 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
   }
   if (!active) throw new Error((opts.gitops ? "generated pages" : "theme") + " not detected on live within ~10 min — deploy may be slow; retry this step again");
   jobStep(job, 6, "done", (opts.gitops ? "Pages live on " : "Theme active on ") + job.liveUrl);
+  // Marks "final Beta Site URLs are real" for postBetaSiteComment() — set here,
+  // as early as possible, so a later failure (after-audit, mockup capture, etc.)
+  // still reports final URLs rather than falling back to assembled ones.
+  job.deployConfirmed = true;
 
   // 8 — after-audit + comparison + report
   jobStep(job, 7, "running", "Auditing the new live site…");
@@ -9929,6 +10128,10 @@ async function runJob(job) {
   postStatus(job);   // "running"
   mirrorPool(job);
   const P = job.payload;
+  // TED-verified repo/liveUrl, before anything else reads job.repo/job.liveUrl —
+  // falls back to product-service's webhook values on any failure (see the
+  // function's own comment). Never blocks the build: failures here only log/notify.
+  await resolveBuildTarget(job);
   try {
     // Fresh start: clear the previous client's cached scan/CRO so this job never
     // reuses another business's design analysis or before-audit.
@@ -13681,6 +13884,11 @@ async function runServicesJob(job) {
     if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
     if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
     jobStep(job, 0, "done", `${services.length} service page(s)${truncated ? ` (capped from ${total} — see server log)` : ""}`);
+    // Recorded here, not recomputed later: postBetaSiteComment() needs the exact
+    // slug/name pairs this run actually chose, and selectServices() is not
+    // guaranteed to return the same list twice (services_offered can change on
+    // disk between now and job completion, and the cap can differ run to run).
+    job.newPageSlugs = services.map((s) => ({ slug: s.slug, label: s.name }));
 
     const client = {
       name: job.businessName || A.business_name || "",
