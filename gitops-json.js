@@ -286,12 +286,22 @@ function toPhpAscii(json) {
   // emoji into the same 💛 pair PHP writes.
   return json.replace(/[\u0080-￿]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 }
+// The indent the file already uses. The exporter writes 4 spaces, but a file
+// a script rewrote can be 2 (NUVO's home page was), and writing it back at 4
+// turned a one-heading change into a 1,459-line diff (PR #226). A file on one
+// line stays on one line.
+function indentOf(text) {
+  if (!/\n/.test(String(text).trim())) return 0;
+  const m = String(text).match(/\n([ \t]+)["{[\]}]/);
+  if (!m) return 4;
+  return m[1].includes("\t") ? "\t" : m[1].length;
+}
 function stringifyLike(abs, obj) {
   let before = null;
   try { before = fs.readFileSync(abs, "utf8"); } catch (_) { /* new file */ }
   const tail = before === null || /\n$/.test(before) ? "\n" : "";
   const raw = before !== null && /[^\x00-\x7f]/.test(before);
-  const out = JSON.stringify(obj, null, 4);
+  const out = JSON.stringify(obj, null, before === null ? 4 : indentOf(before));
   return (raw ? out : toPhpAscii(out)) + tail;
 }
 function writeJson(abs, obj) {
@@ -498,7 +508,7 @@ module.exports = {
   SEP, isGitopsRoot, expandResources, isVirtual, splitVirtual,
   readVirtual, writeVirtual, existsVirtual, selectorsFor,
   isVirtualAbs, readVirtualAbs, writeVirtualAbs, realPath,
-  writeJson, stringifyLike, toPhpAscii,
+  writeJson, stringifyLike, toPhpAscii, indentOf,
   // The feedback resolver needs to find one element by its Elementor id and
   // read/replace that node's own settings, which is a narrower thing than the
   // ::doc text view — it must not rewrite the whole page to change one section.

@@ -5580,17 +5580,23 @@ async function tedClientSite(clientId, fallbackName) {
 // what a new build produces, meant TED could only ever resolve the old kind.
 async function tedRepoUsable(repo) {
   if (!repo) return false;
+  // Asked of the branch the site deploys from, the same one resolveEditTarget
+  // and the edit itself read. Asking main instead rejected every repository
+  // whose site exists only on beta — Sage and Silence (TED 74639) had
+  // resources/site.json on beta and nothing on main, so a correctly linked
+  // client resolved to "no site matches" and the sub-task never ran.
+  const ref = await resolveDeployBranch(repo).catch(() => "main");
   // Unknown is not an answer here, but it is survivable: this only decides
   // whether to PREFER TED's repository over the one we already had, and the
   // theme listing below is a second opinion. So an unreachable probe falls
   // through rather than failing the whole resolution — unlike resolveEditTarget,
   // where guessing wrong picks the wrong model and writes to the wrong path.
   try {
-    if (await repoFileExists(repo, "resources/site.json")) return true;
+    if (await repoFileExists(repo, "resources/site.json", ref)) return true;
   } catch (e) {
-    console.warn(`tedRepoUsable(${repo}): could not check for resources/site.json — ${e.message}`);
+    console.warn(`tedRepoUsable(${repo}): could not check for resources/site.json on ${ref} — ${e.message}`);
   }
-  const themes = await listRepoThemes(repo).catch(() => []);
+  const themes = await listRepoThemes(repo, ref).catch(() => []);
   return themes.length > 0;
 }
 
@@ -5907,6 +5913,23 @@ async function tedRequestFrom(taskId, task, peopleComments) {
   return { instruction: text, media: media.sort((a, b) => a.n - b.n), links: req.links };
 }
 
+// Tells a sub-task why it cannot run. Keyed on the task and the reason, so TED
+// keeps one such comment per problem however often the task is looked at.
+function tedSayNoSite(taskId, clientName, assignee, reason) {
+  (async () => {
+    const who = await tedMemberByName(assignee);
+    const esc = (v) => String(v || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const html = [
+      `<p><strong>Growth99 Studio cannot start this task</strong>${who ? " " + TED_REPORT.mentionHtml(who) : ""}</p>`,
+      `<p>It could not work out which website "${esc(clientName)}" is: ${esc(reason)}.</p>`,
+      `<p>Check the client's <strong>GitHub site URL</strong> and <strong>Beta site URL</strong> in TED, then add a comment here to start it again.</p>`,
+      `<p>[automated: Growth99 Studio]</p>`,
+    ].join("");
+    const key = `ted-nosite:${taskId}:${crypto.createHash("sha1").update(String(reason)).digest("hex").slice(0, 10)}`;
+    await tedPostHtml(String(taskId), html, key);
+  })().catch((e) => console.warn(`ted ${taskId}: could not post the no-site comment —`, e.message));
+}
+
 function commentsFromPeople(comments) {
   return (comments || []).filter((c) => c && !c.aiGenerated && !String(c.text || "").includes(TED_AUTOMATION_MARK));
 }
@@ -5939,8 +5962,6 @@ async function tedResolveSubtaskRequest(taskId) {
   // TED first, the NocoDB name join behind it — see resolveClientSite. The
   // hubspotId travels with the task and identifies the client far more reliably
   // than its name, which repeats across clones.
-  const site = await resolveClientSite(clientName, task.hubspotId || parent.hubspotId || "");
-
   // Title and description are what the person wrote first; comments are where
   // they add the detail they forgot. All of it is the request.
   const comments = await tedTaskComments(taskId);
@@ -5974,6 +5995,23 @@ async function tedResolveSubtaskRequest(taskId) {
     if (newest.aiGenerated || newest.text.includes(TED_AUTOMATION_MARK)) {
       throw tedSkip(`the last comment on ${taskId} was posted by this tool — not a new request`);
     }
+  }
+
+  // Which site this is. After the guards above on purpose: once this tool has
+  // said it cannot find the site, nothing here runs again until a person
+  // comments — so the lookup is not retried, and the comment not repeated, on
+  // every poll.
+  //
+  // A client TED knows but this tool cannot place used to fail in silence: the
+  // sub-task sat there with no reply. Now the thread is told why, and what to
+  // fix. Only for the answers that mean "not linked" — an outage says nothing.
+  let site;
+  try {
+    site = await resolveClientSite(clientName, task.hubspotId || parent.hubspotId || "");
+  } catch (e) {
+    if (!/no site matches|matches \d+ sites|has no repository set/i.test(String(e.message))) throw e;
+    tedSayNoSite(taskId, clientName, task.assignedToName, e.message);
+    throw tedSkip(`${clientName}: ${e.message} — said so on the task`);
   }
 
   // The tool's own comments are not part of the request. Every comment used to
@@ -6085,13 +6123,15 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   // deliberately the same act: one cannot be forgotten without the other.
   tedComment([
     `Picked up by Growth99 Studio - ${r.site.businessName}`,
-    `Studio job: ${job.draftId} - building now, held for approval before anything merges.`,
+    // TED runs are never held for approval (forceApproval is off above), so
+    // the comment says what actually happens next.
+    `Studio job: ${job.draftId} - ${TED_CHECKLIST ? "reading the request now; the plan and then the result will be posted here." : "building now; the result will be posted here."}`,
     // Says what was read, so a reference file that TED holds but this tool
     // skipped (a PDF, say) is visible to the person who attached it rather than
     // silently ignored while the run reports success.
     (r.media || []).length ? `Reading ${r.media.length} reference image(s): ${r.media.map((m) => m.filename).join(", ")}` : "",
   ].filter(Boolean).join("\n"), null, 0, String(taskId));
-  notify(`📝 TED subtask ${taskId} → *${r.site.businessName}*: ${r.instruction.slice(0, 140)} (needs your approval before merge)`);
+  notify(`📝 TED subtask ${taskId} → *${r.site.businessName}*: ${r.instruction.slice(0, 140)}`);
   return { jobId: job.draftId, taskId, businessName: r.site.businessName };
 }
 
@@ -12101,6 +12141,20 @@ async function runEditJob(job) {
         tedItems = checklist.items.filter((i) => i.action === "do" && !i.result);
         for (const it of tedItems) for (const rel of it.files || []) tedExtra.add(rel);
         if (tedExtra.size) ({ manifest, source } = scanTheme());
+        // "Change X to Y" is only safe when X is there. On NUVO (TED 74635) the
+        // heading the sender saw was not in the site's files at all, and the
+        // planner changed a DIFFERENT heading to the new wording instead — the
+        // check afterwards rightly said "not found", but the damage had merged.
+        // So the text to replace is looked for first, on the item's own pages,
+        // and an item whose text is nowhere is reported, not attempted.
+        for (const it of tedItems) {
+          if (!it.replaces || !it.files) continue;
+          const here = source.filter((f) => it.files.includes(f.rel)).map((f) => f.content).join("\n");
+          if (!literalPresent(it.replaces, here)) {
+            it.result = { status: "not_done", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""} in this site's files, so nothing was changed for it. The page may show a different site's content, or the wording may differ.` };
+          }
+        }
+        tedItems = tedItems.filter((i) => !i.result);
         workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
@@ -12110,8 +12164,12 @@ async function runEditJob(job) {
           mention: await tedMemberByName(P.tedAssignee), imageCount: checklist.imageCount,
         }), `ted-plan:${P.tedSubtaskId}:${job.draftId}`).catch(() => {});
         if (!tedItems.length) {
-          jobStep(job, 1, "done", "Nothing in this request is for the tool to change");
-          await finishWithoutChange("Nothing in this request is for the tool to change", { report: false });
+          // Reported only when something was meant for the tool and could not
+          // be done; otherwise the plan comment already said it all.
+          const attempted = checklist.items.some((i) => i.action === "do");
+          const why = attempted ? "None of the changes could be made as asked" : "Nothing in this request is for the tool to change";
+          jobStep(job, 1, "done", why);
+          await finishWithoutChange(why, { report: attempted });
           return;
         }
       } catch (e) {
@@ -23673,7 +23731,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
   tedClients, tedClientIdFor, tedSiteFields, tedRepoUsable, withTedFields, resolveClientSite,
   tedResolveSubtaskRequest, tedTaskComments, isEmailSubtask, TED_EMAIL_SUFFIX, TED_AUTOMATION_MARK,
