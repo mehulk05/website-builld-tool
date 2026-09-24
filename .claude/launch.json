@@ -6,6 +6,30 @@
       "runtimeExecutable": "node",
       "runtimeArgs": ["C:\\Users\\mehul\\AppData\\Local\\Temp\\claude\\E--work-g99-other-projects-scrape\\cb809354-220a-4776-ae42-4833c903361d\\scratchpad\\dev-local.js"],
       "port": 8793
+    },
+    {
+      "name": "mock-ted",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["C:\\Users\\mehul\\AppData\\Local\\Temp\\claude\\E--work-g99-other-projects-website-builld-tool\\7a6d85e7-b92a-4ab7-ad0a-055b27d7e651\\scratchpad\\mock-ted-server.js"],
+      "port": 8999
+    },
+    {
+      "name": "buildtool-mocktest",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set PORT=8794&& set TED_BASE=http://localhost:8080&& set TED_API_TOKEN=ted_tok_7dd2917a48bbf7a3faf78f94f5772b4d&& set TED_AUTH_HEADER=x-api-key&& set ADMIN_PASSWORD=&& set TED_LOGIN_URL=&& set G99_TOOL_PUBLIC_URL=http://localhost:8794&& node server.js"],
+      "port": 8794
+    },
+    {
+      "name": "ted-backend",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "C:\\Users\\mehul\\AppData\\Local\\Temp\\claude\\E--work-g99-other-projects-website-builld-tool\\7a6d85e7-b92a-4ab7-ad0a-055b27d7e651\\scratchpad\\ted-backend.bat"],
+      "port": 8080
+    },
+    {
+      "name": "ted-frontend",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "C:\\Users\\mehul\\AppData\\Local\\Temp\\claude\\E--work-g99-other-projects-website-builld-tool\\7a6d85e7-b92a-4ab7-ad0a-055b27d7e651\\scratchpad\\ted-frontend.bat"],
+      "port": 4200
     }
   ]
 }
