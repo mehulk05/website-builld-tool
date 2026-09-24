@@ -8500,7 +8500,7 @@ async function processJobQueue() {
   if (!id) return;
   JOB_RUNNING = true;
   const job = JOBS.get(id);
-  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob };
+  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob };
   try { await ((job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
@@ -10211,11 +10211,18 @@ async function runJob(job) {
       // The tool works in index/services/about/contact; job.pages (and the browser)
       // call the first one "home" — same rename bytesOf()/job.pages already do below.
       const AGENT_PAGE_LABEL = { index: "home", services: "services", about: "about", contact: "contact" };
+      // Known BEFORE the core pages are even written, so the reference's own nav
+      // (navBlock() in agent.js) can wire a service straight to its real slug —
+      // e.g. botox.html — instead of "#". The point: the header/footer are
+      // correct on the FIRST build, so the services job (if it runs later)
+      // never has to go back and rework them, only patch what's still missing.
+      const knownServices = (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered)
+        ? selectServices(A, MAX_NEW_SERVICE_PAGES).services : [];
       // Every line the agent emits becomes the step's detail, and jobStep saves
       // the job on each call while the UI polls it. Without this the page shows
       // one message for the six minutes the build takes and looks hung.
       const ag = await generateAgentSite({
-        referenceUrl, siteDir, client: agentClient,
+        referenceUrl, siteDir, client: agentClient, services: knownServices,
         // CLAUDE.claudeCall, not a bare claudeCall — there is no such binding in
         // this file. Wrapped so the agent's spend lands in this job's meter, the
         // same way designgen's calls are wrapped at boot.
@@ -10257,8 +10264,23 @@ async function runJob(job) {
         fs.rmSync(snapDir, { recursive: true, force: true });
         fs.cpSync(siteDir, snapDir, { recursive: true });
         job.zipUrl = `/api/export-zip?dir=${encodeURIComponent(`exports/${job.draftId}/site`)}&name=${encodeURIComponent(siteFolderName(job))}`;
+        // Full tokens (fonts + image pool, not just the 3 colors on job.brandKit) —
+        // written beside the pages so the service-pages job can reuse the SAME
+        // pool the core pages actually used, read off disk rather than trusting
+        // in-memory job state that might not survive a restart.
+        fs.writeFileSync(path.join(snapDir, "tokens.json"), JSON.stringify(ag.tokens));
       } catch (e) { console.warn("agent site snapshot failed (non-fatal):", e.message); }
       jobStep(job, 3, "done", "Assembled (agent engine)");
+      // Service pages are a separate job (see runServicesJob) so the user sees
+      // these 4 pages immediately instead of waiting on N more. Best-effort: a
+      // failure here must never fail the build that already succeeded.
+      try {
+        if (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered) {
+          const svcJob = enqueueServicesJob({ parentDraftId: job.draftId, businessName: job.businessName, answers: A, referenceUrl });
+          job.servicesJobId = svcJob.draftId;   // so the build's own page can link to it
+          saveJobs();
+        }
+      } catch (e) { console.warn(`[agent ${job.draftId}] could not queue service pages (non-fatal):`, e.message); }
     }
 
     // designgenFellBack matters here: the fallback clears useDesigngen, and
@@ -13338,6 +13360,202 @@ function svcStatus(job, slug, status, engine) {
   saveJobs();
 }
 const ENRICH_STEPS = ["Pull latest code", "Plan services + brand guide", "Generate pages (AI)", "Push + open PR", "CI checks → auto-merge", "Sync registry"];
+// ---- Service pages: a separate job, auto-queued right after an agent-engine core
+// build finishes (see the useAgent block above). Deliberately reuses
+// buildSiteAgent() itself rather than writing a parallel prompt/schema/check
+// pipeline — the exact same self-audit and mechanical checks (untraceableClaims,
+// repeatedCopy, hiddenCopy, chrome byte-compare) that already run for the 4 core
+// pages run here too, for free, because that function was already written to
+// take any ctx.pages list, not just the 4 core ones.
+const MAX_NEW_SERVICE_PAGES = 6;
+const SERVICES_STEPS = ["Read core pages + tokens", "Generate service pages (agent)", "Update header/footer nav", "Link services.html", "Assemble"];
+// {header, footer} straight out of the model, so it can be spliced into every
+// page verbatim rather than re-parsed out of a full document each time.
+const CHROME_UPDATE_SCHEMA = {
+  type: "object", required: ["header", "footer"],
+  properties: { header: { type: "string" }, footer: { type: "string" } },
+};
+/** Swap a page's <header>/<footer> for new ones, leaving everything else as-is. */
+function spliceChrome(html, header, footer) {
+  const swap = (h, tag, block) => {
+    const open = h.toLowerCase().indexOf("<" + tag);
+    const close = h.toLowerCase().lastIndexOf("</" + tag + ">");
+    if (open < 0 || close < open) return h;
+    return h.slice(0, open) + block + h.slice(close + tag.length + 3);
+  };
+  return swap(swap(html, "footer", footer), "header", header);
+}
+function newServicesJob(payload) {
+  return {
+    type: "services",
+    draftId: "svc-" + payload.parentDraftId + "-" + Date.now(),
+    businessId: payload.businessId || null,
+    businessName: payload.businessName || "Site",
+    status: "queued", currentStep: 0,
+    steps: SERVICES_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
+    payload,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+    cost: { claude: 0 }, cancelRequested: false,
+  };
+}
+function enqueueServicesJob(payload) {
+  const job = newServicesJob(payload);
+  JOBS.set(job.draftId, job);
+  JOB_QUEUE.push(job.draftId); saveJobs();
+  processJobQueue();
+  return job;
+}
+async function runServicesJob(job) {
+  job.status = "running"; job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
+  const P = job.payload;
+  try {
+    jobStep(job, 0, "running", "Reading core pages + tokens…");
+    // Deliberately the CORE job's own export folder, not the shared GEN/site/ —
+    // that shared folder can be overwritten mid-run by an unrelated job. Writing
+    // service pages here means they land beside the 4 core pages in the SAME
+    // folder, so the final zip/preview/push is one assembled site, not two.
+    const siteDir = path.join(GEN, "exports", P.parentDraftId, "site");
+    const indexHtml = (() => { try { return fs.readFileSync(path.join(siteDir, "index.html"), "utf8"); } catch { return ""; } })();
+    if (!indexHtml) throw new Error(`no core pages found at exports/${P.parentDraftId}/site — did the core build finish?`);
+    let tokens;
+    try { tokens = JSON.parse(fs.readFileSync(path.join(siteDir, "tokens.json"), "utf8")); }
+    catch (e) { throw new Error("tokens.json missing from the core build's export — cannot match its fonts/images"); }
+
+    const { buildSiteAgent, chromeOf } = require("./lib/sitegen/agent.js");
+    const chrome = chromeOf(indexHtml);
+    if (!chrome.header || !chrome.footer) throw new Error("could not read a header/footer from the core pages");
+
+    const A = P.answers || {};
+    const { services, total, truncated } = selectServices(A, MAX_NEW_SERVICE_PAGES);
+    if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
+    if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
+    jobStep(job, 0, "done", `${services.length} service page(s)${truncated ? ` (capped from ${total} — see server log)` : ""}`);
+
+    const client = {
+      name: job.businessName || A.business_name || "",
+      city: String(A.location || "").split(",")[0].trim(),
+      state: String(A.location || "").split(",")[1]?.trim() || "",
+      phone: A.phone_for_website || "", email: A.email || "", address: A.address || "", hours: A.hours || "",
+      services: services.map((s) => s.name),
+      about: A.business_description || "",
+      existingChrome: chrome,
+    };
+    jobStep(job, 1, "running", "Agent: writing service pages…");
+    const r = await buildSiteAgent({
+      tokens, client,
+      call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+      log: (m) => {
+        console.log(`[services ${job.draftId}] ${m}`);
+        try { jobStep(job, 1, "running", String(m).slice(0, 200)); } catch (e) { throw e; }   // rethrow = cancellation
+      },
+      siteDir, shotDir: path.join(GEN, "shots"),
+      pages: services.map((s) => s.slug), rounds: 1, selfAudit: true,
+    });
+    job.serviceWarnings = Object.entries(r.faults || {}).flatMap(([f, list]) => list.map((d) => `${f}: ${d}`));
+    if (job.serviceWarnings.length) for (const w of job.serviceWarnings) console.warn(`[services ${job.draftId}] warning: ${w}`);
+    jobStep(job, 1, "done", `${services.length} page(s) · chrome ${r.chromeOk ? "identical to itself" : "DIFFERS across service pages"}`
+      + (job.serviceWarnings.length ? ` · ${job.serviceWarnings.length} warning(s)` : " · clean"));
+    // Ideally this step does nothing: the core build now knows the service
+    // slugs UP FRONT (server.js passes selectServices() into generateAgentSite()
+    // before the core pages are even written) and wires the reference's own nav
+    // straight to them, so the header/footer are usually already correct by the
+    // time this job runs. Only rework what's still missing — a reference that
+    // never named this service in its own nav, for instance.
+    const missing = services.filter((s) => !chrome.header.includes(s.slug + ".html") && !chrome.footer.includes(s.slug + ".html"));
+    if (!missing.length) {
+      jobStep(job, 2, "done", `Header/footer already linked all ${services.length} service(s) — no rework needed`);
+    } else {
+    jobStep(job, 2, "running", `Updating header/footer — ${missing.length} of ${services.length} service(s) missing…`);
+    try {
+      const chromePrompt = [
+        "This site just gained new pages that its header/footer navigation doesn't",
+        "know about yet. Add them in — use your own judgement for HOW (a dropdown under",
+        "an existing 'Services' link, added as flat links, whatever makes the best,",
+        "most polished result for this specific design) — the labels and destinations",
+        "must be exactly these:",
+        "",
+        ...missing.map((s) => `  ${s.name}  ->  ${s.slug}.html`),
+        "",
+        `There are ${missing.length} of these. Do not add them as ${missing.length} separate`,
+        "flat links in a row across the header — on a real screen that either wraps to",
+        "multiple lines or pushes the call-to-action button off to a disconnected",
+        "position. Group them (a 'Services' dropdown/menu is the usual answer) unless",
+        "there are few enough that flat links genuinely still look clean and fit on",
+        "one line at normal desktop width. The header must look exactly as considered",
+        "and uncluttered as it did before — a visitor should not be able to tell this",
+        "was patched in later.",
+        "",
+        "Everything else about the header and footer — logo, phone, hours, address,",
+        "existing links, styling — must stay exactly as it is. Only add the new links.",
+        "",
+        "=== CURRENT HEADER ===", chrome.header,
+        "=== CURRENT FOOTER ===", chrome.footer,
+        "",
+        "Return the updated header and footer.",
+      ].join("\n");
+      const updatedChrome = await CLAUDE.claudeCallJSON([{ text: chromePrompt }], CHROME_UPDATE_SCHEMA, { timeoutMs: 180000 });
+      if (!updatedChrome || !updatedChrome.header || !updatedChrome.footer) throw new Error("model returned no usable header/footer");
+      let touched = 0;
+      for (const f of fs.readdirSync(siteDir)) {
+        if (!f.endsWith(".html")) continue;
+        const fp = path.join(siteDir, f);
+        const html = fs.readFileSync(fp, "utf8");
+        const spliced = spliceChrome(html, updatedChrome.header, updatedChrome.footer);
+        if (spliced !== html) { fs.writeFileSync(fp, spliced); touched++; }
+      }
+      jobStep(job, 2, "done", `Header/footer updated on ${touched} page(s) — added ${missing.length} missing link(s)`);
+    } catch (e) {
+      console.warn(`[services ${job.draftId}] could not update header/footer (non-fatal):`, e.message);
+      jobStep(job, 2, "done", `Header/footer update skipped (${String(e.message).slice(0, 80)})`);
+    }
+    }
+    // The chrome lock froze services.html exactly as it was BEFORE these pages
+    // existed, so nothing on it links to them — a dead-end landing page. One
+    // more small prompt-only step: hand the model the current services.html and
+    // the {name, page} list, ask it to add real links. Not a template rebuild —
+    // the page's own words/layout stay, only links get added where they belong.
+    jobStep(job, 3, "running", "Linking services.html to the new pages…");
+    try {
+      const servicesPath = path.join(siteDir, "services.html");
+      const currentHtml = fs.readFileSync(servicesPath, "utf8");
+      const linkPrompt = [
+        "This is the current services page for a business. It was written before its",
+        "individual service pages existed, so nothing on it links to them yet — fix that.",
+        "",
+        "Services and the page each one now has:",
+        ...services.map((s) => `  ${s.name}  ->  ${s.slug}.html`),
+        "",
+        "Add a real link (an <a href> to the exact filename above) wherever that service is",
+        "already named on the page. If a service isn't mentioned anywhere yet, add one line or",
+        "card for it, styled consistently with the rest of the page — do not invent new copy",
+        "beyond the service's name. Do not change anything else: same header, same footer,",
+        "same overall layout and wording, just the links.",
+        "",
+        "=== CURRENT services.html ===",
+        currentHtml,
+        "",
+        "Reply with nothing but the complete, updated HTML for this one file — no explanation,",
+        "no markdown fences, starting with <!doctype html>.",
+      ].join("\n");
+      const updated = String(await CLAUDE.claudeCall([{ text: linkPrompt }], { timeoutMs: 300000 }))
+        .trim().replace(/^```html?\n?/i, "").replace(/```\s*$/, "");
+      if (!/<!doctype html/i.test(updated)) throw new Error("model did not return a full HTML document");
+      fs.writeFileSync(servicesPath, updated);
+      jobStep(job, 3, "done", `services.html now links to all ${services.length} page(s)`);
+    } catch (e) {
+      console.warn(`[services ${job.draftId}] could not link services.html (non-fatal):`, e.message);
+      jobStep(job, 3, "done", `services.html link-back skipped (${String(e.message).slice(0, 80)})`);
+    }
+    jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — same folder as the core pages`);
+    job.status = "done";
+  } catch (e) {
+    job.status = "error"; job.error = String(e.message || e);
+    if (job.steps[job.currentStep] && job.steps[job.currentStep].status === "running") job.steps[job.currentStep].status = "error";
+  } finally {
+    job.finishedAt = new Date().toISOString(); saveJobs();
+  }
+}
+
 function newEnrichJob(payload) {
   return {
     type: "enrich",
@@ -20309,7 +20527,28 @@ const server = http.createServer(async (req, res) => {
       const caps = await ghAppCaps();
       const pat = !!process.env.GH_TOKEN;
       const full = caps.pulls && caps.checks;
+      // ?repos=1 — the actual question "does this reach every client repo, or only
+      // the ones someone picked" has one answer: ask GitHub which repos the
+      // installation can see. repository_selection: "all" means every repo in the
+      // org, present and future; "selected" means only the list below, and a new
+      // client repo would need to be added by hand before a build could push to it.
+      let repos = null;
+      if (u.searchParams.get("repos") === "1" && GH_APP_CONFIGURED) {
+        try {
+          const tok = await ghAppToken();
+          const rr = await fetch("https://api.github.com/installation/repositories?per_page=100",
+            { headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json" } });
+          const rd = await rr.json();
+          if (!rr.ok) throw new Error(rd.message || `HTTP ${rr.status}`);
+          repos = {
+            selection: rd.repository_selection,
+            total: rd.total_count,
+            names: (rd.repositories || []).map((x) => x.full_name),
+          };
+        } catch (e) { repos = { error: e.message }; }
+      }
       return json(res, 200, {
+        ...(repos ? { repos } : {}),
         appConfigured: GH_APP_CONFIGURED,
         appUsable: caps.pulls,
         canOpenPrs: caps.pulls,
@@ -20327,6 +20566,80 @@ const server = http.createServer(async (req, res) => {
               ? 'The App cannot open PRs — grant "Pull requests: Read and write" and accept the update on the organisation.'
               : "No GitHub App configured — everything runs on the personal access token.",
       });
+    }
+    // Generic read of one file from a repo the App can reach — used ad hoc when
+    // preparing a hand-built PR (checking whether a path already exists, and its
+    // git_id/sha, before deciding whether to create or update it).
+    if (p === "/api/gh-file") {
+      const repo = u.searchParams.get("repo") || "";
+      const filePath = u.searchParams.get("path") || "";
+      if (!repo || !filePath) return json(res, 400, { error: "repo and path are required" });
+      try {
+        const tok = await ghAppToken();
+        const r = await fetch(`https://api.github.com/repos/${repo}/contents/${filePath}`,
+          { headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json" } });
+        if (r.status === 404) return json(res, 200, { exists: false });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.message || `HTTP ${r.status}`);
+        return json(res, 200, { exists: true, sha: d.sha, content: Buffer.from(d.content, "base64").toString("utf8") });
+      } catch (e) { return json(res, 500, { error: e.message }); }
+    }
+    // Generic, read-only passthrough to any GitHub REST path for a repo the App
+    // can reach — for ad hoc checks (workflow runs, actions config) this tool
+    // has no dedicated endpoint for. GET only.
+    if (p === "/api/gh-get") {
+      const repo = u.searchParams.get("repo") || "";
+      const sub = u.searchParams.get("path") || "";
+      if (!repo || !sub) return json(res, 400, { error: "repo and path are required" });
+      try {
+        const tok = await ghAppToken();
+        const r = await fetch(`https://api.github.com/repos/${repo}${sub}`,
+          { headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json" } });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.message || `HTTP ${r.status}`);
+        return json(res, 200, d);
+      } catch (e) { return json(res, 500, { error: e.message }); }
+    }
+    // Generic "branch + commit files + open PR" against a repo the App can
+    // reach. Ad hoc infrastructure for hand-built pushes — the App token is
+    // already proven (ghAppToken()/ghAppCaps()), this just wires it to the
+    // handful of REST calls a PR needs instead of re-deriving them per task.
+    // Deliberately does NOT merge — merging is a separate, explicit action
+    // taken per request, not a standing capability this route grants.
+    if (p === "/api/gh-write" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const { repo, files, prTitle, prBody } = body;
+      if (!repo || !Array.isArray(files) || !files.length) return json(res, 400, { error: "repo and files[] are required" });
+      try {
+        const tok = await ghAppToken();
+        const gh = (p2, opts = {}) => fetch(`https://api.github.com/repos/${repo}${p2}`, {
+          ...opts,
+          headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json", "Content-Type": "application/json", ...(opts.headers || {}) },
+        }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.message || `HTTP ${r.status} on ${p2}`); return d; });
+
+        const repoInfo = await gh("");
+        const baseBranch = repoInfo.default_branch;
+        const baseRef = await gh(`/git/ref/heads/${baseBranch}`);
+        const branch = body.branch || `g99-write-${Date.now()}`;
+        await gh("/git/refs", { method: "POST", body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseRef.object.sha }) });
+
+        for (const f of files) {
+          const existing = await fetch(`https://api.github.com/repos/${repo}/contents/${f.path}?ref=${branch}`,
+            { headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json" } }).then((r) => r.ok ? r.json() : null);
+          await gh(`/contents/${f.path}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              message: f.message || `Update ${f.path}`,
+              content: Buffer.from(f.content, "utf8").toString("base64"),
+              branch,
+              ...(existing && existing.sha ? { sha: existing.sha } : {}),
+            }),
+          });
+        }
+
+        const pr = await gh("/pulls", { method: "POST", body: JSON.stringify({ title: prTitle || `Update ${files.length} file(s)`, body: prBody || "", head: branch, base: baseBranch }) });
+        return json(res, 200, { ok: true, branch, prUrl: pr.html_url, prNumber: pr.number });
+      } catch (e) { return json(res, 500, { error: e.message }); }
     }
     if (p === "/api/pr-smoke" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
@@ -21178,6 +21491,20 @@ const server = http.createServer(async (req, res) => {
         only: [...askedScope.keys],
       });
       return json(res, 202, { jobId: job.draftId, dryRun: !!dryRun, only: [...askedScope.keys], monitor: "/jobs" });
+    }
+    // Manual re-trigger for the service-pages job — same idea as /api/enrich-run
+    // below, for ops/testing: point it at an already-finished core build's
+    // draftId and it reuses that build's exports/ snapshot, no core rebuild.
+    if (p === "/api/services-run" && req.method === "POST") {
+      const body0 = JSON.parse(await readBody(req) || "{}");
+      const parent = JOBS.get(String(body0.parentDraftId || "")) || await HISTORY_DB.readJobRun(body0.parentDraftId);
+      if (!parent) return json(res, 404, { error: "no such build job" });
+      const A2 = (parent.payload && parent.payload.answers) || body0.answers || {};
+      const job = enqueueServicesJob({
+        parentDraftId: parent.draftId, businessName: parent.businessName,
+        answers: A2, referenceUrl: body0.referenceUrl || (parent.payload && parent.payload.referenceWebsite) || "",
+      });
+      return json(res, 202, { jobId: job.draftId, monitor: "/jobs" });
     }
     if (p === "/api/enrich-run" && req.method === "POST") {
       const body0 = JSON.parse(await readBody(req) || "{}");

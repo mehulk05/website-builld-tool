@@ -309,6 +309,17 @@ function actions(j) {
   // far enough to produce a zip — a run that failed at step 2 has nothing to
   // hand a designer.
   if (j.zipUrl) b.push(`<a class="btn" href="/artifact?draftId=${encodeURIComponent(j.draftId)}" data-act="artifact">${svg("upload", 15)}Designer artifact</a>`);
+  // The build and its auto-queued service-pages job are two separate job
+  // records (see runServicesJob) so the build's own page doesn't sit blocked
+  // on N more page generations — but that means a build that DID trigger one
+  // has to say so, or "where did my service pages go" is a dead end.
+  if (j.servicesJobId) b.push(`<a class="btn" href="/job?id=${encodeURIComponent(j.servicesJobId)}">${svg("ext", 15)}Service pages job</a>`);
+  // The services job writes into the CORE build's own exports/ folder (see
+  // PLAN.md row 5b) — once it's done there's a real assembled site to look
+  // at, same URL the build's own "View site" points to.
+  if (j.type === "services" && j.status === "done" && j.payload && j.payload.parentDraftId) {
+    b.push(`<a class="btn primary" href="/view/${encodeURIComponent(j.payload.parentDraftId)}/" target="_blank" rel="noopener">${svg("ext", 15)}View assembled site</a>`);
+  }
   if (["done", "error", "cancelled"].includes(j.status)) b.push(`<button class="btn" data-act="retry">${svg("refresh", 15)}Run again</button>`);
   b.push(`<div style="position:relative">
     <button class="dots-btn" id="dotsBtn" title="More options">&#8942;</button>
