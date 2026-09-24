@@ -10905,6 +10905,16 @@ async function runJob(job) {
       };
       job.homeContent = (composed && composed.brief) || "";
       job.brandKit = { engine: "agent", accent: ag.tokens.colors.brand, ink: ag.tokens.colors.ink, tint: ag.tokens.colors.cream };
+      // Step 1 ("Compose build prompt") already printed a palette — but that
+      // came from a completely separate, older system (/api/compose-brand's
+      // analyzeExistingSite()/readSiteBrand()) that the agent engine never
+      // reads. Its numbers can disagree with what actually got built (real
+      // case: #2E3A33/#C0764A shown, #2d72e1/#042e43 actually used), which
+      // reads as a bug even though each number was individually correct FOR
+      // its own system. Overwrite that step's detail now that the real,
+      // used colors are known, so nothing displayed ever disagrees with the
+      // pages that shipped.
+      jobStep(job, 1, "done", `Palette ${ag.tokens.colors.brand}/${ag.tokens.colors.ink} · ${ag.tokens.fonts.display} (agent-derived — the colors actually used)`);
       // Surfaced, not thrown. These are the things a human should look at before
       // this goes to a client, and they are invisible if they only reach a log.
       job.agentWarnings = ag.faults;
