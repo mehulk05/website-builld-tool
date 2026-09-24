@@ -319,6 +319,7 @@
     // download's arrow, reversed — the designer hand-back is its mirror image.
     upload: `<path stroke-linecap="round" stroke-linejoin="round" d="M12 15V3m0 0l-4 4m4-4l4 4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>`,
     logout: `<path stroke-linecap="round" stroke-linejoin="round" d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>`,
+    minus: `<path stroke-linecap="round" d="M5 12h14"/>`,
   };
   // svg(name) → a 1em icon; svg(name, 18) → sized.
   const svg = (name, size, sw) =>

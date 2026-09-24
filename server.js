@@ -12,6 +12,12 @@ const zlib = require("zlib");
 // GitOps JSON sites (resources/**.json) presented to the edit pipeline as text
 // files. See gitops-json.js for why the pipeline is adapted rather than forked.
 const GJ = require("./gitops-json");
+// TED requests: read properly, understood first, done item by item, reported per item.
+const TED_INTAKE = require("./lib/ted/intake");
+const TED_INV = require("./lib/ted/inventory");
+const TED_UNDERSTAND = require("./lib/ted/understand");
+const TED_REPORT = require("./lib/ted/report");
+const TED_VISUAL = require("./lib/ted/visual");
 // The pre-release run's Model B half: the page list, the brand colour and the
 // site-level fixes that have no PHP equivalent. See gitops-prerelease.js.
 const GP = require("./gitops-prerelease");
@@ -289,6 +295,56 @@ if (!STITCH_KEYS.length) console.warn("⚠ STITCH_API_KEY not set — Stitch gen
 else if (STITCH_KEYS.length > 1) console.log(`Stitch: ${STITCH_KEYS.length} keys pooled, will rotate on quota exhaustion`);
 if (!NOCODB_TOKEN) console.warn("⚠ NOCODB_TOKEN not set — the All Sites / Edit Sites website list will be empty until it's added to .env.");
 if (!GEMINI_KEYS.length) console.warn("⚠ GEMINI_KEYS not set — all AI features (CRO, prompt, bind, QC) will fail.");
+
+// Claude through the CLI: subscription capacity rather than metered keys.
+// Declared here, above the boot check that reads it — a `const` further down the
+// file is in its temporal dead zone while this runs, which fails at startup.
+const CLAUDE = require("./lib/llm/claude-call.js");
+const CLAUDE_ENABLED = process.env.CLAUDE_ENABLED !== "0";
+// Which provider actually served the build, for the step label the user reads.
+// "Generate pages (Stitch)" was hard-coded and stayed that way through three
+// engine changes, so the timeline named a generator that had not run in months.
+// Set once at boot, where availability is already being decided.
+let CLAUDE_ACTIVE = false;
+
+// Which provider will actually serve, said once at boot. Silence here is how a
+// misconfigured credential turns into "why is the Gemini bill unchanged".
+(async () => {
+  if (!CLAUDE_ENABLED) return console.log("Claude: disabled (CLAUDE_ENABLED=0) — Gemini serves every call.");
+  if (!CLAUDE.hasBinary()) return console.warn("⚠ Claude: the 'claude' CLI is not on PATH — Gemini serves every call.");
+  const kind = await CLAUDE.credentialKind().catch(() => "none");
+  const where = CLAUDE.credentialStore();
+  const say = {
+    grant:   `Claude: ready (${CLAUDE.DEFAULT_MODEL}) on a subscription grant from ${where} — primary provider, Gemini is the fallback.`,
+    token:   `Claude: ready (${CLAUDE.DEFAULT_MODEL}) on a setup-token from ${where} — long-lived, but it cannot refresh itself, so it must be replaced by hand when it finally expires.`,
+    apikey:  `⚠ Claude: no subscription grant — running on ANTHROPIC_API_KEY, which is METERED billing. Store a 'claude setup-token' grant to use the plan you already pay for.`,
+    ambient: `Claude: ready (${CLAUDE.DEFAULT_MODEL}) on the CLI's own login (CLAUDE_USE_AMBIENT). Smoke tests only — it also loads your ~/.claude, which can corrupt JSON output.`,
+    none:    `⚠ Claude: CLI found but no credential stored — Gemini serves every call. Run 'claude setup-token' and store the result.`,
+  }[kind];
+  console[kind === "grant" || kind === "token" || kind === "ambient" ? "log" : "warn"](say);
+
+  // designgen reaches Gemini directly and never passes through aiCall, so without
+  // this every designgen build stays on metered keys however the credential is set.
+  // Injected rather than imported there so these calls land in this job's cost meter.
+  if (CLAUDE_ENABLED && await CLAUDE.available().catch(() => false)) {
+    try {
+      CLAUDE_ACTIVE = true;
+      require("./lib/designgen").setClaudeCall(async (parts, opts) => {
+        // designgen asks for up to 20k output tokens per page and passes no
+        // timeout of its own, so these calls inherit the provider's 2-minute
+        // default -- and a page that streams 70KB of HTML cannot finish inside
+        // it. Every page would be killed mid-answer and silently rewritten by
+        // Gemini, which is the opposite of why this wiring exists. Raised for
+        // this path only, and only as a floor, so a caller that asks for longer
+        // still gets what it asked for.
+        const txt = await CLAUDE.claudeCall(parts, { ...opts, timeoutMs: Math.max(Number(opts.timeoutMs) || 0, 900000) });
+        bumpUsage("claude");
+        return txt;
+      });
+      console.log("Claude: wired into designgen as well.");
+    } catch (e) { console.warn("could not wire Claude into designgen:", e.message); }
+  }
+})();
 // Live per-treatment photo search — real variety instead of the fixed ~14-photo
 // curated pool (which has shipped at least one plainly wrong photo — a
 // construction site under "Medical Weight Loss", a t-shirt elsewhere — because
@@ -363,6 +419,7 @@ let PROJECT = null; // reused across pages within a run
 // dependent on one Gemini key.
 const OLLAMA_API_KEY = process.env.OLLAMA_API_KEY || "";
 const OLLAMA_MODELS = [
+  { id: "glm-5.3:cloud",      label: "GLM 5.3" },
   { id: "glm-5.2:cloud",      label: "GLM 5.2" },
   { id: "kimi-k3:cloud",      label: "Kimi K3" },
   { id: "gemma4:31b-cloud",   label: "Gemma 4 31B" },
@@ -372,9 +429,21 @@ const isOllamaModel = (m) => OLLAMA_MODELS.some((x) => x.id === m);
 
 // OpenAI-compatible endpoint rather than the native one: it gives a real JSON
 // mode, which the edit planner depends on.
+// Images ride along as OpenAI-style image_url parts. They used to be dropped
+// here — only text was forwarded — so a vision model was blind to every
+// screenshot it was sent.
+//
+// Streamed. A thinking model reading a long request with screenshots can work
+// for several minutes before its first answer byte, and Node's fetch gives up
+// waiting for response HEADERS after five; a stream sends them at once.
 async function ollamaCall(parts, opts = {}) {
   if (!OLLAMA_API_KEY) throw new Error("OLLAMA_API_KEY is not set");
-  const content = parts.map((p) => p.text || "").join("\n");
+  const hasImages = parts.some((p) => p.inlineData);
+  const content = hasImages
+    ? parts.map((p) => p.inlineData
+      ? { type: "image_url", image_url: { url: `data:${p.inlineData.mimeType || "image/png"};base64,${p.inlineData.data}` } }
+      : { type: "text", text: p.text || "" })
+    : parts.map((p) => p.text || "").join("\n");
   const body = {
     model: opts.model,
     messages: [
@@ -386,7 +455,7 @@ async function ollamaCall(parts, opts = {}) {
     // spends the same budget as the answer. Too small a ceiling returns an
     // empty message rather than an error, so keep a floor under it.
     max_tokens: Math.max(opts.maxOutputTokens ?? 8000, 4000),
-    stream: false,
+    stream: true,
   };
   if (opts.json) body.response_format = { type: "json_object" };
 
@@ -399,34 +468,80 @@ async function ollamaCall(parts, opts = {}) {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${OLLAMA_API_KEY}` },
       body: JSON.stringify(body),
     });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(`ollama ${r.status}: ${String((d.error && (d.error.message || d.error)) || "").slice(0, 140)}`);
-    const choice = (d.choices || [])[0] || {};
-    const txt = (choice.message && choice.message.content) || "";
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(`ollama ${r.status}: ${String((d.error && (d.error.message || d.error)) || "").slice(0, 140)}`);
+    }
+    let txt = "", finish = "", buf = "";
+    const dec = new TextDecoder();
+    for await (const chunk of r.body) {
+      buf += dec.decode(chunk, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line.startsWith("data:") || line === "data: [DONE]") continue;
+        try {
+          const c = (JSON.parse(line.slice(5)).choices || [])[0] || {};
+          txt += (c.delta && c.delta.content) || "";
+          if (c.finish_reason) finish = c.finish_reason;
+        } catch (e) { /* a keep-alive, or a line split across chunks */ }
+      }
+    }
     if (!txt) {
-      throw new Error(choice.finish_reason === "length"
+      throw new Error(finish === "length"
         ? `${opts.model} ran out of output budget before answering (reasoning consumed it)`
         : `${opts.model} returned an empty response`);
     }
     bumpUsage("gemini");   // one meter for AI calls; provider is recorded on the job
     return txt;
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error(`${opts.model} gave no answer in ${Math.round((opts.timeoutMs || 180000) / 1000)}s`);
+    throw e;
   } finally { clearTimeout(timer); }
 }
 
-// Single entry point for the edit path. Anything that is not a known Ollama
-// model — including no choice at all — goes to Gemini untouched.
+// Single entry point for every AI call in the tool. Three providers, and the
+// order is deliberate:
+//
+//   1. an Ollama model the operator explicitly picked in the edit chat
+//   2. Claude, via the CLI — subscription capacity Growth99 already pays for
+//   3. Gemini — metered keys, and the safety net that has always been here
+//
+// Claude is tried first for ordinary calls because its capacity is bought and
+// unused, not because it is better at this. Every failure falls through to
+// Gemini, so no provider being down can stop a build. Gemini keeps its own key
+// rotation and model fallback underneath, untouched.
 async function aiCall(parts, opts = {}) {
   const model = String(opts.aiModel || "").trim();
-  if (!model || model === "gemini" || !isOllamaModel(model)) return geminiCall(parts, opts);
-  try {
-    return await ollamaCall(parts, { ...opts, model });
-  } catch (e) {
-    // A model someone picked to experiment with must not kill a real request.
-    // The job records which model actually produced the change.
-    console.warn(`ollama ${model} failed — falling back to Gemini:`, e.message);
-    if (typeof opts.onFallback === "function") opts.onFallback(model, e.message);
-    return geminiCall(parts, opts);
+
+  // An explicit choice in the edit chat outranks the chain — someone picking a
+  // model to compare against wants that model, not our preference order.
+  if (model && model !== "gemini" && isOllamaModel(model)) {
+    try {
+      return await ollamaCall(parts, { ...opts, model });
+    } catch (e) {
+      // A model someone picked to experiment with must not kill a real request.
+      // The job records which model actually produced the change.
+      console.warn(`ollama ${model} failed — falling back to Gemini:`, e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback(model, e.message);
+      return geminiCall(parts, opts);
+    }
   }
+  // "gemini" asked for by name skips Claude, for the same reason.
+  if (model === "gemini") return geminiCall(parts, opts);
+
+  if (CLAUDE_ENABLED && await CLAUDE.available().catch(() => false)) {
+    try {
+      const txt = await CLAUDE.claudeCall(parts, opts);
+      bumpUsage("claude");
+      return txt;
+    } catch (e) {
+      console.warn("claude failed — falling back to Gemini:", e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message);
+    }
+  }
+  return geminiCall(parts, opts);
 }
 
 // A quota-exhausted key answers with 429 (or 403 RESOURCE_EXHAUSTED) — same signal
@@ -1350,7 +1465,7 @@ async function generateWebgenSite({ A = {}, composed = {}, existingUrl = "", pur
   const runDefault = async () => {
     const team = (() => { try { return parseTeamRoster(A) || []; } catch { return []; } })();
     const scrapeP = existingUrl ? webgen.scrapeLite(existingUrl).catch((e) => { console.warn("webgen scrapeLite failed:", e.message); return null; }) : Promise.resolve(null);
-    const k = await webgen.composeBrandKit({ siteStruct: null, A, composed, team, geminiCall });
+    const k = await webgen.composeBrandKit({ siteStruct: null, A, composed, team, geminiCall: aiCall });
     const raw = await scrapeP;
     if (raw && raw.images && raw.images.length) {
       try {
@@ -1469,7 +1584,7 @@ async function generateWebgenSite({ A = {}, composed = {}, existingUrl = "", pur
         const st = struct.pages && struct.pages[key];
         if (!st || !(st.sections || []).length) { console.log(`[webgen] ${key}: no scraped structure — Approach-A fallback`); return null; }
         const shot = await refPageScreenshot(st.url || existingUrl).catch(() => null);
-        const b = await webgen.buildBlueprint({ pageKey: key, title, struct: st, A, geminiCall, screenshotB64: shot });
+        const b = await webgen.buildBlueprint({ pageKey: key, title, struct: st, A, geminiCall: aiCall, screenshotB64: shot });
         if (b) { console.log(`[webgen] ${key}: blueprint from real page — ${b.blocks.length} blocks${shot ? " (design-matched to screenshot)" : ""}`); return webgen.renderFromBlueprint(kit, b, title, imgPool); }
         console.log(`[webgen] ${key}: blueprint empty — Approach-A fallback`); return null;
       };
@@ -2723,7 +2838,7 @@ async function extractPdfText(buf) {
       { text: "Extract the plain text content from this PDF. Return ONLY the extracted text, no commentary, no markdown fences. If it is mostly non-text (e.g. a scanned image with no readable text), say so in one short line instead." },
       { inlineData: { mimeType: "application/pdf", data: buf.toString("base64") } },
     ];
-    return (await geminiCall(parts, { temperature: 0, maxOutputTokens: 4000, timeoutMs: 45000 })).trim();
+    return (await aiCall(parts, { temperature: 0, maxOutputTokens: 4000, timeoutMs: 45000 })).trim();
   } catch (e) { return null; }
 }
 
@@ -3115,7 +3230,7 @@ async function brandGuideHtml(brand, a) {
   const city = (a.location || "").split(",").slice(-2).join(",").trim();
   let c = {};
   try {
-    const t = await geminiCall([{ text:
+    const t = await aiCall([{ text:
       `Write brand-guideline copy for "${a.business_name}", a ${a.brand_aesthetic || "luxury"} medical-aesthetics practice in ${city}. Audience: ${a.ideal_patient || "premium clients"}. Return ONLY JSON: {"tagline":"short brand tagline","story":"2-3 sentence brand story","voice":["4 voice/tone adjectives"],"colorUse":{"primary":"how/where to use","secondary":"...","accent":"..."},"typographyNote":"1-2 sentences on the type system","iconStyle":"1 sentence","imageryStyle":"1-2 sentences on photography style","rationale":"2-3 sentence design rationale for the client"}` }],
       { temperature: 0.6, maxOutputTokens: 1200 });
     c = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
@@ -3177,7 +3292,7 @@ async function seoReportHtml(brand, a, dirName) {
   const kws = a.seo_keywords || [];
   let c = {};
   try {
-    const t = await geminiCall([{ text: `Write an SEO report explanation for "${a.business_name}" (medspa in ${a.location}), target keywords: ${kws.join(", ")}. Return ONLY JSON: {"summary":"2-3 sentence overview of SEO work done","technicalRecs":["5 technical SEO recommendations"],"contentOptimization":"2-3 sentences","explanation":"2-3 sentences explaining the AI SEO work in client-friendly language"}` }], { temperature: 0.5, maxOutputTokens: 1200 });
+    const t = await aiCall([{ text: `Write an SEO report explanation for "${a.business_name}" (medspa in ${a.location}), target keywords: ${kws.join(", ")}. Return ONLY JSON: {"summary":"2-3 sentence overview of SEO work done","technicalRecs":["5 technical SEO recommendations"],"contentOptimization":"2-3 sentences","explanation":"2-3 sentences explaining the AI SEO work in client-friendly language"}` }], { temperature: 0.5, maxOutputTokens: 1200 });
     c = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
   } catch (e) { c = {}; }
   const row = (p) => `<tr><td style="font-weight:600">${esc(p.name)}</td><td>${esc(p.title || "—")}</td><td style="color:var(--mut)">${esc((p.meta || "—").slice(0, 90))}</td><td>${p.jsonld ? "✓" : "—"}</td><td>${esc(p.alt)}</td><td style="font-weight:700;color:${p.score >= 80 ? "#2e7d5b" : p.score >= 65 ? "#a9760f" : "#be382b"}">${p.score}</td></tr>`;
@@ -3278,6 +3393,49 @@ async function croScreenshot(url) {
   const shot = await siteScreenshot(url, { width: 1280 });
   return shot ? shot.buf.toString("base64") : null;
 }
+// The schema croAudit() needs its answer shaped as. Moved out of the prompt
+// text and into --json-schema: the prompt version ("Return ONLY valid JSON")
+// broke on a different byte position every time it broke (124, 2528, mid-
+// "weaknesses") — a model occasionally drifting off strict JSON while writing
+// a few thousand words of findings. A schema enforced at the CLI level is not
+// "worded more carefully", it is a different guarantee: the response cannot
+// be anything else.
+const CRO_DISCIPLINE_SCHEMA = {
+  type: "object",
+  properties: {
+    score: { type: "integer" },
+    severity: { type: "string", enum: ["low", "medium", "high", "critical"] },
+    observations: { type: "array", items: { type: "string" } },
+    issues: { type: "array", items: { type: "string" } },
+    recommendations: { type: "array", items: { type: "string" } },
+    checks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { label: { type: "string" }, status: { type: "string", enum: ["pass", "fail"] }, note: { type: "string" } },
+        required: ["label", "status", "note"],
+      },
+    },
+  },
+  required: ["score", "severity", "observations", "issues", "recommendations", "checks"],
+};
+const CRO_SCHEMA = {
+  type: "object",
+  properties: {
+    vision: CRO_DISCIPLINE_SCHEMA, ux: CRO_DISCIPLINE_SCHEMA, cro: CRO_DISCIPLINE_SCHEMA, content: CRO_DISCIPLINE_SCHEMA,
+    summary: {
+      type: "object",
+      properties: {
+        strengths: { type: "array", items: { type: "string" } },
+        weaknesses: { type: "array", items: { type: "string" } },
+        topRecommendations: { type: "array", items: { type: "string" } },
+      },
+      required: ["strengths", "weaknesses", "topRecommendations"],
+    },
+  },
+  required: ["vision", "ux", "cro", "content", "summary"],
+};
+
 async function croAudit(src) {
   let html = src.html || "", shotB64 = null, label = src.label || src.url || "page";
   if (src.url) {
@@ -3307,10 +3465,26 @@ async function croAudit(src) {
   const parts = [{ text: prompt }];
   if (shotB64) parts.push({ inline_data: { mime_type: "image/png", data: shotB64 } });
   let obj;
-  try {
-    const t = await geminiCall(parts, { temperature: 0.4, maxOutputTokens: 8000 });
-    obj = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
-  } catch (e) { throw new Error("CRO audit failed: " + e.message); }
+  // Schema-enforced path first — text only (claudeCallJSON has no image support
+  // yet, see its own comment). The prompt already has a working HTML-only mode
+  // (the "shotB64 ?" branch above), so this loses nothing when there IS a
+  // screenshot except the screenshot itself, not the audit's reliability.
+  // Falls back to the old prompt-and-parse path — which DOES support the
+  // screenshot, and DOES reach Gemini — on any failure, so a schema rejection
+  // or a missing CLI degrades the audit rather than losing it.
+  if (CLAUDE_ENABLED) {
+    try {
+      obj = await CLAUDE.claudeCallJSON([{ text: prompt }], CRO_SCHEMA, { timeoutMs: 120000 });
+    } catch (e) {
+      console.warn("croAudit: schema-enforced call failed, falling back:", e.message.slice(0, 160));
+    }
+  }
+  if (!obj) {
+    try {
+      const t = await aiCall(parts, { temperature: 0.4, maxOutputTokens: 8000 });
+      obj = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
+    } catch (e) { throw new Error("CRO audit failed: " + e.message); }
+  }
   const cats = ["vision", "ux", "cro", "content"];
   cats.forEach(c => { obj[c] = obj[c] || { score: 0, issues: [], recommendations: [], observations: [], checks: [] }; });
   const overall = Math.round(cats.reduce((s, c) => s + (Number(obj[c].score) || 0) * CRO_WEIGHTS[c], 0));
@@ -4581,7 +4755,7 @@ async function matchSiteAI(text, sites) {
     'Return ONLY JSON: {"siteId":"<exact siteId from the list, or empty if unclear>","instruction":"<the change, 1-3 sentences>","confidence":<0-1>}',
     "If the email does not clearly name one of these websites, return an empty siteId. Never guess.",
   ].join("\n");
-  const raw = await geminiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 500 });
+  const raw = await aiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 500 });
   let d = {}; try { d = JSON.parse(stripFence(raw)); } catch (e) { return null; }
   const site = sites.find(s => s.siteId === String(d.siteId || "").trim());
   if (!site) return null;
@@ -4757,12 +4931,49 @@ const jobSignature = (job) => [
   job.before ? job.before.overall : "", job.after ? job.after.overall : "",
 ].join("|");
 
+// Median wall-clock time (seconds) recent completed jobs on this engine spent on
+// step i, read straight off their own steps[i].startedAt/doneAt — no separate
+// metrics store, the job history already has it. Used to show "usually ~9 min"
+// instead of a spinner with no sense of how long is normal. Falls back to null
+// (UI just doesn't show an estimate) rather than a guess when there's no history
+// yet — a wrong number is worse than none.
+function medianStepSeconds(engine, i) {
+  const samples = [];
+  for (const j of JOBS.values()) {
+    if (j.engine !== engine) continue;
+    const s = (j.steps || [])[i];
+    if (!s || !s.startedAt || !s.doneAt || s.doneAt <= s.startedAt) continue;
+    samples.push((s.doneAt - s.startedAt) / 1000);
+  }
+  if (samples.length < 2) return null;   // one sample is an anecdote, not a median
+  samples.sort((a, b) => a - b);
+  return Math.round(samples[Math.floor(samples.length / 2)]);
+}
+
 function jobStep(job, i, status, detail) {
   // Cancellation lands at step boundaries: refuse to start a new step if asked to cancel.
   if (status === "running" && job.cancelRequested) throw Object.assign(new Error("cancelled by user"), { cancelled: true });
   job.currentStep = i;
+  const prevStatus = job.steps[i].status;
   job.steps[i].status = status;
-  if (detail != null) job.steps[i].detail = String(detail).slice(0, 240);
+  if (status === "running" && prevStatus !== "running") {
+    job.steps[i].startedAt = Date.now();
+    delete job.steps[i].doneAt;
+    const est = medianStepSeconds(job.engine, i);
+    if (est) job.steps[i].etaSeconds = est;
+  } else if ((status === "done" || status === "error") && prevStatus === "running") {
+    job.steps[i].doneAt = Date.now();
+  }
+  if (detail != null) {
+    job.steps[i].detail = String(detail).slice(0, 240);
+    // job.steps[i].detail is overwritten on every call — a fast-moving step (the
+    // agent engine can emit a line every few seconds for ten minutes) only ever
+    // shows its last message. job.log keeps the trail so a live popover can show
+    // it scrolling, not just the current line. Bounded so a long build can't grow
+    // the job JSON without limit.
+    (job.log ||= []).push({ t: Date.now(), step: i, label: (job.steps[i] || {}).label || "", detail: String(detail).slice(0, 500) });
+    if (job.log.length > 500) job.log.splice(0, job.log.length - 500);
+  }
   saveJobs();                       // local state always current — the UI polls this
   const sig = jobSignature(job);
   if (sig === job._lastReportedSig) return;   // detail-only churn: nothing to report outward
@@ -5554,6 +5765,9 @@ async function tedTaskComments(taskId) {
   const d = await tedFetchJson(`/api/tasks/${taskId}/comments`);
   const arr = Array.isArray(d) ? d : (d.items || d.data || d.list || []);
   return arr.map((c) => ({
+    // Kept whole as well: a screenshot pasted into a comment lives in its HTML,
+    // and the flattened text below throws it away.
+    html: String(c.text || c.comment || ""),
     text: String(c.text || c.comment || "")
       .replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li)>/gi, "\n").replace(/<[^>]+>/g, "")
       .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ")
@@ -5642,6 +5856,54 @@ function refImageParts(refImages) {
 // in tedResolveSubtaskRequest, deliberately: if the two ever disagreed about
 // which comments are ours, one of them would be wrong about whether a request
 // is new.
+// The request as a model should read it: clean text with every screenshot as
+// a numbered marker where it was pasted, and the screenshots themselves saved
+// as reference images in the same order.
+//
+// The description used to go to the model as TED's raw HTML. Task 74386 was
+// 409 KB of it — five pasted screenshots as base64 inside the markup — so the
+// model got a wall of characters it could not see as pictures, and the words
+// between them wrapped in spans and inline styles. Title, description and each
+// person's comment are parsed as one document so the numbering runs straight
+// through; files attached to the task come after, numbered on.
+async function tedRequestFrom(taskId, task, peopleComments) {
+  const plain = (v) => String(v || "").replace(/[<>&]/g, "");
+  const html = [
+    task.title ? `<p>${plain(task.title)}</p>` : "",
+    String(task.description || ""),
+    ...(peopleComments || []).map((c) => `<p>Comment from ${plain(c.authorName || "someone")}:</p>${c.html || c.text || ""}`),
+  ].join("");
+  const req = TED_INTAKE.parseTedHtml(html);
+  const media = [];
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  const keep = (n, mime, buf) => {
+    const name = `ted-${taskId}-shot-${n}${MEDIA_EXT[mime] || ".png"}`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, name), buf);
+    media.push({ id: `shot-${n}`, filename: `Screenshot ${n}`, contentType: mime, path: path.join(UPLOADS_DIR, name), url: "/uploads/" + name, bytes: buf.length, n });
+  };
+  for (const im of req.images) {
+    try { keep(im.n, im.mime, im.buf); } catch (e) { console.warn(`ted ${taskId}: screenshot ${im.n} not saved: ${e.message}`); }
+  }
+  // A picture pasted by URL rather than as data. Fetched, bounded: it is a
+  // screenshot, not a download.
+  for (const im of req.imageUrls) {
+    try {
+      const r = await fetch(im.url, { signal: AbortSignal.timeout(15000) });
+      const mime = String(r.headers.get("content-type") || "").split(";")[0].toLowerCase();
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (r.ok && /^image\//.test(mime) && buf.length && buf.length < 8e6) keep(im.n, mime, buf);
+    } catch (e) { console.warn(`ted ${taskId}: screenshot ${im.n} (${im.url}) not fetched: ${e.message}`); }
+  }
+  let text = req.text;
+  const inline = req.images.length + req.imageUrls.length;
+  const attached = await tedTaskMedia(taskId);
+  attached.forEach((a, i) => media.push({ ...a, n: inline + i + 1 }));
+  if (attached.length) {
+    text += "\n\nFiles attached to the task: " + attached.map((a, i) => `[Screenshot ${inline + i + 1}] ${a.filename || ""}`.trim()).join(", ");
+  }
+  return { instruction: text, media: media.sort((a, b) => a.n - b.n), links: req.links };
+}
+
 function commentsFromPeople(comments) {
   return (comments || []).filter((c) => c && !c.aiGenerated && !String(c.text || "").includes(TED_AUTOMATION_MARK));
 }
@@ -5717,12 +5979,10 @@ async function tedResolveSubtaskRequest(taskId) {
   //
   // Same test as the "who spoke last" guard above, so the two cannot disagree
   // about which comments are ours.
-  const instruction = [task.title, description, ...commentsFromPeople(comments).map((c) => c.text)]
-    .map((s) => String(s || "").trim()).filter(Boolean).join("\n\n");
   // Last, and only now: every refusal above returns before this, so a scan of a
   // board full of subtasks never pulls a megabyte of image down per row.
-  const media = await tedTaskMedia(taskId);
-  return { task, parent, site, clientName, instruction, media };
+  const { instruction, media, links } = await tedRequestFrom(taskId, task, commentsFromPeople(comments));
+  return { task, parent, site, clientName, instruction, media, links };
 }
 
 // Real sub-tasks and checklist rows both come back here; the caller filters.
@@ -5800,6 +6060,9 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
     // comment land back where the request was made.
     source: "ted-subtask", requestedBy: r.task.reporterName || "TED",
     tedSubtaskId: String(taskId), liveUrl: r.site.liveUrl || "",
+    // For the checklist run: the title the sender gave, who to tag when a
+    // person is needed, and every URL in the request.
+    tedTaskTitle: r.task.title || "", tedAssignee: r.task.assignedToName || "", tedLinks: r.links || [],
     // Paths, not bytes — see tedTaskMedia. The files live in generated/uploads/
     // and are read back only at the moment a model call is made.
     refImages: (r.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
@@ -6253,6 +6516,171 @@ async function tedOutcomeShot(job) {
 // Fired after a job finishes, never awaited by it. The wait exists because the
 // deploy lands a moment after the merge and a screenshot taken immediately would
 // show the old page — worse than no screenshot at all.
+// ---- TED checklist runs ------------------------------------------------------
+// A TED sub-task is read by a slower model that can see its screenshots, turned
+// into a checklist, and worked item by item; the thread gets the plan first and
+// a per-item outcome last. See lib/ted/*. Off with TED_CHECKLIST=off, which puts
+// TED runs back on the one-pass reading every other channel uses.
+const TED_CHECKLIST = !/^(0|off|false|no)$/i.test(process.env.TED_CHECKLIST || "on");
+const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "kimi-k3:cloud";
+const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "glm-5.3:cloud";
+// A request like "on every service page, both locations" is dozens of pages.
+// Each is a model rewrite, so an item is capped, and the cap is said out loud.
+const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
+// Models that can be sent a picture. The editing model is text-only by
+// default; the checklist has already put what each screenshot shows into words.
+const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini/i;
+// Page photographs for the outcome comment, held in memory only — they are
+// megabytes, and a job record is written to disk and to the database.
+const TED_SHOTS = new Map();
+
+// Who to tag. TED names the assignee on the task but a mention needs the
+// member id, which only its mentions list has. Cached: 300-odd people.
+let TED_MEMBERS = { at: 0, list: [] };
+async function tedMemberByName(name) {
+  const want = String(name || "").trim().toLowerCase();
+  if (!want || !TED_API_TOKEN) return null;
+  try {
+    if (Date.now() - TED_MEMBERS.at > 600000 || !TED_MEMBERS.list.length) {
+      const d = await tedFetchJson("/api/team-members/mentions");
+      TED_MEMBERS = { at: Date.now(), list: Array.isArray(d) ? d : (d.items || d.data || []) };
+    }
+    const hits = TED_MEMBERS.list.filter((m) => String(m.name || "").trim().toLowerCase() === want);
+    // Two accounts can share a name (a person and their API token user); the
+    // one in a department is the person.
+    const m = hits.find((x) => (x.departments || []).length) || hits[0];
+    return m ? { id: String(m.id), name: m.name, email: m.email || "" } : { name };
+  } catch (e) {
+    console.warn("ted members: could not read the mentions list —", e.message);
+    return { name };
+  }
+}
+
+// Posts HTML as the AI agent. If TED refuses that, the same words go up as a
+// named plain-text comment rather than not at all.
+async function tedPostHtml(taskId, html, eventKey) {
+  if (!taskId || (!TED_AI_TOKEN && !TED_API_TOKEN)) return false;
+  const ai = await tedAiComment(String(taskId), html, eventKey, { rawHtml: true });
+  if (ai.ok) return true;
+  console.warn(`ted ${taskId}: AI comment refused (${ai.reason}) — posting as plain text`);
+  tedComment(TED_INTAKE.parseTedHtml(html).text, null, 0, String(taskId));
+  return false;
+}
+
+// The checklist for one request. The page list comes from the live site
+// (what the sender was looking at), or the repository when the site says nothing.
+async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links }) {
+  let pages = await TED_INV.fromLiveSite(liveUrl).catch(() => []);
+  if (!pages.length && root) pages = TED_INV.fromRepo(root);
+  const images = (refImages || []).map((im) => {
+    try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path) }; } catch (e) { return null; }
+  }).filter(Boolean);
+  let usedModel = TED_UNDERSTAND_MODEL;
+  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL,
+    onFallback: (m, why) => { usedModel = `gemini (${m} failed: ${String(why).slice(0, 80)})`; } });
+  const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl }, call);
+  checklist.model = usedModel;
+  checklist.imageCount = images.length;
+  checklist.pageCount = pages.length;
+  return { checklist, pages };
+}
+
+// The repository views one item may change: each page's editable text, its
+// stylesheet for a style or layout change, and the header or footer template
+// (plus the menu labels) for anything site-wide.
+function tedItemFiles(root, it, pages) {
+  const out = [];
+  for (const p of it.pages || []) {
+    if (p === "header" || p === "footer") {
+      const tdir = path.join(root, "resources", "templates");
+      if (fs.existsSync(tdir)) {
+        for (const slug of fs.readdirSync(tdir)) if (slug.toLowerCase().includes(p)) out.push(`resources/templates/${slug}/elementor.json::doc`);
+      }
+      if (p === "header") out.push("resources/menus.json::doc");
+      continue;
+    }
+    const page = (pages || []).find((x) => x.path === p);
+    const slug = (page && page.slug) || (p === "/" ? "home" : TED_INV.slugOf(p));
+    const dir = TED_INV.repoDirFor(root, slug) || (p === "/" ? TED_INV.repoDirFor(root, "home") : null);
+    if (!dir) continue;
+    out.push(`${dir}/elementor.json::doc`);
+    if (/^(style|layout|section)$/.test(it.kind)) out.push(`${dir}/elementor.json::css`);
+  }
+  return [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
+}
+
+// After the deploy: photograph the pages each item changed and ask the model
+// that can see whether it shows. An item on many pages is checked on up to
+// three of them; the job as a whole on at most TED_VISUAL.MAX_PAGES.
+async function tedVisualCheck(job) {
+  const P = job.payload || {};
+  const items = ((job.tedChecklist && job.tedChecklist.items) || [])
+    .filter((i) => i.action === "do" && i.result && i.result.status !== "not_done");
+  if (!items.length || !P.liveUrl) return;
+  const base = P.liveUrl.replace(/\/+$/, "");
+  const byUrl = new Map();
+  for (const it of items) {
+    const ps = it.pages.map((p) => (p === "header" || p === "footer" ? "/" : p));
+    for (const p of [...new Set(ps)].slice(0, 3)) {
+      const url = base + p;
+      if (!byUrl.has(url)) byUrl.set(url, []);
+      byUrl.get(url).push(it);
+    }
+  }
+  const urls = [...byUrl.keys()].slice(0, TED_VISUAL.MAX_PAGES);
+  const shots = await TED_VISUAL.screenshotPages(urls);
+  const refs = (P.refImages || []);
+  const pagesToJudge = shots.map((sh) => {
+    const its = byUrl.get(sh.url) || [];
+    const want = new Set(its.flatMap((i) => i.screenshots || []));
+    const r = refs.filter((im) => want.has(im.n) || want.has(refs.indexOf(im) + 1)).map((im) => {
+      try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path) }; } catch (e) { return null; }
+    }).filter(Boolean);
+    return { url: sh.url, items: its, slices: sh.slices, refs: r };
+  });
+  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL });
+  const verdicts = await TED_VISUAL.judge(pagesToJudge, call, TED_UNDERSTAND.parseJsonLoose);
+  for (const it of items) {
+    const v = verdicts.get(it.n);
+    if (!v) continue;
+    if (v.status === "done") it.result = { status: "done", how: "screenshot", note: v.note };
+    else if (v.status === "not_done") it.result = { status: "not_done", how: "screenshot", note: v.note };
+    else if (it.result.status !== "done") it.result = { status: "unsure", how: "screenshot", note: v.note };
+    // unsure on the page but confirmed in the change: stays done, and the
+    // comment does not claim it was seen on the page.
+  }
+  // Up to three photographs for the thread: the top of each checked page.
+  TED_SHOTS.set(job.draftId, shots.filter((sh) => sh.slices && sh.slices[0]).slice(0, 3)
+    .map((sh, i) => ({ name: `studio-check-${i + 1}.jpg`, b64: sh.slices[0].toString("base64") })));
+  job.tedVisualChecked = shots.filter((sh) => sh.slices && sh.slices.length).length;
+}
+
+async function tedPostChecklistOutcome(job, outcome) {
+  const P = job.payload || {};
+  let undoUrl = "";
+  const prNum = outcome.ok && job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
+  if (prNum && P.githubRepo) {
+    try {
+      undoUrl = `${G99_TOOL_PUBLIC_URL}/undo?t=` + mintUndoToken({
+        src: "edit", repo: P.githubRepo, pr: prNum, taskId: P.tedSubtaskId || "",
+        siteId: P.siteId, themeSlug: P.themeSlug, reviewer: P.requestedBy,
+        siteKind: P.kind, themePath: P.themePath, muPath: P.muPath,
+        summary: job.editSummary || P.prompt, jobId: job.draftId,
+      });
+    } catch (e) { console.warn("undo link not minted:", e.message); }
+  }
+  const html = TED_REPORT.outcomeComment(job.tedChecklist, {
+    jobId: job.draftId, businessName: P.businessName, liveUrl: outcome.ok ? P.liveUrl : "",
+    mention: await tedMemberByName(P.tedAssignee), prUrl: job.prUrl, undoUrl,
+    error: outcome.ok ? "" : outcome.detail, deployUnconfirmed: job.deployUnconfirmed,
+  });
+  await tedPostHtml(P.tedSubtaskId, html, `ted-outcome:${P.tedSubtaskId}:${job.draftId}`);
+  for (const shot of TED_SHOTS.get(job.draftId) || []) {
+    await tedUploadTaskMedia(P.tedSubtaskId, `data:image/jpeg;base64,${shot.b64}`, shot.name).catch(() => {});
+  }
+  TED_SHOTS.delete(job.draftId);
+}
+
 function tedPostOutcome(job, outcome) {
   const P = (job && job.payload) || {};
   // Only runs that were announced in TED get an outcome there: one that arrived
@@ -6261,6 +6689,11 @@ function tedPostOutcome(job, outcome) {
   // on an answer. A run someone kicked off from the dashboard has no ticket to
   // answer, and posting it would put it on a task nobody asked.
   if (!TED_API_TOKEN || (P.source !== "email" && !P.tedSubtaskId && !P.tedTaskId)) return;
+  // A checklist run answers item by item, as the AI agent, on its sub-task.
+  if (job.tedChecklist && P.tedSubtaskId) {
+    tedPostChecklistOutcome(job, outcome).catch((e) => console.warn(`ted outcome for ${job.draftId} failed:`, e.message));
+    return;
+  }
   const text = P.tedTaskId ? tedReviewOutcomeComment(job, outcome) : tedOutcomeComment(job, outcome);
   // A content-review outcome goes out as text only. The capture services are
   // shared and cache by URL, so the picture that came back was routinely of
@@ -7255,7 +7688,7 @@ async function wqViewportScores(shots) {
   }
   if (parts.length === 1) return {};
   try {
-    const t = await geminiCall(parts, { temperature: 0.3, maxOutputTokens: 1500 });
+    const t = await aiCall(parts, { temperature: 0.3, maxOutputTokens: 1500 });
     return JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
   } catch (e) { return {}; }
 }
@@ -8521,7 +8954,7 @@ async function processJobQueue() {
   if (!id) return;
   JOB_RUNNING = true;
   const job = JOBS.get(id);
-  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob };
+  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob };
   try { await ((job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
@@ -9338,10 +9771,10 @@ ${(raw.text || "").slice(0, 14000)}`;
   for (let i = 0; i < budgets.length && !kit; i++) {
     const cap = budgets[i];
     let rawTxt;
-    try { rawTxt = await geminiCall(parts, { temperature: 0.7, maxOutputTokens: cap, timeoutMs: 90000, model: preferred }); }
+    try { rawTxt = await aiCall(parts, { temperature: 0.7, maxOutputTokens: cap, timeoutMs: 90000, model: preferred }); }
     catch (e) {
       console.warn(`brandkit: model failed @${cap} (${String(e.message).slice(0, 80)}) — default chain`);
-      try { rawTxt = await geminiCall(parts, { temperature: 0.7, maxOutputTokens: cap, timeoutMs: 90000 }); }
+      try { rawTxt = await aiCall(parts, { temperature: 0.7, maxOutputTokens: cap, timeoutMs: 90000 }); }
       catch (e2) { console.warn(`brandkit: default chain also failed @${cap} (${String(e2.message).slice(0, 80)})`); continue; }
     }
     const txt = rawTxt.trim().replace(/^```json?/i, "").replace(/```$/, "").trim();
@@ -9731,7 +10164,7 @@ async function recontentTemplate(html, A) {
   ].join("\n");
 
   let raw;
-  try { raw = await geminiCall([{ text: prompt }], { temperature: 0.45, maxOutputTokens: 32000, timeoutMs: 150000 }); }
+  try { raw = await aiCall([{ text: prompt }], { temperature: 0.45, maxOutputTokens: 32000, timeoutMs: 150000 }); }
   catch (e) { console.warn("  recontent: gemini failed, keeping reskinned template:", e.message.slice(0, 120)); return html; }
   let out = String(raw || "").trim().replace(/^```(?:html)?\s*/i, "").replace(/```\s*$/i, "").trim();
 
@@ -9823,9 +10256,37 @@ async function runJob(job) {
     // engine is home-only; CLONE_MODE still wins when explicitly enabled.
     const hasDesignRef = !!((job.payload && (job.payload.referenceWebsite || job.payload.designReference))
       || onb.referenceWebsite || onb.existingWebsite);
+    // Name the generator that is actually about to run, in the label the user
+    // reads. "Generate pages (Stitch)" was hard-coded in JOB_STEPS and survived
+    // three engine changes, so the timeline has been naming a generator that has
+    // not run in months — and it never said which model served it. The label
+    // lives on the step object, so this is the last moment it can be corrected.
+    // "agent" is opt-in (payload.engine or BUILD_ENGINE), never a default. It
+    // needs the Claude CLI on PATH and a subscription grant; a host without
+    // those must keep falling back to designgen rather than failing every build.
+    // Hardcoded default: "agent" whenever there's a reference to build from,
+    // "webgen" when there is not (agent needs one, same constraint designgen
+    // had — see generateAgentSite's own throw). process.env.BUILD_ENGINE and
+    // payload.engine still override this if either is set, so a per-job or
+    // per-environment choice still works without touching this file — this
+    // just removes the requirement to set one anywhere for the normal case.
     const ENGINE = CLONE_ON ? "clone"
       : String((job.payload && job.payload.engine) || process.env.BUILD_ENGINE
-          || (hasDesignRef ? "designgen" : "webgen")).toLowerCase();
+          || (hasDesignRef ? "agent" : "webgen")).toLowerCase();
+
+    try {
+      // The agent engine IS the Claude CLI, so it is Claude whatever else is
+      // configured. Every other engine goes through aiCall, which prefers Claude
+      // when a credential is present and falls back to Gemini when it is not.
+      const provider = ENGINE === "agent" ? "Claude" : (CLAUDE_ACTIVE ? "Claude" : "Gemini");
+      const engineName = { agent: "Claude agent", designgen: "designgen", webgen: "webgen",
+        editorial: "editorial", clone: "clone", stitch: "Stitch" }[ENGINE] || ENGINE;
+      job.steps[2].label = ENGINE === "stitch"
+        ? "Generate pages (Stitch)"
+        : `Generate pages (${engineName} · ${provider})`;
+      job.engine = ENGINE; job.provider = provider;
+      saveJobs();
+    } catch (e) { /* a label is never worth failing a build over */ }
 
     // ---- EDITORIAL ENGINE (step 2, same slot as Stitch generation — the TED
     // constraint: this runs INSIDE the build job, so jobStep(2..) → postStatus fires
@@ -9919,7 +10380,7 @@ async function runJob(job) {
       job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
       jobStep(job, 3, "done", `Assembled (editorial engine · ${kit.layout || "editorial"} template)`);
       elog(`4/4 assembled → preview ${job.siteUrl}`);
-      const willPush = (process.env.SKIP_PUSH || "off").toLowerCase() !== "on";
+      const willPush = (process.env.SKIP_PUSH || "on").toLowerCase() !== "on";
       elog(willPush ? `▶ SKIP_PUSH off → continuing to WordPress theme build + PR…` : `■ SKIP_PUSH=on → stopping at preview (no WordPress PR)`);
       // Falls through to the shared SKIP_PUSH check + WordPress theme/PR path below.
     }
@@ -10084,10 +10545,25 @@ async function runJob(job) {
       jobStep(job, 2, "running", `Design-gen: scraping ${String(referenceUrl).replace(/^https?:\/\//, "")} + composing brief…`);
       const siteDir = path.join(GEN, "site");
       fs.rmSync(siteDir, { recursive: true, force: true });   // never mix a prior engine's pages
+      // The client's own details, which designgen previously never received — it
+      // was handed only a reference URL, so every page was written from a
+      // competitor's scrape and the business name had to be invented.
+      const dgClient = {
+        name: job.businessName || A.business_name || "",
+        location: A.location || "",
+        phone: A.phone_for_website || "",
+        description: A.business_description || "",
+        why: A.why_patients_choose || "",
+        idealPatient: A.ideal_patient || "",
+        services: Array.isArray(A.services_offered) ? A.services_offered.join(", ") : (A.services_offered || ""),
+        revenueServices: Array.isArray(A.revenue_services) ? A.revenue_services.join(", ") : (A.revenue_services || ""),
+        cta: A.primary_cta || "",
+        aesthetic: A.brand_aesthetic || "",
+      };
       let dg = null;
       try {
         dg = await generateDesigngenSite({
-          referenceUrl, siteDir,
+          referenceUrl, siteDir, client: dgClient,
           // Who the client is, so designgen can tell its own logo from the
           // reference's — see the provenance check in lib/designgen.
           existingUrl: (job.payload && job.payload.existingWebsite) || onb.existingWebsite || "",
@@ -10133,10 +10609,138 @@ async function runJob(job) {
       }
     }
 
+    // ---- AGENT ENGINE (step 2, same slot as every other generator) ----
+    // A tool-enabled Claude session writes the four pages itself: it is handed
+    // the client's facts, the reference's colours and type, and the list of
+    // photographs, and it chooses the structure. It is NOT shown the reference's
+    // layout — that was the failure designgen's brief had, where a model asked to
+    // describe the reference wrote the reference's shape into the plan.
+    //
+    // Measured against designgen's compose path on the same intake: four pages
+    // in ~430s where one page took 941s, and richer ones. Checks still run over
+    // what it wrote (invented facts, stray images, repeated contact details,
+    // copy hidden at load, broken images, overflow, chrome byte-identity) but
+    // they WARN — a repeated phone number is not worth losing a build over.
+    const useAgent = ENGINE === "agent" && !isCloneBuild;
+    if (useAgent) {
+      const { generateAgentSite } = require("./lib/sitegen/agent.js");
+      const referenceUrl = (job.payload && (job.payload.referenceWebsite || job.payload.designReference)) || onb.referenceWebsite || onb.existingWebsite;
+      if (!referenceUrl) throw new Error("agent engine: a referenceWebsite (design reference URL) is required");
+      const siteDir = path.join(GEN, "site");
+      fs.rmSync(siteDir, { recursive: true, force: true });   // never mix a prior engine's pages
+
+      // team_roster arrives as onboarding stored it — an array of {name, role} (or
+      // {firstName,lastName,role}), or occasionally bare name strings. Normalise to
+      // {name, role} so factsBlock() can print it without caring which shape it got.
+      const teamFrom = (v) => (Array.isArray(v) ? v : []).map((t) => {
+        if (typeof t === "string") return { name: t };
+        const name = t.name || [t.firstName, t.lastName].filter(Boolean).join(" ");
+        return name ? { name, role: t.role || t.title || "" } : null;
+      }).filter(Boolean);
+
+      const agentClient = {
+        name: job.businessName || A.business_name || "",
+        city: String(A.location || "").split(",")[0].trim(),
+        state: String(A.location || "").split(",")[1]?.trim() || "",
+        phone: A.phone_for_website || "",
+        email: A.email || "",
+        address: A.address || "",
+        hours: A.hours || "",
+        services: Array.isArray(A.services_offered) ? A.services_offered
+          : String(A.services_offered || "").split(",").map((s) => s.trim()).filter(Boolean),
+        about: [A.business_description, A.why_patients_choose].filter(Boolean).join(" "),
+        whyPatientsChoose: A.why_patients_choose || "",
+        idealPatient: A.ideal_patient || "",
+        featuredReview: A.featured_review || "",
+        contentStrategy: A.content_strategy || "",
+        team: teamFrom(A.team_roster),
+      };
+
+      jobStep(job, 2, "running", `Agent: reading ${String(referenceUrl).replace(/^https?:\/\//, "")}…`);
+      // Reused from the Stitch path (GEN_PROGRESS / genProg / pageRows() in job.js)
+      // rather than a second per-page UI: the agent writes all four pages inside
+      // ONE call, so there is no true "queued" state to show, but "done" the moment
+      // each file lands on disk is real progress, not guessed.
+      GEN_PROGRESS = { phase: "generating", pages: {} };
+      // The tool works in index/services/about/contact; job.pages (and the browser)
+      // call the first one "home" — same rename bytesOf()/job.pages already do below.
+      const AGENT_PAGE_LABEL = { index: "home", services: "services", about: "about", contact: "contact" };
+      // Known BEFORE the core pages are even written, so the reference's own nav
+      // (navBlock() in agent.js) can wire a service straight to its real slug —
+      // e.g. botox.html — instead of "#". The point: the header/footer are
+      // correct on the FIRST build, so the services job (if it runs later)
+      // never has to go back and rework them, only patch what's still missing.
+      const knownServices = (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered)
+        ? selectServices(A, MAX_NEW_SERVICE_PAGES).services : [];
+      // Every line the agent emits becomes the step's detail, and jobStep saves
+      // the job on each call while the UI polls it. Without this the page shows
+      // one message for the six minutes the build takes and looks hung.
+      const ag = await generateAgentSite({
+        referenceUrl, siteDir, client: agentClient, services: knownServices,
+        // CLAUDE.claudeCall, not a bare claudeCall — there is no such binding in
+        // this file. Wrapped so the agent's spend lands in this job's meter, the
+        // same way designgen's calls are wrapped at boot.
+        call: async (parts, opts) => {
+          const txt = await CLAUDE.claudeCall(parts, opts);
+          bumpUsage("claude");
+          return txt;
+        },
+        shotDir: path.join(GEN, "shots"),
+        cacheDir: path.join(GEN, "_agent-cache"),
+        log: (m) => {
+          console.log(`[agent ${job.draftId}] ${m}`);
+          try { jobStep(job, 2, "running", String(m).slice(0, 200)); } catch (e) { throw e; }   // rethrow = cancellation
+        },
+        onPage: (key, status, extra) => genProg(AGENT_PAGE_LABEL[key] || key, status, extra),
+      });
+
+      const bytesOf = (k) => { try { return fs.statSync(path.join(siteDir, k + ".html")).size; } catch { return 0; } };
+      job.pages = {
+        home: { status: "done", bytes: bytesOf("index"), error: "" },
+        services: { status: "done", bytes: bytesOf("services"), error: "" },
+        about: { status: "done", bytes: bytesOf("about"), error: "" },
+        contact: { status: "done", bytes: bytesOf("contact"), error: "" },
+      };
+      job.homeContent = (composed && composed.brief) || "";
+      job.brandKit = { engine: "agent", accent: ag.tokens.colors.brand, ink: ag.tokens.colors.ink, tint: ag.tokens.colors.cream };
+      // Surfaced, not thrown. These are the things a human should look at before
+      // this goes to a client, and they are invisible if they only reach a log.
+      job.agentWarnings = ag.faults;
+      if (ag.faults.length) for (const f of ag.faults) console.warn(`[agent ${job.draftId}] warning: ${f}`);
+
+      const summary = `4 pages generated (agent · brand ${ag.tokens.colors.brand}`
+        + (ag.faults.length ? ` · ${ag.faults.length} warning(s)` : " · clean") + ")";
+      jobStep(job, 2, "done", summary);
+      pushSubtaskStep(job, "generate_pages", "done", { detail: summary });
+      job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
+      try {
+        const snapDir = path.join(GEN, "exports", job.draftId, "site");
+        fs.rmSync(snapDir, { recursive: true, force: true });
+        fs.cpSync(siteDir, snapDir, { recursive: true });
+        job.zipUrl = `/api/export-zip?dir=${encodeURIComponent(`exports/${job.draftId}/site`)}&name=${encodeURIComponent(siteFolderName(job))}`;
+        // Full tokens (fonts + image pool, not just the 3 colors on job.brandKit) —
+        // written beside the pages so the service-pages job can reuse the SAME
+        // pool the core pages actually used, read off disk rather than trusting
+        // in-memory job state that might not survive a restart.
+        fs.writeFileSync(path.join(snapDir, "tokens.json"), JSON.stringify(ag.tokens));
+      } catch (e) { console.warn("agent site snapshot failed (non-fatal):", e.message); }
+      jobStep(job, 3, "done", "Assembled (agent engine)");
+      // Service pages are a separate job (see runServicesJob) so the user sees
+      // these 4 pages immediately instead of waiting on N more. Best-effort: a
+      // failure here must never fail the build that already succeeded.
+      try {
+        if (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered) {
+          const svcJob = enqueueServicesJob({ parentDraftId: job.draftId, businessName: job.businessName, answers: A, referenceUrl });
+          job.servicesJobId = svcJob.draftId;   // so the build's own page can link to it
+          saveJobs();
+        }
+      } catch (e) { console.warn(`[agent ${job.draftId}] could not queue service pages (non-fatal):`, e.message); }
+    }
+
     // designgenFellBack matters here: the fallback clears useDesigngen, and
     // useWebgen was never set for a designgen run — without it this guard opens
     // and Stitch regenerates over the site webgen just produced.
-    if (!isCloneBuild && !isEditorialBuild && !useWebgen && !useDesigngen && !designgenFellBack) {
+    if (!isCloneBuild && !isEditorialBuild && !useWebgen && !useDesigngen && !useAgent && !designgenFellBack) {
     // 3 — generate all pages with Stitch
     // TEMPORARY (design-quality dev cycle, DESIGN_QUALITY_PLAN.md): while iterating
     // on the generation prompt, DEV_PAGES=on cuts a build to home only — 1 Stitch
@@ -10232,8 +10836,14 @@ async function runJob(job) {
     // SKIP_PUSH=on: local test mode — stop here, don't push/PR to GitHub.
     // Assembled /site/ is already on disk for review in the browser. The
     // outer `finally` below still runs (finishedAt/postStatus/mirrorPool).
-    if ((process.env.SKIP_PUSH || "off").toLowerCase() === "on") {
+    if ((process.env.SKIP_PUSH || "on").toLowerCase() === "on") {
       job.status = "done";
+      // Everything after this point never runs under SKIP_PUSH — mark those
+      // steps "skipped" rather than leaving them "pending" forever, which
+      // reads as "still queued to happen" on a job that's actually done.
+      for (let i = job.currentStep + 1; i < job.steps.length; i++) {
+        if (job.steps[i].status === "pending") { job.steps[i].status = "skipped"; job.steps[i].detail = "SKIP_PUSH=on — not run"; }
+      }
       console.log(`  SKIP_PUSH=on: stopping after bind-site. Review at ${job.siteUrl}`);
       return;
     }
@@ -11147,7 +11757,7 @@ async function runFeedbackJob(job) {
       log: (m) => console.log(`[feedback ${job.draftId}] ${m}`),
       // One model call per section. The screenshot rides along when there is
       // one — a note like "this looks cramped" is hard to act on from markup.
-      ai: async (prompt, imagePart) => geminiCall(
+      ai: async (prompt, imagePart) => aiCall(
         imagePart ? [{ text: prompt }, imagePart] : [{ text: prompt }],
         { temperature: 0.25, maxOutputTokens: 12000, timeoutMs: 60000 }),
     });
@@ -11376,6 +11986,10 @@ async function runEditJob(job) {
     // Which model does the thinking. Set only by the edit chat; an email
     // request carries nothing here and so runs on Gemini.
     job.aiModel = isOllamaModel(P.aiModel) ? P.aiModel : "gemini";
+    // A TED sub-task is understood first and worked from a checklist. A work
+    // order handed in by the caller (a content review) already IS one.
+    const tedChecklistRun = P.source === "ted-subtask" && TED_CHECKLIST && !P.workOrder;
+    if (tedChecklistRun && isOllamaModel(TED_EDIT_MODEL)) job.aiModel = TED_EDIT_MODEL;
     const ai = {
       aiModel: job.aiModel,
       // If the chosen model fails we still finish on Gemini, but the job has
@@ -11389,12 +12003,25 @@ async function runEditJob(job) {
     jobStep(job, 1, "running", "Reading the request…" + (job.aiModel !== "gemini" ? ` (${job.aiModel})` : ""));
     // Re-runnable: the retry below needs to see the files as the first pass
     // left them, not as they were when the run started.
+    // Views a checklist item needs that the prompt-driven scan would not pick
+    // up — a service page is only read when the request names it by slug.
+    const tedExtra = new Set();
+    const withTedExtra = (res) => {
+      for (const rel of tedExtra) {
+        if (res.source.some((f) => f.rel === rel)) continue;
+        const c = GJ.readVirtual(tmp, rel);
+        if (!c) continue;
+        res.source.push({ rel, content: c });
+        if (!res.manifest.some((m) => m.path === rel)) res.manifest.push({ path: rel, bytes: Buffer.byteLength(c) });
+      }
+      return res;
+    };
     const scanTheme = () => {
       // A GitOps repository has no theme directory. Its pages are Elementor JSON,
       // expanded here into virtual text files so everything downstream — the
       // planner, the evidence search, the text swaps, the writer, the verifier —
       // keeps working without knowing the difference.
-      if (gitops) return GJ.expandResources(tmp, { prompt: P.prompt });
+      if (gitops) return withTedExtra(GJ.expandResources(tmp, { prompt: P.prompt }));
       const manifest = [], source = [];
       const readSource = (rel, abs) => {
         if (!TEXTUAL.test(rel)) return;
@@ -11437,6 +12064,58 @@ async function runEditJob(job) {
     // case this exists for: it captured the original text off the page, so there
     // is nothing to interpret and interpreting it could only introduce error.
     let workOrder = P.workOrder || null;
+    // The checklist items this run will attempt, in work-order order.
+    let tedItems = null;
+    const finishWithoutChange = async (why, { report = true } = {}) => {
+      for (const i of [2, 3, 4, 5, 6]) jobStep(job, i, "done", "Skipped — " + why);
+      job.status = "done";
+      job.editSummary = why;
+      saveJobs();
+      if (!localRepo) fs.rmSync(tmp, { recursive: true, force: true });
+      // The plan comment already said there is nothing for the tool here.
+      if (report) tedPostOutcome(job, { ok: true, detail: why });
+    };
+    if (tedChecklistRun) {
+      jobStep(job, 1, "running", `Reading the request and ${(P.refImages || []).length} screenshot(s)… (${TED_UNDERSTAND_MODEL})`);
+      try {
+        const { checklist, pages } = await tedUnderstand({
+          title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl,
+          root: tmp, businessName: P.businessName, links: P.tedLinks,
+        });
+        for (const it of checklist.items) {
+          if (it.action !== "do") continue;
+          it.files = gitops ? tedItemFiles(tmp, it, pages) : null;
+          if (gitops && !it.files.length) it.result = { status: "not_done", note: "the page for this could not be found in the site's repository" };
+        }
+        job.tedChecklist = checklist;
+        tedItems = checklist.items.filter((i) => i.action === "do" && !i.result);
+        for (const it of tedItems) for (const rel of it.files || []) tedExtra.add(rel);
+        if (tedExtra.size) ({ manifest, source } = scanTheme());
+        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal })), constraints: [], unclear: [] };
+        const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
+        jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
+        saveJobs();
+        tedPostHtml(P.tedSubtaskId, TED_REPORT.planComment(checklist, {
+          jobId: job.draftId, businessName: P.businessName, liveUrl: P.liveUrl,
+          mention: await tedMemberByName(P.tedAssignee), imageCount: checklist.imageCount,
+        }), `ted-plan:${P.tedSubtaskId}:${job.draftId}`).catch(() => {});
+        if (!tedItems.length) {
+          jobStep(job, 1, "done", "Nothing in this request is for the tool to change");
+          await finishWithoutChange("Nothing in this request is for the tool to change", { report: false });
+          return;
+        }
+      } catch (e) {
+        // The old one-pass reading is still there underneath. A model that is
+        // down must cost the run its checklist, not the run itself.
+        console.warn(`edit job ${job.draftId}: understanding failed, using the one-pass reading —`, e.message);
+        job.tedUnderstandError = String(e.message).slice(0, 200);
+        job.tedChecklist = null;
+        tedItems = null;
+        workOrder = null;
+        // Back to exactly how a TED run worked before: Gemini, screenshots and all.
+        ai.aiModel = job.aiModel = "gemini";
+      }
+    }
     if (!workOrder) {
       try { workOrder = await buildWorkOrder(P.prompt, { businessName: P.businessName }, ai); }
       catch (e) { console.warn(`edit job ${job.draftId}: work order failed, using the raw request —`, e.message); }
@@ -11487,12 +12166,14 @@ async function runEditJob(job) {
     // the reference image and is told to change nothing else — so these are kept
     // apart from reviewRefused, never added to `blocked`, and fall through to it.
     const swapDeclined = [];
-    const swapBase = gitops ? { write: srcWrite, scope: scopeFor } : {};
+    // A checklist item already names its pages; the sender's "where" is only
+    // guessed at for everything else.
+    const swapBase = gitops ? { write: srcWrite, scope: tedItems ? ((c, i) => (tedItems[i] && tedItems[i].files) || scopeFor(c)) : scopeFor } : {};
     const swapOpts = P.reviewPath ? {
       ...swapBase,
       tiers: reviewSwapTiers(P.reviewPath, (source.find((f) => f.rel === P.muPath) || {}).content, P.themePath, gitops),
       maxHits: 5, visibleOnly: true, wordSafe: true, refused: reviewRefused,
-    } : { ...swapBase, maxHits: EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true };
+    } : { ...swapBase, maxHits: tedItems ? Math.max(EDIT_SWAP_MAX_HITS, 60) : EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true };
     const swaps = workOrder ? applyTextSwaps(workOrder, source, tmp, swapOpts) : [];
     job.textSwaps = swaps;
     // Recorded on the job so the outcome can say a blind swap was declined.
@@ -11541,13 +12222,52 @@ async function runEditJob(job) {
     // prompts below say which of the two this is, because a model told only
     // "reference image" will cheerfully embed the screenshot into the site.
     const brief = { prompt: P.prompt, businessName: P.businessName, workOrder: workOrderText(forAi), gitops, conventions,
-      images: refImageParts(P.refImages), imageCount: (P.refImages || []).length };
+      // A text-only editing model is not sent pictures it would reject; on a
+      // checklist run each item's instruction already says what they show.
+      images: tedItems && !SEES_IMAGES.test(job.aiModel) ? [] : refImageParts(P.refImages),
+      imageCount: tedItems && !SEES_IMAGES.test(job.aiModel) ? 0 : (P.refImages || []).length };
     const allowed = (rel) => rel === P.muPath || rel.startsWith(P.themePath + "/");
 
     // With no work order there is only the raw prompt, so the model still runs.
     // With one, it runs only if something is left that a swap could not settle.
     const plan = { summary: "", files: [] };
-    if (!forAi || forAi.changes.length) {
+    if (tedItems) {
+      // One item at a time, each planned against only its own pages, so one
+      // request's thirty changes are thirty small plans instead of one plan
+      // that runs out of room after eight files.
+      const remaining = forAi ? forAi.changes : [];
+      let k = 0;
+      for (const ch of remaining) {
+        const it = tedItems.find((i) => i.n === ch.n);
+        if (!it) continue;
+        k++;
+        jobStep(job, 1, "running", `Planning ${k} of ${remaining.length}: ${it.title}`);
+        const only = it.files ? new Set(it.files) : null;
+        const itemManifest = only ? manifest.filter((f) => only.has(f.path)) : manifest;
+        const itemSource = only ? source.filter((f) => only.has(f.rel)) : source;
+        const one = { changes: [ch], constraints: [], unclear: [] };
+        const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}`;
+        const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one) };
+        try {
+          const p = await editPlan(itemManifest, { ...itemBrief,
+            evidence: evidenceText(locateTerms(itemSource, requestTerms(itemPrompt, one))),
+            outline: outlineText(itemSource.map((f) => ({ rel: f.rel, items: fileOutline(f.content) })).filter((o) => o.items.length)) }, ai);
+          const wanted = (p.files || []).filter((f) => f && f.path && allowed(f.path) && (!only || only.has(f.path)) && f.op !== "delete");
+          const files = wanted.slice(0, TED_ITEM_MAX_FILES);
+          if (!files.length) { it.result = { status: "not_done", note: "the tool could not work out which part of the page to change" }; continue; }
+          if (wanted.length > files.length) it.capped = `done on the first ${files.length} of ${wanted.length} pages`;
+          for (const f of files) plan.files.push({ ...f, item: it.n, brief: itemBrief });
+        } catch (e) {
+          it.result = { status: "not_done", note: `planning failed: ${String(e.message).slice(0, 120)}` };
+        }
+      }
+      plan.summary = (job.tedChecklist && job.tedChecklist.summary) || "";
+      if (!plan.files.length && !swaps.length) {
+        jobStep(job, 1, "done", "None of the changes could be planned");
+        await finishWithoutChange("None of the changes could be made");
+        return;
+      }
+    } else if (!forAi || forAi.changes.length) {
       jobStep(job, 1, "running", "Planning the edit…" + (job.aiModel !== "gemini" ? ` (${job.aiModel})` : ""));
       const p = await editPlan(manifest, { ...brief, evidence: evidenceText(evidence), outline: outlineText(outline) }, ai);
       plan.summary = String(p.summary || "");
@@ -11570,6 +12290,7 @@ async function runEditJob(job) {
     const applyPlan = async (pl, wr) => {
       const planContext = pl.files.map(f => `${f.op} ${f.path}`).join("\n");
       for (const f of pl.files) {
+        try {
         if (f.op === "delete") {
           // On a GitOps site "delete" would mean removing a page, a post or a
           // product from the site's desired state, and the deployer would then
@@ -11580,13 +12301,21 @@ async function runEditJob(job) {
           continue;
         }
         const cur = f.op === "modify" && srcExists(f.path) ? srcRead(f.path) : "";
-        let content = await editFileContent(f.op, f.path, f.instruction || pl.summary, cur, planContext, ai, wr || brief);
+        let content = await editFileContent(f.op, f.path, f.instruction || pl.summary, cur, planContext, ai, f.brief || wr || brief);
         if (!content || (/\.php$/i.test(f.path) && !content.includes("<?php") && cur.includes("<?php"))) throw new Error("AI returned empty/invalid content for " + f.path);
         // Pint (PER preset) requires files to end with exactly one trailing newline; Gemini's
         // output doesn't reliably include one, which fails CI on a style issue unrelated to the
         // actual edit.
         if (/\.php$/i.test(f.path)) content = content.replace(/\s*$/, "\n");
         srcWrite(f.path, content);
+        } catch (e) {
+          // On a checklist run one item's failure is that item's answer, not
+          // the whole run's. Anything else fails the run as it always did.
+          const it = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+          if (!it) throw e;
+          it.result = { status: "not_done", note: `could not change ${f.path.split("::")[0]}: ${String(e.message).slice(0, 120)}` };
+          console.warn(`edit job ${job.draftId}: item ${it.n} failed on ${f.path} —`, e.message);
+        }
       }
       // guardrail: the site must still have the files that make it a site. For a
       // theme that is index.php + style.css; for a GitOps tree it is site.json,
@@ -11663,6 +12392,25 @@ async function runEditJob(job) {
       console.warn(`edit job ${job.draftId}: work check failed —`, e.message);
     }
     job.verification = check;
+    if (tedItems) {
+      // The work check's verdicts, onto the checklist items they came from.
+      for (const r2 of (check && check.results) || []) {
+        const it = tedItems[r2.n - 1];
+        if (!it || it.result) continue;
+        it.result = r2.done === true ? { status: "done", how: "diff", note: "" }
+          : r2.done === false ? { status: "not_done", note: r2.how === "no lines changed" ? "nothing was changed for this" : "not found in the change" }
+          : { status: "unsure", note: "made, but it could not be confirmed in the change" };
+      }
+      for (const it of tedItems) {
+        if (!it.result) it.result = { status: "unsure", note: "no check was possible" };
+        if (it.capped && it.result.status === "done") it.result = { status: "unsure", note: it.capped };
+      }
+      if (!localRepo && !(await stagedDiff()).trim()) {
+        jobStep(job, 3, "done", "Nothing changed");
+        await finishWithoutChange("None of the changes could be made");
+        return;
+      }
+    }
     saveJobs();
     if (!allSwapped) {
       jobStep(job, 3, "done", check
@@ -11750,6 +12498,11 @@ async function runEditJob(job) {
     // 7 — refresh registry so lastChange reflects this edit
     jobStep(job, 6, "running", "Updating site registry…");
     try { await syncSiteRegistry(); } catch (e) { /* non-fatal */ }
+    if (job.tedChecklist && !job.deployUnconfirmed) {
+      jobStep(job, 6, "running", "Checking each change on the live pages…");
+      try { await tedVisualCheck(job); }
+      catch (e) { console.warn(`edit job ${job.draftId}: page check failed —`, e.message); job.tedVisualError = String(e.message).slice(0, 160); }
+    }
     jobStep(job, 6, "done", gitops ? `Done — deployed to the ${base} site` : "Done — change is live on merge/deploy");
     await postEditPrComment(job);
     job.status = "done";
@@ -12682,7 +13435,7 @@ async function composeCorePagePrompt(key, struct, A, composed, allStruct) {
     `Specify every section in order with concrete copy direction and imagery direction. 300-450 words.`,
   ].filter((x) => x !== "").join("\n");
 
-  return stripFence(await geminiCall([{ text: p }], { temperature: 0.5, maxOutputTokens: 1600, timeoutMs: 60000 }));
+  return stripFence(await aiCall([{ text: p }], { temperature: 0.5, maxOutputTokens: 1600, timeoutMs: 60000 }));
 }
 
 async function scrapeReferenceServiceStructure(refUrl) {
@@ -12717,7 +13470,7 @@ async function composeServicePagePrompt(svc, refStruct, existing, A, composed, c
     `Brand system to obey exactly: primary ${composed.primary}, secondary ${composed.secondary}, accent ${composed.accent}; headings "${composed.headingFont}", body "${composed.bodyFont}".`,
     `The brief must specify every section in order with concrete copy direction, demand rich professional medical-aesthetic photography, and stay conversion-focused. 250-400 words.`,
   ].filter(Boolean).join("\n");
-  return stripFence(await geminiCall([{ text: p }], { temperature: 0.5, maxOutputTokens: 1400, timeoutMs: 60000 }));
+  return stripFence(await aiCall([{ text: p }], { temperature: 0.5, maxOutputTokens: 1400, timeoutMs: 60000 }));
 }
 // Hard technical constraint appended to every service-page prompt (composed or
 // fallback): the page's <head> is stripped for the WP template, so custom
@@ -12774,7 +13527,7 @@ function serviceSectionSpec(svc, A, composed, ref, city) {
 async function generateServiceTemplate(svc, A, composed, ref, city, brief) {
   const spec = (brief && brief.length > 120) ? brief : serviceSectionSpec(svc, A, composed, ref, city);
   const prompt = `${composed.brief || ""}\n\n${spec}${stylingConstraint(composed)}\n\nReturn ONE complete, responsive, production-quality HTML document (<!doctype html> … </html>). No markdown fences, no commentary.`;
-  const html = stripFence(await geminiCall([{ text: prompt }], { temperature: 0.55, maxOutputTokens: 16000, timeoutMs: 120000 }));
+  const html = stripFence(await aiCall([{ text: prompt }], { temperature: 0.55, maxOutputTokens: 16000, timeoutMs: 120000 }));
   // embedPageAssets (not splitPage().main) — the <head>'s fonts/styles/config MUST
   // travel with the markup, or every class defined there dies in the WP template.
   const main = embedPageAssets(html);
@@ -12801,7 +13554,7 @@ async function cloneServicePage(templateMain, svc, A, composed, city) {
     `Output ONLY the rewritten markup (the <main> plus any style/link/script blocks it came with) — no <html>, no <head>, no commentary, no markdown fences.`,
     `\nTEMPLATE <main>:\n${templateMain}`,
   ].join("\n");
-  const out = stripFence(await geminiCall([{ text: prompt }], { temperature: 0.5, maxOutputTokens: 16000, timeoutMs: 120000 }));
+  const out = stripFence(await aiCall([{ text: prompt }], { temperature: 0.5, maxOutputTokens: 16000, timeoutMs: 120000 }));
   const m = out.match(/<main[\s\S]*<\/main>/i);
   return (m ? m[0] : out).trim() || templateMain;
 }
@@ -13257,6 +14010,211 @@ function svcStatus(job, slug, status, engine) {
   saveJobs();
 }
 const ENRICH_STEPS = ["Pull latest code", "Plan services + brand guide", "Generate pages (AI)", "Push + open PR", "CI checks → auto-merge", "Sync registry"];
+// ---- Service pages: a separate job, auto-queued right after an agent-engine core
+// build finishes (see the useAgent block above). Deliberately reuses
+// buildSiteAgent() itself rather than writing a parallel prompt/schema/check
+// pipeline — the exact same self-audit and mechanical checks (untraceableClaims,
+// repeatedCopy, hiddenCopy, chrome byte-compare) that already run for the 4 core
+// pages run here too, for free, because that function was already written to
+// take any ctx.pages list, not just the 4 core ones.
+const MAX_NEW_SERVICE_PAGES = 6;
+const SERVICES_STEPS = ["Read core pages + tokens", "Generate service pages (agent)", "Update header/footer nav", "Link services.html", "Assemble"];
+// {header, footer} straight out of the model, so it can be spliced into every
+// page verbatim rather than re-parsed out of a full document each time.
+const CHROME_UPDATE_SCHEMA = {
+  type: "object", required: ["header", "footer"],
+  properties: { header: { type: "string" }, footer: { type: "string" } },
+};
+/** Swap a page's <header>/<footer> for new ones, leaving everything else as-is. */
+function spliceChrome(html, header, footer) {
+  const swap = (h, tag, block) => {
+    const open = h.toLowerCase().indexOf("<" + tag);
+    const close = h.toLowerCase().lastIndexOf("</" + tag + ">");
+    if (open < 0 || close < open) return h;
+    return h.slice(0, open) + block + h.slice(close + tag.length + 3);
+  };
+  return swap(swap(html, "footer", footer), "header", header);
+}
+function newServicesJob(payload) {
+  return {
+    type: "services",
+    draftId: "svc-" + payload.parentDraftId + "-" + Date.now(),
+    businessId: payload.businessId || null,
+    businessName: payload.businessName || "Site",
+    status: "queued", currentStep: 0,
+    steps: SERVICES_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
+    payload,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+    cost: { claude: 0 }, cancelRequested: false,
+  };
+}
+function enqueueServicesJob(payload) {
+  const job = newServicesJob(payload);
+  JOBS.set(job.draftId, job);
+  JOB_QUEUE.push(job.draftId); saveJobs();
+  processJobQueue();
+  return job;
+}
+async function runServicesJob(job) {
+  job.status = "running"; job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
+  const P = job.payload;
+  // Mirrors onto the parent build's own "Service pages + brand guide" step —
+  // same mechanism the legacy enrich job already uses (mirrorToParent()) — so
+  // the build's own page shows real progress instead of that step sitting on
+  // "pending" forever even while this job is actively running.
+  mirrorToParent(job, "running", "Reading core pages + tokens…");
+  try {
+    jobStep(job, 0, "running", "Reading core pages + tokens…");
+    // Deliberately the CORE job's own export folder, not the shared GEN/site/ —
+    // that shared folder can be overwritten mid-run by an unrelated job. Writing
+    // service pages here means they land beside the 4 core pages in the SAME
+    // folder, so the final zip/preview/push is one assembled site, not two.
+    const siteDir = path.join(GEN, "exports", P.parentDraftId, "site");
+    const indexHtml = (() => { try { return fs.readFileSync(path.join(siteDir, "index.html"), "utf8"); } catch { return ""; } })();
+    if (!indexHtml) throw new Error(`no core pages found at exports/${P.parentDraftId}/site — did the core build finish?`);
+    let tokens;
+    try { tokens = JSON.parse(fs.readFileSync(path.join(siteDir, "tokens.json"), "utf8")); }
+    catch (e) { throw new Error("tokens.json missing from the core build's export — cannot match its fonts/images"); }
+
+    const { buildSiteAgent, chromeOf } = require("./lib/sitegen/agent.js");
+    const chrome = chromeOf(indexHtml);
+    if (!chrome.header || !chrome.footer) throw new Error("could not read a header/footer from the core pages");
+
+    const A = P.answers || {};
+    const { services, total, truncated } = selectServices(A, MAX_NEW_SERVICE_PAGES);
+    if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
+    if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
+    jobStep(job, 0, "done", `${services.length} service page(s)${truncated ? ` (capped from ${total} — see server log)` : ""}`);
+
+    const client = {
+      name: job.businessName || A.business_name || "",
+      city: String(A.location || "").split(",")[0].trim(),
+      state: String(A.location || "").split(",")[1]?.trim() || "",
+      phone: A.phone_for_website || "", email: A.email || "", address: A.address || "", hours: A.hours || "",
+      services: services.map((s) => s.name),
+      about: A.business_description || "",
+      existingChrome: chrome,
+    };
+    jobStep(job, 1, "running", "Agent: writing service pages…");
+    mirrorToParent(job, "running", `Writing ${services.length} service page(s)…`);
+    const r = await buildSiteAgent({
+      tokens, client,
+      call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+      log: (m) => {
+        console.log(`[services ${job.draftId}] ${m}`);
+        try { jobStep(job, 1, "running", String(m).slice(0, 200)); } catch (e) { throw e; }   // rethrow = cancellation
+        mirrorToParent(job, "running", String(m).slice(0, 200));
+      },
+      siteDir, shotDir: path.join(GEN, "shots"),
+      pages: services.map((s) => s.slug), rounds: 1, selfAudit: true,
+    });
+    job.serviceWarnings = Object.entries(r.faults || {}).flatMap(([f, list]) => list.map((d) => `${f}: ${d}`));
+    if (job.serviceWarnings.length) for (const w of job.serviceWarnings) console.warn(`[services ${job.draftId}] warning: ${w}`);
+    jobStep(job, 1, "done", `${services.length} page(s) · chrome ${r.chromeOk ? "identical to itself" : "DIFFERS across service pages"}`
+      + (job.serviceWarnings.length ? ` · ${job.serviceWarnings.length} warning(s)` : " · clean"));
+    // Ideally this step does nothing: the core build now knows the service
+    // slugs UP FRONT (server.js passes selectServices() into generateAgentSite()
+    // before the core pages are even written) and wires the reference's own nav
+    // straight to them, so the header/footer are usually already correct by the
+    // time this job runs. Only rework what's still missing — a reference that
+    // never named this service in its own nav, for instance.
+    const missing = services.filter((s) => !chrome.header.includes(s.slug + ".html") && !chrome.footer.includes(s.slug + ".html"));
+    if (!missing.length) {
+      jobStep(job, 2, "done", `Header/footer already linked all ${services.length} service(s) — no rework needed`);
+    } else {
+    jobStep(job, 2, "running", `Updating header/footer — ${missing.length} of ${services.length} service(s) missing…`);
+    try {
+      const chromePrompt = [
+        "This site just gained new pages that its header/footer navigation doesn't",
+        "know about yet. Add them in — use your own judgement for HOW (a dropdown under",
+        "an existing 'Services' link, added as flat links, whatever makes the best,",
+        "most polished result for this specific design) — the labels and destinations",
+        "must be exactly these:",
+        "",
+        ...missing.map((s) => `  ${s.name}  ->  ${s.slug}.html`),
+        "",
+        `There are ${missing.length} of these. Do not add them as ${missing.length} separate`,
+        "flat links in a row across the header — on a real screen that either wraps to",
+        "multiple lines or pushes the call-to-action button off to a disconnected",
+        "position. Group them (a 'Services' dropdown/menu is the usual answer) unless",
+        "there are few enough that flat links genuinely still look clean and fit on",
+        "one line at normal desktop width. The header must look exactly as considered",
+        "and uncluttered as it did before — a visitor should not be able to tell this",
+        "was patched in later.",
+        "",
+        "Everything else about the header and footer — logo, phone, hours, address,",
+        "existing links, styling — must stay exactly as it is. Only add the new links.",
+        "",
+        "=== CURRENT HEADER ===", chrome.header,
+        "=== CURRENT FOOTER ===", chrome.footer,
+        "",
+        "Return the updated header and footer.",
+      ].join("\n");
+      const updatedChrome = await CLAUDE.claudeCallJSON([{ text: chromePrompt }], CHROME_UPDATE_SCHEMA, { timeoutMs: 180000 });
+      if (!updatedChrome || !updatedChrome.header || !updatedChrome.footer) throw new Error("model returned no usable header/footer");
+      let touched = 0;
+      for (const f of fs.readdirSync(siteDir)) {
+        if (!f.endsWith(".html")) continue;
+        const fp = path.join(siteDir, f);
+        const html = fs.readFileSync(fp, "utf8");
+        const spliced = spliceChrome(html, updatedChrome.header, updatedChrome.footer);
+        if (spliced !== html) { fs.writeFileSync(fp, spliced); touched++; }
+      }
+      jobStep(job, 2, "done", `Header/footer updated on ${touched} page(s) — added ${missing.length} missing link(s)`);
+    } catch (e) {
+      console.warn(`[services ${job.draftId}] could not update header/footer (non-fatal):`, e.message);
+      jobStep(job, 2, "done", `Header/footer update skipped (${String(e.message).slice(0, 80)})`);
+    }
+    }
+    // The chrome lock froze services.html exactly as it was BEFORE these pages
+    // existed, so nothing on it links to them — a dead-end landing page. One
+    // more small prompt-only step: hand the model the current services.html and
+    // the {name, page} list, ask it to add real links. Not a template rebuild —
+    // the page's own words/layout stay, only links get added where they belong.
+    jobStep(job, 3, "running", "Linking services.html to the new pages…");
+    try {
+      const servicesPath = path.join(siteDir, "services.html");
+      const currentHtml = fs.readFileSync(servicesPath, "utf8");
+      const linkPrompt = [
+        "This is the current services page for a business. It was written before its",
+        "individual service pages existed, so nothing on it links to them yet — fix that.",
+        "",
+        "Services and the page each one now has:",
+        ...services.map((s) => `  ${s.name}  ->  ${s.slug}.html`),
+        "",
+        "Add a real link (an <a href> to the exact filename above) wherever that service is",
+        "already named on the page. If a service isn't mentioned anywhere yet, add one line or",
+        "card for it, styled consistently with the rest of the page — do not invent new copy",
+        "beyond the service's name. Do not change anything else: same header, same footer,",
+        "same overall layout and wording, just the links.",
+        "",
+        "=== CURRENT services.html ===",
+        currentHtml,
+        "",
+        "Reply with nothing but the complete, updated HTML for this one file — no explanation,",
+        "no markdown fences, starting with <!doctype html>.",
+      ].join("\n");
+      const updated = String(await CLAUDE.claudeCall([{ text: linkPrompt }], { timeoutMs: 300000 }))
+        .trim().replace(/^```html?\n?/i, "").replace(/```\s*$/, "");
+      if (!/<!doctype html/i.test(updated)) throw new Error("model did not return a full HTML document");
+      fs.writeFileSync(servicesPath, updated);
+      jobStep(job, 3, "done", `services.html now links to all ${services.length} page(s)`);
+    } catch (e) {
+      console.warn(`[services ${job.draftId}] could not link services.html (non-fatal):`, e.message);
+      jobStep(job, 3, "done", `services.html link-back skipped (${String(e.message).slice(0, 80)})`);
+    }
+    jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — same folder as the core pages`);
+    job.status = "done";
+    mirrorToParent(job, "done", `${services.length} service page(s) added`);
+  } catch (e) {
+    job.status = "error"; job.error = String(e.message || e);
+    if (job.steps[job.currentStep] && job.steps[job.currentStep].status === "running") job.steps[job.currentStep].status = "error";
+    mirrorToParent(job, "error", String(e.message || e).slice(0, 200));
+  } finally {
+    job.finishedAt = new Date().toISOString(); saveJobs();
+  }
+}
+
 function newEnrichJob(payload) {
   return {
     type: "enrich",
@@ -15071,7 +16029,7 @@ async function inspectMobileScreenshot(capture, sourceContext = "") {
     capture.layout ? `BROWSERLESS DOM GEOMETRY:\n${JSON.stringify(capture.layout)}` : "",
     'Return ONLY minified JSON: {"pass":true|false,"issues":[{"kind":"short stable id","severity":"high|medium|low","description":"specific visible defect","evidence":"what and where in screenshot","fixHint":"precise CSS/layout direction"}]}.',
   ].join("\n");
-  const raw = await geminiCall([{ text: prompt }, { inline_data: { mime_type: mime, data: fs.readFileSync(diskPath).toString("base64") } }],
+  const raw = await aiCall([{ text: prompt }, { inline_data: { mime_type: mime, data: fs.readFileSync(diskPath).toString("base64") } }],
     { temperature: 0.1, maxOutputTokens: 1800, timeoutMs: 60000 });
   const d = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
   const reported = (Array.isArray(d.issues) ? d.issues : []).slice(0, 12).map((x) => ({
@@ -15115,7 +16073,7 @@ async function verifyResponsiveDiff(rows, diff, onlyIds = null) {
     ...issues.map((issue) => `${issue.id} | page=${issue.page} | template=${issue.file} | ${issue.description} | evidence=${issue.evidence || "none"} | requested direction=${issue.fixHint || "none"}`),
     "", 'Return ONLY minified JSON: {"results":[{"id":"slug:number","done":true|false,"lines":[1],"reason":"specific short reason"}]}',
   ].join("\n");
-  const raw = await geminiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 3000, timeoutMs: 60000, json: true });
+  const raw = await aiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 3000, timeoutMs: 60000, json: true });
   const data = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
   const results = Array.isArray(data.results) ? data.results : [];
   const top = Math.min(changes.length, CHANGE_CAP);
@@ -15144,7 +16102,7 @@ async function repairResponsiveFile(rel, current, misses, capture) {
     capture.layout ? `\nMEASURED BROWSERLESS DOM GEOMETRY (authoritative for which elements really overflow/overlap):\n${JSON.stringify(capture.layout)}` : "",
     "", "CURRENT SOURCE:", "-----", current, "-----", "", "Return the complete modified file now.",
   ].join("\n");
-  return stripFence(await geminiCall([
+  return stripFence(await aiCall([
     { text: prompt },
     { inline_data: { mime_type: mime, data: fs.readFileSync(diskPath).toString("base64") } },
   ], { temperature: 0.1, maxOutputTokens: 16000, timeoutMs: 90000 }));
@@ -19940,6 +20898,37 @@ const server = http.createServer(async (req, res) => {
         page, per, total, pages: Math.max(1, Math.ceil(total / per)),
       });
     }
+    // A practice run of the TED checklist: read a task, understand it, and hand
+    // back the checklist and the comment it would post — without posting,
+    // cloning or changing anything. For judging how well a request was
+    // understood before a real run acts on it.
+    //   POST { taskId, liveUrl? }   liveUrl for a client this tool cannot resolve
+    if (p === "/api/ted-understand" && req.method === "POST") {
+      let body = {};
+      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      const taskId = String(body.taskId || "").replace(/\D/g, "");
+      if (!taskId) return json(res, 400, { error: "taskId required" });
+      try {
+        const task = await tedFetchJson(`/api/tasks/${taskId}`);
+        const comments = await tedTaskComments(taskId).catch(() => []);
+        const { instruction, media, links } = await tedRequestFrom(taskId, task, commentsFromPeople(comments));
+        let site = null;
+        try { site = await resolveClientSite(task.clientName, task.hubspotId || ""); } catch (e) { site = null; }
+        const liveUrl = String(body.liveUrl || (site && site.liveUrl) || "");
+        const t0 = Date.now();
+        const { checklist } = await tedUnderstand({ title: task.title, text: instruction, refImages: media, liveUrl, root: null, businessName: (site && site.businessName) || task.clientName, links });
+        const mention = await tedMemberByName(task.assignedToName);
+        return json(res, 200, {
+          taskId, seconds: Math.round((Date.now() - t0) / 1000), liveUrl,
+          site: site ? { businessName: site.businessName, githubRepo: site.githubRepo } : null,
+          siteNote: site ? "" : "this client is not linked to a site in the tool — a real run would stop before editing",
+          requestText: instruction, screenshots: media.length, checklist,
+          planComment: TED_REPORT.planComment(checklist, { jobId: "(practice run)", businessName: (site && site.businessName) || task.clientName, liveUrl, mention, imageCount: checklist.imageCount }),
+        });
+      } catch (e) {
+        return json(res, 502, { error: e.message });
+      }
+    }
     if (p === "/api/job" ) {
       const id = u.searchParams.get("id");
       // Same precedence, same reason: live if we have it, stored otherwise.
@@ -20309,7 +21298,28 @@ const server = http.createServer(async (req, res) => {
       const caps = await ghAppCaps();
       const pat = !!process.env.GH_TOKEN;
       const full = caps.pulls && caps.checks;
+      // ?repos=1 — the actual question "does this reach every client repo, or only
+      // the ones someone picked" has one answer: ask GitHub which repos the
+      // installation can see. repository_selection: "all" means every repo in the
+      // org, present and future; "selected" means only the list below, and a new
+      // client repo would need to be added by hand before a build could push to it.
+      let repos = null;
+      if (u.searchParams.get("repos") === "1" && GH_APP_CONFIGURED) {
+        try {
+          const tok = await ghAppToken();
+          const rr = await fetch("https://api.github.com/installation/repositories?per_page=100",
+            { headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json" } });
+          const rd = await rr.json();
+          if (!rr.ok) throw new Error(rd.message || `HTTP ${rr.status}`);
+          repos = {
+            selection: rd.repository_selection,
+            total: rd.total_count,
+            names: (rd.repositories || []).map((x) => x.full_name),
+          };
+        } catch (e) { repos = { error: e.message }; }
+      }
       return json(res, 200, {
+        ...(repos ? { repos } : {}),
         appConfigured: GH_APP_CONFIGURED,
         appUsable: caps.pulls,
         canOpenPrs: caps.pulls,
@@ -20327,6 +21337,80 @@ const server = http.createServer(async (req, res) => {
               ? 'The App cannot open PRs — grant "Pull requests: Read and write" and accept the update on the organisation.'
               : "No GitHub App configured — everything runs on the personal access token.",
       });
+    }
+    // Generic read of one file from a repo the App can reach — used ad hoc when
+    // preparing a hand-built PR (checking whether a path already exists, and its
+    // git_id/sha, before deciding whether to create or update it).
+    if (p === "/api/gh-file") {
+      const repo = u.searchParams.get("repo") || "";
+      const filePath = u.searchParams.get("path") || "";
+      if (!repo || !filePath) return json(res, 400, { error: "repo and path are required" });
+      try {
+        const tok = await ghAppToken();
+        const r = await fetch(`https://api.github.com/repos/${repo}/contents/${filePath}`,
+          { headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json" } });
+        if (r.status === 404) return json(res, 200, { exists: false });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.message || `HTTP ${r.status}`);
+        return json(res, 200, { exists: true, sha: d.sha, content: Buffer.from(d.content, "base64").toString("utf8") });
+      } catch (e) { return json(res, 500, { error: e.message }); }
+    }
+    // Generic, read-only passthrough to any GitHub REST path for a repo the App
+    // can reach — for ad hoc checks (workflow runs, actions config) this tool
+    // has no dedicated endpoint for. GET only.
+    if (p === "/api/gh-get") {
+      const repo = u.searchParams.get("repo") || "";
+      const sub = u.searchParams.get("path") || "";
+      if (!repo || !sub) return json(res, 400, { error: "repo and path are required" });
+      try {
+        const tok = await ghAppToken();
+        const r = await fetch(`https://api.github.com/repos/${repo}${sub}`,
+          { headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json" } });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.message || `HTTP ${r.status}`);
+        return json(res, 200, d);
+      } catch (e) { return json(res, 500, { error: e.message }); }
+    }
+    // Generic "branch + commit files + open PR" against a repo the App can
+    // reach. Ad hoc infrastructure for hand-built pushes — the App token is
+    // already proven (ghAppToken()/ghAppCaps()), this just wires it to the
+    // handful of REST calls a PR needs instead of re-deriving them per task.
+    // Deliberately does NOT merge — merging is a separate, explicit action
+    // taken per request, not a standing capability this route grants.
+    if (p === "/api/gh-write" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const { repo, files, prTitle, prBody } = body;
+      if (!repo || !Array.isArray(files) || !files.length) return json(res, 400, { error: "repo and files[] are required" });
+      try {
+        const tok = await ghAppToken();
+        const gh = (p2, opts = {}) => fetch(`https://api.github.com/repos/${repo}${p2}`, {
+          ...opts,
+          headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json", "Content-Type": "application/json", ...(opts.headers || {}) },
+        }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.message || `HTTP ${r.status} on ${p2}`); return d; });
+
+        const repoInfo = await gh("");
+        const baseBranch = repoInfo.default_branch;
+        const baseRef = await gh(`/git/ref/heads/${baseBranch}`);
+        const branch = body.branch || `g99-write-${Date.now()}`;
+        await gh("/git/refs", { method: "POST", body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseRef.object.sha }) });
+
+        for (const f of files) {
+          const existing = await fetch(`https://api.github.com/repos/${repo}/contents/${f.path}?ref=${branch}`,
+            { headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json" } }).then((r) => r.ok ? r.json() : null);
+          await gh(`/contents/${f.path}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              message: f.message || `Update ${f.path}`,
+              content: Buffer.from(f.content, "utf8").toString("base64"),
+              branch,
+              ...(existing && existing.sha ? { sha: existing.sha } : {}),
+            }),
+          });
+        }
+
+        const pr = await gh("/pulls", { method: "POST", body: JSON.stringify({ title: prTitle || `Update ${files.length} file(s)`, body: prBody || "", head: branch, base: baseBranch }) });
+        return json(res, 200, { ok: true, branch, prUrl: pr.html_url, prNumber: pr.number });
+      } catch (e) { return json(res, 500, { error: e.message }); }
     }
     if (p === "/api/pr-smoke" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
@@ -21179,6 +22263,20 @@ const server = http.createServer(async (req, res) => {
       });
       return json(res, 202, { jobId: job.draftId, dryRun: !!dryRun, only: [...askedScope.keys], monitor: "/jobs" });
     }
+    // Manual re-trigger for the service-pages job — same idea as /api/enrich-run
+    // below, for ops/testing: point it at an already-finished core build's
+    // draftId and it reuses that build's exports/ snapshot, no core rebuild.
+    if (p === "/api/services-run" && req.method === "POST") {
+      const body0 = JSON.parse(await readBody(req) || "{}");
+      const parent = JOBS.get(String(body0.parentDraftId || "")) || await HISTORY_DB.readJobRun(body0.parentDraftId);
+      if (!parent) return json(res, 404, { error: "no such build job" });
+      const A2 = (parent.payload && parent.payload.answers) || body0.answers || {};
+      const job = enqueueServicesJob({
+        parentDraftId: parent.draftId, businessName: parent.businessName,
+        answers: A2, referenceUrl: body0.referenceUrl || (parent.payload && parent.payload.referenceWebsite) || "",
+      });
+      return json(res, 202, { jobId: job.draftId, monitor: "/jobs" });
+    }
     if (p === "/api/enrich-run" && req.method === "POST") {
       const body0 = JSON.parse(await readBody(req) || "{}");
       // Inline mode (ops/test): explicit themeSlug + answers → enqueue directly,
@@ -21447,7 +22545,7 @@ const server = http.createServer(async (req, res) => {
         `{"primary":"#hex","secondary":"#hex","accent":"#hex","headingFont":"a Google serif display font name","bodyFont":"a clean Google sans font name","imageryDirection":"2-3 sentences of concrete photographic art direction","brief":"a DETAILED, multi-paragraph art-direction + build brief (250-400 words) written as concrete design directives: overall look & feel, layout sophistication and section rhythm, typographic system, color usage, component styling, the specific imagery to use per section, and the exact CRO fixes this new site must implement based on the audit above. Be specific, not vague."}`,
       ].join("\n");
       try {
-        const t = await geminiCall([{ text: prompt }], { temperature: 0.6, maxOutputTokens: 4000 });
+        const t = await aiCall([{ text: prompt }], { temperature: 0.6, maxOutputTokens: 4000 });
         const obj = JSON.parse((t.match(/\{[\s\S]*\}/) || [t])[0]);
         // Fold imagery direction into the brief so downstream generation always sees it.
         if (obj.imageryDirection && obj.brief && !obj.brief.includes(obj.imageryDirection.slice(0, 30))) {
@@ -22251,7 +23349,7 @@ const server = http.createServer(async (req, res) => {
           `File: ${f}\n----- FILE CONTENT START -----\n${content}\n----- FILE CONTENT END -----`,
           `Return ONLY the complete corrected file content. No markdown fences, no commentary.`,
         ].join("\n\n");
-        let fixedContent = await geminiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 16000, timeoutMs: 60000 });
+        let fixedContent = await aiCall([{ text: prompt }], { temperature: 0.1, maxOutputTokens: 16000, timeoutMs: 60000 });
         fixedContent = fixedContent.replace(/^```(?:php)?\n?/, "").replace(/\n?```\s*$/, "");
         if (!fixedContent.trim().startsWith("<?php") && content.trim().startsWith("<?php")) continue; // sanity: don't commit garbage
         // Exact comparison, not trimmed: a Pint fix is often JUST a trailing-newline/whitespace

@@ -117,6 +117,19 @@ function pageName(p) {
   return last.replace(/-/g, " ").replace(/ [a-z]/g, (c) => c.toUpperCase());
 }
 
+// "~9 min" for a step just starting, "~3 min left" once elapsed time eats into
+// the historical median — server-computed from real past runs on this engine
+// (medianStepSeconds() in server.js), not a guess baked into the frontend.
+function fmtMin(sec) { const m = Math.round(sec / 60); return m < 1 ? "<1 min" : `~${m} min`; }
+function etaBadge(s) {
+  if (!s.etaSeconds || !s.startedAt) return "";
+  const elapsed = (Date.now() - s.startedAt) / 1000;
+  const remaining = s.etaSeconds - elapsed;
+  return remaining > 15
+    ? `<span class="eta">${fmtMin(remaining)} left</span>`
+    : `<span class="eta">usually ${fmtMin(s.etaSeconds)}</span>`;
+}
+
 function stepper(j) {
 // One row per note: what was asked, which part of which page it was left on,
 // and what became of it.
@@ -174,7 +187,7 @@ function noteRows(j) {
     + `</div></div>`).join("")}</div>`;
 }
 
-  const ic = { done: svg("check", 13, 3), running: `<span class="spin" style="margin:0;border-color:var(--accent);border-top-color:transparent"></span>`, error: svg("close", 13, 3), pending: "" };
+  const ic = { done: svg("check", 13, 3), running: `<span class="spin" style="margin:0;border-color:var(--accent);border-top-color:transparent"></span>`, error: svg("close", 13, 3), pending: "", skipped: svg("minus", 13, 3) };
   const isBuild = j.type === "build";
   return `<div class="steps">${(j.steps || []).map((s, i) => {
     let extra = "";
@@ -193,6 +206,13 @@ function noteRows(j) {
         extra = `<details class="brief notes-d" data-k="${key}"${OPEN.has(key) ? " open" : ""}><summary>View note breakdown (${done} of ${items.length} applied)</summary>${noteRows(j)}</details>`;
       }
     }
+    // The build's own step only ever shows "pending" or a mirrored status
+    // line — the actual live job is a separate record (runServicesJob), so
+    // this is where a link down to it belongs, right at the step a user
+    // reading top-to-bottom would expect it, not just in the top action bar.
+    if (isBuild && s.key === "service_pages" && j.servicesJobId) {
+      extra += `<a class="btn sm" href="/job?id=${encodeURIComponent(j.servicesJobId)}" style="margin-top:8px">${svg("ext", 14)}View service pages job</a>`;
+    }
     extra += stepEvents(j, i, s);
     // A build most often stalls waiting on the mu-plugin to flip the live theme —
     // let that one step retry on its own (PR is already merged; no need to
@@ -202,7 +222,7 @@ function noteRows(j) {
     <div class="jstep ${s.status}">
       <span class="ic">${ic[s.status] || ""}</span>
       <div class="jb">
-        <span class="lb">${esc(s.label)}</span>
+        <span class="lb">${esc(s.label)}${s.status === "running" ? etaBadge(s) : ""}</span>
         ${s.detail ? `<span class="dt"${s.status === "error" ? ' style="color:var(--bad)"' : ""}>${esc(s.detail)}</span>` : ""}
         ${canRetryStep ? `<button class="btn sm" data-act="retry-step" data-step="theme_activation_watch" style="margin-top:8px">${svg("refresh", 14)}Retry this step</button>` : ""}
         ${extra}
@@ -216,7 +236,35 @@ function noteRows(j) {
 // files. Shown next to the request itself so a misread is obvious at a glance —
 // and so the parts it deliberately did not action are stated rather than
 // silently missing from the result.
+// A TED run that was understood first carries a checklist: every item in the
+// request, whether the tool did it, and what was left for a person or needs an
+// answer. Shown instead of the work order, which only holds the "do" items.
+const OWNER = { engineer: "Onboarding Engineer", content: "Content team", design: "Design team", client: "Client", team: "Team" };
+function tedChecklist(j) {
+  const c = j.tedChecklist;
+  const items = c.items || [];
+  const mark = (it) => {
+    const r = it.result;
+    if (!r || r.status === "unsure") return `<span class="vk none" title="${esc(r ? r.note || "Could not be confirmed" : "Not checked yet")}"></span>`;
+    return r.status === "done"
+      ? `<span class="vk yes" title="${r.how === "screenshot" ? "Seen on the live page" : "Confirmed in the change"}">${svg("check", 11, 3.4)}</span>`
+      : `<span class="vk no" title="${esc(r.note || "Not done")}">${svg("close", 11, 3.4)}</span>`;
+  };
+  const pages = (it) => (it.pages || []).length ? ` <span class="whr">· ${esc(it.pages.slice(0, 3).join(", "))}${it.pages.length > 3 ? ` +${it.pages.length - 3}` : ""}</span>` : "";
+  const why = (it) => it.result && it.result.status !== "done" && it.result.note ? `<div class="wo-note">${esc(it.result.note)}</div>` : "";
+  const group = (label, list, row) => list.length ? `<div class="wo-hd">${label} (${list.length})</div><ul class="wo">${list.map(row).join("")}</ul>` : "";
+  const doing = items.filter((i) => i.action === "do");
+  const done = doing.filter((i) => i.result && i.result.status === "done").length;
+  return `<div class="wo-hd">Understood by ${esc(c.model || "the model")} · ${c.imageCount || 0} screenshot(s) read · ${c.pageCount || 0} pages known${doing.some((i) => i.result) ? ` · ${done} of ${doing.length} done` : ""}</div>`
+    + (c.summary ? `<p class="req" style="margin-top:6px">${esc(c.summary)}</p>` : "")
+    + group("For the tool", doing, (it) => `<li>${mark(it)}${esc(it.title)}${pages(it)}${why(it)}</li>`)
+    + group("Needs a person", items.filter((i) => i.action === "person"), (it) => `<li>${esc(it.title)} <span class="whr">· ${esc(OWNER[it.owner] || "Team")}</span><div class="wo-note">${esc(it.reason)}</div></li>`)
+    + group("Questions", items.filter((i) => i.action === "question"), (it) => `<li>${esc(it.question)} <span class="whr">· ${esc(OWNER[it.owner] || "Team")}</span></li>`)
+    + ((c.notes || []).length ? `<div class="wo-note"><b>Notes:</b> ${esc(c.notes.join("; "))}</div>` : "");
+}
+
 function workOrder(j) {
+  if (j.tedChecklist && Array.isArray(j.tedChecklist.items)) return tedChecklist(j);
   const w = j.workOrder;
   if (!w || !w.changes || !w.changes.length) return "";
   // Once the run has checked its own work, each item carries a verdict from the
@@ -285,6 +333,7 @@ function actions(j) {
   const b = [];
   if (j.awaitingApproval && !j.approved) b.push(`<button class="btn primary" data-act="approve">${svg("check", 15, 2.2)}Approve &amp; ship</button>`);
   if (j.status === "running" || j.status === "queued") b.push(`<button class="btn danger" data-act="cancel">Cancel</button>`);
+  if ((j.log || []).length) b.push(`<button class="btn" data-act="logs">${svg("refresh", 15)}Logs</button>`);
   // A snapshot taken the moment pages were generated/assembled (or service pages were added) —
   // survives the NEXT build overwriting generated/site/, so nothing gets silently lost between runs.
   // data-act="zip", not a bare href: /api/* is gated on the x-admin-key HEADER, which a
@@ -295,6 +344,17 @@ function actions(j) {
   // far enough to produce a zip — a run that failed at step 2 has nothing to
   // hand a designer.
   if (j.zipUrl) b.push(`<a class="btn" href="/artifact?draftId=${encodeURIComponent(j.draftId)}" data-act="artifact">${svg("upload", 15)}Designer artifact</a>`);
+  // The build and its auto-queued service-pages job are two separate job
+  // records (see runServicesJob) so the build's own page doesn't sit blocked
+  // on N more page generations — but that means a build that DID trigger one
+  // has to say so, or "where did my service pages go" is a dead end.
+  if (j.servicesJobId) b.push(`<a class="btn" href="/job?id=${encodeURIComponent(j.servicesJobId)}">${svg("ext", 15)}Service pages job</a>`);
+  // A finished services job also gets a real inline preview lower on the page
+  // (sitePreviewCard, in render()) — this stays as a quick "open it now" link
+  // in the action bar, the card below is where it's actually shown properly.
+  if (j.type === "services" && j.status === "done" && j.payload && j.payload.parentDraftId) {
+    b.push(`<a class="btn primary" href="/view/${encodeURIComponent(j.payload.parentDraftId)}/" target="_blank" rel="noopener">${svg("ext", 15)}Open site</a>`);
+  }
   if (["done", "error", "cancelled"].includes(j.status)) b.push(`<button class="btn" data-act="retry">${svg("refresh", 15)}Run again</button>`);
   b.push(`<div style="position:relative">
     <button class="dots-btn" id="dotsBtn" title="More options">&#8942;</button>
@@ -306,7 +366,7 @@ function actions(j) {
   return b.join("");
 }
 
-const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload" };
+const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload" };
 
 // ---- SEO run detail ----------------------------------------------------------
 // What the run decided, page by page, plus the two things it deliberately did
@@ -513,6 +573,21 @@ function clientCard(j) {
 
 // Green all-done banner with the clickable live URL (+ deep links once the
 // enrichment shipped service pages and the brand guide).
+// A real inline preview, not just a link — this is the assembled site
+// (core pages + whatever this job added), served straight off the same
+// /view/<parentDraftId>/ route the "View assembled site" button also opens.
+function sitePreviewCard(j) {
+  const parent = j.payload && j.payload.parentDraftId;
+  if (!parent) return "";
+  const url = `/view/${encodeURIComponent(parent)}/`;
+  return `<div class="card">
+    <div class="card-h"><h2>Preview</h2><a class="right" href="${esc(url)}" target="_blank" rel="noopener" style="font-size:12.5px;font-weight:700;display:inline-flex;align-items:center;gap:5px">Open full site${svg("ext", 13)}</a></div>
+    <div style="border-radius:10px;overflow:hidden;border:1px solid var(--line)">
+      <iframe src="${esc(url)}" style="width:100%;height:440px;border:0;display:block" loading="lazy" title="Assembled site preview"></iframe>
+    </div>
+  </div>`;
+}
+
 function successBanner(j) {
   const base = String(j.liveUrl).replace(/\/+$/, "");
   const enriched = j.type === "enrich" || (j.steps || []).some((s) => /^Service pages/.test(s.label) && s.status === "done");
@@ -631,13 +706,15 @@ function render() {
     <a class="back" href="${site ? "/site?id=" + encodeURIComponent(site) : "/jobs"}">${svg("back", 14, 2.2)}${site ? "Back to site" : "All activity"}</a>
 
     <div class="hero">
-      <span class="ava lg" style="width:42px;height:42px;border-radius:11px;font-size:15px;background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
-      <div style="min-width:0;flex:1">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <h1>${esc(j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : "Build " + j.businessName))}</h1>
-          <span class="pill ${st.cls}">${esc(st.label)}</span>
+      <div class="hero-top">
+        <span class="ava lg" style="width:42px;height:42px;border-radius:11px;font-size:15px;background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <h1>${esc(j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : "Build " + j.businessName))}</h1>
+            <span class="pill ${st.cls}">${esc(st.label)}</span>
+          </div>
+          <div class="meta">${TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
         </div>
-        <div class="meta">${TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
       </div>
       <div class="acts">${actions(j)}</div>
     </div>
@@ -645,6 +722,7 @@ function render() {
     ${j.awaitingApproval && !j.approved ? `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused for your approval${j.verification ? ` — ${j.verification.done} of ${j.verification.total} item(s) done` : ""}</div><div class="bd">${j.verification && j.verification.missed ? `${j.verification.missed} requested item(s) could not be found in the changes — listed above.` : "The change is written and the pull request is open — it merges only once you approve."}</div></div></div>` : ""}
     ${j.status === "error" ? `<div class="banner bad">${svg("warn", 18)}<div style="flex:1"><div class="bt">This run failed</div><div class="bd">${esc((j.error || "").slice(0, 240))}</div></div></div>` : ""}
     ${j.status === "done" && j.liveUrl ? successBanner(j) : ""}
+    ${j.type === "services" && j.status === "done" ? sitePreviewCard(j) : ""}
 
     ${clientCard(j)}
 
@@ -689,6 +767,7 @@ function render() {
       if (b.dataset.act === "edit-job") { e.stopPropagation(); closeJobMenu(); openDrawer(); return; }
       if (b.dataset.act === "stitch-key") { e.stopPropagation(); closeJobMenu(); openKeyModal(); return; }
       if (b.dataset.act === "zip") { e.preventDefault(); downloadZip(b.getAttribute("href"), b); return; }
+      if (b.dataset.act === "logs") { e.stopPropagation(); openLogDrawer(); return; }
       act(b.dataset.act, b, b.dataset.step);
     };
   });
@@ -847,6 +926,7 @@ async function load() {
   }
   document.title = "Growth99 · " + JOB.businessName;
   render();
+  renderLogDrawer(JOB);
   // Keep polling while anything can still change. A build can be "done" while its
   // enrichment run is still going (that step mirrors it), so don't stop on status
   // alone — otherwise the page goes stale and needs a manual refresh.
@@ -913,6 +993,55 @@ function injectDrawer() {
   $("drawerCancel").onclick = closeDrawer;
   $("drawerSave").onclick = () => saveDrawer(false);
   $("drawerSaveRun").onclick = () => saveDrawer(true);
+}
+
+// Live log popover — a side panel reading job.log (appended in jobStep() on the
+// server, one entry per step-detail change). Reuses the drawer's CSS so it looks
+// native, but is a second, independent panel: opening it must not interfere with
+// the edit-job drawer, and it has to re-render on every 3s poll tick while open,
+// not just once on click, or it goes stale exactly like the steps view used to.
+let LOG_OPEN = false;
+function injectLogDrawer() {
+  if ($("logDrawer")) return;
+  const el = document.createElement("div");
+  el.innerHTML = `
+    <div class="drawer-overlay" id="logOverlay"></div>
+    <div class="drawer" id="logDrawer" role="dialog" aria-modal="true" aria-label="Job logs">
+      <div class="drawer-head">
+        <h2>Logs</h2>
+        <button id="logClose" title="Close">&#10005;</button>
+      </div>
+      <div class="drawer-body" id="logBody" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;gap:2px"></div>
+    </div>`;
+  document.body.appendChild(el);
+  $("logOverlay").onclick = closeLogDrawer;
+  $("logClose").onclick = closeLogDrawer;
+}
+function openLogDrawer() {
+  injectLogDrawer();
+  LOG_OPEN = true;
+  $("logOverlay").classList.add("open");
+  $("logDrawer").classList.add("open");
+  renderLogDrawer(JOB);
+}
+function closeLogDrawer() {
+  LOG_OPEN = false;
+  const ov = $("logOverlay"), dr = $("logDrawer");
+  if (ov) ov.classList.remove("open");
+  if (dr) dr.classList.remove("open");
+}
+function renderLogDrawer(j) {
+  if (!LOG_OPEN) return;
+  const body = $("logBody");
+  if (!body) return;
+  const lines = j.log || [];
+  const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+  body.innerHTML = lines.length
+    ? lines.map((l) => `<div style="white-space:pre-wrap;word-break:break-word;padding:3px 0;border-bottom:1px solid var(--line-2)">`
+        + `<span style="color:var(--muted)">${new Date(l.t).toLocaleTimeString()}</span> `
+        + `<span style="font-weight:700">${esc(l.label || "")}</span> — ${esc(l.detail || "")}</div>`).join("")
+    : `<p class="empty">No log lines yet.</p>`;
+  if (atBottom) body.scrollTop = body.scrollHeight;   // stick to the tail unless the user scrolled up to read something
 }
 
 // Server-side (mapG99Answers, runJob) stores answers as a plain object keyed by

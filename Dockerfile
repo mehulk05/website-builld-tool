@@ -30,6 +30,24 @@ RUN set -eux; \
     chmod +x /usr/local/bin/gh; \
     gh --version
 
+# The Claude Code CLI. Growth99 pays for a Claude Max plan whose model usage is
+# included, and the CLI reading a 'claude setup-token' credential is Anthropic's
+# documented way to spend it without a browser. Gemini keys are metered; this is
+# how the capacity already paid for gets used instead.
+#
+# A missing CLI is not a failure: aiCall asks claude-call.js whether it can serve
+# and leaves it out of the chain when it cannot, so the service builds, deploys
+# and behaves exactly as before with INSTALL_PROVIDER_CLIS=false. That is why
+# this is a build argument and not a hard dependency.
+ARG INSTALL_PROVIDER_CLIS=true
+RUN set -eux; \
+    if [ "$INSTALL_PROVIDER_CLIS" = "true" ]; then \
+      npm install -g @anthropic-ai/claude-code; \
+      claude --version; \
+    else \
+      echo "Skipping the Claude CLI: that provider will report itself unavailable."; \
+    fi
+
 COPY package*.json ./
 RUN npm ci --omit=dev || npm install --omit=dev
 
