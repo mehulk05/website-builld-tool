@@ -532,6 +532,7 @@
     { href: "/sites", label: "Sites", icon: "sites" },
     { href: "/dashboard", label: "Build a site", icon: "plus" },
     { href: "/jobs", label: "Activity", icon: "activity" },
+    { href: "/revisions", label: "Revisions", icon: "edit" },
     { href: "/history", label: "Generation history", icon: "activity" },
     { href: "/coverage", label: "Page coverage", icon: "panel" },
     { href: "/review-links", label: "Review links", icon: "panel" },
@@ -818,6 +819,7 @@
       { label: "Edit a live site", hint: "Change", icon: "edit", go: "/edit" },
       { label: "View all sites", hint: "Go to", icon: "sites", go: "/sites" },
       { label: "Open activity log", hint: "Go to", icon: "activity", go: "/jobs" },
+      { label: "Open revisions", hint: "Go to", icon: "edit", go: "/revisions" },
       { label: "Overview dashboard", hint: "Go to", icon: "home", go: "/" },
       // The original 6-step build wizard. Kept out of the rail to match the
       // design, but it must be reachable from somewhere.
