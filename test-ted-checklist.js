@@ -1,0 +1,209 @@
+// Does a TED request get read, understood and reported the way it should?
+//
+// The bug this answers: a TED task went to the model as its raw HTML — 409 KB
+// for task 74386, five pasted screenshots inside it as base64 — was read once
+// by the lightest model, and was then attempted whole, including the parts no
+// tool can do (retouch a photo, write new copy, answer a question for the
+// client). These tests hold the new pieces to what they promise, with no
+// network, no TED and no model: the model is a stub that returns a fixed answer.
+
+const assert = require("assert");
+const { parseTedHtml } = require("./lib/ted/intake");
+const INV = require("./lib/ted/inventory");
+const U = require("./lib/ted/understand");
+const R = require("./lib/ted/report");
+const V = require("./lib/ted/visual");
+
+let pass = 0, fail = 0;
+const t = async (name, fn) => {
+  try { await fn(); console.log(`  ok   ${name}`); pass++; }
+  catch (e) { console.log(`  FAIL ${name}\n       ${e.message}`); fail++; }
+};
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const PAGES = [
+  { path: "/", title: "Home", type: "home", slug: "home" },
+  { path: "/home-grimes/", title: "Home – GRIMES", type: "page", slug: "home-grimes" },
+  { path: "/services/nad-therapy-in-grimes-ia/", title: "NAD+ Therapy in Grimes, IA", type: "service", slug: "nad-therapy-in-grimes-ia" },
+  { path: "/services/nad-therapy-in-west-des-moines-ia/", title: "NAD+ Therapy in West Des Moines, IA", type: "service", slug: "nad-therapy-in-west-des-moines-ia" },
+];
+
+(async () => {
+  console.log("\nreading a TED description");
+
+  const html = `<p><span data-member-id="15" class="comment-mention" contenteditable="false">﻿<span>@Apurva Ghute</span>﻿</span> </p>`
+    + `<p><span style="color: rgb(41,53,60)">Change &quot;Biote&quot; to &quot;Supplement Store&quot;</span></p>`
+    + `<ul><li>Replace the store link with <a href="http://www.designsforhealth.com/u/optimize">this one</a></li></ul>`
+    + `<p>Remove the section below:</p><p><img src="data:image/png;base64,${PNG}"></p>`
+    + `<p>And this one:</p><img src="https://example.com/shot.png">`;
+  const r = parseTedHtml(html);
+
+  await t("screenshots become numbered markers where they were pasted", () => {
+    assert.match(r.text, /Remove the section below:\n+\[Screenshot 1\]/);
+    assert.match(r.text, /And this one:\n+\[Screenshot 2\]/);
+  });
+  await t("a pasted screenshot is kept as a real image, not text", () => {
+    assert.strictEqual(r.images.length, 1);
+    assert.strictEqual(r.images[0].mime, "image/png");
+    assert.ok(r.images[0].buf.length > 0);
+    assert.ok(!r.text.includes("base64"), "no base64 left in the text");
+  });
+  await t("an image pasted by URL is kept to be fetched", () => assert.deepStrictEqual(r.imageUrls, [{ n: 2, url: "https://example.com/shot.png" }]));
+  await t("a link keeps its destination, not just its words", () => {
+    assert.match(r.text, /this one \(http:\/\/www\.designsforhealth\.com\/u\/optimize\)/);
+    assert.ok(r.links.includes("http://www.designsforhealth.com/u/optimize"));
+  });
+  await t("markup, styles and entities are gone; the words stay", () => {
+    assert.match(r.text, /Change "Biote" to "Supplement Store"/);
+    assert.ok(!/<|style=|&quot;|﻿/.test(r.text));
+  });
+  await t("a mention reads as the name", () => assert.match(r.text, /^@Apurva Ghute/));
+
+  console.log("\nthe page list");
+
+  await t("the live site's pages are listed from WordPress, paged", async () => {
+    const calls = [];
+    const fake = async (url) => {
+      calls.push(url);
+      if (url.includes("/pages?") && url.includes("page=1")) return { ok: true, json: async () => [{ slug: "home", link: "https://x.test/", title: { rendered: "Home" } }] };
+      if (url.includes("astra-portfolio") && url.includes("page=1")) return { ok: true, json: async () => [{ slug: "nad", link: "https://x.test/services/nad/", title: { rendered: "NAD&#043; Therapy" } }] };
+      return { ok: false, json: async () => [] };
+    };
+    const pages = await INV.fromLiveSite("https://x.test", fake);
+    assert.deepStrictEqual(pages.map((p) => [p.path, p.type]), [["/", "home"], ["/services/nad/", "service"]]);
+    assert.strictEqual(pages[1].title, "NAD+ Therapy");
+  });
+  await t("a site that does not answer gives an empty list, not an error", async () => {
+    assert.deepStrictEqual(await INV.fromLiveSite("https://x.test", async () => { throw new Error("down"); }), []);
+    assert.deepStrictEqual(await INV.fromLiveSite("not a url"), []);
+  });
+  await t("the list the model reads is grouped, home first", () => {
+    const txt = INV.inventoryText(PAGES);
+    assert.ok(txt.indexOf("HOME PAGE") < txt.indexOf("PAGES (1)") && txt.indexOf("PAGES (1)") < txt.indexOf("SERVICE"));
+  });
+
+  console.log("\nunderstanding: the model's answer made safe to act on");
+
+  const answer = {
+    summary: "Homepage and NAD+ page changes",
+    items: [
+      { quote: "change Biote to Supplement Store", title: "Rename Biote menu item", kind: "menu", action: "do", pages: ["header"], replaces: "Biote", literal: "Supplement Store", instruction: "In the header SHOP menu rename Biote." },
+      { quote: "remove the section below", title: "Remove section on NAD+ pages", kind: "section", action: "do", pages: ["https://site.test/services/nad-therapy-in-grimes-ia", "nad-therapy-in-west-des-moines-ia", "/services/made-up/"], screenshots: [5], instruction: "Remove the section shown." },
+      { quote: "remove the nurse with AI", title: "Remove nurse from photo", kind: "image-edit", action: "do", pages: ["/"], instruction: "edit photo" },
+      { quote: "rewrite the hormone copy", title: "Reword hormone section", kind: "content-writing", action: "person", owner: "content", reason: "No wording given." },
+      { quote: "fix the thing", title: "Unclear", kind: "text", action: "do", pages: ["/nowhere/"] },
+      { quote: "clarify ozone", title: "Ozone question", kind: "question", action: "question", question: "What did Daniel mean?" },
+      { quote: "x", title: "y", kind: "weird-kind", action: "maybe", pages: ["/"] },
+    ],
+    notes: ["A Loom video was linked; it was not watched."],
+  };
+  const cl = U.normalize(answer, PAGES);
+
+  await t("pages are matched however the model wrote them", () => {
+    assert.deepStrictEqual(cl.items[1].pages, ["/services/nad-therapy-in-grimes-ia/", "/services/nad-therapy-in-west-des-moines-ia/"]);
+    assert.deepStrictEqual(cl.items[1].unknownPages, ["/services/made-up/"]);
+    assert.deepStrictEqual(cl.items[0].pages, ["header"]);
+  });
+  await t("a photo edit is never 'do', whatever the model says", () => {
+    assert.strictEqual(cl.items[2].action, "person");
+    assert.strictEqual(cl.items[2].owner, "design");
+  });
+  await t("new copy goes to the content team", () => assert.strictEqual(cl.items[3].owner, "content"));
+  await t("a 'do' with no real page becomes a question naming the page it could not find", () => {
+    assert.strictEqual(cl.items[4].action, "question");
+    assert.match(cl.items[4].question, /\/nowhere\//);
+  });
+  await t("unknown kinds and actions fall back safely", () => {
+    assert.strictEqual(cl.items[6].kind, "other");
+    assert.strictEqual(cl.items[6].action, "question");
+  });
+  await t("exact wording is kept exactly", () => {
+    assert.strictEqual(cl.items[0].replaces, "Biote");
+    assert.strictEqual(cl.items[0].literal, "Supplement Store");
+  });
+  await t("notes survive", () => assert.deepStrictEqual(cl.notes, ["A Loom video was linked; it was not watched."]));
+
+  await t("the model gets the text AND every screenshot as an image", async () => {
+    let seen = null;
+    await U.understand({ title: "T", text: "change [Screenshot 1]", images: [{ mime: "image/png", buf: Buffer.from(PNG, "base64") }], pages: PAGES, inventory: INV.inventoryText(PAGES) },
+      async (parts) => { seen = parts; return JSON.stringify({ items: [] }); });
+    assert.strictEqual(seen.filter((p) => p.inlineData).length, 1);
+    assert.match(seen[0].text, /\[Screenshot 1\]/);
+    assert.match(seen[0].text, /\/services\/nad-therapy-in-grimes-ia\//, "the page list is in the prompt");
+  });
+  await t("an answer that is not JSON is asked for once more, then refused", async () => {
+    let n = 0;
+    const out = await U.understand({ text: "x", images: [], pages: PAGES, inventory: "" }, async () => (++n === 1 ? "thinking..." : "```json\n{\"items\":[]}\n```"));
+    assert.strictEqual(n, 2);
+    assert.deepStrictEqual(out.items, []);
+    await assert.rejects(U.understand({ text: "x", images: [], pages: PAGES, inventory: "" }, async () => "no"), /did not return a checklist/);
+  });
+
+  console.log("\nthe TED comments");
+
+  const mention = { id: "15", name: "Apurva Ghute", email: "apurva.ghute@growth99.net" };
+  const plan = R.planComment(cl, { jobId: "edit-1", businessName: "Optimize", mention, imageCount: 5 });
+
+  await t("the plan tags the assignee exactly as TED's editor does", () => {
+    assert.ok(plan.includes('<span data-member-id="15" data-email="apurva.ghute@growth99.net" class="comment-mention" contenteditable="false"><span>@Apurva Ghute</span></span>'));
+  });
+  await t("the plan splits do / person / question and says who owns each", () => {
+    assert.match(plan, /I will do \(2\)/);
+    assert.match(plan, /Needs a person \(2\)/);
+    assert.match(plan, /Questions \(3\)/);
+    assert.match(plan, /Content team/);
+    assert.match(plan, /read the text and 5 screenshots/);
+  });
+  await t("the plan escapes what the sender wrote", () => {
+    const x = R.planComment({ items: [{ n: 1, action: "do", title: "<script>x</script>", pages: ["/"] }] }, { jobId: "j" });
+    assert.ok(!x.includes("<script>") && x.includes("&lt;script&gt;"));
+  });
+
+  const done = JSON.parse(JSON.stringify(cl));
+  done.items[0].result = { status: "done", how: "screenshot" };
+  done.items[1].result = { status: "not_done", note: "the section is still there" };
+  const outcome = R.outcomeComment(done, { jobId: "edit-1", businessName: "Optimize", liveUrl: "https://x.test", mention, prUrl: "https://github.com/a/b/pull/9", undoUrl: "https://tool/undo?t=abc" });
+
+  await t("the outcome counts only what was done", () => assert.match(outcome, /1 of 2 changes done/));
+  await t("the outcome says which were checked on the live page", () => assert.match(outcome, /Rename Biote menu item.*checked on the live page/));
+  await t("the outcome says what was not done, and why", () => assert.match(outcome, /Not done \(1\).*the section is still there/));
+  await t("anything left over tags the assignee", () => assert.match(outcome, /Over to you <span data-member-id="15"/));
+  await t("the outcome carries the undo link and the PR", () => {
+    assert.match(outcome, /Undo everything this run changed: <a href="https:\/\/tool\/undo\?t=abc">/);
+    assert.match(outcome, /pull\/9/);
+  });
+  await t("a run that stopped says so, and claims nothing done", () => {
+    const x = R.outcomeComment(cl, { jobId: "j", error: "CI failed" });
+    assert.match(x, /Changes could not be completed/);
+    assert.match(x, /The run stopped: CI failed/);
+  });
+  await t("with no one found to tag, the name is still written", () => assert.strictEqual(R.mentionHtml({ name: "Sam" }), "@Sam"));
+
+  console.log("\nthe page check");
+
+  const items = [{ n: 1, title: "A", quote: "a", instruction: "a" }, { n: 2, title: "B", quote: "b", instruction: "b" }];
+  await t("each item gets the model's verdict for its page", async () => {
+    const v = await V.judge([{ url: "u1", items, slices: [Buffer.from("x")] }],
+      async () => JSON.stringify({ results: [{ n: 1, status: "done", note: "see it" }, { n: 2, status: "not_done", note: "old text" }] }), U.parseJsonLoose);
+    assert.strictEqual(v.get(1).status, "done");
+    assert.strictEqual(v.get(2).status, "not_done");
+    assert.match(v.get(2).note, /^u1: old text/);
+  });
+  await t("an item on two pages is only as done as its worst page", async () => {
+    let call = 0;
+    const v = await V.judge([{ url: "u1", items: [items[0]], slices: [Buffer.from("x")] }, { url: "u2", items: [items[0]], slices: [Buffer.from("x")] }],
+      async () => JSON.stringify({ results: [{ n: 1, status: ++call === 1 ? "done" : "not_done", note: "n" }] }), U.parseJsonLoose);
+    assert.strictEqual(v.get(1).status, "not_done");
+  });
+  await t("a page that could not be opened is 'unsure', never 'done'", async () => {
+    const v = await V.judge([{ url: "u1", items, slices: [] }], async () => { throw new Error("should not be called"); }, U.parseJsonLoose);
+    assert.strictEqual(v.get(1).status, "unsure");
+  });
+  await t("a model that answers nothing leaves the items 'unsure'", async () => {
+    const v = await V.judge([{ url: "u1", items, slices: [Buffer.from("x")] }], async () => "garbage", U.parseJsonLoose);
+    assert.strictEqual(v.get(1).status, "unsure");
+  });
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

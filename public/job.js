@@ -236,7 +236,35 @@ function noteRows(j) {
 // files. Shown next to the request itself so a misread is obvious at a glance —
 // and so the parts it deliberately did not action are stated rather than
 // silently missing from the result.
+// A TED run that was understood first carries a checklist: every item in the
+// request, whether the tool did it, and what was left for a person or needs an
+// answer. Shown instead of the work order, which only holds the "do" items.
+const OWNER = { engineer: "Onboarding Engineer", content: "Content team", design: "Design team", client: "Client", team: "Team" };
+function tedChecklist(j) {
+  const c = j.tedChecklist;
+  const items = c.items || [];
+  const mark = (it) => {
+    const r = it.result;
+    if (!r || r.status === "unsure") return `<span class="vk none" title="${esc(r ? r.note || "Could not be confirmed" : "Not checked yet")}"></span>`;
+    return r.status === "done"
+      ? `<span class="vk yes" title="${r.how === "screenshot" ? "Seen on the live page" : "Confirmed in the change"}">${svg("check", 11, 3.4)}</span>`
+      : `<span class="vk no" title="${esc(r.note || "Not done")}">${svg("close", 11, 3.4)}</span>`;
+  };
+  const pages = (it) => (it.pages || []).length ? ` <span class="whr">· ${esc(it.pages.slice(0, 3).join(", "))}${it.pages.length > 3 ? ` +${it.pages.length - 3}` : ""}</span>` : "";
+  const why = (it) => it.result && it.result.status !== "done" && it.result.note ? `<div class="wo-note">${esc(it.result.note)}</div>` : "";
+  const group = (label, list, row) => list.length ? `<div class="wo-hd">${label} (${list.length})</div><ul class="wo">${list.map(row).join("")}</ul>` : "";
+  const doing = items.filter((i) => i.action === "do");
+  const done = doing.filter((i) => i.result && i.result.status === "done").length;
+  return `<div class="wo-hd">Understood by ${esc(c.model || "the model")} · ${c.imageCount || 0} screenshot(s) read · ${c.pageCount || 0} pages known${doing.some((i) => i.result) ? ` · ${done} of ${doing.length} done` : ""}</div>`
+    + (c.summary ? `<p class="req" style="margin-top:6px">${esc(c.summary)}</p>` : "")
+    + group("For the tool", doing, (it) => `<li>${mark(it)}${esc(it.title)}${pages(it)}${why(it)}</li>`)
+    + group("Needs a person", items.filter((i) => i.action === "person"), (it) => `<li>${esc(it.title)} <span class="whr">· ${esc(OWNER[it.owner] || "Team")}</span><div class="wo-note">${esc(it.reason)}</div></li>`)
+    + group("Questions", items.filter((i) => i.action === "question"), (it) => `<li>${esc(it.question)} <span class="whr">· ${esc(OWNER[it.owner] || "Team")}</span></li>`)
+    + ((c.notes || []).length ? `<div class="wo-note"><b>Notes:</b> ${esc(c.notes.join("; "))}</div>` : "");
+}
+
 function workOrder(j) {
+  if (j.tedChecklist && Array.isArray(j.tedChecklist.items)) return tedChecklist(j);
   const w = j.workOrder;
   if (!w || !w.changes || !w.changes.length) return "";
   // Once the run has checked its own work, each item carries a verdict from the
