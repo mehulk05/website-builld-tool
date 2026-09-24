@@ -5332,6 +5332,9 @@ const TED_SUBTASKS = (process.env.TED_SUBTASKS || "on").toLowerCase() !== "off";
 // edited by hand and ids differ per client. Title is only used to narrow the
 // candidates before confirming the key.
 const TED_PARENT_KEY = process.env.TED_PARENT_KEY || "beta_site.revision_cycle";
+// Run only sub-tasks with TED's "Assign to AI" ticked. TED_REQUIRE_AI_ASSIGNED=off
+// puts back the old behaviour of running every sub-task under a revision cycle.
+const TED_REQUIRE_AI_ASSIGNED = !/^(0|off|false|no)$/i.test(process.env.TED_REQUIRE_AI_ASSIGNED || "on");
 const TED_PARENT_TITLE_RE = /manage.*beta\s*site.*revision/i;
 
 // TED's client names do not always match NocoDB's ("NUVO Aesthetics Clinic
@@ -5917,6 +5920,13 @@ async function tedResolveSubtaskRequest(taskId) {
   if (/^sub_/i.test(String(taskId))) throw tedSkip(`${taskId} is a checklist row, not a sub-task — it has no comments to act on`);
   const task = await tedFetchJson(`/api/tasks/${taskId}`);
   if (!task.parentId) throw tedSkip(`task ${taskId} is not a subtask`);
+  // Only a sub-task someone ticked "Assign to AI" on is the tool's to run. Every
+  // other sub-task under a revision cycle is a person's, and used to be picked up
+  // all the same — a webhook fires for each one, and the poller sees them all.
+  // Strictly true: a task from before the field existed, or one TED answers
+  // without it, is not assigned. A refusal is not remembered (see the poller),
+  // so ticking the box later is picked up on the next event for that sub-task.
+  if (TED_REQUIRE_AI_ASSIGNED && task.aiAssigned !== true) throw tedSkip(`task ${taskId} is not assigned to AI — left for a person`);
   const parent = await tedFetchJson(`/api/tasks/${task.parentId}`);
   const key = parent.automation && parent.automation.templateKey;
   if (key !== TED_PARENT_KEY) throw tedSkip(`parent ${task.parentId} is ${key || "untemplated"}, not ${TED_PARENT_KEY}`);
