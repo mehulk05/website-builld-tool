@@ -12,6 +12,12 @@ const zlib = require("zlib");
 // GitOps JSON sites (resources/**.json) presented to the edit pipeline as text
 // files. See gitops-json.js for why the pipeline is adapted rather than forked.
 const GJ = require("./gitops-json");
+// TED requests: read properly, understood first, done item by item, reported per item.
+const TED_INTAKE = require("./lib/ted/intake");
+const TED_INV = require("./lib/ted/inventory");
+const TED_UNDERSTAND = require("./lib/ted/understand");
+const TED_REPORT = require("./lib/ted/report");
+const TED_VISUAL = require("./lib/ted/visual");
 // The pre-release run's Model B half: the page list, the brand colour and the
 // site-level fixes that have no PHP equivalent. See gitops-prerelease.js.
 const GP = require("./gitops-prerelease");
@@ -413,6 +419,7 @@ let PROJECT = null; // reused across pages within a run
 // dependent on one Gemini key.
 const OLLAMA_API_KEY = process.env.OLLAMA_API_KEY || "";
 const OLLAMA_MODELS = [
+  { id: "glm-5.3:cloud",      label: "GLM 5.3" },
   { id: "glm-5.2:cloud",      label: "GLM 5.2" },
   { id: "kimi-k3:cloud",      label: "Kimi K3" },
   { id: "gemma4:31b-cloud",   label: "Gemma 4 31B" },
@@ -422,9 +429,21 @@ const isOllamaModel = (m) => OLLAMA_MODELS.some((x) => x.id === m);
 
 // OpenAI-compatible endpoint rather than the native one: it gives a real JSON
 // mode, which the edit planner depends on.
+// Images ride along as OpenAI-style image_url parts. They used to be dropped
+// here — only text was forwarded — so a vision model was blind to every
+// screenshot it was sent.
+//
+// Streamed. A thinking model reading a long request with screenshots can work
+// for several minutes before its first answer byte, and Node's fetch gives up
+// waiting for response HEADERS after five; a stream sends them at once.
 async function ollamaCall(parts, opts = {}) {
   if (!OLLAMA_API_KEY) throw new Error("OLLAMA_API_KEY is not set");
-  const content = parts.map((p) => p.text || "").join("\n");
+  const hasImages = parts.some((p) => p.inlineData);
+  const content = hasImages
+    ? parts.map((p) => p.inlineData
+      ? { type: "image_url", image_url: { url: `data:${p.inlineData.mimeType || "image/png"};base64,${p.inlineData.data}` } }
+      : { type: "text", text: p.text || "" })
+    : parts.map((p) => p.text || "").join("\n");
   const body = {
     model: opts.model,
     messages: [
@@ -436,7 +455,7 @@ async function ollamaCall(parts, opts = {}) {
     // spends the same budget as the answer. Too small a ceiling returns an
     // empty message rather than an error, so keep a floor under it.
     max_tokens: Math.max(opts.maxOutputTokens ?? 8000, 4000),
-    stream: false,
+    stream: true,
   };
   if (opts.json) body.response_format = { type: "json_object" };
 
@@ -449,17 +468,36 @@ async function ollamaCall(parts, opts = {}) {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${OLLAMA_API_KEY}` },
       body: JSON.stringify(body),
     });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(`ollama ${r.status}: ${String((d.error && (d.error.message || d.error)) || "").slice(0, 140)}`);
-    const choice = (d.choices || [])[0] || {};
-    const txt = (choice.message && choice.message.content) || "";
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(`ollama ${r.status}: ${String((d.error && (d.error.message || d.error)) || "").slice(0, 140)}`);
+    }
+    let txt = "", finish = "", buf = "";
+    const dec = new TextDecoder();
+    for await (const chunk of r.body) {
+      buf += dec.decode(chunk, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line.startsWith("data:") || line === "data: [DONE]") continue;
+        try {
+          const c = (JSON.parse(line.slice(5)).choices || [])[0] || {};
+          txt += (c.delta && c.delta.content) || "";
+          if (c.finish_reason) finish = c.finish_reason;
+        } catch (e) { /* a keep-alive, or a line split across chunks */ }
+      }
+    }
     if (!txt) {
-      throw new Error(choice.finish_reason === "length"
+      throw new Error(finish === "length"
         ? `${opts.model} ran out of output budget before answering (reasoning consumed it)`
         : `${opts.model} returned an empty response`);
     }
     bumpUsage("gemini");   // one meter for AI calls; provider is recorded on the job
     return txt;
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error(`${opts.model} gave no answer in ${Math.round((opts.timeoutMs || 180000) / 1000)}s`);
+    throw e;
   } finally { clearTimeout(timer); }
 }
 
@@ -5910,6 +5948,9 @@ async function tedTaskComments(taskId) {
   const d = await tedFetchJson(`/api/tasks/${taskId}/comments`);
   const arr = Array.isArray(d) ? d : (d.items || d.data || d.list || []);
   return arr.map((c) => ({
+    // Kept whole as well: a screenshot pasted into a comment lives in its HTML,
+    // and the flattened text below throws it away.
+    html: String(c.text || c.comment || ""),
     text: String(c.text || c.comment || "")
       .replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li)>/gi, "\n").replace(/<[^>]+>/g, "")
       .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ")
@@ -5998,6 +6039,54 @@ function refImageParts(refImages) {
 // in tedResolveSubtaskRequest, deliberately: if the two ever disagreed about
 // which comments are ours, one of them would be wrong about whether a request
 // is new.
+// The request as a model should read it: clean text with every screenshot as
+// a numbered marker where it was pasted, and the screenshots themselves saved
+// as reference images in the same order.
+//
+// The description used to go to the model as TED's raw HTML. Task 74386 was
+// 409 KB of it — five pasted screenshots as base64 inside the markup — so the
+// model got a wall of characters it could not see as pictures, and the words
+// between them wrapped in spans and inline styles. Title, description and each
+// person's comment are parsed as one document so the numbering runs straight
+// through; files attached to the task come after, numbered on.
+async function tedRequestFrom(taskId, task, peopleComments) {
+  const plain = (v) => String(v || "").replace(/[<>&]/g, "");
+  const html = [
+    task.title ? `<p>${plain(task.title)}</p>` : "",
+    String(task.description || ""),
+    ...(peopleComments || []).map((c) => `<p>Comment from ${plain(c.authorName || "someone")}:</p>${c.html || c.text || ""}`),
+  ].join("");
+  const req = TED_INTAKE.parseTedHtml(html);
+  const media = [];
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  const keep = (n, mime, buf) => {
+    const name = `ted-${taskId}-shot-${n}${MEDIA_EXT[mime] || ".png"}`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, name), buf);
+    media.push({ id: `shot-${n}`, filename: `Screenshot ${n}`, contentType: mime, path: path.join(UPLOADS_DIR, name), url: "/uploads/" + name, bytes: buf.length, n });
+  };
+  for (const im of req.images) {
+    try { keep(im.n, im.mime, im.buf); } catch (e) { console.warn(`ted ${taskId}: screenshot ${im.n} not saved: ${e.message}`); }
+  }
+  // A picture pasted by URL rather than as data. Fetched, bounded: it is a
+  // screenshot, not a download.
+  for (const im of req.imageUrls) {
+    try {
+      const r = await fetch(im.url, { signal: AbortSignal.timeout(15000) });
+      const mime = String(r.headers.get("content-type") || "").split(";")[0].toLowerCase();
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (r.ok && /^image\//.test(mime) && buf.length && buf.length < 8e6) keep(im.n, mime, buf);
+    } catch (e) { console.warn(`ted ${taskId}: screenshot ${im.n} (${im.url}) not fetched: ${e.message}`); }
+  }
+  let text = req.text;
+  const inline = req.images.length + req.imageUrls.length;
+  const attached = await tedTaskMedia(taskId);
+  attached.forEach((a, i) => media.push({ ...a, n: inline + i + 1 }));
+  if (attached.length) {
+    text += "\n\nFiles attached to the task: " + attached.map((a, i) => `[Screenshot ${inline + i + 1}] ${a.filename || ""}`.trim()).join(", ");
+  }
+  return { instruction: text, media: media.sort((a, b) => a.n - b.n), links: req.links };
+}
+
 function commentsFromPeople(comments) {
   return (comments || []).filter((c) => c && !c.aiGenerated && !String(c.text || "").includes(TED_AUTOMATION_MARK));
 }
@@ -6073,12 +6162,10 @@ async function tedResolveSubtaskRequest(taskId) {
   //
   // Same test as the "who spoke last" guard above, so the two cannot disagree
   // about which comments are ours.
-  const instruction = [task.title, description, ...commentsFromPeople(comments).map((c) => c.text)]
-    .map((s) => String(s || "").trim()).filter(Boolean).join("\n\n");
   // Last, and only now: every refusal above returns before this, so a scan of a
   // board full of subtasks never pulls a megabyte of image down per row.
-  const media = await tedTaskMedia(taskId);
-  return { task, parent, site, clientName, instruction, media };
+  const { instruction, media, links } = await tedRequestFrom(taskId, task, commentsFromPeople(comments));
+  return { task, parent, site, clientName, instruction, media, links };
 }
 
 // Real sub-tasks and checklist rows both come back here; the caller filters.
@@ -6156,6 +6243,9 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
     // comment land back where the request was made.
     source: "ted-subtask", requestedBy: r.task.reporterName || "TED",
     tedSubtaskId: String(taskId), liveUrl: r.site.liveUrl || "",
+    // For the checklist run: the title the sender gave, who to tag when a
+    // person is needed, and every URL in the request.
+    tedTaskTitle: r.task.title || "", tedAssignee: r.task.assignedToName || "", tedLinks: r.links || [],
     // Paths, not bytes — see tedTaskMedia. The files live in generated/uploads/
     // and are read back only at the moment a model call is made.
     refImages: (r.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
@@ -6609,6 +6699,171 @@ async function tedOutcomeShot(job) {
 // Fired after a job finishes, never awaited by it. The wait exists because the
 // deploy lands a moment after the merge and a screenshot taken immediately would
 // show the old page — worse than no screenshot at all.
+// ---- TED checklist runs ------------------------------------------------------
+// A TED sub-task is read by a slower model that can see its screenshots, turned
+// into a checklist, and worked item by item; the thread gets the plan first and
+// a per-item outcome last. See lib/ted/*. Off with TED_CHECKLIST=off, which puts
+// TED runs back on the one-pass reading every other channel uses.
+const TED_CHECKLIST = !/^(0|off|false|no)$/i.test(process.env.TED_CHECKLIST || "on");
+const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "kimi-k3:cloud";
+const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "glm-5.3:cloud";
+// A request like "on every service page, both locations" is dozens of pages.
+// Each is a model rewrite, so an item is capped, and the cap is said out loud.
+const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
+// Models that can be sent a picture. The editing model is text-only by
+// default; the checklist has already put what each screenshot shows into words.
+const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini/i;
+// Page photographs for the outcome comment, held in memory only — they are
+// megabytes, and a job record is written to disk and to the database.
+const TED_SHOTS = new Map();
+
+// Who to tag. TED names the assignee on the task but a mention needs the
+// member id, which only its mentions list has. Cached: 300-odd people.
+let TED_MEMBERS = { at: 0, list: [] };
+async function tedMemberByName(name) {
+  const want = String(name || "").trim().toLowerCase();
+  if (!want || !TED_API_TOKEN) return null;
+  try {
+    if (Date.now() - TED_MEMBERS.at > 600000 || !TED_MEMBERS.list.length) {
+      const d = await tedFetchJson("/api/team-members/mentions");
+      TED_MEMBERS = { at: Date.now(), list: Array.isArray(d) ? d : (d.items || d.data || []) };
+    }
+    const hits = TED_MEMBERS.list.filter((m) => String(m.name || "").trim().toLowerCase() === want);
+    // Two accounts can share a name (a person and their API token user); the
+    // one in a department is the person.
+    const m = hits.find((x) => (x.departments || []).length) || hits[0];
+    return m ? { id: String(m.id), name: m.name, email: m.email || "" } : { name };
+  } catch (e) {
+    console.warn("ted members: could not read the mentions list —", e.message);
+    return { name };
+  }
+}
+
+// Posts HTML as the AI agent. If TED refuses that, the same words go up as a
+// named plain-text comment rather than not at all.
+async function tedPostHtml(taskId, html, eventKey) {
+  if (!taskId || (!TED_AI_TOKEN && !TED_API_TOKEN)) return false;
+  const ai = await tedAiComment(String(taskId), html, eventKey, { rawHtml: true });
+  if (ai.ok) return true;
+  console.warn(`ted ${taskId}: AI comment refused (${ai.reason}) — posting as plain text`);
+  tedComment(TED_INTAKE.parseTedHtml(html).text, null, 0, String(taskId));
+  return false;
+}
+
+// The checklist for one request. The page list comes from the live site
+// (what the sender was looking at), or the repository when the site says nothing.
+async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links }) {
+  let pages = await TED_INV.fromLiveSite(liveUrl).catch(() => []);
+  if (!pages.length && root) pages = TED_INV.fromRepo(root);
+  const images = (refImages || []).map((im) => {
+    try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path) }; } catch (e) { return null; }
+  }).filter(Boolean);
+  let usedModel = TED_UNDERSTAND_MODEL;
+  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL,
+    onFallback: (m, why) => { usedModel = `gemini (${m} failed: ${String(why).slice(0, 80)})`; } });
+  const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl }, call);
+  checklist.model = usedModel;
+  checklist.imageCount = images.length;
+  checklist.pageCount = pages.length;
+  return { checklist, pages };
+}
+
+// The repository views one item may change: each page's editable text, its
+// stylesheet for a style or layout change, and the header or footer template
+// (plus the menu labels) for anything site-wide.
+function tedItemFiles(root, it, pages) {
+  const out = [];
+  for (const p of it.pages || []) {
+    if (p === "header" || p === "footer") {
+      const tdir = path.join(root, "resources", "templates");
+      if (fs.existsSync(tdir)) {
+        for (const slug of fs.readdirSync(tdir)) if (slug.toLowerCase().includes(p)) out.push(`resources/templates/${slug}/elementor.json::doc`);
+      }
+      if (p === "header") out.push("resources/menus.json::doc");
+      continue;
+    }
+    const page = (pages || []).find((x) => x.path === p);
+    const slug = (page && page.slug) || (p === "/" ? "home" : TED_INV.slugOf(p));
+    const dir = TED_INV.repoDirFor(root, slug) || (p === "/" ? TED_INV.repoDirFor(root, "home") : null);
+    if (!dir) continue;
+    out.push(`${dir}/elementor.json::doc`);
+    if (/^(style|layout|section)$/.test(it.kind)) out.push(`${dir}/elementor.json::css`);
+  }
+  return [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
+}
+
+// After the deploy: photograph the pages each item changed and ask the model
+// that can see whether it shows. An item on many pages is checked on up to
+// three of them; the job as a whole on at most TED_VISUAL.MAX_PAGES.
+async function tedVisualCheck(job) {
+  const P = job.payload || {};
+  const items = ((job.tedChecklist && job.tedChecklist.items) || [])
+    .filter((i) => i.action === "do" && i.result && i.result.status !== "not_done");
+  if (!items.length || !P.liveUrl) return;
+  const base = P.liveUrl.replace(/\/+$/, "");
+  const byUrl = new Map();
+  for (const it of items) {
+    const ps = it.pages.map((p) => (p === "header" || p === "footer" ? "/" : p));
+    for (const p of [...new Set(ps)].slice(0, 3)) {
+      const url = base + p;
+      if (!byUrl.has(url)) byUrl.set(url, []);
+      byUrl.get(url).push(it);
+    }
+  }
+  const urls = [...byUrl.keys()].slice(0, TED_VISUAL.MAX_PAGES);
+  const shots = await TED_VISUAL.screenshotPages(urls);
+  const refs = (P.refImages || []);
+  const pagesToJudge = shots.map((sh) => {
+    const its = byUrl.get(sh.url) || [];
+    const want = new Set(its.flatMap((i) => i.screenshots || []));
+    const r = refs.filter((im) => want.has(im.n) || want.has(refs.indexOf(im) + 1)).map((im) => {
+      try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path) }; } catch (e) { return null; }
+    }).filter(Boolean);
+    return { url: sh.url, items: its, slices: sh.slices, refs: r };
+  });
+  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL });
+  const verdicts = await TED_VISUAL.judge(pagesToJudge, call, TED_UNDERSTAND.parseJsonLoose);
+  for (const it of items) {
+    const v = verdicts.get(it.n);
+    if (!v) continue;
+    if (v.status === "done") it.result = { status: "done", how: "screenshot", note: v.note };
+    else if (v.status === "not_done") it.result = { status: "not_done", how: "screenshot", note: v.note };
+    else if (it.result.status !== "done") it.result = { status: "unsure", how: "screenshot", note: v.note };
+    // unsure on the page but confirmed in the change: stays done, and the
+    // comment does not claim it was seen on the page.
+  }
+  // Up to three photographs for the thread: the top of each checked page.
+  TED_SHOTS.set(job.draftId, shots.filter((sh) => sh.slices && sh.slices[0]).slice(0, 3)
+    .map((sh, i) => ({ name: `studio-check-${i + 1}.jpg`, b64: sh.slices[0].toString("base64") })));
+  job.tedVisualChecked = shots.filter((sh) => sh.slices && sh.slices.length).length;
+}
+
+async function tedPostChecklistOutcome(job, outcome) {
+  const P = job.payload || {};
+  let undoUrl = "";
+  const prNum = outcome.ok && job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
+  if (prNum && P.githubRepo) {
+    try {
+      undoUrl = `${G99_TOOL_PUBLIC_URL}/undo?t=` + mintUndoToken({
+        src: "edit", repo: P.githubRepo, pr: prNum, taskId: P.tedSubtaskId || "",
+        siteId: P.siteId, themeSlug: P.themeSlug, reviewer: P.requestedBy,
+        siteKind: P.kind, themePath: P.themePath, muPath: P.muPath,
+        summary: job.editSummary || P.prompt, jobId: job.draftId,
+      });
+    } catch (e) { console.warn("undo link not minted:", e.message); }
+  }
+  const html = TED_REPORT.outcomeComment(job.tedChecklist, {
+    jobId: job.draftId, businessName: P.businessName, liveUrl: outcome.ok ? P.liveUrl : "",
+    mention: await tedMemberByName(P.tedAssignee), prUrl: job.prUrl, undoUrl,
+    error: outcome.ok ? "" : outcome.detail, deployUnconfirmed: job.deployUnconfirmed,
+  });
+  await tedPostHtml(P.tedSubtaskId, html, `ted-outcome:${P.tedSubtaskId}:${job.draftId}`);
+  for (const shot of TED_SHOTS.get(job.draftId) || []) {
+    await tedUploadTaskMedia(P.tedSubtaskId, `data:image/jpeg;base64,${shot.b64}`, shot.name).catch(() => {});
+  }
+  TED_SHOTS.delete(job.draftId);
+}
+
 function tedPostOutcome(job, outcome) {
   const P = (job && job.payload) || {};
   // Only runs that were announced in TED get an outcome there: one that arrived
@@ -6617,6 +6872,11 @@ function tedPostOutcome(job, outcome) {
   // on an answer. A run someone kicked off from the dashboard has no ticket to
   // answer, and posting it would put it on a task nobody asked.
   if (!TED_API_TOKEN || (P.source !== "email" && !P.tedSubtaskId && !P.tedTaskId)) return;
+  // A checklist run answers item by item, as the AI agent, on its sub-task.
+  if (job.tedChecklist && P.tedSubtaskId) {
+    tedPostChecklistOutcome(job, outcome).catch((e) => console.warn(`ted outcome for ${job.draftId} failed:`, e.message));
+    return;
+  }
   const text = P.tedTaskId ? tedReviewOutcomeComment(job, outcome) : tedOutcomeComment(job, outcome);
   // A content-review outcome goes out as text only. The capture services are
   // shared and cache by URL, so the picture that came back was routinely of
@@ -11928,6 +12188,10 @@ async function runEditJob(job) {
     // Which model does the thinking. Set only by the edit chat; an email
     // request carries nothing here and so runs on Gemini.
     job.aiModel = isOllamaModel(P.aiModel) ? P.aiModel : "gemini";
+    // A TED sub-task is understood first and worked from a checklist. A work
+    // order handed in by the caller (a content review) already IS one.
+    const tedChecklistRun = P.source === "ted-subtask" && TED_CHECKLIST && !P.workOrder;
+    if (tedChecklistRun && isOllamaModel(TED_EDIT_MODEL)) job.aiModel = TED_EDIT_MODEL;
     const ai = {
       aiModel: job.aiModel,
       // If the chosen model fails we still finish on Gemini, but the job has
@@ -11941,12 +12205,25 @@ async function runEditJob(job) {
     jobStep(job, 1, "running", "Reading the request…" + (job.aiModel !== "gemini" ? ` (${job.aiModel})` : ""));
     // Re-runnable: the retry below needs to see the files as the first pass
     // left them, not as they were when the run started.
+    // Views a checklist item needs that the prompt-driven scan would not pick
+    // up — a service page is only read when the request names it by slug.
+    const tedExtra = new Set();
+    const withTedExtra = (res) => {
+      for (const rel of tedExtra) {
+        if (res.source.some((f) => f.rel === rel)) continue;
+        const c = GJ.readVirtual(tmp, rel);
+        if (!c) continue;
+        res.source.push({ rel, content: c });
+        if (!res.manifest.some((m) => m.path === rel)) res.manifest.push({ path: rel, bytes: Buffer.byteLength(c) });
+      }
+      return res;
+    };
     const scanTheme = () => {
       // A GitOps repository has no theme directory. Its pages are Elementor JSON,
       // expanded here into virtual text files so everything downstream — the
       // planner, the evidence search, the text swaps, the writer, the verifier —
       // keeps working without knowing the difference.
-      if (gitops) return GJ.expandResources(tmp, { prompt: P.prompt });
+      if (gitops) return withTedExtra(GJ.expandResources(tmp, { prompt: P.prompt }));
       const manifest = [], source = [];
       const readSource = (rel, abs) => {
         if (!TEXTUAL.test(rel)) return;
@@ -11989,6 +12266,58 @@ async function runEditJob(job) {
     // case this exists for: it captured the original text off the page, so there
     // is nothing to interpret and interpreting it could only introduce error.
     let workOrder = P.workOrder || null;
+    // The checklist items this run will attempt, in work-order order.
+    let tedItems = null;
+    const finishWithoutChange = async (why, { report = true } = {}) => {
+      for (const i of [2, 3, 4, 5, 6]) jobStep(job, i, "done", "Skipped — " + why);
+      job.status = "done";
+      job.editSummary = why;
+      saveJobs();
+      if (!localRepo) fs.rmSync(tmp, { recursive: true, force: true });
+      // The plan comment already said there is nothing for the tool here.
+      if (report) tedPostOutcome(job, { ok: true, detail: why });
+    };
+    if (tedChecklistRun) {
+      jobStep(job, 1, "running", `Reading the request and ${(P.refImages || []).length} screenshot(s)… (${TED_UNDERSTAND_MODEL})`);
+      try {
+        const { checklist, pages } = await tedUnderstand({
+          title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl,
+          root: tmp, businessName: P.businessName, links: P.tedLinks,
+        });
+        for (const it of checklist.items) {
+          if (it.action !== "do") continue;
+          it.files = gitops ? tedItemFiles(tmp, it, pages) : null;
+          if (gitops && !it.files.length) it.result = { status: "not_done", note: "the page for this could not be found in the site's repository" };
+        }
+        job.tedChecklist = checklist;
+        tedItems = checklist.items.filter((i) => i.action === "do" && !i.result);
+        for (const it of tedItems) for (const rel of it.files || []) tedExtra.add(rel);
+        if (tedExtra.size) ({ manifest, source } = scanTheme());
+        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal })), constraints: [], unclear: [] };
+        const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
+        jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
+        saveJobs();
+        tedPostHtml(P.tedSubtaskId, TED_REPORT.planComment(checklist, {
+          jobId: job.draftId, businessName: P.businessName, liveUrl: P.liveUrl,
+          mention: await tedMemberByName(P.tedAssignee), imageCount: checklist.imageCount,
+        }), `ted-plan:${P.tedSubtaskId}:${job.draftId}`).catch(() => {});
+        if (!tedItems.length) {
+          jobStep(job, 1, "done", "Nothing in this request is for the tool to change");
+          await finishWithoutChange("Nothing in this request is for the tool to change", { report: false });
+          return;
+        }
+      } catch (e) {
+        // The old one-pass reading is still there underneath. A model that is
+        // down must cost the run its checklist, not the run itself.
+        console.warn(`edit job ${job.draftId}: understanding failed, using the one-pass reading —`, e.message);
+        job.tedUnderstandError = String(e.message).slice(0, 200);
+        job.tedChecklist = null;
+        tedItems = null;
+        workOrder = null;
+        // Back to exactly how a TED run worked before: Gemini, screenshots and all.
+        ai.aiModel = job.aiModel = "gemini";
+      }
+    }
     if (!workOrder) {
       try { workOrder = await buildWorkOrder(P.prompt, { businessName: P.businessName }, ai); }
       catch (e) { console.warn(`edit job ${job.draftId}: work order failed, using the raw request —`, e.message); }
@@ -12039,12 +12368,14 @@ async function runEditJob(job) {
     // the reference image and is told to change nothing else — so these are kept
     // apart from reviewRefused, never added to `blocked`, and fall through to it.
     const swapDeclined = [];
-    const swapBase = gitops ? { write: srcWrite, scope: scopeFor } : {};
+    // A checklist item already names its pages; the sender's "where" is only
+    // guessed at for everything else.
+    const swapBase = gitops ? { write: srcWrite, scope: tedItems ? ((c, i) => (tedItems[i] && tedItems[i].files) || scopeFor(c)) : scopeFor } : {};
     const swapOpts = P.reviewPath ? {
       ...swapBase,
       tiers: reviewSwapTiers(P.reviewPath, (source.find((f) => f.rel === P.muPath) || {}).content, P.themePath, gitops),
       maxHits: 5, visibleOnly: true, wordSafe: true, refused: reviewRefused,
-    } : { ...swapBase, maxHits: EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true };
+    } : { ...swapBase, maxHits: tedItems ? Math.max(EDIT_SWAP_MAX_HITS, 60) : EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true };
     const swaps = workOrder ? applyTextSwaps(workOrder, source, tmp, swapOpts) : [];
     job.textSwaps = swaps;
     // Recorded on the job so the outcome can say a blind swap was declined.
@@ -12093,13 +12424,52 @@ async function runEditJob(job) {
     // prompts below say which of the two this is, because a model told only
     // "reference image" will cheerfully embed the screenshot into the site.
     const brief = { prompt: P.prompt, businessName: P.businessName, workOrder: workOrderText(forAi), gitops, conventions,
-      images: refImageParts(P.refImages), imageCount: (P.refImages || []).length };
+      // A text-only editing model is not sent pictures it would reject; on a
+      // checklist run each item's instruction already says what they show.
+      images: tedItems && !SEES_IMAGES.test(job.aiModel) ? [] : refImageParts(P.refImages),
+      imageCount: tedItems && !SEES_IMAGES.test(job.aiModel) ? 0 : (P.refImages || []).length };
     const allowed = (rel) => rel === P.muPath || rel.startsWith(P.themePath + "/");
 
     // With no work order there is only the raw prompt, so the model still runs.
     // With one, it runs only if something is left that a swap could not settle.
     const plan = { summary: "", files: [] };
-    if (!forAi || forAi.changes.length) {
+    if (tedItems) {
+      // One item at a time, each planned against only its own pages, so one
+      // request's thirty changes are thirty small plans instead of one plan
+      // that runs out of room after eight files.
+      const remaining = forAi ? forAi.changes : [];
+      let k = 0;
+      for (const ch of remaining) {
+        const it = tedItems.find((i) => i.n === ch.n);
+        if (!it) continue;
+        k++;
+        jobStep(job, 1, "running", `Planning ${k} of ${remaining.length}: ${it.title}`);
+        const only = it.files ? new Set(it.files) : null;
+        const itemManifest = only ? manifest.filter((f) => only.has(f.path)) : manifest;
+        const itemSource = only ? source.filter((f) => only.has(f.rel)) : source;
+        const one = { changes: [ch], constraints: [], unclear: [] };
+        const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}`;
+        const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one) };
+        try {
+          const p = await editPlan(itemManifest, { ...itemBrief,
+            evidence: evidenceText(locateTerms(itemSource, requestTerms(itemPrompt, one))),
+            outline: outlineText(itemSource.map((f) => ({ rel: f.rel, items: fileOutline(f.content) })).filter((o) => o.items.length)) }, ai);
+          const wanted = (p.files || []).filter((f) => f && f.path && allowed(f.path) && (!only || only.has(f.path)) && f.op !== "delete");
+          const files = wanted.slice(0, TED_ITEM_MAX_FILES);
+          if (!files.length) { it.result = { status: "not_done", note: "the tool could not work out which part of the page to change" }; continue; }
+          if (wanted.length > files.length) it.capped = `done on the first ${files.length} of ${wanted.length} pages`;
+          for (const f of files) plan.files.push({ ...f, item: it.n, brief: itemBrief });
+        } catch (e) {
+          it.result = { status: "not_done", note: `planning failed: ${String(e.message).slice(0, 120)}` };
+        }
+      }
+      plan.summary = (job.tedChecklist && job.tedChecklist.summary) || "";
+      if (!plan.files.length && !swaps.length) {
+        jobStep(job, 1, "done", "None of the changes could be planned");
+        await finishWithoutChange("None of the changes could be made");
+        return;
+      }
+    } else if (!forAi || forAi.changes.length) {
       jobStep(job, 1, "running", "Planning the edit…" + (job.aiModel !== "gemini" ? ` (${job.aiModel})` : ""));
       const p = await editPlan(manifest, { ...brief, evidence: evidenceText(evidence), outline: outlineText(outline) }, ai);
       plan.summary = String(p.summary || "");
@@ -12122,6 +12492,7 @@ async function runEditJob(job) {
     const applyPlan = async (pl, wr) => {
       const planContext = pl.files.map(f => `${f.op} ${f.path}`).join("\n");
       for (const f of pl.files) {
+        try {
         if (f.op === "delete") {
           // On a GitOps site "delete" would mean removing a page, a post or a
           // product from the site's desired state, and the deployer would then
@@ -12132,13 +12503,21 @@ async function runEditJob(job) {
           continue;
         }
         const cur = f.op === "modify" && srcExists(f.path) ? srcRead(f.path) : "";
-        let content = await editFileContent(f.op, f.path, f.instruction || pl.summary, cur, planContext, ai, wr || brief);
+        let content = await editFileContent(f.op, f.path, f.instruction || pl.summary, cur, planContext, ai, f.brief || wr || brief);
         if (!content || (/\.php$/i.test(f.path) && !content.includes("<?php") && cur.includes("<?php"))) throw new Error("AI returned empty/invalid content for " + f.path);
         // Pint (PER preset) requires files to end with exactly one trailing newline; Gemini's
         // output doesn't reliably include one, which fails CI on a style issue unrelated to the
         // actual edit.
         if (/\.php$/i.test(f.path)) content = content.replace(/\s*$/, "\n");
         srcWrite(f.path, content);
+        } catch (e) {
+          // On a checklist run one item's failure is that item's answer, not
+          // the whole run's. Anything else fails the run as it always did.
+          const it = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+          if (!it) throw e;
+          it.result = { status: "not_done", note: `could not change ${f.path.split("::")[0]}: ${String(e.message).slice(0, 120)}` };
+          console.warn(`edit job ${job.draftId}: item ${it.n} failed on ${f.path} —`, e.message);
+        }
       }
       // guardrail: the site must still have the files that make it a site. For a
       // theme that is index.php + style.css; for a GitOps tree it is site.json,
@@ -12215,6 +12594,25 @@ async function runEditJob(job) {
       console.warn(`edit job ${job.draftId}: work check failed —`, e.message);
     }
     job.verification = check;
+    if (tedItems) {
+      // The work check's verdicts, onto the checklist items they came from.
+      for (const r2 of (check && check.results) || []) {
+        const it = tedItems[r2.n - 1];
+        if (!it || it.result) continue;
+        it.result = r2.done === true ? { status: "done", how: "diff", note: "" }
+          : r2.done === false ? { status: "not_done", note: r2.how === "no lines changed" ? "nothing was changed for this" : "not found in the change" }
+          : { status: "unsure", note: "made, but it could not be confirmed in the change" };
+      }
+      for (const it of tedItems) {
+        if (!it.result) it.result = { status: "unsure", note: "no check was possible" };
+        if (it.capped && it.result.status === "done") it.result = { status: "unsure", note: it.capped };
+      }
+      if (!localRepo && !(await stagedDiff()).trim()) {
+        jobStep(job, 3, "done", "Nothing changed");
+        await finishWithoutChange("None of the changes could be made");
+        return;
+      }
+    }
     saveJobs();
     if (!allSwapped) {
       jobStep(job, 3, "done", check
@@ -12302,6 +12700,11 @@ async function runEditJob(job) {
     // 7 — refresh registry so lastChange reflects this edit
     jobStep(job, 6, "running", "Updating site registry…");
     try { await syncSiteRegistry(); } catch (e) { /* non-fatal */ }
+    if (job.tedChecklist && !job.deployUnconfirmed) {
+      jobStep(job, 6, "running", "Checking each change on the live pages…");
+      try { await tedVisualCheck(job); }
+      catch (e) { console.warn(`edit job ${job.draftId}: page check failed —`, e.message); job.tedVisualError = String(e.message).slice(0, 160); }
+    }
     jobStep(job, 6, "done", gitops ? `Done — deployed to the ${base} site` : "Done — change is live on merge/deploy");
     await postEditPrComment(job);
     job.status = "done";
@@ -20661,6 +21064,37 @@ const server = http.createServer(async (req, res) => {
         // fetch the record instead of quietly rendering a blank.
         omitted: HISTORY_DB.LIST_OMIT,
       });
+    }
+    // A practice run of the TED checklist: read a task, understand it, and hand
+    // back the checklist and the comment it would post — without posting,
+    // cloning or changing anything. For judging how well a request was
+    // understood before a real run acts on it.
+    //   POST { taskId, liveUrl? }   liveUrl for a client this tool cannot resolve
+    if (p === "/api/ted-understand" && req.method === "POST") {
+      let body = {};
+      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      const taskId = String(body.taskId || "").replace(/\D/g, "");
+      if (!taskId) return json(res, 400, { error: "taskId required" });
+      try {
+        const task = await tedFetchJson(`/api/tasks/${taskId}`);
+        const comments = await tedTaskComments(taskId).catch(() => []);
+        const { instruction, media, links } = await tedRequestFrom(taskId, task, commentsFromPeople(comments));
+        let site = null;
+        try { site = await resolveClientSite(task.clientName, task.hubspotId || ""); } catch (e) { site = null; }
+        const liveUrl = String(body.liveUrl || (site && site.liveUrl) || "");
+        const t0 = Date.now();
+        const { checklist } = await tedUnderstand({ title: task.title, text: instruction, refImages: media, liveUrl, root: null, businessName: (site && site.businessName) || task.clientName, links });
+        const mention = await tedMemberByName(task.assignedToName);
+        return json(res, 200, {
+          taskId, seconds: Math.round((Date.now() - t0) / 1000), liveUrl,
+          site: site ? { businessName: site.businessName, githubRepo: site.githubRepo } : null,
+          siteNote: site ? "" : "this client is not linked to a site in the tool — a real run would stop before editing",
+          requestText: instruction, screenshots: media.length, checklist,
+          planComment: TED_REPORT.planComment(checklist, { jobId: "(practice run)", businessName: (site && site.businessName) || task.clientName, liveUrl, mention, imageCount: checklist.imageCount }),
+        });
+      } catch (e) {
+        return json(res, 502, { error: e.message });
+      }
     }
     if (p === "/api/job" ) {
       const id = u.searchParams.get("id");
