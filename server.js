@@ -300,6 +300,23 @@ if (!GEMINI_KEYS.length) console.warn("⚠ GEMINI_KEYS not set — all AI featur
 // Declared here, above the boot check that reads it — a `const` further down the
 // file is in its temporal dead zone while this runs, which fails at startup.
 const CLAUDE = require("./lib/llm/claude-call.js");
+// Jobs run strictly one at a time (processJobQueue), so every Claude call made
+// while one is running belongs to it — including calls that arrive through
+// localApi() over HTTP, which an async-context approach would lose. Each call
+// lands in the job's Logs drawer as one line, and in full on job.claudeCalls.
+let CURRENT_JOB = null;
+CLAUDE.onCall((rec) => {
+  const job = CURRENT_JOB;
+  if (!job) return;
+  (job.claudeCalls ||= []).push(rec);
+  if (job.claudeCalls.length > 200) job.claudeCalls.splice(0, job.claudeCalls.length - 200);
+  const i = job.currentStep;
+  (job.log ||= []).push({
+    t: Date.now(), step: i, label: `Claude call #${rec.n}`,
+    detail: `${rec.caller} · ${rec.kind} · ${rec.model} · ${rec.secs}s · prompt ${rec.promptChars} chars`
+      + (rec.error ? ` · FAILED: ${rec.error}` : ` → ${rec.responseChars} chars`),
+  });
+});
 const CLAUDE_ENABLED = process.env.CLAUDE_ENABLED !== "0";
 // Which provider actually served the build, for the step label the user reads.
 // "Generate pages (Stitch)" was hard-coded and stayed that way through three
@@ -3649,7 +3666,7 @@ function localApi(pathName, body, timeoutMs = 30 * 60 * 1000) {
 const JOB_STEPS = [
   "CRO audit — existing site", "Compose build prompt", "Generate pages (Stitch)",
   "Assemble site", "WordPress theme + PR",
-  "CI checks → auto-merge", "Theme activation watch", "CRO after-audit + comparison",
+  "CI checks → auto-merge", "Live site check", "CRO after-audit + comparison",
   // Runs as its OWN job (see runEnrichJob); this step mirrors its progress so the
   // build timeline shows the whole story and can link straight to that run.
   "Service pages + brand guide",
@@ -9470,11 +9487,13 @@ async function processJobQueue() {
   if (!id) return;
   JOB_RUNNING = true;
   const job = JOBS.get(id);
+  CURRENT_JOB = job || null;
   const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob };
   try { await ((job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
     JOB_RUNNING = false;
+    CURRENT_JOB = null;
     // Every job type ends up here regardless of runner. If its own runner didn't
     // already write a type-specific report (build/edit/perform-pr do), this is the
     // one place guaranteed to catch it, so no job type can finish silently.
@@ -9854,7 +9873,7 @@ async function runEnhancementJob(job) {
   }
 }
 
-// Steps 7 ("Theme activation watch"), 8 ("CRO after-audit + comparison") and the
+// Steps 7 ("Live site check" — was "Theme activation watch"), 8 ("CRO after-audit + comparison") and the
 // auto-enrich queue — factored out of runJob so a build that got everything merged
 // but then failed waiting on the mu-plugin (by far the most common failure here:
 // deploy/activation can lag past the ~10min poll window) can be RETRIED from this
@@ -9874,8 +9893,11 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
         const r = await fetch(job.liveUrl, { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
         clearTimeout(timer);
         const html = await r.text();
-        // Our pages always ship the section wrappers and the business name.
-        active = /g99-sec|elementor-widget-html/.test(html) && html.includes(String(job.businessName || "").slice(0, 12));
+        // Our pages ship the business name plus Elementor markup: html-widget pages
+        // carry g99-sec / elementor-widget-html, but a page the Elementor agent
+        // converted to native widgets may carry neither — so any rendered Elementor
+        // widget counts. A site without Elementor installed renders none of these.
+        active = /g99-sec|elementor-widget-|data-elementor-type/.test(html) && html.includes(String(job.businessName || "").slice(0, 12));
       } else {
         active = (await localApi("/api/theme-live", { url: job.liveUrl, slug })).active;
       }
@@ -9944,7 +9966,7 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
   notify(`✅ Beta site *${job.businessName}*: CRO ${job.before ? job.before.overall + "→" + job.after.overall : job.after && job.after.overall} · ${job.prUrl || ""}`);
 }
 
-// Manual retry entry point for the "Theme activation watch" step (and everything
+// Manual retry entry point for the "Live site check" step (and everything
 // after it) on a job that already failed there or later. Does NOT touch Stitch,
 // the PR, or CI — those are assumed already done (slug/prUrl/liveUrl are on the
 // job record). Runs under the same single-concurrency guard as the main queue so
@@ -21730,7 +21752,7 @@ const server = http.createServer(async (req, res) => {
         : enqueueJob(j.payload).job;
       return json(res, 202, { ok: true, jobId: nj.draftId });
     }
-    // Retry JUST the "Theme activation watch" step (and everything after it —
+    // Retry JUST the "Live site check" step (and everything after it —
     // CRO after-audit, auto-enrich) on a build job, in place, instead of re-running
     // Stitch/PR/CI. Only makes sense once the PR is already merged (job.themeSlug set).
     if (p === "/api/job-retry-step" && req.method === "POST") {
@@ -23693,6 +23715,14 @@ const server = http.createServer(async (req, res) => {
           };
           const target = await probeTarget(tmpG, body.liveUrl || onb.betaSiteUrl || "");
           console.log(`[gitops] target ${repo}: theme=${target.theme || "?"} elementor=${target.elementor} pro=${target.elementorPro} templates=[${target.templates.join(",")}] css→${target.cssTarget}${target.notes.length ? " · " + target.notes.join(" · ") : ""}`);
+          // Every page we ship is an Elementor document on elementor_canvas. Without
+          // Elementor, WordPress renders an empty body, and the control plugin rejects
+          // the template outright ("Invalid page template") — dripdocx, 2026-09-25.
+          // Stop here, before anything is committed. Only when the live probe actually
+          // answered: a failed fetch is not evidence that Elementor is missing.
+          if (!target.elementor && !target.notes.some((n) => n.startsWith("live probe failed"))) {
+            throw new Error(`Elementor is not installed on ${body.liveUrl || onb.betaSiteUrl || repo} — install and activate Elementor (and Elementor Pro) on the site, then retry. Nothing was pushed.`);
+          }
           // CSS delivery: default to inlining the stylesheet inside a hidden
           // per-page wrapper. The Customizer "Additional CSS" resource is verified
           // by exact byte compare and rolls the whole deploy back on any WordPress
