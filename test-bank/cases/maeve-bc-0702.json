@@ -1,0 +1,26 @@
+{
+  "id": "maeve-bc-0702",
+  "source": { "kind": "basecamp", "bucket": 47316069, "todo": 10048556803, "comment": "2026-07-02T09:35:59Z", "by": "Astha Pandey" },
+  "site": "maeve",
+  "requestedAt": "2026-07-02",
+  "request": {
+    "title": "Feedback on betasite (30/06/26)",
+    "text": "Remove pricing and add effects on the pictures (while hovering on the pictures we need to add effect too)\n[Screenshot 1]\nChange self assessment to: My Treatment Quiz\nthen route it here: https://uq0kizaj2kg.typeform.com/to/LtIOEu5z?typeform-source=maeveaesthetics.com\n[Screenshot 2]\nAdd this link for all book now buttons throughout the betasite\nhttps://www.joinblvd.com/b/maeveaesthetics/widget#/visit-type\nChange button to: Show More\nThen migrate this: https://maeveaesthetics.com/memberships-and-promos (Please migrate this page from live site to beta site and then add the link to the show more button)\n[Screenshot 3]\nAdd shop section on homepage and create layout like this: https://framework11.gogroth.com/ (Please move the whishlist icon here and move the text a little up)\n[Screenshot 4]\nChange to Show More and route it to about page\n[Screenshot 5]\nAdd their video here:\nRemove\n[Screenshot 6][Screenshot 7]\nMake sure the Shop on menu tab is clickable\nand membership:\n[Screenshot 8]\nAdd their Map and GBP on homepage\n[Screenshot 9]"
+  },
+  "items": [
+    { "id": "remove-pricing", "quote": "Remove pricing and add effects on the pictures", "capability": "text", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "hover-effect", "quote": "while hovering on the pictures we need to add effect too", "capability": "style", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "quiz-rename", "quote": "Change self assessment to: My Treatment Quiz", "capability": "menu", "expect": { "action": "do", "pages": ["header"] }, "acceptActions": ["do", "question"] },
+    { "id": "quiz-link", "quote": "then route it here: https://uq0kizaj2kg.typeform.com/to/LtIOEu5z", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "book-now-links", "quote": "Add this link for all book now buttons throughout the betasite https://www.joinblvd.com/b/maeveaesthetics/widget#/visit-type", "capability": "link", "expect": { "action": "do" } },
+    { "id": "show-more-button", "quote": "Change button to: Show More", "hint": "memberships", "capability": "text", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "migrate-memberships", "quote": "Please migrate this page from live site to beta site and then add the link to the show more button", "capability": "page-new", "expect": { "action": "person" } },
+    { "id": "shop-section", "quote": "Add shop section on homepage and create layout like this: https://framework11.gogroth.com/", "capability": "design", "expect": { "action": "person" }, "acceptActions": ["person", "question"] },
+    { "id": "show-more-about", "quote": "Change to Show More and route it to about page", "capability": "link", "needsImage": true, "expect": { "action": "do", "pages": ["/"] }, "acceptActions": ["do", "question"] },
+    { "id": "add-video", "quote": "Add their video here:", "capability": "video", "needsImage": true, "expect": { "action": "person" }, "acceptActions": ["person", "question"] },
+    { "id": "remove-it", "quote": "Remove", "hint": "remove section screenshot", "capability": "section", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "shop-menu-clickable", "quote": "Make sure the Shop on menu tab is clickable", "capability": "menu", "expect": { "action": "do", "pages": ["header"] } },
+    { "id": "map-gbp", "quote": "Add their Map and GBP on homepage", "capability": "section", "expect": { "action": "person" }, "acceptActions": ["person", "do", "question"],
+      "note": "Needs the embed code; the team added a map widget." }
+  ]
+}

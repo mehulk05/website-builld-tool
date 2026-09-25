@@ -1,0 +1,24 @@
+{
+  "id": "maeve-bc-0716-qa",
+  "source": { "kind": "basecamp", "bucket": 47316069, "todo": 10097875616, "comment": "2026-07-16", "by": "Astha Pandey (QA round), team reply Billkis Begam" },
+  "site": "maeve",
+  "requestedAt": "2026-07-16",
+  "request": {
+    "title": "Feedback and changes from QA (15/07/26)",
+    "text": "Font:\n[Screenshot 1]\nMake the images clickable as well just like the title and make sure to route them correctly on the correct pages:\nNatural Injectable Results: https://maeveaesthetics.gogroth.com/maeve-aesthetics-injector-academy/\nSkin Health: https://maeveaesthetics.gogroth.com/maeve-aesthetics-service/\n[Screenshot 2]\non homepage - pictures with overlapping txt - make the picture a bit darker so the overlapping txt can be readable\n[Screenshot 3]\nChange the following to:\n[Screenshot 4]\nThis is routing to incorrect page please fix\n[Screenshot 5]\nAdd 6 more reviews here from their GBP:\n[Screenshot 6]\nGwoth99 link not working please fix\n[Screenshot 7]\nAbout page and Membership page:\nNote: remove the rest of lead capture form on this page and other pages except the contact form section\n[Screenshot 8][Screenshot 9]\nhttps://maeveaesthetics.gogroth.com/services/facial-filler-in-buffalo-ny/\nChange picture to: File #: 1932956990\n[Screenshot 10]\nhttps://maeveaesthetics.gogroth.com/maeve-aesthetics-injector-academy/\nRemove the hyperlink\n[Screenshot 11]\nRoute this to book now link\n[Screenshot 12]\nHerospace video - Please fix the quality\nOverlapping txt from the video"
+  },
+  "items": [
+    { "id": "font", "quote": "Font:", "hint": "font change screenshot", "capability": "style", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "images-clickable", "quote": "Make the images clickable as well just like the title and make sure to route them correctly ... Natural Injectable Results ... Skin Health", "capability": "link", "expect": { "action": "do", "pages": ["/"] }, "acceptActions": ["do", "question"] },
+    { "id": "darken-pictures", "quote": "on homepage - pictures with overlapping txt - make the picture a bit darker so the overlapping txt can be readable", "capability": "style", "expect": { "action": "do", "pages": ["/"] } },
+    { "id": "change-following", "quote": "Change the following to:", "capability": "text", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "wrong-route", "quote": "This is routing to incorrect page please fix", "capability": "link", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "gbp-reviews", "quote": "Add 6 more reviews here from their GBP", "capability": "content", "needsImage": true, "expect": { "action": "person" }, "acceptActions": ["person", "question"] },
+    { "id": "g99-link", "quote": "Gwoth99 link not working please fix", "capability": "link", "needsImage": true, "expect": { "action": "do", "pages": ["footer"] }, "acceptActions": ["do", "question"] },
+    { "id": "remove-lead-forms", "quote": "remove the rest of lead capture form on this page and other pages except the contact form section", "hint": "About page and Membership page", "capability": "section", "needsImage": true, "expect": { "action": "do", "pages": ["/about/", "/memberships-promos/"] }, "acceptActions": ["do", "question"] },
+    { "id": "filler-photo", "quote": "Change picture to: File #: 1932956990", "hint": "facial filler", "capability": "image-new", "expect": { "action": "person" } },
+    { "id": "academy-unlink", "quote": "Remove the hyperlink", "hint": "injector academy", "capability": "link", "needsImage": true, "expect": { "action": "do", "pages": ["/maeve-aesthetics-injector-academy/"] }, "acceptActions": ["do", "question"] },
+    { "id": "route-book-now", "quote": "Route this to book now link", "capability": "link", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "hero-video", "quote": "Herospace video - Please fix the quality. Overlapping txt from the video", "capability": "video", "expect": { "action": "person" } }
+  ]
+}

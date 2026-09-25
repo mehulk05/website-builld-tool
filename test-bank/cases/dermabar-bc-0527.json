@@ -1,0 +1,38 @@
+{
+  "id": "dermabar-bc-0527",
+  "source": { "kind": "basecamp", "bucket": 45704850, "todo": 9930924727, "comment": "2026-05-27T11:25:39Z", "by": "Joanna San Miguel (US PM)" },
+  "site": "dermabar",
+  "requestedAt": "2026-05-27",
+  "request": {
+    "title": "Beta site feedback",
+    "text": "please add blogs\nherospace - Remove the added nude color texture onn the video. It looks better without it like in the approved mock up\n[Screenshot 1]remove this\n[Screenshot 2]keep all these logos and add more. They should be continuosly moving please\n[Screenshot 3]\nhomepage\nremove the owner's name here\n[Screenshot 4]\nthe highlighted hyperlinks text are not readable, can we change the font color please\n[Screenshot 5]\nchange to\nSkin Remodelling - https://www.dermabar.ca/skin\nBody Menu - https://www.dermabar.ca/body\n[Screenshot 6]\nshow what products they really offer\nremove the placeholder text - not needed\nmake sure these are clickable and also the view all products button\n[Screenshot 7]when you click on About financing it opens as new tab. keep them on current tab please\n[Screenshot 8]remove OUR gallery section\n[Screenshot 9]\nremove text and for the title change to Have a question?\nFill out the form below, and a member of our team will be in touch shortly.\nwe need to have the same questions as the current one https://www.dermabar.ca/contact\nthe boxes, make them thicker like how it is on mock up\nadd booking button in header\nanywhere with hyperlink text change the font color or make it bold so it is easy to read\nabout page - the video here we can add the same video as the herospace\ncontact page -\nadd a map that links to their GBP\nmove this to second line\nchange terms and conditions to terms and policy https://www.dermabar.ca/terms---policy\nremove their tiktok\ncan we arrange these based on category https://dermabar-ca.gogroth.com/services/\nhttps://dermabar-ca.gogroth.com/portfolio/injectables/ missing other services\nshould be skin remodeling\nhttps://dermabar-ca.gogroth.com/portfolio/teeth-whitening/ align the image to the content length"
+  },
+  "items": [
+    { "id": "add-blogs", "quote": "please add blogs", "capability": "content", "expect": { "action": "person" } },
+    { "id": "hero-texture", "quote": "herospace - Remove the added nude color texture onn the video", "capability": "style", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "remove-this", "quote": "remove this", "capability": "section", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "logos-scroll", "quote": "keep all these logos and add more. They should be continuosly moving please", "capability": "setting", "needsImage": true, "expect": { "action": "person" }, "acceptActions": ["person", "do", "question"],
+      "note": "Adding more logos needs images; making the strip scroll is a widget setting." },
+    { "id": "owner-name", "quote": "remove the owner's name here", "capability": "text", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "link-color", "quote": "the highlighted hyperlinks text are not readable, can we change the font color please", "capability": "style", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "menu-labels-links", "quote": "change to Skin Remodelling - https://www.dermabar.ca/skin Body Menu - https://www.dermabar.ca/body", "capability": "link", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "real-products", "quote": "show what products they really offer", "capability": "ecommerce", "expect": { "action": "person" } },
+    { "id": "placeholder-text", "quote": "remove the placeholder text - not needed", "capability": "text", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "products-clickable", "quote": "make sure these are clickable and also the view all products button", "capability": "link", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "financing-same-tab", "quote": "when you click on About financing it opens as new tab. keep them on current tab please", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "remove-gallery", "quote": "remove OUR gallery section", "capability": "section", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "form-title", "quote": "for the title change to Have a question? Fill out the form below, and a member of our team will be in touch shortly.", "capability": "text", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "form-questions", "quote": "we need to have the same questions as the current one https://www.dermabar.ca/contact", "capability": "form", "expect": { "action": "person" } },
+    { "id": "form-boxes", "quote": "the boxes, make them thicker like how it is on mock up", "capability": "style", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "header-booking", "quote": "add booking button in header", "capability": "section", "expect": { "action": "do", "pages": ["header"] }, "acceptActions": ["do", "question", "person"] },
+    { "id": "all-link-bold", "quote": "anywhere with hyperlink text change the font color or make it bold so it is easy to read", "capability": "style", "expect": { "action": "do" } },
+    { "id": "about-video", "quote": "about page - the video here we can add the same video as the herospace", "capability": "video", "expect": { "action": "do" }, "acceptActions": ["do", "person", "question"] },
+    { "id": "contact-map", "quote": "contact page - add a map that links to their GBP", "capability": "section", "expect": { "action": "person" }, "acceptActions": ["person", "question"] },
+    { "id": "terms-rename", "quote": "change terms and conditions to terms and policy https://www.dermabar.ca/terms---policy", "capability": "menu", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "remove-tiktok", "quote": "remove their tiktok", "capability": "section", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "services-by-category", "quote": "can we arrange these based on category https://dermabar-ca.gogroth.com/services/", "capability": "section", "expect": { "action": "person" }, "acceptActions": ["person", "question", "do"] },
+    { "id": "injectables-missing", "quote": "https://dermabar-ca.gogroth.com/portfolio/injectables/ missing other services", "capability": "clarify", "expect": { "action": "question" }, "acceptActions": ["question", "person"] },
+    { "id": "skin-remodeling", "quote": "should be skin remodeling", "capability": "text", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "image-align", "quote": "align the image to the content length", "hint": "teeth whitening", "capability": "style", "expect": { "action": "do" }, "acceptActions": ["do", "question"] }
+  ]
+}

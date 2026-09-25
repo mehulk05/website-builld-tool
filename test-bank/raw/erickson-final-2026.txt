@@ -1,0 +1,601 @@
+
+=== 2026-09-02T20:39:59.964Z Mark David Buscayno
+2nd batch [attachment] [attachment] :
+Now on this page - https://ericksondermatology.gogroth.com/dr-erickson-dermatologist/
+[attachment]Instead of “Dr. Erickson” at the top it should say something like “Meet Dr. Erickson” or
+“Meet the Doctor”. Increase the size of the font slightly (green highlight) to make Board-Certified
+Dermatologist a bit more pronounced.
+On this page - https://ericksondermatology.gogroth.com/reviews/
+[attachment]Fix the button, it shows pure black.
+Also linked the GBP reviews and Facebook reviews.
+On this page - https://ericksondermatology.gogroth.com/services/sweat-reduction-miradry-in-chicago-il/
+[attachment]Typo- 2 T’s in “Treatment” and no space between the words REDUCTIONTREATMENT
+It should be Benefits of Sweat Reduction Treatment
+Also fix the title layout it doesn't look good.
+-
+Next go to Before and After Care Tips section:
+[attachment]First statement with the shave 24 hrs before is incorrect
+Update it with - Patients are to shave 4-6 days before their treatment and avoid shaving after that.
+-
+Next on this section - Why Choose Erickson Cosmetic Dermatology & Lifestyle Medicine for Sweat Reduction / miraDry®:
+[attachment]I think this is a mistake, we need to delete this part. Because on other pages this section should only show 4 box in one line. That statement shows it's a title so get rid on it.
+Now we need to fix the Title size on all pages, for the client the titles or taglines are so big, we need to change the layout and make them look good:
+ [attachment][attachment]
+Those are just samples, but it looks like it's applied to all pages.
+On this page - https://ericksondermatology.gogroth.com/before-after-gallery/
+Specifically to this part:
+[attachment]The client wants to change the name to Wrinkle Relaxer Gallery.
+Next on this page - https://ericksondermatology.gogroth.com/procedure/before-after-photos/other-procedures/
+[attachment]
+There are no labels to any of the photos in the “Other Procedures” section of the gallery
+It should show like this from the live website - https://ericksondermatology.com/procedure/before-after-photos/other-procedures/
+[attachment]On this page - https://ericksondermatology.gogroth.com/services/cellulite-reduction-in-chicago-il/
+Go to this section:
+[attachment]You may add learn more or linked them to the correct pages.
+On this page - https://ericksondermatology.gogroth.com/services/acne-treatments-in-chicago-il/
+[attachment]These section don’t have a “Learn More” button for the applicable treatments
+How can it be fixed: Add “Learn More” buttons to each of the services that will take them to the respective treatment page
+Same with the other - https://ericksondermatology.gogroth.com/services/rosacea-treatment-in-chicago-il/
+[attachment]Add “Learn More” buttons to each of the services that will take them to the respective treatment page
+Same on this page - https://ericksondermatology.gogroth.com/services/laser-resurfacing-in-chicago-il/
+[attachment]Add “Learn More” buttons to each of the services that will take them to the respective treatment page
+Also fix the box make it 3 by 3. Now it shows 4 by 2
+On this page - https://ericksondermatology.gogroth.com/services/ultherapy-in-chicago-il/
+[attachment]Ultherapy is performed by the Nurses not Dr. E
+Update it to:
+This cosmetic treatment is expertly performed by a highly trained Registered Nurse (RN) using a handheld ultrasound device. Depending on the region where the treatment is being performed, the patient may be given a topical anesthetic to ensure a pain-free experience.
+Ultrasound waves will be emitted into the skin in a precise manner. These waves heat the deeper layers of the epidermis to encourage collagen production. This ensures a tightening effect without negatively affecting the surface of the skin.
+Most patients will need one to two treatments. Each treatment session can last anywhere from an hour to an hour and a half, depending on the number and size of the areas that are being treated.
+Check this feedback from the client:
+ [attachment][attachment]
+So those are just examples. All the services or titles that should have trademarks should be showing on the beta site. Also the size matters.
+On this page - https://ericksondermatology.gogroth.com/services/skin-tightening-in-chicago-il/
+[attachment]The no downtime depends on the kind of Skin tightening service recommended. In
+addition, the warm massage statement is also incorrect and only refers to Nuera.
+So remove NO DOWNTIME and COMFORTABLE TREATMENT. Let's change it to:
+Minimal Downtime
+Downtime varies depending on which skin tightening treatment is right for you. Your provider will walk you through what to expect during your consultation.
+On this page - https://ericksondermatology.gogroth.com/services/emsculpt-in-chicago-il/
+[attachment]Change to: You want to firm and tighten your Stomach/Abs, Arms, Buttocks, and Thighs.
+On this page - https://ericksondermatology.gogroth.com/services/blepharoplasty-in-chicago-il/
+[attachment]Update this to:
+No. You'll be given local anesthesia to numb the area, so you won't feel pain during the procedure. Afterward, discomfort, swelling, and bruising are common but manageable with cold compresses and medicine.
+-
+Also go to this part:
+[attachment]Update it with:
+Dr. Erickson uses local anesthesia to keep you comfortable. She makes small, precise incisions within the natural folds of your eyelids to remove or reposition any extra skin, fat, or muscle. The incisions are then carefully closed, and you'll be able to go home the same day.
+On this page - https://ericksondermatology.gogroth.com/services/kybella-in-chicago-il/
+[attachment]Fix the sentence on those bullets. It doesn't look good at all
+On this page - https://ericksondermatology.gogroth.com/services/vampire-facelift-in-chicago-il/
+[attachment]Steps 3 and 4 are incorrect. Filler and PRP injection are not two separate steps. The filler
+So remove Step 4. Then Step should be:
+Step 3: Blended Injection
+The PRP is blended with dermal filler, and the combined mixture is injected into areas of volume loss or wrinkles. This approach provides immediate lift and shape from the filler while the PRP supports healing and stimulates collagen for longer-lasting results.
+On this page - https://ericksondermatology.gogroth.com/services/dermal-fillers-in-chicago-il/
+[attachment]Addtional feedback from the client:
+[attachment]
+[attachment]
+On this page - https://ericksondermatology.gogroth.com/services/keraduo-hair-restoration-in-chicago-il/
+Currently this is what we have:
+[attachment]The client is requesting to change this to:
+What Is KeraDUO?
+KeraDUO is a customized, painless hair restoration treatment developed and performed by Dr. Erickson. Unlike standardized laser treatments, KeraDUO is tailored to each patient's scalp condition and unique pattern of hair loss. The treatment combines three proven components: therapeutic laser energy, KeraFactorMD® serum, and red light therapy.
+The laser component helps stimulate circulation and activate hair follicles in a gentle, comfortable, and non-invasive way, while the KeraFactorMD® serum delivers a concentrated blend of bio-identical growth factors and proteins that support the natural hair growth cycle. At the end of each session, patients wear a red light therapy cap for several minutes, which helps support follicle activity and promote a healthy scalp environment for growth. Together, these technologies work synergistically to strengthen existing hair, reduce shedding, and promote thicker, healthier regrowth over time — all with no pain, needles, or downtime.
+Benefits of KeraDUO Hair Restoration
+KeraDUO offers a comprehensive, painless approach to hair restoration with benefits that include:
+Improved scalp circulation
+Activation of dormant hair follicles
+Reduced hair shedding
+Stronger, thicker hair strands
+Enhanced scalp health
+Support for follicle activity through red light therapy
+Non-surgical and drug-free treatment
+No downtime or recovery
+On this page - https://ericksondermatology.gogroth.com/services/ppp-removal-in-chicago-il/
+[attachment]Update this box to:
+Trusted by Patients Across the Country
+Our clinic is known for professionalism, cleanliness, and compassionate care — trusted by patients throughout Chicago, across the country, and around the world, with many traveling from out of state and abroad specifically for this procedure.
+On this page - https://ericksondermatology.gogroth.com/services/clearsilk-treatment-in-chicago-il/
+[attachment]Dr. Erickson typically does not perform ClearSilk, it is mostly the nurses. This needs to be conveyed differently.
+How can it be fixed Clarify with something along the lines of “Dr. Erickson over sees each ClearSilk treatment
+which are typically performed by her highly trained RN’s..” (Experienced professionals)
+Update it to:
+Experienced Care Team
+Dr. Erickson oversees each ClearSilk® treatment, which is typically performed by her highly trained registered nurses, backed by her years of experience in cosmetic dermatology.
+-
+Also same with this page - https://ericksondermatology.gogroth.com/services/moxi-in-chicago-il/
+[attachment]
+Update it to:
+Experienced Care Team
+Dr. Erickson oversees each MOXI® treatment, performed with meticulous attention to detail and patient goals by her highly trained team.
+On this page - https://ericksondermatology.gogroth.com/services/forever-young-bbl-in-chicago-il/
+The client is requesting that we just migrate this page from the live - https://ericksondermatology.com/services/lasers/forever-young-bbl/
+The reason is the content we create for this page - https://ericksondermatology.gogroth.com/services/forever-young-bbl-in-chicago-il/ are incorrect.
+So migrate everything.
+On this page - https://ericksondermatology.gogroth.com/services/nutraceuticals-supplements-in-
+chicago-il/
+[attachment]Update this whole section:
+What to Expect During Your Initial Visit
+Dr. Erickson makes the process simple and personalized. Here's what you can expect:
+Step 1: Consultation
+You'll meet with Dr. Erickson to discuss your health history, current concerns, and lifestyle habits.
+Step 2: Assessment
+Based on your consultation and any lab work, Dr. Erickson will identify where support is needed.
+Step 3: Personalized Supplement Recommendations
+You'll receive supplement recommendations tailored to your individual health goals, needs, and preferences.
+Step 4: Ongoing Support
+Follow-up visits or calls ensure your recommendations are working well. Adjustments are made as needed.
+On this page - https://ericksondermatology.gogroth.com/services/biote-hormone-therapy-in-chicago-il/
+[attachment]Update this to:
+Step 4: Follow-Up and Monitoring
+We schedule follow-up appointments to monitor your progress and make adjustments to your treatment as needed. Pellets wear off over time and will need to be replaced — typically every 3-4 months for female patients and every 6 months for male patients.
+On this page - https://ericksondermatology.gogroth.com/services/medical-weight-management-in-chicago-il/
+[attachment]On this section, we need to linked them to the correct pages.
+Additional feedback:
+[attachment]Go to the live website and check this:
+[attachment]
+ [attachment][attachment][attachment][attachment]
+Kindly make sure to check all pages we migrated from the live website all should be working. Also on the search bar, all pages from the live site should be searchable also on the beta site:
+[attachment]The client wants to make sure that all pages are present so he decide to add a search icon or bar on the beta site, check with the team on where we can add this on the homepage header.
+Additional feedback:
+[attachment]So it should show:
+SEPT 26 | OCT 17 | NOV 7 | DEC 12
+[attachment][attachment]
+
+=== 2026-09-03T04:34:26.630Z Anurag Kumar
+[attachment]
+
+=== 2026-09-03T12:15:41.757Z Gajanan Patil
+[attachment] 
+All the changes below are done. We are working on other points.
+[attachment]What is wrong: The ECD logo on the home page (marked in green) should be larger and clearer. Not too big but, you can’t even see the “Cosmetic Dermatology & Lifestyle Medicine” part of the logo under “Erickson”. The book appointment and other tabs (About, gallery, services…) are clearer than our actual logo - Done
+(Below you will see examples of other offices to reference what I am trying to convey):
+How can it be fixed: Make the logo slightly bigger. Use the reference below forr examples of other offices/websites where the logo is clear but also aligns and fits well with other menu bar items - Done
+[attachment]
+[attachment]After
+ [attachment][attachment]
+On this page - https://ericksondermatology.gogroth.com/about-us/ - Done
+[attachment]Let's remove that photo as this is not related to the other photo. - Done
+After
+[attachment]On the home page go to this section: - Done
+[attachment]Instead of OUR SERVICES, it should be OUR PRODUCTS - Done
+Next go to these sections: - Done
+[attachment]
+[attachment]For the logos, the movement should go left, then change the movement to continue moving instead of pausing. - Done
+Then for the IG feed section near footer, this movement should go right and change the movement also to continue moving.
+The movement of both section should be 1x speed.
+Next on all section where the address is showing, you may check everything on the website: - Done
+[attachment][attachment]The format should be: - Done
+737 N. Michigan Ave. 
+Suite 900 
+Chicago, IL 60611
+After
+ [attachment][attachment]
+Now we need to update the photos on the beta site, the client is requesting if we can use the same photo they got on the live website. I will provide the task below: - Done
+On this page - https://ericksondermatology.gogroth.com/services/neuromodulators-in-chicago-il/
+First on the alignment this should be named - Wrinkle Relaxers (Tox)
+Change the photos, we can use the one they got on the live website - - Done
+ https://ericksondermatology.com/services/neuromodulators/
+After
+[attachment]Next for Dermal Fillers - https://ericksondermatology.gogroth.com/services/dermal-fillers-in-chicago-il/
+First update the photos, get them on the live website - - Done
+ https://ericksondermatology.com/services/dermal-fillers/
+Then the client is requesting to migrate this section to the beta site page for dermal fillers:
+[attachment]
+Make sure to maintain the links from that section and should be redirect on those pages, we probably need to recheck if those pages are already existing on the beta site. If not we need to migrate them. - Working on migration pages here.
+After
+[attachment]Next one is on this page - https://ericksondermatology.gogroth.com/services/acne-treatments-in-chicago-il/
+Same update the photos, get them from this page - Done
+https://ericksondermatology.com/services/acne/
+Then there is also a specific section we need to migrate on the beta site: - Done
+[attachment]
+Same maintain the links on that section, if those pages are not existing on the beta site, we need to migrate them. - Done
+Next page is - https://ericksondermatology.gogroth.com/services/acne-scar-treatment-in-chicago-il/
+The name of this on the service alignment is Acne Scarring - Done
+So same update the photos from the live website - - Done
+https://ericksondermatology.com/services/acne-scar/
+then you will also see this section:
+[attachment]Instead of migrating it, just migrate the links from that section and linked them on this setion on the beta site:
+[attachment]You may also add the button below that section for BEFORE & AFTERS - Done
+Next page is - https://ericksondermatology.gogroth.com/services/non-surgical-facelift-in-chicago-il/
+Same we need to update the photos from the live website - Done
+https://ericksondermatology.com/services/non-surgical-facelift/
+Same on this page - https://ericksondermatology.gogroth.com/services/vampire-facelift-in-chicago-il/
+Update the photos from the live website - https://ericksondermatology.com/services/skin-tightening/vampire-facelift/ - Done
+Same on this page - https://ericksondermatology.gogroth.com/services/rf-microneedling-in-chicago-il/
+Update the photos from the live website -https://ericksondermatology.com/services/skin-tightening/rf-microneedling/ - Done
+Same on this page - https://ericksondermatology.gogroth.com/services/rhinophyma-in-chicago-il/
+Update the photos from the live website - Done
+https://ericksondermatology.com/services/rhinophyma/
+Also create a new section on the beta site and migrate this to live website: - Done
+[attachment]after
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/blepharoplasty-in-chicago-il/
+Update the photos from the live website - Done
+https://ericksondermatology.com/services/blepharoplasty/
+after
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/double-chin-reduction-in-chicago-il/
+Update the photos from the live website - Done
+https://ericksondermatology.com/services/double-chin-reduction/
+Same on this page - https://ericksondermatology.gogroth.com/services/coolsculpting-in-chicago-il/
+Update the photos from the live website - Done
+https://ericksondermatology.com/services/coolsculpting-elite/
+[attachment]
+
+=== 2026-09-07T12:13:58.548Z Gajanan Patil
+This page needs to be migrated to the beta site  - Done
+https://ericksondermatology.com/services/pureimpact-treatment/
+Maintain the photos
+After
+https://ericksondermatology.gogroth.com/services/pureimpact-treatment-in-chicago-il/ 
+On this page - https://ericksondermatology.gogroth.com/services/emsculpt-in-chicago-il/
+Update the photos from the live website  - Done
+https://ericksondermatology.com/services/emsculpt/
+Also migrate this section, add it next to Before and After Care Tips section, again add the CTA button also which links to https://ericksondermatology.com/procedure/before-after-photos/emsculpt/
+[attachment]
+If this page is not on the beta site then migrate it.
+after
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/vein-treatments-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/vein-treatments/
+Same on this page - https://ericksondermatology.gogroth.com/services/skin-tightening-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/skin-tightening/
+Same on this page - https://ericksondermatology.gogroth.com/services/cellulite-reduction-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/cellulite-reduction/
+Same on this page - https://ericksondermatology.gogroth.com/services/sweat-reduction-miradry-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/sweat-reduction/
+Same on this page - https://ericksondermatology.gogroth.com/services/laser-hair-removal-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/laser-hair-removal/
+Same on this page - https://ericksondermatology.gogroth.com/services/non-surgical-butt-lift-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/non-surgical-butt-lift/
+Same on this page - https://ericksondermatology.gogroth.com/services/forever-young-bbl-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/lasers/forever-young-bbl/
+Same on this page - https://ericksondermatology.gogroth.com/services/halo-in-chicago-il/
+Update the photos from the live website - Done
+https://ericksondermatology.com/services/lasers/halo/
+Same on this page - https://ericksondermatology.gogroth.com/services/moxi-in-chicago-il/
+Update the photos from the live website  - Done
+https://ericksondermatology.com/services/lasers/moxi/
+Same on this page - https://ericksondermatology.gogroth.com/services/clearsilk-treatment-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/lasers/clear-silk/
+Same on this page - https://ericksondermatology.gogroth.com/services/acupulse-co2-laser-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/lasers/acupulse/
+Same on this page - https://ericksondermatology.gogroth.com/services/laser-resurfacing-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/lasers/
+Then migrate this section with the other links to the beta site: - Done
+[attachment]after
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/aviclear-for-acne-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/lasers/aviclear/
+Same on this page - https://ericksondermatology.gogroth.com/services/rosacea-treatment-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/lasers/rosacea/
+Migrate this to the beta site next to Before and After Care Tips section: - Done
+[attachment]Make sure to link those Buttons, check the list on the beta site if those pages do not exist then migrate them also. - Done
+after
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/sciton-profractional-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/lasers/profractional-sciton/
+Migrate this to the beta site next to Before and After Care Tips section: - Done
+[attachment]Make sure to link those Buttons, check the list on the beta site if those pages do not exist then migrate them also.
+After
+[attachment]
+Same on this page - https://ericksondermatology.gogroth.com/services/m22-photofractional-resurfx-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/lasers/m22-photofractional-resurfx/
+After
+[attachment]
+
+=== 2026-09-08T13:06:29.833Z Gajanan Patil
+Same on this page - https://ericksondermatology.gogroth.com/services/ppp-removal-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/sexual-wellness/ppp-removal/
+Migrate this to the beta site next to Before and After Care Tips section: - Done
+[attachment]Make sure to link those Buttons, check the list on the beta site if those pages do not exist then migrate them also. - Done
+after
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/prp-hair-rejuvenation-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/hair-rejuvenation/prp/
+Migrate this to the beta site next to Before and After Care Tips section: - Done
+[attachment]Make sure to link those Buttons, check the list on the beta site if those pages do not exist then migrate them also. - Done
+After
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/trichoscopy-diagnostic-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/hair-rejuvenation/trichoscopy-diagnostic/
+Same on this page - https://ericksondermatology.gogroth.com/services/biote-hormone-therapy-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/biote-hormone-replacement/
+Same on this page - https://ericksondermatology.gogroth.com/services/medical-weight-management-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/weight-management/
+Migrate this to the beta site next to Before and After Care Tips section: - Done
+[attachment]Make sure to link those Buttons, check the list on the beta site if those pages do not exist then migrate them also. - Done
+After
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/vitamindrip-vitamin-nad-injections-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/nutraceuticals-supplements/vitamindrip-vitamin-injections/
+Same on this page - https://ericksondermatology.gogroth.com/services/nutraceuticals-supplements-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/nutraceuticals-supplements/
+We need also to migrate this section to the beta site next to Benefits of Nutraceuticals / Supplements section: - Done
+[attachment]Make sure to linked everything CTA buttons and other pages that was link on that section to the beta site - Done
+After
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/sexual-wellness-for-men-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/for-him/
+Also on this section: - Done
+[attachment]Add Learn More (which directs to a content page) and Book Now (which takes the visitor - Done
+directly to booking that specific service). Refer to our existing website. - https://ericksondermatology.com/services/for-him/
+Lastly fix the layout blurbs it should be 3 by 3 - Done
+After
+[attachment]Same on this page - https://ericksondermatology.gogroth.com/services/hair-rejuvenation-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/hair-rejuvenation/
+Same on this page - https://ericksondermatology.gogroth.com/services/coolsculpting-for-men-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/men/coolsculpting-elite/
+After
+[attachment]
+
+=== 2026-09-09T12:52:57.767Z Gajanan Patil
+[attachment] 
+Same on this page - https://ericksondermatology.gogroth.com/services/hydrafacial-glass-duo-facial-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/spa/hydrafacial/
+-
+Also on this page we need to add BOOK NOW under the blurbs on the Our HydraFacial® Packages section, you can get the links on the live website, under Explore Our HydraFacial Treatment Packages: - Done
+[attachment]after
+[attachment]
+Same on this page - https://ericksondermatology.gogroth.com/services/chemical-peels-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/spa/chemical-peels/
+Same on this page - https://ericksondermatology.gogroth.com/services/dermaplaning-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/spa/dermaplaning/
+Same on this page - https://ericksondermatology.gogroth.com/services/microneedling-with-prp-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/spa/vampire-facial/
+Migrate these pages to the beta site - - Done
+https://ericksondermatology.com/services/sexual-wellness/bocox/
+https://ericksondermatology.com/services/sexual-wellness/p-shot/
+https://ericksondermatology.com/services/for-him/penis-laser-resurfacing/
+https://ericksondermatology.com/services/sexual-wellness/o-shot/
+https://ericksondermatology.com/services/sexual-wellness/femtouch/
+https://ericksondermatology.com/services/sexual-wellness/labiaplasty/
+Same on this page - https://ericksondermatology.gogroth.com/services/sexual-wellness-for-women-in-chicago-il/ - Done
+Update the photos from the live website - https://ericksondermatology.com/services/for-her/
+-
+Also on this setion, Our Sexual Wellness Treatment Options section, we need to link Learn more and book now based on the live site: - Done
+[attachment]Also fix the title on that section: - Done
+[attachment]It should say:
+Her Sexual Wellness Treatment Options
+Now go to this section:
+[attachment]For patients to scroll through the different treatments/procedures under each service  category, they have to click the dots individually vs. just being able to click through with arrow. The arrow doesn’t have to be too bold but a slight opaque one even. Additionally, the order of the services needs to be modified (see following slides) - Done
+How can it be fixed: Add arrows to the right and left side in a grey color or it's up to you as long as it compliments the design and layout. I recommend check it with the design team. - Done
+-
+Also same section, Overall, all the services under each category need to be re-organized by “popularity/demand” - Done
+[attachment]Kindly follow this alignment from the client and apply it to all areas where those services are showing. Follow the updated services we fix above. - Done
+Once we are good on aligning the services on the main menu we should apply this also on this section, make sure photos are also updated: - Done
+[attachment]Also can we add Medical Dermatology next to EYES? - - Done
+https://ericksondermatology.gogroth.com/services/medical-dermatology-in-chicago-il/
+after
+ [attachment][attachment]
+Once we are done on aligning the services on the home page, go to this page - - Done
+ https://ericksondermatology.gogroth.com/services/
+Make sure to align them also based on the alignment we had above. - Done
+After
+[attachment]
+
+=== 2026-09-10T12:06:26.200Z Gajanan Patil
+Next for Dermal Fillers - https://ericksondermatology.gogroth.com/services/dermal-fillers-in-chicago-il/
+First update the photos, get them on the live website - Done
+ https://ericksondermatology.com/services/dermal-fillers/
+after
+[attachment]Then the client is requesting to migrate this section to the beta site page for dermal fillers: - Done
+[attachment]
+Make sure to maintain the links from that section and should be redirect on those pages, we probably need to recheck if those pages are already existing on the beta site. If not we need to migrate them. - Done
+After
+[attachment]
+First on this page - https://ericksondermatology.gogroth.com/skin-care-products/
+We need to update the photos or logos of the those products, based from the client some of the logo's are incorrect, kindly check there square site - Provide the logos which are incrrect because already we have added from google search so please help here.
+ https://ericksondermatologystore.square.site/
+-
+Then on this new page on the beta site - - Done
+ https://ericksondermatology.gogroth.com/services/skin-care-products-in-chicago-il/
+[attachment]Make sure also to linked them on there correct landing page based on this page - - Done
+ https://ericksondermatology.gogroth.com/skin-care-products/
+After
+[attachment]Note: All Batch 1 points are completed, and we are working on Batch 2 now. Kindly check once.
+
+=== 2026-09-11T13:05:16.194Z Gajanan Patil
+[attachment] 
+Now on this page - https://ericksondermatology.gogroth.com/dr-erickson-dermatologist/
+[attachment]Instead of “Dr. Erickson” at the top it should say something like “Meet Dr. Erickson” or
+“Meet the Doctor”. Increase the size of the font slightly (green highlight) to make Board-Certified - Done
+Dermatologist a bit more pronounced.
+On this page - https://ericksondermatology.gogroth.com/reviews/
+[attachment]Fix the button, it shows pure black. - G99 team is working here
+Also linked the GBP reviews and Facebook reviews.
+On this page - https://ericksondermatology.gogroth.com/services/sweat-reduction-miradry-in-chicago-il/ - Done
+[attachment]Typo- 2 T’s in “Treatment” and no space between the words REDUCTIONTREATMENT
+It should be Benefits of Sweat Reduction Treatment
+Also fix the title layout it doesn't look good.
+-
+Next go to Before and After Care Tips section: - Done
+[attachment]First statement with the shave 24 hrs before is incorrect - Done
+Update it with - Patients are to shave 4-6 days before their treatment and avoid shaving after that.
+-
+Next on this section - Why Choose Erickson Cosmetic Dermatology & Lifestyle Medicine for Sweat Reduction / miraDry®: - Done
+[attachment]I think this is a mistake, we need to delete this part. Because on other pages this section should only show 4 box in one line. That statement shows it's a title so get rid on it.
+Now we need to fix the Title size on all pages, for the client the titles or taglines are so big, we need to change the layout and make them look good: - Done
+[attachment][attachment]Those are just samples, but it looks like it's applied to all pages.
+On this page - https://ericksondermatology.gogroth.com/before-after-gallery/
+Specifically to this part: - Done
+[attachment]The client wants to change the name to Wrinkle Relaxer Gallery. - Done
+Next on this page - https://ericksondermatology.gogroth.com/procedure/before-after-photos/other-procedures/ - Done
+[attachment]
+There are no labels to any of the photos in the “Other Procedures” section of the gallery
+It should show like this from the live website -  - Done
+ https://ericksondermatology.com/procedure/before-after-photos/other-procedures/
+[attachment]On this page - https://ericksondermatology.gogroth.com/services/cellulite-reduction-in-chicago-il/ - Done
+Go to this section:
+[attachment]You may add learn more or linked them to the correct pages. - Done
+On this page - https://ericksondermatology.gogroth.com/services/acne-treatments-in-chicago-il/
+[attachment]These section don’t have a “Learn More” button for the applicable treatments
+How can it be fixed: Add “Learn More” buttons to each of the services that will take them to the respective treatment page - Done
+Same with the other - https://ericksondermatology.gogroth.com/services/rosacea-treatment-in-chicago-il/
+[attachment]Add “Learn More” buttons to each of the services that will take them to the respective treatment page - Done
+Same on this page - https://ericksondermatology.gogroth.com/services/laser-resurfacing-in-chicago-il/ - Done
+[attachment]Add “Learn More” buttons to each of the services that will take them to the respective treatment page - Done
+Also fix the box make it 3 by 3. Now it shows 4 by 2
+On this page - https://ericksondermatology.gogroth.com/services/ultherapy-in-chicago-il/
+[attachment]Ultherapy is performed by the Nurses not Dr. E
+Update it to: - Done
+This cosmetic treatment is expertly performed by a highly trained Registered Nurse (RN) using a handheld ultrasound device. Depending on the region where the treatment is being performed, the patient may be given a topical anesthetic to ensure a pain-free experience.
+Ultrasound waves will be emitted into the skin in a precise manner. These waves heat the deeper layers of the epidermis to encourage collagen production. This ensures a tightening effect without negatively affecting the surface of the skin.
+Most patients will need one to two treatments. Each treatment session can last anywhere from an hour to an hour and a half, depending on the number and size of the areas that are being treated.
+Check this feedback from the client: - Done
+[attachment][attachment]
+So those are just examples. All the services or titles that should have trademarks should be showing on the beta site. Also the size matters. - Done
+On this page - https://ericksondermatology.gogroth.com/services/skin-tightening-in-chicago-il/ - Done
+[attachment]The no downtime depends on the kind of Skin tightening service recommended. In
+addition, the warm massage statement is also incorrect and only refers to Nuera.
+So remove NO DOWNTIME and COMFORTABLE TREATMENT. Let's change it to:
+Minimal Downtime
+Downtime varies depending on which skin tightening treatment is right for you. Your provider will walk you through what to expect during your consultation.
+On this page - https://ericksondermatology.gogroth.com/services/emsculpt-in-chicago-il/
+[attachment]Change to: You want to firm and tighten your Stomach/Abs, Arms, Buttocks, and Thighs. - Done
+On this page - https://ericksondermatology.gogroth.com/services/blepharoplasty-in-chicago-il/ - Done
+[attachment]Update this to:
+No. You'll be given local anesthesia to numb the area, so you won't feel pain during the procedure. Afterward, discomfort, swelling, and bruising are common but manageable with cold compresses and medicine.
+-
+Also go to this part:
+[attachment]Update it with: - Done
+Dr. Erickson uses local anesthesia to keep you comfortable. She makes small, precise incisions within the natural folds of your eyelids to remove or reposition any extra skin, fat, or muscle. The incisions are then carefully closed, and you'll be able to go home the same day.
+On this page - https://ericksondermatology.gogroth.com/services/kybella-in-chicago-il/
+[attachment]Fix the sentence on those bullets. It doesn't look good at all - Done
+On this page - https://ericksondermatology.gogroth.com/services/vampire-facelift-in-chicago-il/ - Done
+[attachment]Steps 3 and 4 are incorrect. Filler and PRP injection are not two separate steps. The filler
+So remove Step 4. Then Step should be: - Done
+Step 3: Blended Injection
+The PRP is blended with dermal filler, and the combined mixture is injected into areas of volume loss or wrinkles. This approach provides immediate lift and shape from the filler while the PRP supports healing and stimulates collagen for longer-lasting results.
+On this page - https://ericksondermatology.gogroth.com/services/dermal-fillers-in-chicago-il/ - Done
+[attachment]Addtional feedback from the client: - Done
+[attachment]
+[attachment]
+On this page - https://ericksondermatology.gogroth.com/services/keraduo-hair-restoration-in-chicago-il/
+Currently this is what we have: - Done
+[attachment]The client is requesting to change this to:
+What Is KeraDUO?
+KeraDUO is a customized, painless hair restoration treatment developed and performed by Dr. Erickson. Unlike standardized laser treatments, KeraDUO is tailored to each patient's scalp condition and unique pattern of hair loss. The treatment combines three proven components: therapeutic laser energy, KeraFactorMD® serum, and red light therapy.
+The laser component helps stimulate circulation and activate hair follicles in a gentle, comfortable, and non-invasive way, while the KeraFactorMD® serum delivers a concentrated blend of bio-identical growth factors and proteins that support the natural hair growth cycle. At the end of each session, patients wear a red light therapy cap for several minutes, which helps support follicle activity and promote a healthy scalp environment for growth. Together, these technologies work synergistically to strengthen existing hair, reduce shedding, and promote thicker, healthier regrowth over time — all with no pain, needles, or downtime.
+Benefits of KeraDUO Hair Restoration
+KeraDUO offers a comprehensive, painless approach to hair restoration with benefits that include:
+Improved scalp circulation
+Activation of dormant hair follicles
+Reduced hair shedding
+Stronger, thicker hair strands
+Enhanced scalp health
+Support for follicle activity through red light therapy
+Non-surgical and drug-free treatment
+No downtime or recovery
+On this page - https://ericksondermatology.gogroth.com/services/ppp-removal-in-chicago-il/ - Done
+[attachment]Update this box to:
+Trusted by Patients Across the Country
+Our clinic is known for professionalism, cleanliness, and compassionate care — trusted by patients throughout Chicago, across the country, and around the world, with many traveling from out of state and abroad specifically for this procedure.
+On this page - https://ericksondermatology.gogroth.com/services/clearsilk-treatment-in-chicago-il/ - Done
+[attachment]Dr. Erickson typically does not perform ClearSilk, it is mostly the nurses. This needs to be conveyed differently.
+How can it be fixed Clarify with something along the lines of “Dr. Erickson over sees each ClearSilk treatment
+which are typically performed by her highly trained RN’s..” (Experienced professionals)
+Update it to:
+Experienced Care Team
+Dr. Erickson oversees each ClearSilk® treatment, which is typically performed by her highly trained registered nurses, backed by her years of experience in cosmetic dermatology.
+-
+Also same with this page - https://ericksondermatology.gogroth.com/services/moxi-in-chicago-il/ - Done
+[attachment]
+Update it to:
+Experienced Care Team
+Dr. Erickson oversees each MOXI® treatment, performed with meticulous attention to detail and patient goals by her highly trained team.
+On this page - https://ericksondermatology.gogroth.com/services/forever-young-bbl-in-chicago-il/
+The client is requesting that we just migrate this page from the live - - Done
+ https://ericksondermatology.com/services/lasers/forever-young-bbl/
+The reason is the content we create for this page - https://ericksondermatology.gogroth.com/services/forever-young-bbl-in-chicago-il/ are incorrect. - Done
+So migrate everything.
+On this page - https://ericksondermatology.gogroth.com/services/nutraceuticals-supplements-in-
+chicago-il/
+[attachment]Update this whole section: - Done
+What to Expect During Your Initial Visit
+Dr. Erickson makes the process simple and personalized. Here's what you can expect:
+Step 1: Consultation
+You'll meet with Dr. Erickson to discuss your health history, current concerns, and lifestyle habits.
+Step 2: Assessment
+Based on your consultation and any lab work, Dr. Erickson will identify where support is needed.
+Step 3: Personalized Supplement Recommendations
+You'll receive supplement recommendations tailored to your individual health goals, needs, and preferences.
+Step 4: Ongoing Support
+Follow-up visits or calls ensure your recommendations are working well. Adjustments are made as needed.
+On this page - https://ericksondermatology.gogroth.com/services/biote-hormone-therapy-in-chicago-il/ - Done
+[attachment]Update this to:
+Step 4: Follow-Up and Monitoring
+We schedule follow-up appointments to monitor your progress and make adjustments to your treatment as needed. Pellets wear off over time and will need to be replaced — typically every 3-4 months for female patients and every 6 months for male patients.
+On this page - https://ericksondermatology.gogroth.com/services/medical-weight-management-in-chicago-il/ - Done
+[attachment]On this section, we need to linked them to the correct pages. - Done
+After
+[attachment]
+
+=== 2026-09-15T07:45:04.368Z Gajanan Patil
+[attachment] 
+Additional feedback: - Done
+[attachment]Go to the live website and check this: - Done
+[attachment]All links below are as per the live site, so if there are any issues here, please provide links.
+[attachment][attachment][attachment]Kindly make sure to check all pages we migrated from the live website all should be working. Also on the search bar, all pages from the live site should be searchable also on the beta site:  - Done
+[attachment]The client wants to make sure that all pages are present so he decide to add a search icon or bar on the beta site, check with the team on where we can add this on the homepage header. - Done
+After
+[attachment]Additional feedback: - Done
+[attachment]So it should show: - Done
+SEPT 26 | OCT 17 | NOV 7 | DEC 12
+After
+[attachment]
+[attachment]After
+[attachment][attachment]After
+https://ericksondermatology.gogroth.com/services/sexual-wellness/femtouch/
+https://ericksondermatology.gogroth.com/services/sexual-wellness/p-shot/
+https://ericksondermatology.gogroth.com/services/sexual-wellness/o-shot/
+https://ericksondermatology.gogroth.com/services/pureimpact-treatment-in-chicago-il/
+https://ericksondermatology.gogroth.com/services/sexual-wellness/bocox/
+Non-Surgical ED Therapy - Provide service link
+https://ericksondermatology.gogroth.com/services/sexual-wellness/labiaplasty/
+All batch 2 changes done. Kindly check once
+
+=== 2026-09-23T11:20:15.891Z Mark David Buscayno
+New beta site feedback [attachment]:
+[attachment]Can we change the design/icon/layout of the search? It doesn't look good
+On this page - https://ericksondermatology.gogroth.com/services/acne-treatments-in-chicago-il/
+[attachment]Can we just remove the learn more buttons since they were already linked on the names?
+On this page - https://ericksondermatology.gogroth.com/services/sexual-wellness-for-men-in-chicago-il/
+The layout of the buttons doesn't look good. I recommend remove LEARN MORE button and get the links redirect them on the names of those blurbs, then maintain BOOK NOW button, on that way they will look good:
+[attachment]On this page - https://ericksondermatology.gogroth.com/services/hydrafacial-glass-duo-facial-in-chicago-il/
+Fix the booking buttons alignments they doesn't look good:
+[attachment]First on this page - https://ericksondermatology.gogroth.com/skin-care-products/
+We need to update the photos or logos of the those products, based from the client some of the logo's are incorrect, kindly check there square site - Provide the logos which are incrrect because already we have added from google search so please help here.
+ https://ericksondermatologystore.square.site/
+Here are the update logos:
+[attachment]
+Take note SKINMEDICA logo is for ARNICA MONTANA
+On this page - https://ericksondermatology.gogroth.com/reviews/
+[attachment]Fix the button, it shows pure black. - G99 team is working here
+Also linked the GBP reviews and Facebook reviews.
+ANY UPDATES ON THIS TASK?
+On this page - https://ericksondermatology.gogroth.com/as-featured-in/
+Migrate this section from the live site - https://ericksondermatology.com/as-featured-in/
+[attachment]
+So make sure the feature where it says Click on the logos to view our advertisement. Try it for yourselves so you can experience it to see the feature
+
+=== 2026-09-24T03:37:44.070Z Anurag Kumar
+Re: Final Feedback 2026 - **1544 | Erickson Cosmetic Dermatology & Lifesyle Medicine | ericksondermatology.com
+[attachment]
+
+=== 2026-09-24T10:21:42.606Z Gajanan Patil
+New beta site feedback :
+[attachment]Can we change the design/icon/layout of the search? It doesn't look good - Done
+On this page - https://ericksondermatology.gogroth.com/services/acne-treatments-in-chicago-il/
+[attachment]Can we just remove the learn more buttons since they were already linked on the names? - Done
+On this page - https://ericksondermatology.gogroth.com/services/sexual-wellness-for-men-in-chicago-il/
+The layout of the buttons doesn't look good. I recommend remove LEARN MORE button and get the links redirect them on the names of those blurbs, then maintain BOOK NOW button, on that way they will look good: - Done
+[attachment]On this page - https://ericksondermatology.gogroth.com/services/hydrafacial-glass-duo-facial-in-chicago-il/
+Fix the booking buttons alignments they doesn't look good: - Done
+[attachment]After
+[attachment]
+First on this page - https://ericksondermatology.gogroth.com/skin-care-products/
+We need to update the photos or logos of the those products, based from the client some of the logo's are incorrect, kindly check there square site - Provide the logos which are incrrect because already we have added from google search so please help here. - Done
+ https://ericksondermatologystore.square.site/
+Here are the update logos:
+[attachment]
+Take note SKINMEDICA logo is for ARNICA MONTANA - Done
+After
+[attachment]On this page - https://ericksondermatology.gogroth.com/as-featured-in/
+Migrate this section from the live site - https://ericksondermatology.com/as-featured-in/ - Done
+[attachment]
+So make sure the feature where it says Click on the logos to view our advertisement. Try it for yourselves so you can experience it to see the feature - Done
+After
+[attachment]

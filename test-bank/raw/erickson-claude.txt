@@ -1,0 +1,139 @@
+
+=== 2026-09-11T07:04:13.472Z Gajanan Patil
+Now on this page - https://ericksondermatology.gogroth.com/dr-erickson-dermatologist/
+[attachment]Instead of “Dr. Erickson” at the top it should say something like “Meet Dr. Erickson” or
+“Meet the Doctor”. Increase the size of the font slightly (green highlight) to make Board-Certified
+Dermatologist a bit more pronounced.
+On this page - https://ericksondermatology.gogroth.com/reviews/
+[attachment]Fix the button, it shows pure black.
+Also linked the GBP reviews and Facebook reviews.
+On this page - https://ericksondermatology.gogroth.com/services/sweat-reduction-miradry-in-chicago-il/
+[attachment]Typo- 2 T’s in “Treatment” and no space between the words REDUCTIONTREATMENT
+It should be Benefits of Sweat Reduction Treatment
+Also fix the title layout it doesn't look good.
+-
+Next go to Before and After Care Tips section:
+[attachment]First statement with the shave 24 hrs before is incorrect
+Update it with - Patients are to shave 4-6 days before their treatment and avoid shaving after that.
+-
+Next on this section - Why Choose Erickson Cosmetic Dermatology & Lifestyle Medicine for Sweat Reduction / miraDry®:
+[attachment]I think this is a mistake, we need to delete this part. Because on other pages this section should only show 4 box in one line. That statement shows it's a title so get rid on it.
+Now we need to fix the Title size on all pages, for the client the titles or taglines are so big, we need to change the layout and make them look good:
+[attachment][attachment]Those are just samples, but it looks like it's applied to all pages.
+On this page - https://ericksondermatology.gogroth.com/before-after-gallery/
+Specifically to this part:
+[attachment]The client wants to change the name to Wrinkle Relaxer Gallery.
+Next on this page - https://ericksondermatology.gogroth.com/procedure/before-after-photos/other-procedures/
+[attachment]
+There are no labels to any of the photos in the “Other Procedures” section of the gallery
+It should show like this from the live website - https://ericksondermatology.com/procedure/before-after-photos/other-procedures/
+[attachment]On this page - https://ericksondermatology.gogroth.com/services/cellulite-reduction-in-chicago-il/
+Go to this section:
+[attachment]You may add learn more or linked them to the correct pages.
+On this page - https://ericksondermatology.gogroth.com/services/acne-treatments-in-chicago-il/
+[attachment]These section don’t have a “Learn More” button for the applicable treatments
+How can it be fixed: Add “Learn More” buttons to each of the services that will take them to the respective treatment page
+Same with the other - https://ericksondermatology.gogroth.com/services/rosacea-treatment-in-chicago-il/
+[attachment]Add “Learn More” buttons to each of the services that will take them to the respective treatment page
+Same on this page - https://ericksondermatology.gogroth.com/services/laser-resurfacing-in-chicago-il/
+[attachment]Add “Learn More” buttons to each of the services that will take them to the respective treatment page
+Also fix the box make it 3 by 3. Now it shows 4 by 2
+On this page - https://ericksondermatology.gogroth.com/services/ultherapy-in-chicago-il/
+[attachment]Ultherapy is performed by the Nurses not Dr. E
+Update it to:
+This cosmetic treatment is expertly performed by a highly trained Registered Nurse (RN) using a handheld ultrasound device. Depending on the region where the treatment is being performed, the patient may be given a topical anesthetic to ensure a pain-free experience.
+Ultrasound waves will be emitted into the skin in a precise manner. These waves heat the deeper layers of the epidermis to encourage collagen production. This ensures a tightening effect without negatively affecting the surface of the skin.
+Most patients will need one to two treatments. Each treatment session can last anywhere from an hour to an hour and a half, depending on the number and size of the areas that are being treated.
+Check this feedback from the client:
+[attachment][attachment]
+So those are just examples. All the services or titles that should have trademarks should be showing on the beta site. Also the size matters.
+On this page - https://ericksondermatology.gogroth.com/services/skin-tightening-in-chicago-il/
+[attachment]The no downtime depends on the kind of Skin tightening service recommended. In
+addition, the warm massage statement is also incorrect and only refers to Nuera.
+So remove NO DOWNTIME and COMFORTABLE TREATMENT. Let's change it to:
+Minimal Downtime
+Downtime varies depending on which skin tightening treatment is right for you. Your provider will walk you through what to expect during your consultation.
+On this page - https://ericksondermatology.gogroth.com/services/emsculpt-in-chicago-il/
+[attachment]Change to: You want to firm and tighten your Stomach/Abs, Arms, Buttocks, and Thighs.
+On this page - https://ericksondermatology.gogroth.com/services/blepharoplasty-in-chicago-il/
+[attachment]Update this to:
+No. You'll be given local anesthesia to numb the area, so you won't feel pain during the procedure. Afterward, discomfort, swelling, and bruising are common but manageable with cold compresses and medicine.
+-
+Also go to this part:
+[attachment]Update it with:
+Dr. Erickson uses local anesthesia to keep you comfortable. She makes small, precise incisions within the natural folds of your eyelids to remove or reposition any extra skin, fat, or muscle. The incisions are then carefully closed, and you'll be able to go home the same day.
+On this page - https://ericksondermatology.gogroth.com/services/kybella-in-chicago-il/
+[attachment]Fix the sentence on those bullets. It doesn't look good at all
+On this page - https://ericksondermatology.gogroth.com/services/vampire-facelift-in-chicago-il/
+[attachment]Steps 3 and 4 are incorrect. Filler and PRP injection are not two separate steps. The filler
+So remove Step 4. Then Step should be:
+Step 3: Blended Injection
+The PRP is blended with dermal filler, and the combined mixture is injected into areas of volume loss or wrinkles. This approach provides immediate lift and shape from the filler while the PRP supports healing and stimulates collagen for longer-lasting results.
+On this page - https://ericksondermatology.gogroth.com/services/dermal-fillers-in-chicago-il/
+[attachment]Addtional feedback from the client:
+[attachment]
+[attachment]
+On this page - https://ericksondermatology.gogroth.com/services/keraduo-hair-restoration-in-chicago-il/
+Currently this is what we have:
+[attachment]The client is requesting to change this to:
+What Is KeraDUO?
+KeraDUO is a customized, painless hair restoration treatment developed and performed by Dr. Erickson. Unlike standardized laser treatments, KeraDUO is tailored to each patient's scalp condition and unique pattern of hair loss. The treatment combines three proven components: therapeutic laser energy, KeraFactorMD® serum, and red light therapy.
+The laser component helps stimulate circulation and activate hair follicles in a gentle, comfortable, and non-invasive way, while the KeraFactorMD® serum delivers a concentrated blend of bio-identical growth factors and proteins that support the natural hair growth cycle. At the end of each session, patients wear a red light therapy cap for several minutes, which helps support follicle activity and promote a healthy scalp environment for growth. Together, these technologies work synergistically to strengthen existing hair, reduce shedding, and promote thicker, healthier regrowth over time — all with no pain, needles, or downtime.
+Benefits of KeraDUO Hair Restoration
+KeraDUO offers a comprehensive, painless approach to hair restoration with benefits that include:
+Improved scalp circulation
+Activation of dormant hair follicles
+Reduced hair shedding
+Stronger, thicker hair strands
+Enhanced scalp health
+Support for follicle activity through red light therapy
+Non-surgical and drug-free treatment
+No downtime or recovery
+On this page - https://ericksondermatology.gogroth.com/services/ppp-removal-in-chicago-il/
+[attachment]Update this box to:
+Trusted by Patients Across the Country
+Our clinic is known for professionalism, cleanliness, and compassionate care — trusted by patients throughout Chicago, across the country, and around the world, with many traveling from out of state and abroad specifically for this procedure.
+On this page - https://ericksondermatology.gogroth.com/services/clearsilk-treatment-in-chicago-il/
+[attachment]Dr. Erickson typically does not perform ClearSilk, it is mostly the nurses. This needs to be conveyed differently.
+How can it be fixed Clarify with something along the lines of “Dr. Erickson over sees each ClearSilk treatment
+which are typically performed by her highly trained RN’s..” (Experienced professionals)
+Update it to:
+Experienced Care Team
+Dr. Erickson oversees each ClearSilk® treatment, which is typically performed by her highly trained registered nurses, backed by her years of experience in cosmetic dermatology.
+-
+Also same with this page - https://ericksondermatology.gogroth.com/services/moxi-in-chicago-il/
+[attachment]
+Update it to:
+Experienced Care Team
+Dr. Erickson oversees each MOXI® treatment, performed with meticulous attention to detail and patient goals by her highly trained team.
+On this page - https://ericksondermatology.gogroth.com/services/forever-young-bbl-in-chicago-il/
+The client is requesting that we just migrate this page from the live - https://ericksondermatology.com/services/lasers/forever-young-bbl/
+The reason is the content we create for this page - https://ericksondermatology.gogroth.com/services/forever-young-bbl-in-chicago-il/ are incorrect.
+So migrate everything.
+On this page - https://ericksondermatology.gogroth.com/services/nutraceuticals-supplements-in-
+chicago-il/
+[attachment]Update this whole section:
+What to Expect During Your Initial Visit
+Dr. Erickson makes the process simple and personalized. Here's what you can expect:
+Step 1: Consultation
+You'll meet with Dr. Erickson to discuss your health history, current concerns, and lifestyle habits.
+Step 2: Assessment
+Based on your consultation and any lab work, Dr. Erickson will identify where support is needed.
+Step 3: Personalized Supplement Recommendations
+You'll receive supplement recommendations tailored to your individual health goals, needs, and preferences.
+Step 4: Ongoing Support
+Follow-up visits or calls ensure your recommendations are working well. Adjustments are made as needed.
+On this page - https://ericksondermatology.gogroth.com/services/biote-hormone-therapy-in-chicago-il/
+[attachment]Update this to:
+Step 4: Follow-Up and Monitoring
+We schedule follow-up appointments to monitor your progress and make adjustments to your treatment as needed. Pellets wear off over time and will need to be replaced — typically every 3-4 months for female patients and every 6 months for male patients.
+On this page - https://ericksondermatology.gogroth.com/services/medical-weight-management-in-chicago-il/
+[attachment]On this section, we need to linked them to the correct pages.
+Additional feedback:
+[attachment]Go to the live website and check this:
+[attachment][attachment][attachment][attachment][attachment]Kindly make sure to check all pages we migrated from the live website all should be working. Also on the search bar, all pages from the live site should be searchable also on the beta site:
+[attachment]The client wants to make sure that all pages are present so he decide to add a search icon or bar on the beta site, check with the team on where we can add this on the homepage header.
+Additional feedback:
+[attachment]So it should show:
+SEPT 26 | OCT 17 | NOV 7 | DEC 12
+[attachment][attachment]
