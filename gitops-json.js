@@ -302,7 +302,10 @@ function stringifyLike(abs, obj) {
   const tail = before === null || /\n$/.test(before) ? "\n" : "";
   const raw = before !== null && /[^\x00-\x7f]/.test(before);
   const out = JSON.stringify(obj, null, before === null ? 4 : indentOf(before));
-  return (raw ? out : toPhpAscii(out)) + tail;
+  const text = (raw ? out : toPhpAscii(out)) + tail;
+  // Line endings too: a file checked out on Windows is CRLF, and writing it
+  // back as LF would mark every line of it changed.
+  return before !== null && before.includes("\r\n") ? text.split("\n").join("\r\n") : text;
 }
 function writeJson(abs, obj) {
   fs.writeFileSync(abs, stringifyLike(abs, obj));
@@ -344,20 +347,7 @@ function readVirtual(root, rel) {
       + rows.map((kv) => OPEN("seo", kv[0]) + kv[1] + CLOSE("seo")).join("\n\n") + "\n";
   }
   if (base === "site.json") return String(j[s.sel] || "");
-  if (base === "menus.json") {
-    const out = [];
-    for (const menu of j.menus || []) {
-      for (const it of menu.items || []) {
-        if (typeof it.title === "string" && it.title.trim()) {
-          const id = `${menu.slug}-${it.source_id}`;
-          out.push(OPEN(id, "title") + it.title + CLOSE(id));
-        }
-      }
-    }
-    if (!out.length) return "";
-    return `<!-- G99 EDITABLE VIEW of ${s.file} — menu labels only. A link's destination is owned by the page it points at. -->\n\n`
-      + out.join("\n\n") + "\n";
-  }
+  if (base === "menus.json") return menuView(j, s.file);
   return null;
 }
 
@@ -403,21 +393,120 @@ function writeVirtual(root, rel, content) {
     j[s.sel] = content.trim();
     report = { updated: 1 };
   } else if (base === "menus.json") {
-    const byKey = new Map();
-    for (const menu of j.menus || []) for (const it of menu.items || []) byKey.set(`${menu.slug}-${it.source_id}`, it);
-    MARK_RE.lastIndex = 0;
-    let m, n = 0;
-    while ((m = MARK_RE.exec(content))) {
-      const it = byKey.get(m[1]);
-      if (it && m[2] === "title") { it.title = m[3].trim(); n++; }
-    }
-    if (!n) throw new Error(`${s.file}: no menu labels came back`);
-    report = { updated: n };
+    report = applyMenu(j, content, s.file);
   } else {
     throw new Error(`${s.file}: not an editable resource`);
   }
   writeJson(abs, j);
   return report;
+}
+
+// ---- menus -------------------------------------------------------------------
+// The site's menus used to be offered as labels only, so "remove Blog from the
+// menu" or "point the store link somewhere else" had nothing to act on. The
+// g99-control plugin rebuilds every menu from resources/menus.json on deploy —
+// it deletes the menu's items and re-creates them in menu_order, parents first
+// (MenuConfig::apply) — so an item removed here is removed on the site, and an
+// item added here is created there.
+const REMOVE = "[[REMOVE]]";
+function menuView(j, file) {
+  const blocks = [];
+  for (const menu of j.menus || []) {
+    const items = (menu.items || []).slice().sort((a, b) => (Number(a.menu_order) || 0) - (Number(b.menu_order) || 0));
+    const byId = new Map(items.map((i) => [i.source_id, i]));
+    const lines = [`MENU "${menu.name || menu.slug}" (slug: ${menu.slug})`];
+    for (const it of items) {
+      if (typeof it.title !== "string") continue;
+      const id = `${menu.slug}-${it.source_id}`;
+      const parent = byId.get(it.parent_source_id);
+      lines.push((parent ? `  (under "${parent.title}") ` : "") + OPEN(id, "title") + it.title + CLOSE(id) + "  link: " + OPEN(id, "url") + (it.url || "") + CLOSE(id));
+    }
+    if (lines.length > 1) blocks.push(lines.join("\n"));
+  }
+  if (!blocks.length) return "";
+  return [
+    `<!-- G99 EDITABLE VIEW of ${file} — every menu on the site, top to bottom.`,
+    `     Only what is inside a G99 marker is saved; everything else here is a note.`,
+    `     - Rename an item: change the text inside its title marker.`,
+    `     - Relink an item: change the text inside its url marker. Use {{SITE_URL}}/path/ for a page on this site, or a full https:// URL for another site.`,
+    `     - Remove an item: replace its title with ${REMOVE}. Items that were under it move up one level.`,
+    `     - Add an item: insert this block, with the menu's slug in both markers:`,
+    `       &lt;!--G99 new-SLUG item--&gt;{"title":"Blog","url":"{{SITE_URL}}/blog/","parent":"label of the item it goes under, or empty","after":"label of the item it comes after, or empty"}&lt;!--/G99 new-SLUG--&gt;`,
+    `     - Never change a marker's id or key.`,
+    `-->`,
+    "",
+    blocks.join("\n\n"),
+    "",
+  ].join("\n");
+}
+
+function applyMenu(j, content, file) {
+  const menus = j.menus || [];
+  const byKey = new Map();
+  for (const menu of menus) for (const it of menu.items || []) byKey.set(`${menu.slug}-${it.source_id}`, { menu, it });
+  let seen = 0, changed = 0;
+  const removed = [], adds = [];
+  MARK_RE.lastIndex = 0;
+  let m;
+  while ((m = MARK_RE.exec(content))) {
+    const [, id, key, raw] = m;
+    if (key === "item" && id.startsWith("new-")) { adds.push({ slug: id.slice(4), raw }); continue; }
+    const hit = byKey.get(id);
+    if (!hit) continue;
+    seen++;
+    const v = raw.trim();
+    if (key === "title") {
+      if (v === REMOVE) { removed.push(hit); changed++; }
+      else if (v && v !== hit.it.title) { hit.it.title = v; changed++; }
+    } else if (key === "url") {
+      const url = v.startsWith("/") ? "{{SITE_URL}}" + v : v;
+      if (url && url !== (hit.it.url || "")) {
+        // A page-type item takes its link from the page it points at, whatever
+        // its url says, so a new destination makes it a custom link.
+        Object.assign(hit.it, { url, type: "custom", object: "custom", object_git_id: "", object_slug: "" });
+        changed++;
+      }
+    }
+  }
+  for (const { menu, it } of removed) {
+    menu.items = (menu.items || []).filter((x) => x !== it);
+    for (const child of menu.items) if (child.parent_source_id === it.source_id) child.parent_source_id = it.parent_source_id || 0;
+  }
+  for (const a of adds) {
+    const menu = menus.find((x) => x.slug === a.slug) || (menus.length === 1 ? menus[0] : null);
+    if (!menu) throw new Error(`${file}: there is no menu "${a.slug}" to add an item to`);
+    let spec;
+    try { spec = JSON.parse(a.raw.trim()); } catch (e) { throw new Error(`${file}: a new menu item is not valid JSON`); }
+    const title = String(spec.title || "").trim();
+    let url = String(spec.url || "").trim();
+    if (url.startsWith("/")) url = "{{SITE_URL}}" + url;
+    if (!title || !url) throw new Error(`${file}: a new menu item needs a title and a url`);
+    const items = (menu.items || (menu.items = [])).slice().sort((x, y) => (Number(x.menu_order) || 0) - (Number(y.menu_order) || 0));
+    const find = (label) => (String(label || "").trim() ? items.find((x) => String(x.title).trim().toLowerCase() === String(label).trim().toLowerCase()) : null);
+    const parent = find(spec.parent);
+    if (String(spec.parent || "").trim() && !parent) throw new Error(`${file}: there is no menu item "${spec.parent}" to put "${title}" under`);
+    // The end of an item's family: the item, then everything nested under it.
+    const familyEnd = (it) => {
+      const fam = new Set([it.source_id]);
+      let i = items.indexOf(it) + 1;
+      while (i < items.length && fam.has(items[i].parent_source_id)) { fam.add(items[i].source_id); i++; }
+      return i;
+    };
+    const after = find(spec.after);
+    const at = after ? familyEnd(after) : parent ? familyEnd(parent) : items.length;
+    const sourceId = Math.max(0, ...menus.flatMap((mm) => (mm.items || []).map((x) => Number(x.source_id) || 0))) + 1;
+    items.splice(at, 0, {
+      source_id: sourceId, parent_source_id: parent ? parent.source_id : 0, menu_order: 0,
+      title, url, type: "custom", object: "custom", object_git_id: "", object_slug: "",
+      target: "", attr_title: "", description: "", classes: [], xfn: "", elementskit_settings: null,
+    });
+    items.forEach((x, i) => { x.menu_order = i + 1; });
+    menu.items = items;
+    changed++;
+  }
+  if (!seen && !adds.length) throw new Error(`${file}: no menu items came back`);
+  if (!changed) throw new Error(`${file}: nothing changed — every menu item came back as it was`);
+  return { updated: changed, removed: removed.length, added: adds.length };
 }
 
 function existsVirtual(root, rel) {
