@@ -5662,7 +5662,7 @@ async function postBetaSiteComment(job) {
   const reason = job.deployConfirmed ? null
     : job.error
       ? job.error
-      : (process.env.SKIP_PUSH || "on").toLowerCase() === "on"
+      : (process.env.SKIP_PUSH || "off").toLowerCase() === "on"
         ? "SKIP_PUSH is enabled for this deployment (no GitHub push/CI run)"
         : "the pipeline did not confirm a live deployment";
   if (reason) console.log(`[ted-beta-comment] ${job.draftId} is "assembled" not "final" because: ${reason}`);
@@ -10688,6 +10688,74 @@ async function recontentTemplate(html, A) {
   return pre + out + post;
 }
 
+// ---- Native Elementor widgets for the GitOps push (lib/gitops/elementor-agent) ----
+// On by default; set GITOPS_AGENT_WIDGETS=off to ship every page as html widgets
+// (compile.js elementorDoc), exactly as before.
+const GITOPS_AGENT_WIDGETS = !/^(0|off|false|no)$/i.test(process.env.GITOPS_AGENT_WIDGETS || "on");
+// Accepted agent documents, keyed by slug. Outside GEN/site so it never ships in a site zip.
+const ELEMENTOR_DOCS = path.join(GEN, "elementor-docs.json");
+const pageHash = (html) => crypto.createHash("sha1").update(html).digest("hex");
+// Where a site folder's documents live: the core build's GEN/site uses ELEMENTOR_DOCS;
+// a services job's exports/<draftId>/site keeps its own beside it, so the two runs
+// never overwrite each other's documents.
+const agentDocsFile = (siteDir) => path.resolve(siteDir) === path.join(GEN, "site")
+  ? ELEMENTOR_DOCS : path.join(path.dirname(path.resolve(siteDir)), "elementor-docs.json");
+
+/**
+ * Convert the bound site's pages to native Elementor widgets before the push.
+ * Runs here in the job, not inside /api/push-wordpress: each page takes minutes,
+ * and the push call has a 15-minute budget of its own. Every document is stored
+ * with a hash of the exact page HTML it came from, so push-wordpress never
+ * applies one to a page that changed since. A page whose output fails the rule
+ * check keeps its html-widget version — nothing is dropped.
+ */
+async function convertSiteToElementor(job, o = {}) {
+  const { pageSources } = require("./lib/gitops/compile");
+  const { convertPages } = require("./lib/gitops/elementor-agent");
+  const siteDir = o.siteDir || path.join(GEN, "site");   // services job: its exports folder
+  const step = o.step === undefined ? 4 : o.step;         // the job step that shows progress
+  const pages = pageSources(siteDir, o.pages);            // o.pages undefined → the four core pages
+  let done = 0;
+  jobStep(job, step, "running", `Converting ${pages.length} page(s) to native Elementor widgets…`);
+  const results = await convertPages(pages, {
+    siteDir,
+    call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+    log: (m) => console.log(`[elementor-agent ${job.draftId}] ${m}`),
+    onPage: (slug, r) => {
+      done++;
+      const how = r.doc ? `${Math.round(r.report.nativeShare * 100)}% native widgets` : "kept html version";
+      jobStep(job, step, "running", `Elementor conversion ${done}/${pages.length} — ${slug}: ${how}`);
+    },
+  });
+  const docs = {};
+  job.elementorAgent = {};
+  for (const p of pages) {
+    const r = results[p.slug] || { reason: "not converted" };
+    if (r.doc) {
+      docs[p.slug] = { hash: pageHash(p.html), doc: r.doc };
+      job.elementorAgent[p.slug] = { widgets: r.report.total, native: Math.round(r.report.nativeShare * 100), secs: r.report.secs };
+    } else {
+      job.elementorAgent[p.slug] = { fallback: String(r.reason).slice(0, 300) };
+      console.warn(`[elementor-agent ${job.draftId}] ${p.slug}: ${r.reason} — shipping the html-widget page`);
+    }
+  }
+  fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(docs));
+  saveJobs();
+}
+
+// The agent documents that still match the pages about to ship (see above).
+function readAgentDocs(siteDir, list) {
+  let stored = {};
+  try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { return {}; }
+  const { pageSources } = require("./lib/gitops/compile");
+  const out = {};
+  for (const p of pageSources(siteDir, list)) {
+    const s = stored[p.slug];
+    if (s && s.hash === pageHash(p.html)) out[p.slug] = s.doc;
+  }
+  return out;
+}
+
 async function runJob(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
@@ -10891,7 +10959,7 @@ async function runJob(job) {
       job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
       jobStep(job, 3, "done", `Assembled (editorial engine · ${kit.layout || "editorial"} template)`);
       elog(`4/4 assembled → preview ${job.siteUrl}`);
-      const willPush = (process.env.SKIP_PUSH || "on").toLowerCase() !== "on";
+      const willPush = (process.env.SKIP_PUSH || "off").toLowerCase() !== "on";
       elog(willPush ? `▶ SKIP_PUSH off → continuing to WordPress theme build + PR…` : `■ SKIP_PUSH=on → stopping at preview (no WordPress PR)`);
       // Falls through to the shared SKIP_PUSH check + WordPress theme/PR path below.
     }
@@ -11357,7 +11425,7 @@ async function runJob(job) {
     // SKIP_PUSH=on: local test mode — stop here, don't push/PR to GitHub.
     // Assembled /site/ is already on disk for review in the browser. The
     // outer `finally` below still runs (finishedAt/postStatus/mirrorPool).
-    if ((process.env.SKIP_PUSH || "on").toLowerCase() === "on") {
+    if ((process.env.SKIP_PUSH || "off").toLowerCase() === "on") {
       job.status = "done";
       // Everything after this point never runs under SKIP_PUSH — mark those
       // steps "skipped" rather than leaving them "pending" forever, which
@@ -11379,6 +11447,11 @@ async function runJob(job) {
     // liveUrl is THIS job's beta site. Without it the archive name falls back to
     // onboarding.json's betaSiteUrl — one shared file that the job never updates —
     // so the zip ends up named after whichever client submitted the form last.
+    if (outputFormat === "gitops" && GITOPS_AGENT_WIDGETS) {
+      try { await convertSiteToElementor(job); }
+      catch (e) { console.warn(`[elementor-agent ${job.draftId}] conversion failed, pushing html widgets:`, e.message); }
+      jobStep(job, 4, "running", "Building theme, pushing, opening PR…");
+    }
     const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, format: outputFormat === "gitops" ? "gitops" : undefined }, 15 * 60 * 1000);
     job.prUrl = push.prUrl; job.branch = push.branch;
     // What reached the remote, for the "Pushed to git" panel on the job card. Kept
@@ -11430,30 +11503,18 @@ async function runJob(job) {
 
     // 6 — CI watch → auto-fix → auto-merge
     // GitOps repos gate differently: their "Deploy to WordPress" check only
-    // succeeds for the branch the site actually deploys (main), so a PR-branch
-    // CI wait would spin for 40 min. Merge, then watch the main deployment run.
+    // succeeds for the branch the site actually deploys, so a PR-branch CI wait
+    // would spin for 40 min. Merge into that branch (the PR was opened against
+    // it — beta whenever the repo has one), then ask the site itself which commit
+    // it has reconciled. That, not the GitHub run, is the answer: the run gets
+    // cancelled whenever an admin-sync push lands right after the merge, even
+    // though WordPress deploys fine.
     if (outputFormat === "gitops") {
-      jobStep(job, 5, "running", "Merging PR (GitOps deploys from main)…");
+      const base = push.baseBranch || await resolveDeployBranch(job.repo);
+      jobStep(job, 5, "running", `Merging PR into ${base} (the branch this site deploys)…`);
       await awaitApprovalIfNeeded(job, "g99-" + slug, 5);
       if (!job.mergedExternally) await localApi("/api/pr-merge", { prUrl: job.prUrl });
-      jobStep(job, 5, "running", "Merged — waiting for WordPress deployment run on main…");
-      // Match the deployment run to THIS merge's SHA — "latest run on main" can be
-      // an older, already-completed deploy and reports a false success.
-      let mergeSha = "";
-      try { mergeSha = (await sh(`gh api repos/${job.repo}/commits/main --jq .sha`)).stdout.trim(); } catch (e) { /* fall back to latest */ }
-      let deployOk = false, lastState = "";
-      for (let i = 0; i < 90; i++) {           // ~15 min
-        const r = mergeSha
-          ? await sh(`gh run list --repo ${job.repo} --branch main --workflow wordpress-deployment.yml --limit 5 --json status,conclusion,headSha --jq "[.[] | select(.headSha==\\"${mergeSha}\\")][0] | if . then .status + \\":\\" + (.conclusion // \\"\\") else \\"\\" end"`)
-          : await sh(`gh run list --repo ${job.repo} --branch main --workflow wordpress-deployment.yml --limit 1 --json status,conclusion --jq ".[0] | .status + \\":\\" + (.conclusion // \\"\\")"`);
-        lastState = (r.stdout || "").trim();
-        if (/completed:success/.test(lastState)) { deployOk = true; break; }
-        if (/completed:(failure|cancelled|timed_out)/.test(lastState)) break;
-        jobStep(job, 5, "running", `Deployment run: ${lastState || "queued"}…`);
-        await sleep(10000);
-      }
-      jobStep(job, 5, "done", deployOk ? "Merged — WordPress deployment succeeded" : `Merged — deployment run state: ${lastState || "not observed"} (check the repo Actions tab)`);
-      if (!deployOk) throw new Error(`WordPress deployment did not succeed (${lastState || "no run observed"}) — see the repo's Actions tab`);
+      await awaitRevisionDeploy(job, 5, job.liveUrl, base);
       // Same tail as a theme build: live check, after-audit + report, TED artifacts.
       // Skipping it (as this branch used to) left cro_audit_after and the
       // MOCKUPS_CAPTURED / SERVICE_PAGES_CREATED pushes silently unfired.
@@ -14560,7 +14621,45 @@ const ENRICH_STEPS = ["Pull latest code", "Plan services + brand guide", "Genera
 // pages run here too, for free, because that function was already written to
 // take any ctx.pages list, not just the 4 core ones.
 const MAX_NEW_SERVICE_PAGES = 6;
-const SERVICES_STEPS = ["Read core pages + tokens", "Generate service pages (agent)", "Update header/footer nav", "Link services.html", "Assemble"];
+const SERVICES_STEPS = ["Read core pages + tokens", "Generate service pages (agent)", "Update header/footer nav", "Link services.html", "Assemble", "Push to WordPress"];
+
+/**
+ * Service pages get their own push: the core build pushed before this job existed,
+ * and its push only knows the four core pages. Runs only when the core build pushed
+ * too (SKIP_PUSH off) — then converts the pages to Elementor widgets when
+ * GITOPS_AGENT_WIDGETS is on, opens a PR against the site's deploy branch (beta
+ * when the repo has one), merges it and waits for the site to report the deploy.
+ * pagesOnly: this push touches only its own page folders, never the stylesheet,
+ * snippets or site.json the core push shipped. The services landing page goes
+ * along because this job added links to it after the core push.
+ */
+async function pushServicePages(job, P, services, siteDir) {
+  const STEP = 5;
+  const skip = (why) => jobStep(job, STEP, "skipped", why);
+  if ((process.env.SKIP_PUSH || "off").toLowerCase() === "on") return skip("SKIP_PUSH=on — not pushed");
+  const parent = JOBS.get(P.parentDraftId);
+  if (!parent || !parent.pushed || !parent.repo) return skip("the core build did not push, so there is no site to add these pages to");
+  const pages = [
+    ...services.map((s) => ({ file: `${s.slug}.html`, slug: s.slug, title: s.name })),
+    { file: "services.html", slug: "services", title: "Services" },
+  ].filter((p) => fs.existsSync(path.join(siteDir, p.file)));
+  if (GITOPS_AGENT_WIDGETS) {
+    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
+    catch (e) { console.warn(`[services ${job.draftId}] Elementor conversion failed, pushing html widgets:`, e.message); }
+  }
+  jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${parent.repo}…`);
+  mirrorToParent(job, "running", `Pushing ${pages.length} page(s) to WordPress…`);
+  const push = await localApi("/api/push-wordpress", {
+    format: "gitops", skipRebind: true, githubRepo: parent.repo, liveUrl: parent.liveUrl,
+    siteDir, pages, pagesOnly: true, answers: P.answers || {},
+  }, 15 * 60 * 1000);
+  if (push.noChanges) return jobStep(job, STEP, "done", "No changes — the site already has these pages");
+  job.prUrl = push.prUrl; job.repo = parent.repo; job.liveUrl = parent.liveUrl;
+  const base = push.baseBranch || await resolveDeployBranch(parent.repo);
+  jobStep(job, STEP, "running", `Merging PR into ${base}…`);
+  await localApi("/api/pr-merge", { prUrl: push.prUrl });
+  await awaitRevisionDeploy(job, STEP, parent.liveUrl, base);
+}
 // {header, footer} straight out of the model, so it can be spliced into every
 // page verbatim rather than re-parsed out of a full document each time.
 const CHROME_UPDATE_SCHEMA = {
@@ -14624,7 +14723,7 @@ async function runServicesJob(job) {
 
     const A = P.answers || {};
     const { services, total, truncated } = selectServices(A, MAX_NEW_SERVICE_PAGES);
-    if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
+    if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); jobStep(job, 5, "skipped", "no service pages to push"); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
     if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
     jobStep(job, 0, "done", `${services.length} service page(s)${truncated ? ` (capped from ${total} — see server log)` : ""}`);
     // Recorded here, not recomputed later: postBetaSiteComment() needs the exact
@@ -14751,6 +14850,49 @@ async function runServicesJob(job) {
       jobStep(job, 3, "done", `services.html link-back skipped (${String(e.message).slice(0, 80)})`);
     }
     jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — same folder as the core pages`);
+    // Store the finished site against the PARENT's version, so the preview can
+    // actually show it.
+    //
+    // Nothing here did that before. runJob() records history through
+    // HISTORY.onJobStart/onJobFinish; this is a different function and never
+    // touched it, so service pages were written to disk and stopped there —
+    // /preview/<client>/v22/botox.html answered 404 on job 233 because the page
+    // had never been stored, only generated. Two smaller reasons it would have
+    // missed anyway: record.js walks a fixed four-slug map with no room for a
+    // service page, and it reads GEN/site while this job writes to
+    // GEN/exports/<parent>/site.
+    //
+    // The parent's generation, not a new one: a build is one version, and the
+    // service pages are the second half of the same build. savePage upserts, so
+    // this also refreshes the core pages — step 2 above rewrote their header and
+    // footer to carry the new links, which left the stored copies stale.
+    //
+    // Best effort, like every other history call: a preview that cannot be
+    // written is not a reason to fail a build that succeeded.
+    try {
+      const parentJob = JOBS.get(String(P.parentDraftId));
+      const genId = parentJob && parentJob._histGenId;
+      if (!genId) {
+        console.warn(`[services ${job.draftId}] no parent generation id — pages built but not previewable`);
+      } else {
+        let stored = 0;
+        for (const f of fs.readdirSync(siteDir)) {
+          if (!f.toLowerCase().endsWith(".html")) continue;
+          // "home" is what the preview router calls index.html; every other page
+          // answers to its own bare slug, which slugForPath already resolves.
+          const slug = f.toLowerCase() === "index.html" ? "home" : f.replace(/\.html$/i, "");
+          const html = fs.readFileSync(path.join(siteDir, f), "utf8");
+          if (!html.trim()) continue;
+          await HISTORY_DB.savePage(genId, slug, html);
+          stored++;
+        }
+        console.log(`[services ${job.draftId}] stored ${stored} page(s) against V${parentJob._histVersion}`);
+        jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — ${stored} page(s) stored on V${parentJob._histVersion}`);
+      }
+    } catch (e) {
+      console.warn(`[services ${job.draftId}] could not store pages for preview (non-fatal):`, e.message);
+    }
+    await pushServicePages(job, P, services, siteDir);
     job.status = "done";
     mirrorToParent(job, "done", `${services.length} service page(s) added`);
   } catch (e) {
@@ -23450,6 +23592,18 @@ const server = http.createServer(async (req, res) => {
       if (body.format === "gitops") {
         const { compileGitops } = require("./lib/gitops/compile");
         const { ensureMotionChannel, PLUGIN_REL } = require("./lib/gitops/motionChannel");
+        // A services push (runServicesJob) ships only its own pages, read from the job's
+        // export folder rather than GEN/site (another build may have rebound it since),
+        // with that job's answers rather than onboarding.json (another client's, maybe).
+        // pagesOnly = touch nothing site-wide: no stylesheet, snippets, site.json,
+        // artifact media, zip or motion-channel patch.
+        const pagesOnly = !!body.pagesOnly;
+        const siteDirG = body.siteDir ? path.resolve(String(body.siteDir)) : path.join(GEN, "site");
+        if (siteDirG !== path.join(GEN, "site") && !siteDirG.startsWith(path.join(GEN, "exports") + path.sep)) {
+          return json(res, 400, { error: "siteDir must be generated/site or a folder under generated/exports" });
+        }
+        const pageListG = Array.isArray(body.pages) && body.pages.length ? body.pages : undefined;
+        const aG = body.answers && typeof body.answers === "object" ? body.answers : a;
         // Look at what we are actually deploying INTO before generating: the
         // repo says which theme/templates exist, the live site says which
         // Elementor edition is installed. Both change what we may emit —
@@ -23489,7 +23643,11 @@ const server = http.createServer(async (req, res) => {
         const stepsG = [];
         const runG = async (cmd, cwd) => { const r = await sh(cmd, cwd); stepsG.push({ cmd, code: r.code, err: (r.stderr || "").slice(-300) }); return r; };
         try {
-          let r = await runG(`git clone --depth 1 -c core.longpaths=true "${await ghCloneUrl(repo)}" "${tmpG}"`);
+          // Build from, and open the PR against, the branch the site deploys — beta
+          // whenever the repo has one. Main is exactly the wrong base for a beta site:
+          // the pages would merge somewhere WordPress never reads.
+          const baseG = await resolveDeployBranch(repo);
+          let r = await runG(`git clone --depth 1 --branch ${baseG} -c core.longpaths=true "${await ghCloneUrl(repo)}" "${tmpG}"`);
           if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
           // Reuse the repo's existing git_id per slug so the import updates pages
           // in place (stable _g99_git_id) instead of delete+create.
@@ -23508,10 +23666,14 @@ const server = http.createServer(async (req, res) => {
           // leaks CSS text onto the page where it is stripped. cssManaged=true opts
           // back into the resources/custom-css.css channel for sites where it works.
           const useInline = body.cssManaged ? false : true;
-          const { files, pages } = compileGitops(path.join(GEN, "site"), a, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline });
+          // Pages the Elementor agent converted (only when GITOPS_AGENT_WIDGETS ran in the job
+          // and the page is unchanged since) ship as native widgets; the rest as html widgets.
+          const agentDocs = readAgentDocs(siteDirG, pageListG);
+          if (Object.keys(agentDocs).length) console.log(`[gitops] native Elementor widgets for: ${Object.keys(agentDocs).join(", ")}`);
+          const { files, pages } = compileGitops(siteDirG, aG, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline, agentDocs, pages: pageListG, pagesOnly });
           // When inlining, we do not ship the managed stylesheet at all, and we
           // drop any copy an earlier push left in the repo (it would keep failing).
-          if (useInline) {
+          if (useInline && !pagesOnly) {
             files.delete("resources/custom-css.css");
             try { fs.rmSync(path.join(tmpG, "resources", "custom-css.css"), { force: true }); } catch (e) { /* absent */ }
           }
@@ -23583,10 +23745,10 @@ const server = http.createServer(async (req, res) => {
             // the real push. Images are most of what a designer's artifact adds,
             // so leaving them out would have made this the least useful part to
             // check locally.
-            writeArtifactMedia(outDir);
+            if (!pagesOnly) writeArtifactMedia(outDir);
             // Build the archive here too — a dry run that skipped it would not
             // actually verify the artifact the real push is going to commit.
-            const zipDry = writeSiteZip(outDir);
+            const zipDry = pagesOnly ? "" : writeSiteZip(outDir);
             fs.rmSync(tmpG, { recursive: true, force: true });
             return json(res, 200, { dryRun: true, format: "gitops", pages, outDir,
               files: [...files.keys()], siteZip: zipDry || null,
@@ -23594,21 +23756,22 @@ const server = http.createServer(async (req, res) => {
           }
           for (const pslug of pages) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
-          writeArtifactMedia(tmpG);
+          if (!pagesOnly) writeArtifactMedia(tmpG);
 
-          // Site identity: the tab title / og meta come from site.json (blogname),
-          // which otherwise keeps the previous client's name.
-          try {
+          // Site identity is NEVER changed by a build push. The g99-control plugin
+          // refuses a deploy that renames the site: build nuvo-widgets-push-1790306623811
+          // set blogname to the job's business name and the whole deploy failed with
+          // "Access denied." at the default-kit step and rolled back; putting the old
+          // name back let the identical pages deploy. So blogname and blogdescription
+          // stay exactly as WordPress has them — a different business name is logged
+          // for someone to set in WP admin, not pushed.
+          if (!pagesOnly) try {
             const sj = path.join(tmpG, "resources", "site.json");
             const site = JSON.parse(fs.readFileSync(sj, "utf8"));
-            // WP stores these options HTML-escaped (& → &amp;), and the plugin's
-            // post-apply verify compares raw strings — any &/<
-            // in the value triggers "verification failed; rolling back". Keep them escapable-free.
-            const optSafe = (s) => String(s || "").replace(/&/g, "and").replace(/[<>"]/g, "").trim();
-            site.blogname = optSafe(a.business_name) || site.blogname;
-            // No business name here — WP renders the front-page title as
-            // "blogname – blogdescription", so repeating the name doubles it.
-            site.blogdescription = optSafe(a.tagline || "Advanced Aesthetics and Wellness").slice(0, 120);
+            const wanted = String(aG.business_name || "").trim();
+            if (wanted && wanted !== String(site.blogname || "").trim()) {
+              console.warn(`[gitops] ${repo}: site name stays "${site.blogname || ""}" (job says "${wanted}") — a build push must not rename the site; set it in WP admin if needed`);
+            }
             // A fresh template repo ships show_on_front="posts", so the generated
             // home page would sit at /home/ while / shows the blog. Point the
             // front page at our home page's git_id.
@@ -23625,11 +23788,11 @@ const server = http.createServer(async (req, res) => {
           // version-bumped so MuPluginUpdater promotes it). No-op once the canonical
           // plugin ships these features.
           let motion = { ready: false, patched: false, notes: [] };
-          try {
+          if (!pagesOnly) try {
             motion = ensureMotionChannel(tmpG);
             console.log(`[gitops] motion channel: ${motion.ready ? "ready" : "unavailable"}${motion.patched ? " — self-healed this repo's g99-control" : ""}${motion.notes.length ? " · " + motion.notes.join(" · ") : ""}`);
           } catch (e) { console.warn("[gitops] motion channel check failed:", e.message); }
-          const zipRel = writeSiteZip(tmpG);
+          const zipRel = pagesOnly ? "" : writeSiteZip(tmpG);
           await runG(`git checkout -b "${branchG}"`, tmpG);
           // Stage everything we may have touched under resources/: pages,
           // site.json, and any custom-css.css deletion. A single -A on the dir is
@@ -23652,9 +23815,9 @@ const server = http.createServer(async (req, res) => {
           if (staged.code === 0) {
             fs.rmSync(tmpG, { recursive: true, force: true });
             console.log(`[gitops] ${repo}: no changes — repo already matches generated output`);
-            return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true });
+            return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true, baseBranch: baseG });
           }
-          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${a.business_name} generated pages (${pages.join(", ")})${zipRel ? " + site archive" : ""}"`, tmpG);
+          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${aG.business_name} generated pages (${pages.join(", ")})${zipRel ? " + site archive" : ""}"`, tmpG);
           if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-200));
           r = await runG(`git push -u origin "${branchG}"`, tmpG);
           if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
@@ -23663,18 +23826,20 @@ const server = http.createServer(async (req, res) => {
           const shaG = (await runG(`git rev-parse --short HEAD`, tmpG)).stdout.trim();
           const filesG = (await runG(`git show --name-only --format=""`, tmpG)).stdout
             .split("\n").map((x) => x.trim()).filter(Boolean);
-          const prBodyG = `Generated **${a.business_name}** pages in G99 GitOps format (\`resources/pages/{${pages.join(",")}}\`).\\n\\n`
-            + `Each section is its own Elementor container + \`html\` widget, compiled by the Growth99 Website Build Tool webgen engine.\\n\\n`
+          const prBodyG = `Generated **${aG.business_name}** pages in G99 GitOps format (\`resources/pages/{${pages.join(",")}}\`).\\n\\n`
+            + (Object.keys(agentDocs).length
+              ? `Native Elementor widgets (converted by the build tool's Elementor agent) for: ${Object.keys(agentDocs).join(", ")}. Other pages: one Elementor container + \`html\` widget per section.\\n\\n`
+              : `Each section is its own Elementor container + \`html\` widget, compiled by the Growth99 Website Build Tool webgen engine.\\n\\n`)
             + `**Detected target:** theme \`${target.theme || "?"}\` · Elementor ${target.elementor ? (target.elementorPro ? "Pro" : "free") : "not detected"} · page template \`${target.pageTemplate || "(theme default)"}\` · CSS → ${target.cssTarget}`
             + (target.notes.length ? `\\n\\n_${target.notes.join(" · ")}_` : "")
             + (motion.patched ? `\\n\\n**Motion channel self-healed** on this repo's g99-control so premium.js renders site-wide: ${motion.notes.join("; ")}.` : "")
             + (zipRel ? `\\n\\n**Site archive:** \\\`${zipRel}\\\` — the built site as a downloadable zip. Not read by the MU-plugin; it sits outside \\\`resources/\\\` purely as the build artifact.` : "");
-          r = await runG(`gh pr create --repo ${repo} --base main --head "${branchG}" --title "GitOps: ${a.business_name} generated pages" --body "${prBodyG}"`, tmpG);
+          r = await runG(`gh pr create --repo ${repo} --base ${baseG} --head "${branchG}" --title "GitOps: ${aG.business_name} generated pages" --body "${prBodyG}"`, tmpG);
           const prUrlG = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size,
-            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG });
+            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });
