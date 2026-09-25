@@ -373,6 +373,15 @@ function bumpUsage(kind) { if (COST_SINK) COST_SINK[kind] = (COST_SINK[kind] || 
 // and only the last one is silent, which is what made it look like a network
 // fault. Falling through to another model covers all four.
 async function geminiCall(parts, opts = {}) {
+  try { return await geminiCallOnce(parts, opts); }
+  catch (e) {
+    if (!/\u2192 (429|503)|overloaded|UNAVAILABLE/i.test(String(e.message))) throw e;
+    console.warn("gemini: every model busy — waiting 8s and trying once more:", e.message);
+    await sleep(8000);
+    return geminiCallOnce(parts, opts);
+  }
+}
+async function geminiCallOnce(parts, opts = {}) {
   const body = { contents: [{ role: "user", parts }], generationConfig: { temperature: opts.temperature ?? 0.5, maxOutputTokens: opts.maxOutputTokens ?? 8000 } };
   if (opts.system) body.systemInstruction = { parts: [{ text: opts.system }] };
   const models = opts.model ? [opts.model]
@@ -436,6 +445,8 @@ const isOllamaModel = (m) => OLLAMA_MODELS.some((x) => x.id === m);
 // Streamed. A thinking model reading a long request with screenshots can work
 // for several minutes before its first answer byte, and Node's fetch gives up
 // waiting for response HEADERS after five; a stream sends them at once.
+const OLLAMA_MIN_TOKENS = Number(process.env.OLLAMA_MIN_TOKENS || 32000);
+const OLLAMA_MIN_TIMEOUT_MS = Number(process.env.OLLAMA_MIN_TIMEOUT_MS || 300000);
 async function ollamaCall(parts, opts = {}) {
   if (!OLLAMA_API_KEY) throw new Error("OLLAMA_API_KEY is not set");
   const hasImages = parts.some((p) => p.inlineData);
@@ -454,14 +465,17 @@ async function ollamaCall(parts, opts = {}) {
     // Every model offered here reasons before answering, and that reasoning
     // spends the same budget as the answer. Too small a ceiling returns an
     // empty message rather than an error, so keep a floor under it.
-    max_tokens: Math.max(opts.maxOutputTokens ?? 8000, 4000),
+    // A floor of 32K, whatever the caller asked for: Kimi K3 reasoned for
+    // 20-30K tokens before answering on a real TED task, and a ceiling below
+    // that returns an empty answer rather than an error.
+    max_tokens: Math.max(opts.maxOutputTokens ?? 8000, OLLAMA_MIN_TOKENS),
     stream: true,
   };
   if (opts.json) body.response_format = { type: "json_object" };
 
   const ctl = new AbortController();
   // These are large models; the Gemini-sized timeouts are not enough.
-  const timer = setTimeout(() => ctl.abort(), opts.timeoutMs || 180000);
+  const timer = setTimeout(() => ctl.abort(), Math.max(opts.timeoutMs || 0, OLLAMA_MIN_TIMEOUT_MS));
   try {
     const r = await fetch("https://ollama.com/v1/chat/completions", {
       method: "POST", signal: ctl.signal,
@@ -496,7 +510,7 @@ async function ollamaCall(parts, opts = {}) {
     bumpUsage("gemini");   // one meter for AI calls; provider is recorded on the job
     return txt;
   } catch (e) {
-    if (e.name === "AbortError") throw new Error(`${opts.model} gave no answer in ${Math.round((opts.timeoutMs || 180000) / 1000)}s`);
+    if (e.name === "AbortError") throw new Error(`${opts.model} gave no answer in ${Math.round(Math.max(opts.timeoutMs || 0, OLLAMA_MIN_TIMEOUT_MS) / 1000)}s`);
     throw e;
   } finally { clearTimeout(timer); }
 }
@@ -6573,7 +6587,11 @@ async function tedOutcomeShot(job) {
 // TED runs back on the one-pass reading every other channel uses.
 const TED_CHECKLIST = !/^(0|off|false|no)$/i.test(process.env.TED_CHECKLIST || "on");
 const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "kimi-k3:cloud";
-const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "glm-5.3:cloud";
+// Kimi K3 by default: the same model that read the request (and its
+// screenshots) plans and writes the change. GLM 5.3 is text-only, and on
+// edit-1790254968514 it failed the planning step, which fell back to a Gemini
+// that answered 503, and a one-line menu change was reported "not done".
+const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "kimi-k3:cloud";
 // A request like "on every service page, both locations" is dozens of pages.
 // Each is a model rewrite, so an item is capped, and the cap is said out loud.
 const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
@@ -11119,7 +11137,7 @@ const THEME_CONVENTIONS = `This is a classic WordPress (Roots Bedrock) theme at 
 const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON, not as theme code. You are shown text views of it. Conventions you MUST follow:
 - A path ending "::doc" is a page's editable text: a series of blocks, each wrapped in <!--G99 <id> <key>--> … <!--/G99 <id>-->. Return the WHOLE view back, markers and all, with only the wording inside the blocks you were asked to change touched. Never invent, rename, reorder or drop a marker.
 - Inside a block whose key is "html" you are editing raw page HTML — headers, footers, sections and their inline styles all live there. Any other key is one Elementor field: plain text or light inline HTML only.
-- A path ending "::css" is that page's stylesheet. "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc the navigation labels.
+- A path ending "::css" is that page's stylesheet. "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link — its header says how to rename, relink, remove ([[REMOVE]]) or add an item.
 - To ADD a section to a page, insert one new block using the literal id "new" and key "html", positioned after the block it should follow.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
 - Do not touch image URLs, element ids, class names or the site's palette unless the request is explicitly about them.`;
@@ -11507,7 +11525,11 @@ async function editPlan(manifest, req, ai) {
     `\nReturn ONLY minified JSON: {"summary":"one line of what you'll change","files":[{"path":"web/app/…","op":"create|modify|delete","instruction":"precise instruction for THIS file"}]}`,
   ].filter(Boolean).join("\n");
   const raw = await aiCall([{ text: p }, ...(req.images || [])], { ...(ai || {}), temperature: 0.2, maxOutputTokens: 3000, timeoutMs: 60000, json: true });
-  return JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
+  const plan = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
+  // Kimi copied the byte count from the file list into the path
+  // ("resources/menus.json::doc (3000)"), which then matched no file.
+  for (const f of plan.files || []) if (f && typeof f.path === "string") f.path = f.path.replace(/\s*\(\d+\)\s*$/, "").trim();
+  return plan;
 }
 async function editFileContent(op, path_, instruction, currentContent, planContext, ai, req) {
   const p = [
