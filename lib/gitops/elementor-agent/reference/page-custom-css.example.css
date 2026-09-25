@@ -1,0 +1,10 @@
+.elementor-element-w000043 .elementor-image-box-img,.elementor-element-w000044 .elementor-image-box-img,.elementor-element-w000045 .elementor-image-box-img{width:254px!important;height:254px;padding:10px;border:2px dotted #c9b48a;border-radius:50%;box-sizing:border-box;margin:0 auto 18px}
+.elementor-element-w000043 .elementor-image-box-img img,.elementor-element-w000044 .elementor-image-box-img img,.elementor-element-w000045 .elementor-image-box-img img{width:100%!important;height:100%;object-fit:cover;border-radius:50%}
+@media (max-width:1024px){.elementor-element-w000010 .elementor-heading-title span{font-size:54px!important;line-height:1.02!important}
+}
+@media (max-width:767px){.elementor-element-w000010 .elementor-heading-title span{font-size:38px!important;line-height:1.05!important;letter-spacing:0!important}
+.elementor-element-w000043 .elementor-image-box-img,.elementor-element-w000044 .elementor-image-box-img,.elementor-element-w000045 .elementor-image-box-img{width:220px!important;height:220px}
+}
+@media (max-width:767px){.elementor-element-c000010::before{background-image:none!important;background-color:rgba(247,245,240,.84)!important;opacity:1!important}
+.elementor-element-c000010{background-position:72% center!important}
+}

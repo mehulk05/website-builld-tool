@@ -1,0 +1,487 @@
+{
+ "id": "c000040",
+ "elType": "container",
+ "settings": {
+  "content_width": "boxed",
+  "boxed_width": {
+   "unit": "px",
+   "size": 1440
+  },
+  "flex_direction": "column",
+  "_element_id": "treatments",
+  "padding": {
+   "unit": "px",
+   "top": "80",
+   "right": "40",
+   "bottom": "80",
+   "left": "40",
+   "isLinked": false
+  }
+ },
+ "elements": [
+  {
+   "id": "w000050",
+   "elType": "widget",
+   "widgetType": "heading",
+   "settings": {
+    "title": "Treatment Options",
+    "header_size": "h2",
+    "align": "center",
+    "title_color": "#4A463C",
+    "typography_typography": "custom",
+    "typography_font_family": "Jost",
+    "typography_font_size": {
+     "unit": "px",
+     "size": 48
+    },
+    "typography_font_weight": "800",
+    "typography_text_transform": "uppercase",
+    "typography_line_height": {
+     "unit": "em",
+     "size": 1.08
+    },
+    "typography_font_size_tablet": {
+     "unit": "px",
+     "size": 37
+    },
+    "typography_font_size_mobile": {
+     "unit": "px",
+     "size": 32
+    },
+    "typography_line_height_mobile": {
+     "unit": "em",
+     "size": 1.15
+    },
+    "typography_letter_spacing_mobile": {
+     "unit": "px",
+     "size": 0
+    }
+   },
+   "elements": []
+  },
+  {
+   "id": "w000051",
+   "elType": "widget",
+   "widgetType": "divider",
+   "settings": {
+    "style": "solid",
+    "weight": {
+     "unit": "px",
+     "size": 4
+    },
+    "width": {
+     "unit": "px",
+     "size": 65
+    },
+    "color": "#89C041",
+    "align": "center"
+   },
+   "elements": []
+  },
+  {
+   "id": "w000052",
+   "elType": "widget",
+   "widgetType": "text-editor",
+   "settings": {
+    "editor": "<p>Physician-Led Care</p>",
+    "align": "center",
+    "text_color": "#8F7237",
+    "typography_typography": "custom",
+    "typography_font_family": "Jost",
+    "typography_font_size": {
+     "unit": "px",
+     "size": 20
+    },
+    "typography_font_style": "italic",
+    "typography_text_transform": "uppercase"
+   },
+   "elements": []
+  },
+  {
+   "id": "c000041",
+   "elType": "container",
+   "settings": {
+    "content_width": "full",
+    "flex_direction": "row",
+    "flex_direction_mobile": "column",
+    "flex_wrap": "nowrap",
+    "flex_gap": {
+     "unit": "px",
+     "size": 20,
+     "column": "20",
+     "row": "20"
+    }
+   },
+   "elements": [
+    {
+     "id": "c000042",
+     "elType": "container",
+     "settings": {
+      "content_width": "full",
+      "flex_direction": "column",
+      "flex_justify_content": "flex-end",
+      "min_height": {
+       "unit": "px",
+       "size": 580
+      },
+      "background_background": "classic",
+      "background_image": {
+       "url": "",
+       "id": "media:renovo-home-d94d11817035"
+      },
+      "background_size": "cover",
+      "background_position": "center center",
+      "background_overlay_background": "gradient",
+      "background_overlay_color": "rgba(21,20,15,0)",
+      "background_overlay_color_stop": {
+       "unit": "%",
+       "size": 60
+      },
+      "background_overlay_color_b": "rgba(21,20,15,0.55)",
+      "background_overlay_gradient_angle": {
+       "unit": "deg",
+       "size": 180
+      },
+      "border_radius": {
+       "unit": "px",
+       "top": "3",
+       "right": "3",
+       "bottom": "3",
+       "left": "3",
+       "isLinked": true
+      },
+      "padding": {
+       "unit": "px",
+       "top": "20",
+       "right": "20",
+       "bottom": "20",
+       "left": "20",
+       "isLinked": true
+      },
+      "width_mobile": {
+       "unit": "%",
+       "size": 100
+      },
+      "width": {
+       "unit": "%",
+       "size": 33
+      },
+      "min_height_mobile": {
+       "unit": "px",
+       "size": 320
+      }
+     },
+     "elements": [
+      {
+       "id": "w000053",
+       "elType": "widget",
+       "widgetType": "heading",
+       "settings": {
+        "title": "CoolSculpting",
+        "header_size": "h4",
+        "title_color": "#FFFFFF",
+        "typography_typography": "custom",
+        "typography_font_family": "Jost",
+        "typography_font_size": {
+         "unit": "px",
+         "size": 26
+        },
+        "typography_font_weight": "700",
+        "typography_text_transform": "uppercase"
+       },
+       "elements": []
+      }
+     ]
+    },
+    {
+     "id": "c000047",
+     "elType": "container",
+     "isInner": true,
+     "settings": {
+      "content_width": "full",
+      "flex_direction": "column",
+      "width": {
+       "unit": "%",
+       "size": 67
+      },
+      "width_mobile": {
+       "unit": "%",
+       "size": 100
+      },
+      "flex_gap": {
+       "unit": "px",
+       "size": 20,
+       "column": "20",
+       "row": "20"
+      },
+      "padding": {
+       "unit": "px",
+       "top": "0",
+       "right": "0",
+       "bottom": "0",
+       "left": "0",
+       "isLinked": false
+      }
+     },
+     "elements": [
+      {
+       "id": "c000043",
+       "elType": "container",
+       "settings": {
+        "content_width": "full",
+        "flex_direction": "column",
+        "flex_justify_content": "flex-end",
+        "min_height": {
+         "unit": "px",
+         "size": 280
+        },
+        "background_background": "classic",
+        "background_image": {
+         "url": "",
+         "id": "media:renovo-home-df1c54832593"
+        },
+        "background_size": "cover",
+        "background_position": "center center",
+        "background_overlay_background": "gradient",
+        "background_overlay_color": "rgba(21,20,15,0)",
+        "background_overlay_color_stop": {
+         "unit": "%",
+         "size": 60
+        },
+        "background_overlay_color_b": "rgba(21,20,15,0.55)",
+        "background_overlay_gradient_angle": {
+         "unit": "deg",
+         "size": 180
+        },
+        "border_radius": {
+         "unit": "px",
+         "top": "3",
+         "right": "3",
+         "bottom": "3",
+         "left": "3",
+         "isLinked": true
+        },
+        "padding": {
+         "unit": "px",
+         "top": "20",
+         "right": "20",
+         "bottom": "20",
+         "left": "20",
+         "isLinked": true
+        },
+        "width_mobile": {
+         "unit": "%",
+         "size": 100
+        },
+        "width": {
+         "unit": "%",
+         "size": 100
+        }
+       },
+       "elements": [
+        {
+         "id": "w000054",
+         "elType": "widget",
+         "widgetType": "heading",
+         "settings": {
+          "title": "Juvederm Filler",
+          "header_size": "h4",
+          "title_color": "#FFFFFF",
+          "typography_typography": "custom",
+          "typography_font_family": "Jost",
+          "typography_font_size": {
+           "unit": "px",
+           "size": 26
+          },
+          "typography_font_weight": "700",
+          "typography_text_transform": "uppercase"
+         },
+         "elements": []
+        }
+       ]
+      },
+      {
+       "id": "c000046",
+       "elType": "container",
+       "isInner": true,
+       "settings": {
+        "content_width": "full",
+        "flex_direction": "row",
+        "flex_direction_mobile": "column",
+        "flex_wrap": "nowrap",
+        "flex_gap": {
+         "unit": "px",
+         "size": 20,
+         "column": "20",
+         "row": "20"
+        },
+        "padding": {
+         "unit": "px",
+         "top": "0",
+         "right": "0",
+         "bottom": "0",
+         "left": "0",
+         "isLinked": false
+        }
+       },
+       "elements": [
+        {
+         "id": "c000044",
+         "elType": "container",
+         "settings": {
+          "content_width": "full",
+          "flex_direction": "column",
+          "flex_justify_content": "flex-end",
+          "min_height": {
+           "unit": "px",
+           "size": 280
+          },
+          "background_background": "classic",
+          "background_image": {
+           "url": "",
+           "id": "media:renovo-home-f4e73578f29b"
+          },
+          "background_size": "cover",
+          "background_position": "center center",
+          "background_overlay_background": "gradient",
+          "background_overlay_color": "rgba(21,20,15,0)",
+          "background_overlay_color_stop": {
+           "unit": "%",
+           "size": 60
+          },
+          "background_overlay_color_b": "rgba(21,20,15,0.55)",
+          "background_overlay_gradient_angle": {
+           "unit": "deg",
+           "size": 180
+          },
+          "border_radius": {
+           "unit": "px",
+           "top": "3",
+           "right": "3",
+           "bottom": "3",
+           "left": "3",
+           "isLinked": true
+          },
+          "padding": {
+           "unit": "px",
+           "top": "20",
+           "right": "20",
+           "bottom": "20",
+           "left": "20",
+           "isLinked": true
+          },
+          "width_mobile": {
+           "unit": "%",
+           "size": 100
+          },
+          "width": {
+           "unit": "%",
+           "size": 50
+          }
+         },
+         "elements": [
+          {
+           "id": "w000055",
+           "elType": "widget",
+           "widgetType": "heading",
+           "settings": {
+            "title": "Exosome Therapy",
+            "header_size": "h4",
+            "title_color": "#FFFFFF",
+            "typography_typography": "custom",
+            "typography_font_family": "Jost",
+            "typography_font_size": {
+             "unit": "px",
+             "size": 26
+            },
+            "typography_font_weight": "700",
+            "typography_text_transform": "uppercase"
+           },
+           "elements": []
+          }
+         ]
+        },
+        {
+         "id": "c000045",
+         "elType": "container",
+         "settings": {
+          "content_width": "full",
+          "flex_direction": "column",
+          "flex_justify_content": "flex-end",
+          "min_height": {
+           "unit": "px",
+           "size": 280
+          },
+          "background_background": "classic",
+          "background_image": {
+           "url": "",
+           "id": "media:renovo-home-e823e7fa5b44"
+          },
+          "background_size": "cover",
+          "background_position": "center center",
+          "background_overlay_background": "gradient",
+          "background_overlay_color": "rgba(21,20,15,0)",
+          "background_overlay_color_stop": {
+           "unit": "%",
+           "size": 60
+          },
+          "background_overlay_color_b": "rgba(21,20,15,0.55)",
+          "background_overlay_gradient_angle": {
+           "unit": "deg",
+           "size": 180
+          },
+          "border_radius": {
+           "unit": "px",
+           "top": "3",
+           "right": "3",
+           "bottom": "3",
+           "left": "3",
+           "isLinked": true
+          },
+          "padding": {
+           "unit": "px",
+           "top": "20",
+           "right": "20",
+           "bottom": "20",
+           "left": "20",
+           "isLinked": true
+          },
+          "width_mobile": {
+           "unit": "%",
+           "size": 100
+          },
+          "width": {
+           "unit": "%",
+           "size": 50
+          }
+         },
+         "elements": [
+          {
+           "id": "w000056",
+           "elType": "widget",
+           "widgetType": "heading",
+           "settings": {
+            "title": "Sculptra Filler",
+            "header_size": "h4",
+            "title_color": "#FFFFFF",
+            "typography_typography": "custom",
+            "typography_font_family": "Jost",
+            "typography_font_size": {
+             "unit": "px",
+             "size": 26
+            },
+            "typography_font_weight": "700",
+            "typography_text_transform": "uppercase"
+           },
+           "elements": []
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

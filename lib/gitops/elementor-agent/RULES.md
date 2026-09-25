@@ -1,0 +1,158 @@
+# HTML page → native Elementor JSON (G99 GitOps)
+
+You convert one generated HTML page into an Elementor page document that a
+G99 GitOps WordPress site imports. The result must look like the source page
+on desktop, tablet and phone, and must be built from **native Elementor
+widgets** that a person can edit — not HTML blobs.
+
+## Output contract
+
+Write exactly one file: `out/elementor.json`
+
+```json
+{
+  "schema_version": 1,
+  "elementor_version": "3",
+  "document_settings": { "custom_css": "..." },
+  "elements": [ /* one top-level container per source <header>, <section>, <footer> */ ]
+}
+```
+
+- Every element: `{ "id", "elType", "settings", "elements" }`; widgets also have `"widgetType"`.
+- `id`: 7 lowercase hex-like chars, unique in the file (e.g. `c000010`, `w000123`).
+- Top-level order = source order. One top-level container per source block.
+
+## Reading the source
+
+- All styling lives in the page's `<style>` blocks: `:root` variables plus
+  classes. **Resolve every class to concrete values** (colour hex, px size,
+  weight, font family, spacing) and put them into widget/container settings.
+  The source CSS does **not** exist on the WordPress site — a class name alone
+  styles nothing there.
+- `clamp(a, b, c)` sizes: desktop = the max, tablet ≈ midpoint, mobile = the min.
+  `rem` = 16px unless the source changes the root size.
+- Text is copied **verbatim** — same words, same casing in the source text
+  (apply `text-transform` via typography settings, never by retyping).
+  Inline accents like `<em>` / `<br>` / `<span>` may stay inside a heading
+  `title` or text-editor `editor` HTML.
+- Ignore `<script>`. Keep every link's real `href`.
+
+## Structure
+
+- Only `elType: "container"` for layout. Never `section` / `column`.
+- Top-level containers: `content_width: "boxed"` with `boxed_width` matching
+  the source's content width (e.g. `.wrap{width:min(1200px,92%)}` → 1200px),
+  section padding from the source, background from the source.
+- Rows: `flex_direction: "row"` with **explicit `width` on every child
+  container** (see gotchas). Always add `flex_direction_mobile: "column"` and
+  `width_mobile: {unit:"%", size:100}` on the children unless the source keeps
+  them side by side on phones.
+- Irregular layouts (one tall tile + stacked tiles, masonry) → nested flex
+  containers. **Never** use CSS-grid span keys.
+- Equal card grids: prefer a flex row with explicit child widths. If you do
+  use `container_type: "grid"`, set `grid_columns_grid` **and** `_tablet` **and**
+  `_mobile`, and set `grid_rows_grid` (and `_tablet` / `_mobile`) to the **real
+  number of rows** at each breakpoint — Elementor defaults to 2 rows, and an
+  unused second row is as tall as the first, leaving a big empty gap.
+
+## Widget mapping
+
+| Source | Widget |
+|---|---|
+| h1–h6, big display text | `heading` (`header_size` = the tag) |
+| paragraphs, rich text, small lists of prose | `text-editor` |
+| `<img>` | `image` |
+| CTA links styled as buttons | `button` |
+| icon + label lists, nav link rows, bullet lists | `icon-list` (`view: "inline"` for horizontal rows) |
+| icon + title + text tile | `icon-box` |
+| photo + title (+ text) card | `image-box`, or a container with `image` + `heading` + `text-editor` when the card has more parts |
+| star rating + quote + name | `testimonial` or container with `heading`/`text-editor` |
+| thin rule / accent line | `divider` |
+| social links | `social-icons` |
+| forms, maps/iframes, animated tickers/marquees, anything with no native equivalent | `html` (last resort) |
+
+Target: **≥ 85% of widgets native**. Use `html` only where no widget fits.
+
+## Images
+
+- Image widget: `"image": {"url": "<absolute URL from the source>", "id": ""}`.
+- CSS background images → the container's `background_background: "classic"`,
+  `background_image: {"url": "...", "id": ""}`, `background_size`,
+  `background_position`. Dark overlays → `background_overlay_*`.
+- Never leave a relative path. Never invent an image.
+- The reference files use `"id": "media:<ref>"` image tokens because that
+  site's photos were uploaded into WordPress separately. Your page's photos
+  are hotlinked: use the absolute URL with `"id": ""`, as above.
+- Take image proportions from the source (its CSS `height`, `aspect-ratio`, or
+  the rendered box). Don't pick a height the source doesn't have — a landscape
+  photo forced to 620px tall turns into a tall portrait crop.
+
+## Fonts and typography
+
+Put a Google Fonts `@import` for every font family the page uses at the top of
+`document_settings.custom_css`, and set `typography_typography: "custom"` +
+`typography_font_family` on the widgets that use it.
+
+**Set typography explicitly on every heading and button** — font family,
+weight, size, `typography_text_transform` (use `"none"` when the source does
+not transform) and letter spacing. The target site's Elementor global kit
+styles any heading that leaves these unset; on the test site it uppercases
+every heading, which turned sentence-case headlines into capitals.
+
+## No backslashes anywhere
+
+WordPress strips backslashes when it saves the page — in custom CSS, widget
+text and HTML alike. `content:"\2192"` arrives as `content:"2192"` and prints
+the digits. Write the literal character instead (`content:"→"`, `"✦"`), and
+never emit a backslash escape anywhere in the file.
+
+## Responsive — mandatory
+
+- **Every heading ≥ 34px** gets `typography_font_size_tablet` and
+  `typography_font_size_mobile` (phone ≤ 34px). A long single word at desktop
+  size overflows a 375px screen and makes the whole page render cut off.
+- Section padding gets `padding_mobile` (typically 56–72px top/bottom, 20px sides).
+- Header on phones: stack (`flex_direction_mobile: "column"`), and set
+  `sticky_on: ["desktop","tablet"]` if the header is sticky.
+
+## Gotchas — each of these broke a real page
+
+| Don't | Why it breaks | Do |
+|---|---|---|
+| `_grid_row_span` / `_grid_column_span` | Elementor ignores them; the mosaic collapses into a plain grid | nested flex containers |
+| child container in a row without `width` | defaults to 100% and wraps onto its own line | explicit `width` (%) on every row child |
+| leave nested container padding unset | Elementor adds 10px per level; headers balloon | `padding` 0 on inner/wrapper containers |
+| image widget with only `height` | image stretches to the column width | size images by `width` (add `height` + `object-fit: cover` only for crops) |
+| icon-list without `space_between` | items run together | always set `space_between` |
+| big heading without mobile size | page overflows on phones | tablet + mobile sizes (see above) |
+| inline `font-size` inside heading HTML | no control can override it on phones | put size in typography settings, not inline |
+| image-box expecting rounded photos | image-box has no border-radius control | scoped `custom_css` |
+| grid with desktop columns only | 5 columns squeeze on phones | `_tablet` and `_mobile` columns |
+| testimonial without image | Elementor shows a placeholder avatar | `testimonial_image: {"url":"","id":""}` |
+| heading without `typography_text_transform` | the site's global kit applies its own (uppercase on the test site) | set it explicitly, `"none"` if the source doesn't transform |
+| backslash escapes (`"\2192"`) | WordPress strips the backslash; the digits print | literal characters (`"→"`) |
+| grid without `grid_rows_grid` | Elementor defaults to 2 rows; a one-row grid gets an empty row as tall as the first | set rows to the real count per breakpoint, or use a flex row |
+
+## Page custom CSS
+
+`document_settings.custom_css` is for what no control can express (font
+imports, rounded image-box photos, ticker animation, a hover effect). Scope
+every rule to an element: `.elementor-element-<id> ...`. Keep it short — if you
+are writing layout in CSS, you should be using container settings instead.
+
+## Self-audit — do this before you finish
+
+Re-read `out/elementor.json` and check, fixing anything that fails:
+
+1. Every source block has a top-level container, in order; no text was dropped or reworded.
+2. No `_grid_row_span` / `_grid_column_span` anywhere.
+3. Every child of a `flex_direction: "row"` container has `width`.
+4. Every heading with font size ≥ 34px has `_tablet` and `_mobile` sizes.
+5. Every grid container has `_tablet` and `_mobile` columns, and `grid_rows_grid`
+   (plus `_tablet` / `_mobile`) equal to its real row count.
+6. Every image has an absolute `url`; no widget has only `height`.
+7. Every icon-list has `space_between`; every testimonial sets `testimonial_image`.
+8. Native widget share ≥ 85%; each `html` widget is justified.
+9. Every heading and button sets `typography_text_transform` and `typography_font_family`.
+10. The file contains no backslash characters except JSON's own `\"` and `\n` quoting.
+11. The file is valid JSON and ids are unique.

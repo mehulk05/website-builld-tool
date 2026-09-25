@@ -300,6 +300,23 @@ if (!GEMINI_KEYS.length) console.warn("⚠ GEMINI_KEYS not set — all AI featur
 // Declared here, above the boot check that reads it — a `const` further down the
 // file is in its temporal dead zone while this runs, which fails at startup.
 const CLAUDE = require("./lib/llm/claude-call.js");
+// Jobs run strictly one at a time (processJobQueue), so every Claude call made
+// while one is running belongs to it — including calls that arrive through
+// localApi() over HTTP, which an async-context approach would lose. Each call
+// lands in the job's Logs drawer as one line, and in full on job.claudeCalls.
+let CURRENT_JOB = null;
+CLAUDE.onCall((rec) => {
+  const job = CURRENT_JOB;
+  if (!job) return;
+  (job.claudeCalls ||= []).push(rec);
+  if (job.claudeCalls.length > 200) job.claudeCalls.splice(0, job.claudeCalls.length - 200);
+  const i = job.currentStep;
+  (job.log ||= []).push({
+    t: Date.now(), step: i, label: `Claude call #${rec.n}`,
+    detail: `${rec.caller} · ${rec.kind} · ${rec.model} · ${rec.secs}s · prompt ${rec.promptChars} chars`
+      + (rec.error ? ` · FAILED: ${rec.error}` : ` → ${rec.responseChars} chars`),
+  });
+});
 const CLAUDE_ENABLED = process.env.CLAUDE_ENABLED !== "0";
 // Which provider actually served the build, for the step label the user reads.
 // "Generate pages (Stitch)" was hard-coded and stayed that way through three
@@ -3649,7 +3666,7 @@ function localApi(pathName, body, timeoutMs = 30 * 60 * 1000) {
 const JOB_STEPS = [
   "CRO audit — existing site", "Compose build prompt", "Generate pages (Stitch)",
   "Assemble site", "WordPress theme + PR",
-  "CI checks → auto-merge", "Theme activation watch", "CRO after-audit + comparison",
+  "CI checks → auto-merge", "Live site check", "CRO after-audit + comparison",
   // Runs as its OWN job (see runEnrichJob); this step mirrors its progress so the
   // build timeline shows the whole story and can link straight to that run.
   "Service pages + brand guide",
@@ -5138,8 +5155,15 @@ async function tedUploadTaskMedia(taskId, dataUri, filename) {
  *
  * One comment per page, each with its own eventKey, so a re-fire updates that page's comment
  * rather than stacking a second copy.
+ *
+ * jobDraftId is optional and, when given, is folded into the eventKey
+ * (mockup-capture:<taskId>:<slug>:<jobDraftId>) — without it, two different
+ * builds for the same client collide on the same key (same taskId+slug) and
+ * TED just keeps the first comment rather than posting a fresh one for the
+ * rebuild. Existing callers that don't pass it keep the original key
+ * unchanged, so this is additive, not a behavior change for them.
  */
-async function tedPostMockupComments(taskId, mockups) {
+async function tedPostMockupComments(taskId, mockups, jobDraftId) {
   const out = [];
   for (const s of mockups || []) {
     const label = (s && s.label) || "page";
@@ -5157,7 +5181,7 @@ async function tedPostMockupComments(taskId, mockups) {
     const img = '<img src="' + s.dataUri + '" data-attachment-type="image" data-filename="'
       + esc("beta-" + slug + ".webp") + '" /><p></p>';
     const r = await tedAiResult(taskId, heading + img, {
-      eventKey: "mockup-capture:" + taskId + ":" + slug,
+      eventKey: "mockup-capture:" + taskId + ":" + slug + (jobDraftId ? ":" + jobDraftId : ""),
     });
     out.push({ label, url: s.url, engine: s.engine || null, ok: !!r.ok, error: r.ok ? undefined : (r.reason || r.error) });
   }
@@ -5442,7 +5466,6 @@ async function tedClientIdFor(clientName, hubspotId) {
 // friends on any comment. beta_site.develop is in neither set, so a comment there
 // is only a comment. Repoint this with care.
 const TED_BUILD_PARENT_KEY = process.env.TED_BUILD_PARENT_KEY || "beta_site.develop";
-const TED_BUILD_PARENTS = new Map();   // clientId -> { id, at }
 
 // Resolved by HubSpot company id ONLY — never by name. tedClientIdFor falls back
 // to a normalised name, and tedNorm strips anything parenthesised, so "Acme
@@ -5468,25 +5491,51 @@ async function tedBuildClientId(job) {
   return String(hit[0].id);
 }
 
-async function tedBuildParentTask(job) {
-  if (!TED_API_TOKEN || !job) return null;
+// Same shape as tedBuildParentTask below, generalized to any templateKey — a
+// client's workflow has one step per template, and every parent-task lookup
+// this file does (beta_site.develop, content.create, mockup.create, ...) is
+// the same client-id → workflow → find-by-templateKey walk. Cached per
+// clientId+templateKey so three lookups for the same client in one job cost
+// one workflow fetch, not three.
+//
+// SAFETY NOTE for any future caller: verify the target templateKey is safe to
+// plain-comment on before pointing this at it. TED auto-closes/advances the
+// workflow on a comment landing on some templateKeys (beta_site.env,
+// basecamp.project, content.approval, mockup.approval, beta_site.revision_cycle
+// and friends) — beta_site.develop/content.create/mockup.create are confirmed
+// safe (comment-only, no auto-transition); a new key needs the same check
+// before use, not an assumption.
+const TED_TASK_CACHE = new Map();   // "clientId:templateKey" -> { id, at }
+async function tedResolveTaskByKey(job, templateKey) {
+  if (!TED_API_TOKEN || !job || !templateKey) return null;
   try {
     const clientId = await tedBuildClientId(job);
     if (!clientId) return null;
-    const cached = TED_BUILD_PARENTS.get(clientId);
+    const cacheKey = clientId + ":" + templateKey;
+    const cached = TED_TASK_CACHE.get(cacheKey);
     if (cached && Date.now() - cached.at < 600000) return cached.id;
     const wf = await tedFetchJson(`/api/clients/${encodeURIComponent(clientId)}/workflow`);
-    const step = (wf && wf.steps || []).find((s) => s && s.templateKey === TED_BUILD_PARENT_KEY);
+    const step = (wf && wf.steps || []).find((s) => s && s.templateKey === templateKey);
     // A step with no task comes back as {taskId: null, status: "Missing"} — this
     // client's workflow simply has not created it yet, which is not an error.
     if (!step || !step.taskId) return null;
     const id = String(step.taskId);
-    TED_BUILD_PARENTS.set(clientId, { id, at: Date.now() });
+    TED_TASK_CACHE.set(cacheKey, { id, at: Date.now() });
     return id;
   } catch (e) {
-    console.warn(`TED: could not resolve the ${TED_BUILD_PARENT_KEY} task for ${job.businessName}: ${String(e.message || e).slice(0, 120)}`);
+    console.warn(`TED: could not resolve the ${templateKey} task for ${job.businessName}: ${String(e.message || e).slice(0, 120)}`);
     return null;
   }
+}
+
+async function tedBuildParentTask(job) {
+  return tedResolveTaskByKey(job, TED_BUILD_PARENT_KEY);
+}
+async function tedContentTask(job) {
+  return tedResolveTaskByKey(job, "content.create");
+}
+async function tedMockupTask(job) {
+  return tedResolveTaskByKey(job, "mockup.create");
 }
 
 // What went to the client's repository, as the sanitized subset TED's comment
@@ -5534,6 +5583,379 @@ function buildPushComment(job) {
     + (li.length ? `<ul>${li.join("")}</ul>` : "")
     + download
     + (job.prUrl ? `<p><a href="${esc(job.prUrl)}">Open the pull request</a></p>` : "");
+}
+
+// ---- Beta Site Develop TED comment: final URLs, or assembled as a fallback --
+//
+// Page list is derived from what this job actually wrote to its own export
+// snapshot (exports/<draftId>/site/*.html — the same folder the zip download
+// and the WordPress push both read), never a hardcoded page-name list, so a
+// client with 4 pages or 8 gets exactly that many lines.
+//
+// "final" links assume WordPress/GitOps permalinks (no .html, index -> "/"),
+// matching how job.liveUrl is actually served once deployed. "assembled" links
+// keep the .html filename, matching how /site/ and /view/<draftId>/ actually
+// serve these files locally (see the route comment at the top of this file).
+// siteJob is whichever job's liveUrl/siteUrl/deployConfirmed decide "final" vs
+// "assembled" (always the core BUILD job — a services job has none of its own,
+// it shares the build's export folder and deploy outcome). exportDraftId is
+// whose exports/<id>/site folder to read filenames from (also always the
+// build job's draftId, since that's the shared folder both jobs write into).
+// explicitFiles, when given, skips the directory scan and reports exactly
+// these files with their given labels — used by the services comment so it
+// lists only the pages THAT job added, not the core pages too.
+function betaSitePages(siteJob, kind, exportDraftId, explicitFiles) {
+  let entries;
+  if (explicitFiles) {
+    entries = explicitFiles;
+  } else {
+    let files;
+    try {
+      files = fs.readdirSync(path.join(GEN, "exports", exportDraftId, "site"))
+        .filter((f) => /\.html$/i.test(f) && !["branding.html", "seo.html"].includes(f));
+    } catch (e) { return []; }
+    const isIndex = (f) => f.replace(/\.html$/i, "").toLowerCase() === "index";
+    entries = files.map((f) => ({
+      file: f,
+      label: isIndex(f) ? "Home" : f.replace(/\.html$/i, "").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+    }));
+  }
+  if (!entries.length) return [];
+  const isIndex = (f) => f.replace(/\.html$/i, "").toLowerCase() === "index";
+  let base, urlFor;
+  if (kind === "final") {
+    base = String(siteJob.liveUrl || "").replace(/\/+$/, "");
+    urlFor = (f) => (isIndex(f) ? base + "/" : `${base}/${f.replace(/\.html$/i, "")}`);
+  } else {
+    base = absUrl(siteJob.siteUrl);
+    urlFor = (f) => (isIndex(f) ? base : `${String(base || "").replace(/\/+$/, "")}/${f}`);
+  }
+  if (!base) return [];
+  return entries.map((e) => ({ label: e.label, url: urlFor(e.file) }))
+    .sort((a, b) => (a.label === "Home" ? -1 : b.label === "Home" ? 1 : 0));
+}
+
+// jobLabel names which job produced this comment (draftId shown to a human
+// reader in TED, per Mehul's ask — two comments on the same task need to be
+// tellable apart at a glance without opening the Build Tool), linked to that
+// job's own page on this tool so a designer/reviewer can click through rather
+// than just seeing an unclickable id. Internal deployment mechanics (SKIP_PUSH,
+// push/CI failures) are deliberately never surfaced here — that's an internal
+// engineering detail, not something a reviewer needs to see on the client-facing
+// TED thread; still logged server-side by the caller for our own diagnostics.
+function betaSiteCommentHtml(kind, pages, jobLabel) {
+  const rows = pages.map((p) => `<li>${esc(p.label)}: <a href="${esc(p.url)}">${esc(p.url)}</a></li>`).join("");
+  const jobUrl = jobLabel ? `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(jobLabel)}` : "";
+  const foot = jobLabel ? `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(jobLabel)}</a></small></p>` : "";
+  if (kind === "final") {
+    return `<p><strong>Beta site is ready.</strong></p><ul>${rows}</ul>` + foot;
+  }
+  if (kind === "services") {
+    return `<p><strong>New service page(s) added.</strong></p><ul>${rows}</ul>` + foot;
+  }
+  return `<p><strong>Assembled site is ready for review.</strong></p><ul>${rows}</ul>` + foot;
+}
+
+// Posts once per BUILD job: final URLs if the deploy-watch step
+// (runThemeActivationTail) confirmed the site live, assembled URLs otherwise
+// (SKIP_PUSH on, or a push/CI failure anywhere before that point) — never
+// both, never silently neither.
+//
+// Deliberately does NOT wait for the services job that starts right after a
+// build finishes (see postServicesComment below) — by explicit instruction,
+// these are two separate comments, each naming its own job id, rather than
+// one comment held back until both jobs are done.
+//
+// Idempotency is the eventKey, same convention as buildPushComment's
+// build-push:<draftId>:<commit> above: `beta-site-ready:<draftId>:<kind>` is
+// stable across retries of the SAME outcome (TED's own dedup then updates
+// rather than duplicates), but a job that later reaches "final" after an
+// earlier "assembled" fallback gets a NEW key, so the improved outcome always
+// gets its own comment instead of being swallowed by the old one's key.
+//
+// Called from processJobQueue()'s shared finally block (see below), so it runs
+// exactly once no matter which branch a build job actually finishes on —
+// success, SKIP_PUSH stop, or any failure — and a downstream pipeline problem
+// can never permanently block this comment from being attempted.
+async function postBetaSiteComment(job) {
+  if (!job || job.type !== "build" || job.tedBetaCommentPosted) return;
+  const parentTaskId = await tedBuildParentTask(job);
+  if (!parentTaskId) return;   // tedBuildParentTask/tedBuildClientId already logged why
+
+  const kind = job.deployConfirmed ? "final" : "assembled";
+  const pages = betaSitePages(job, kind, job.draftId);
+  if (!pages.length) {
+    console.warn(`TED: no generated page(s) found for ${job.draftId} — skipping the beta-site comment`);
+    return;
+  }
+  // Never shown to TED (client-facing thread) — logged here only, for our own
+  // diagnostics when a job unexpectedly came back "assembled" instead of "final".
+  const reason = job.deployConfirmed ? null
+    : job.error
+      ? job.error
+      : (process.env.SKIP_PUSH || "off").toLowerCase() === "on"
+        ? "SKIP_PUSH is enabled for this deployment (no GitHub push/CI run)"
+        : "the pipeline did not confirm a live deployment";
+  if (reason) console.log(`[ted-beta-comment] ${job.draftId} is "assembled" not "final" because: ${reason}`);
+  const text = betaSiteCommentHtml(kind, pages, job.draftId);
+  const eventKey = `beta-site-ready:${job.draftId}:${kind}`;
+  const ai = await tedSayAsAi(parentTaskId, text, eventKey, { rawHtml: true });
+  // Set regardless of ai — tedSayAsAi already retries via its own named-comment
+  // fallback (tedComment has its own backoff/retry), matching how buildPushComment
+  // is fire-and-forget above. This flag is a cheap skip for an already-attempted
+  // job, not the source of truth for delivery (the eventKey is).
+  job.tedBetaCommentPosted = { kind, at: new Date().toISOString() };
+  saveJobs();
+  console.log(`[ted-beta-comment] task ${parentTaskId} <- ${kind} (${pages.length} page(s), ${ai ? "AI Agent" : "named fallback"})`);
+}
+
+// Posts once per SERVICES job, as its OWN comment on the same parent task —
+// not merged into the build job's comment, and not waited on by it (explicit
+// instruction: two comments, each naming its own job id). Lists only the pages
+// THIS job added (job.newPageSlugs, recorded in runServicesJob at the point it
+// chose them), using the parent build job's liveUrl/siteUrl/deployConfirmed to
+// decide final vs assembled — a services job has none of its own, it shares
+// the build's export folder and deploy outcome.
+async function postServicesComment(job) {
+  if (!job || job.type !== "services" || job.tedBetaCommentPosted) return;
+  const parentId = (job.payload || {}).parentDraftId;
+  const parentJob = parentId && JOBS.get(String(parentId));
+  if (!parentJob) {
+    console.warn(`TED: services job ${job.draftId} has no resolvable parent build job (${parentId}) — skipping its comment`);
+    return;
+  }
+  const parentTaskId = await tedBuildParentTask(parentJob);
+  if (!parentTaskId) return;
+
+  if (!Array.isArray(job.newPageSlugs) || !job.newPageSlugs.length) {
+    console.warn(`TED: services job ${job.draftId} recorded no new pages — skipping its comment`);
+    return;
+  }
+  const kind = parentJob.deployConfirmed ? "final" : "assembled";
+  const explicitFiles = job.newPageSlugs.map((s) => ({ file: s.slug + ".html", label: s.label }));
+  const pages = betaSitePages(parentJob, kind, parentJob.draftId, explicitFiles);
+  if (!pages.length) {
+    console.warn(`TED: could not build page URLs for services job ${job.draftId} — skipping its comment`);
+    return;
+  }
+  const text = betaSiteCommentHtml(kind, pages, job.draftId);
+  const eventKey = `beta-site-ready:${job.draftId}:services`;
+  const ai = await tedSayAsAi(parentTaskId, text, eventKey, { rawHtml: true });
+  job.tedBetaCommentPosted = { kind: "services", at: new Date().toISOString() };
+  saveJobs();
+  console.log(`[ted-beta-comment] task ${parentTaskId} <- services (${pages.length} page(s), ${ai ? "AI Agent" : "named fallback"})`);
+}
+
+// ---- content.create + mockup.create TED comments -----------------------------
+//
+// Same choke points as postBetaSiteComment/postServicesComment above, but on the
+// client's content.create and mockup.create tasks instead. Both confirmed safe
+// to plain-comment on (see tedResolveTaskByKey's own safety note) — the thing
+// that is NOT safe is tedPushArtifacts("MOCKUPS_CAPTURED", ...), which TED's own
+// automation maps to mockup.create -> COMPLETE. Never call that for this feature.
+//
+// Resolves the same {siteJob, kind, exportDraftId, explicitFiles} shape
+// betaSitePages() already reads, for a build job or its services job — a small
+// deliberate duplication of postServicesComment's own parent-lookup rather than
+// refactoring that already-verified function, to keep this change's blast
+// radius contained to new code.
+function commentTargetFor(job) {
+  if (!job) return null;
+  if (job.type === "build") {
+    return { siteJob: job, kind: job.deployConfirmed ? "final" : "assembled", exportDraftId: job.draftId, explicitFiles: null };
+  }
+  if (job.type === "services") {
+    const parentId = (job.payload || {}).parentDraftId;
+    const parentJob = parentId && JOBS.get(String(parentId));
+    if (!parentJob || !Array.isArray(job.newPageSlugs) || !job.newPageSlugs.length) return null;
+    const explicitFiles = job.newPageSlugs.map((s) => ({ file: s.slug + ".html", label: s.label }));
+    return { siteJob: parentJob, kind: parentJob.deployConfirmed ? "final" : "assembled", exportDraftId: parentJob.draftId, explicitFiles };
+  }
+  return null;
+}
+
+// Two-step, deliberately not one Claude call over raw HTML: (1) a free regex
+// strip to plain text, marking <section> boundaries with a plain-text
+// (non-HTML) delimiter, (2) one claudeCall() asking it to label each section
+// and repeat the text verbatim. Tested live — see PLAN.md row 17.
+//
+// TWO real traps, both hit while building this, both worth keeping documented
+// here rather than only in PLAN.md:
+// 1. Raw HTML/CSS in the prompt is fine size-wise but a <style> block alone
+//    can be more than half the "body" — always strip <script>/<style> BEFORE
+//    building the prompt, or the model has almost no real content to work with.
+// 2. Never ask the model to start its answer with a bracket (e.g. "[HERO]").
+//    claude-parts.js's cleanModelOutput() auto-detects JSON by checking for a
+//    leading "["/"{" and silently trims the response down to "the first JSON
+//    value" — discarding everything real. "SECTION: HERO" (no leading bracket)
+//    avoids it.
+async function extractPageText(html) {
+  const { chromeOf } = require("./lib/sitegen/agent.js");
+  const { header, footer } = chromeOf(html);
+  let body = html;
+  if (header) body = body.replace(header, "");
+  if (footer) body = body.replace(footer, "");
+  body = body.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "");
+  const marked = body.replace(/<section[^>]*>/gi, "\n=====SECTION=====\n");
+  const plain = marked
+    .replace(/<(br|p|div|h[1-6]|li|tr)[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, "\"").replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n\n")
+    .split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
+  if (!plain.trim()) return "";
+
+  const prompt = [
+    "Below is the plain-text content of one web page, already stripped of HTML — sections are",
+    "separated by a line reading =====SECTION=====.",
+    "For each section, add a label naming what kind of section it is, in the format",
+    "\"SECTION: HERO\" (not brackets) as its first line, then the section's text exactly as given",
+    "below on the following lines — word-for-word, do not summarize, paraphrase or invent anything.",
+    "Separate labeled sections with a blank line. Return nothing but this — no preamble. Your",
+    "response must start with the word SECTION, not with any bracket or brace character.",
+    "",
+    "=== PAGE TEXT ===",
+    plain,
+  ].join("\n");
+
+  try {
+    const out = await CLAUDE.claudeCall([{ text: prompt }], { timeoutMs: 120000 });
+    bumpUsage("claude");
+    const clean = String(out || "").trim();
+    return clean || plain;   // model call failed to produce anything usable — fall back to the plain-stripped text rather than an empty file
+  } catch (e) {
+    console.warn(`extractPageText: model call failed (${e.message}) — using the plain-stripped text without section labels`);
+    return plain;
+  }
+}
+
+// One comment per page on the content.create task: a hosted .txt file (TED's
+// own media upload only accepts png/jpeg/gif/webp/pdf — a .txt would be
+// rejected there, so we serve it ourselves at /content/<draftId>/<slug>.txt)
+// plus the page link and a short preview, in the comment body.
+// "Core pages" for the build job itself, "Service pages" for a services job —
+// the only two kinds commentTargetFor() ever resolves a target for.
+function pageGroupLabel(job) {
+  return job.type === "services" ? "Service pages" : "Core pages";
+}
+
+// One comment for the whole run (all pages together) rather than one per page —
+// a 4-page build used to leave 4 near-identical comments on the task, and a
+// client onboarding through core pages + a service page left 5+ per task. Same
+// underlying per-page work (txt file written, text extracted), just folded into
+// a single tedSayAsAi() call instead of one per page.
+async function postContentComment(job) {
+  if (!job || job.tedContentCommentPosted) return;
+  const target = commentTargetFor(job);
+  if (!target) return;
+  const { siteJob, kind, exportDraftId, explicitFiles } = target;
+  const contentTaskId = await tedContentTask(siteJob);
+  if (!contentTaskId) return;
+
+  const pages = betaSitePages(siteJob, kind, exportDraftId, explicitFiles);
+  if (!pages.length) {
+    console.warn(`TED: no generated page(s) found for ${job.draftId} — skipping the content comment`);
+    return;
+  }
+  const siteDir = path.join(GEN, "exports", exportDraftId, "site");
+  const contentDir = path.join(GEN, "exports", exportDraftId, "content");
+  fs.mkdirSync(contentDir, { recursive: true });
+
+  const blocks = [];
+  for (const p of pages) {
+    // p.url's file segment is the slug — reconstruct rather than pass a third
+    // parallel array, since betaSitePages() already derived label<->file once.
+    const file = p.label === "Home" ? "index.html" : (explicitFiles
+      ? (explicitFiles.find((e) => e.label === p.label) || {}).file
+      : `${p.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.html`);
+    if (!file) continue;
+    const slug = file.replace(/\.html$/i, "");
+    let html;
+    try { html = fs.readFileSync(path.join(siteDir, file), "utf8"); }
+    catch (e) { console.warn(`TED content comment: could not read ${file} for ${job.draftId} — skipping this page`); continue; }
+
+    const text = await extractPageText(html);
+    if (!text) { console.warn(`TED content comment: ${file} extracted to empty text — skipping this page`); continue; }
+    const fileBody = `${job.businessName || "Client"} — ${p.label}\nPage URL: ${p.url}\n\n${text}`;
+    fs.writeFileSync(path.join(contentDir, slug + ".txt"), fileBody);
+    // A data: URI, not a link back to our own /content/ route: the exports/
+    // directory is local container disk, wiped on every redeploy, so a hosted
+    // link goes stale the moment the next deploy lands — same failure this
+    // page's own screenshot already avoids by embedding its bytes directly.
+    // Base64'd here rather than left as UTF-8 text so it survives inside an
+    // href attribute without re-escaping every quote/angle-bracket in the page's
+    // own content.
+    const txtDataUri = "data:text/plain;charset=utf-8;base64," + Buffer.from(fileBody, "utf8").toString("base64");
+    const preview = text.replace(/^SECTION:[^\n]*\n?/gm, "").replace(/\s+/g, " ").trim().slice(0, 250);
+    blocks.push(`<p><b>${esc(p.label)}</b> — <a href="${esc(p.url)}">view page</a> · <a href="${txtDataUri}" download="${esc(slug)}.txt">${esc(slug)}.txt</a><br>`
+      + `${esc(preview)}${preview.length >= 250 ? "…" : ""}</p>`);
+  }
+  if (!blocks.length) {
+    console.warn(`TED: every page failed content extraction for ${job.draftId} — skipping the content comment`);
+    return;
+  }
+  const jobUrl = `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`;
+  const groupLabel = pageGroupLabel(job);
+  const html2 = `<p><strong>Content ready — ${esc(groupLabel)} (${blocks.length})</strong></p>`
+    + blocks.join("")
+    + `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(job.draftId)}</a></small></p>`;
+  const eventKey = `content-ready:${job.draftId}`;
+  const ai = await tedSayAsAi(contentTaskId, html2, eventKey, { rawHtml: true });
+  console.log(`[ted-content-comment] task ${contentTaskId} <- ${blocks.length} page(s), 1 comment (${ai ? "AI Agent" : "named fallback"})`);
+  job.tedContentCommentPosted = { at: new Date().toISOString(), pages: blocks.length };
+  saveJobs();
+}
+
+// One comment for the whole run's screenshots, each still its own clickable
+// attachment inside it (TED's comment renderer opens a full-preview lightbox
+// per data-attachment-type="image" element regardless of how many share a
+// comment) — replaces the old one-comment-per-page posting.
+async function postMockupComment(job) {
+  if (!job || job.tedMockupCommentPosted) return;
+  const target = commentTargetFor(job);
+  if (!target) return;
+  const { siteJob, kind, exportDraftId, explicitFiles } = target;
+  const mockupTaskId = await tedMockupTask(siteJob);
+  if (!mockupTaskId) return;
+
+  const pages = betaSitePages(siteJob, kind, exportDraftId, explicitFiles);
+  if (!pages.length) {
+    console.warn(`TED: no generated page(s) found for ${job.draftId} — skipping the mockup comment`);
+    return;
+  }
+  const mockups = [];
+  for (const p of pages) {
+    try {
+      // WithFallback, not plain captureMockup(): PSI is Google fetching the URL
+      // from Google's own network, so it can never reach a local/private URL
+      // (localhost during dev, or any URL not yet DNS-public) — Playwright is
+      // the only engine that can shoot those, and that's exactly this function.
+      const shot = await captureMockupWithFallback(p.label, p.url);
+      mockups.push(shot);
+    } catch (e) {
+      mockups.push({ label: p.label, url: p.url, error: String(e.message || e).slice(0, 140) });
+    }
+  }
+  const ok = mockups.filter((m) => m && m.dataUri);
+  const failed = mockups.filter((m) => !m || !m.dataUri);
+  if (!ok.length) {
+    console.warn(`TED: every screenshot capture failed for ${job.draftId} — skipping the mockup comment`);
+    return;
+  }
+  const blocks = ok.map((s) => `<p><b>${esc(s.label)}</b>${s.url ? ` · <a href="${esc(s.url)}">${esc(s.url)}</a>` : ""}</p>`
+    + `<img src="${s.dataUri}" data-attachment-type="image" data-filename="${esc("beta-" + String(s.label).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""))}.webp" />`);
+  const jobUrl = `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`;
+  const groupLabel = pageGroupLabel(job);
+  const failNote = failed.length
+    ? `<p><small>Could not be captured: ${esc(failed.map((f) => f.label).join(", "))}</small></p>` : "";
+  const html2 = `<p><strong>Mockups ready — ${esc(groupLabel)} (${ok.length})</strong></p>`
+    + blocks.join("") + failNote
+    + `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(job.draftId)}</a></small></p>`;
+  const eventKey = `mockup-capture:${mockupTaskId}:${job.draftId}`;
+  const r = await tedAiResult(mockupTaskId, html2, { eventKey });
+  console.log(`[ted-mockup-comment] task ${mockupTaskId} <- ${ok.length}/${mockups.length} page(s), 1 comment (${r.ok ? "posted" : "failed: " + r.reason})`);
+  if (r.ok) { job.tedMockupCommentPosted = { at: new Date().toISOString(), pages: ok.length }; saveJobs(); }
 }
 
 // What TED holds for a client, or null. Never throws: TED being unreachable has
@@ -5662,6 +6084,36 @@ async function resolveClientSite(clientName, hubspotId) {
     };
   }
   throw new Error(hits.length ? `"${clientName}" matches ${hits.length} sites` : `no site matches "${clientName}"`);
+}
+
+// A build job's repo/liveUrl arrive on the onboarding webhook from product-service
+// (see newJob()). Before this ran, that was the ONLY source, with no verification —
+// if product-service ever sent a stale or wrong repo, nothing caught it.
+//
+// Same "prefer TED, verify before trusting, fall back" shape as withTedFields()
+// above, just applied to a job instead of a NocoDB site row, and keyed by the
+// hubspotCompanyId already on the payload (tedSiteFields also accepts a name match,
+// used here only as a second chance when the id lookup finds nothing).
+async function resolveBuildTarget(job) {
+  const hubspotId = (job.payload || {}).hubspotCompanyId || null;
+  try {
+    const ted = await tedSiteFields(job.businessName, hubspotId);
+    if (ted && ted.githubRepo && await tedRepoUsable(ted.githubRepo)) {
+      const changed = ted.githubRepo !== job.repo || (ted.betaSiteUrl && ted.betaSiteUrl !== job.liveUrl);
+      if (changed) {
+        console.log(`ted: build target for ${job.businessName} resolved from TED client ${ted.clientId} (${ted.githubRepo}${ted.betaSiteUrl ? ", " + ted.betaSiteUrl : ""}) — overriding product-service's webhook values`);
+      }
+      job.repo = ted.githubRepo;
+      if (ted.betaSiteUrl) job.liveUrl = ted.betaSiteUrl;
+      job.payload.tedClientId = ted.clientId;
+      return;
+    }
+    console.warn(`ted: no usable repo/URL for ${job.businessName} (hubspotCompanyId=${hubspotId || "none"}) — keeping product-service's webhook repo/URL`);
+    notify(`⚠️ Beta site *${job.businessName}*: TED has no usable repo/URL for this client — building against product-service's webhook values instead (verify this is the right repo)`);
+  } catch (e) {
+    console.warn(`ted: build-target resolution failed for ${job.businessName}: ${String(e.message || e).slice(0, 140)} — keeping product-service's webhook repo/URL`);
+    notify(`⚠️ Beta site *${job.businessName}*: TED lookup failed (${String(e.message || e).slice(0, 100)}) — building against product-service's webhook values instead`);
+  }
 }
 
 // The client's own revision-cycle task, which the request's subtask hangs off.
@@ -9035,16 +9487,36 @@ async function processJobQueue() {
   if (!id) return;
   JOB_RUNNING = true;
   const job = JOBS.get(id);
+  CURRENT_JOB = job || null;
   const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob };
   try { await ((job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
     JOB_RUNNING = false;
+    CURRENT_JOB = null;
     // Every job type ends up here regardless of runner. If its own runner didn't
     // already write a type-specific report (build/edit/perform-pr do), this is the
     // one place guaranteed to catch it, so no job type can finish silently.
     if (job && !job.reportUrl && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
       try { job.reportUrl = writeGenericJobReport(job); saveJobs(); } catch (e) { console.warn("fallback report write failed:", e.message); }
+    }
+    // One place, guaranteed to run for every build job regardless of which branch
+    // it finished on (SKIP_PUSH stop, full success, or any failure) — see
+    // postBetaSiteComment()'s own comment for why this is the single call site.
+    if (job && job.type === "build" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
+      postBetaSiteComment(job).catch((e) => console.warn(`TED beta-site comment failed for ${job.draftId}:`, e.message));
+    }
+    // Same choke point, for the services job that runs right after a build —
+    // its own separate comment, not merged with the build's (see
+    // postServicesComment()'s own comment for why).
+    if (job && job.type === "services" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
+      postServicesComment(job).catch((e) => console.warn(`TED services comment failed for ${job.draftId}:`, e.message));
+    }
+    // Same choke point again, for content.create + mockup.create — fires for
+    // both a build job and its services job, same terminal-status gate.
+    if (job && (job.type === "build" || job.type === "services") && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
+      postContentComment(job).catch((e) => console.warn(`TED content comment failed for ${job.draftId}:`, e.message));
+      postMockupComment(job).catch((e) => console.warn(`TED mockup comment failed for ${job.draftId}:`, e.message));
     }
     processJobQueue();
   }
@@ -9401,7 +9873,7 @@ async function runEnhancementJob(job) {
   }
 }
 
-// Steps 7 ("Theme activation watch"), 8 ("CRO after-audit + comparison") and the
+// Steps 7 ("Live site check" — was "Theme activation watch"), 8 ("CRO after-audit + comparison") and the
 // auto-enrich queue — factored out of runJob so a build that got everything merged
 // but then failed waiting on the mu-plugin (by far the most common failure here:
 // deploy/activation can lag past the ~10min poll window) can be RETRIED from this
@@ -9421,8 +9893,11 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
         const r = await fetch(job.liveUrl, { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
         clearTimeout(timer);
         const html = await r.text();
-        // Our pages always ship the section wrappers and the business name.
-        active = /g99-sec|elementor-widget-html/.test(html) && html.includes(String(job.businessName || "").slice(0, 12));
+        // Our pages ship the business name plus Elementor markup: html-widget pages
+        // carry g99-sec / elementor-widget-html, but a page the Elementor agent
+        // converted to native widgets may carry neither — so any rendered Elementor
+        // widget counts. A site without Elementor installed renders none of these.
+        active = /g99-sec|elementor-widget-|data-elementor-type/.test(html) && html.includes(String(job.businessName || "").slice(0, 12));
       } else {
         active = (await localApi("/api/theme-live", { url: job.liveUrl, slug })).active;
       }
@@ -9431,6 +9906,10 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
   }
   if (!active) throw new Error((opts.gitops ? "generated pages" : "theme") + " not detected on live within ~10 min — deploy may be slow; retry this step again");
   jobStep(job, 6, "done", (opts.gitops ? "Pages live on " : "Theme active on ") + job.liveUrl);
+  // Marks "final Beta Site URLs are real" for postBetaSiteComment() — set here,
+  // as early as possible, so a later failure (after-audit, mockup capture, etc.)
+  // still reports final URLs rather than falling back to assembled ones.
+  job.deployConfirmed = true;
 
   // 8 — after-audit + comparison + report
   jobStep(job, 7, "running", "Auditing the new live site…");
@@ -9487,7 +9966,7 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
   notify(`✅ Beta site *${job.businessName}*: CRO ${job.before ? job.before.overall + "→" + job.after.overall : job.after && job.after.overall} · ${job.prUrl || ""}`);
 }
 
-// Manual retry entry point for the "Theme activation watch" step (and everything
+// Manual retry entry point for the "Live site check" step (and everything
 // after it) on a job that already failed there or later. Does NOT touch Stitch,
 // the PR, or CI — those are assumed already done (slug/prUrl/liveUrl are on the
 // job record). Runs under the same single-concurrency guard as the main queue so
@@ -10262,6 +10741,74 @@ async function recontentTemplate(html, A) {
   return pre + out + post;
 }
 
+// ---- Native Elementor widgets for the GitOps push (lib/gitops/elementor-agent) ----
+// On by default; set GITOPS_AGENT_WIDGETS=off to ship every page as html widgets
+// (compile.js elementorDoc), exactly as before.
+const GITOPS_AGENT_WIDGETS = !/^(0|off|false|no)$/i.test(process.env.GITOPS_AGENT_WIDGETS || "on");
+// Accepted agent documents, keyed by slug. Outside GEN/site so it never ships in a site zip.
+const ELEMENTOR_DOCS = path.join(GEN, "elementor-docs.json");
+const pageHash = (html) => crypto.createHash("sha1").update(html).digest("hex");
+// Where a site folder's documents live: the core build's GEN/site uses ELEMENTOR_DOCS;
+// a services job's exports/<draftId>/site keeps its own beside it, so the two runs
+// never overwrite each other's documents.
+const agentDocsFile = (siteDir) => path.resolve(siteDir) === path.join(GEN, "site")
+  ? ELEMENTOR_DOCS : path.join(path.dirname(path.resolve(siteDir)), "elementor-docs.json");
+
+/**
+ * Convert the bound site's pages to native Elementor widgets before the push.
+ * Runs here in the job, not inside /api/push-wordpress: each page takes minutes,
+ * and the push call has a 15-minute budget of its own. Every document is stored
+ * with a hash of the exact page HTML it came from, so push-wordpress never
+ * applies one to a page that changed since. A page whose output fails the rule
+ * check keeps its html-widget version — nothing is dropped.
+ */
+async function convertSiteToElementor(job, o = {}) {
+  const { pageSources } = require("./lib/gitops/compile");
+  const { convertPages } = require("./lib/gitops/elementor-agent");
+  const siteDir = o.siteDir || path.join(GEN, "site");   // services job: its exports folder
+  const step = o.step === undefined ? 4 : o.step;         // the job step that shows progress
+  const pages = pageSources(siteDir, o.pages);            // o.pages undefined → the four core pages
+  let done = 0;
+  jobStep(job, step, "running", `Converting ${pages.length} page(s) to native Elementor widgets…`);
+  const results = await convertPages(pages, {
+    siteDir,
+    call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+    log: (m) => console.log(`[elementor-agent ${job.draftId}] ${m}`),
+    onPage: (slug, r) => {
+      done++;
+      const how = r.doc ? `${Math.round(r.report.nativeShare * 100)}% native widgets` : "kept html version";
+      jobStep(job, step, "running", `Elementor conversion ${done}/${pages.length} — ${slug}: ${how}`);
+    },
+  });
+  const docs = {};
+  job.elementorAgent = {};
+  for (const p of pages) {
+    const r = results[p.slug] || { reason: "not converted" };
+    if (r.doc) {
+      docs[p.slug] = { hash: pageHash(p.html), doc: r.doc };
+      job.elementorAgent[p.slug] = { widgets: r.report.total, native: Math.round(r.report.nativeShare * 100), secs: r.report.secs };
+    } else {
+      job.elementorAgent[p.slug] = { fallback: String(r.reason).slice(0, 300) };
+      console.warn(`[elementor-agent ${job.draftId}] ${p.slug}: ${r.reason} — shipping the html-widget page`);
+    }
+  }
+  fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(docs));
+  saveJobs();
+}
+
+// The agent documents that still match the pages about to ship (see above).
+function readAgentDocs(siteDir, list) {
+  let stored = {};
+  try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { return {}; }
+  const { pageSources } = require("./lib/gitops/compile");
+  const out = {};
+  for (const p of pageSources(siteDir, list)) {
+    const s = stored[p.slug];
+    if (s && s.hash === pageHash(p.html)) out[p.slug] = s.doc;
+  }
+  return out;
+}
+
 async function runJob(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
@@ -10271,6 +10818,10 @@ async function runJob(job) {
   postStatus(job);   // "running"
   mirrorPool(job);
   const P = job.payload;
+  // TED-verified repo/liveUrl, before anything else reads job.repo/job.liveUrl —
+  // falls back to product-service's webhook values on any failure (see the
+  // function's own comment). Never blocks the build: failures here only log/notify.
+  await resolveBuildTarget(job);
   try {
     // Fresh start: clear the previous client's cached scan/CRO so this job never
     // reuses another business's design analysis or before-audit.
@@ -10461,7 +11012,7 @@ async function runJob(job) {
       job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
       jobStep(job, 3, "done", `Assembled (editorial engine · ${kit.layout || "editorial"} template)`);
       elog(`4/4 assembled → preview ${job.siteUrl}`);
-      const willPush = (process.env.SKIP_PUSH || "on").toLowerCase() !== "on";
+      const willPush = (process.env.SKIP_PUSH || "off").toLowerCase() !== "on";
       elog(willPush ? `▶ SKIP_PUSH off → continuing to WordPress theme build + PR…` : `■ SKIP_PUSH=on → stopping at preview (no WordPress PR)`);
       // Falls through to the shared SKIP_PUSH check + WordPress theme/PR path below.
     }
@@ -10784,6 +11335,16 @@ async function runJob(job) {
       };
       job.homeContent = (composed && composed.brief) || "";
       job.brandKit = { engine: "agent", accent: ag.tokens.colors.brand, ink: ag.tokens.colors.ink, tint: ag.tokens.colors.cream };
+      // Step 1 ("Compose build prompt") already printed a palette — but that
+      // came from a completely separate, older system (/api/compose-brand's
+      // analyzeExistingSite()/readSiteBrand()) that the agent engine never
+      // reads. Its numbers can disagree with what actually got built (real
+      // case: #2E3A33/#C0764A shown, #2d72e1/#042e43 actually used), which
+      // reads as a bug even though each number was individually correct FOR
+      // its own system. Overwrite that step's detail now that the real,
+      // used colors are known, so nothing displayed ever disagrees with the
+      // pages that shipped.
+      jobStep(job, 1, "done", `Palette ${ag.tokens.colors.brand}/${ag.tokens.colors.ink} · ${ag.tokens.fonts.display} (agent-derived — the colors actually used)`);
       // Surfaced, not thrown. These are the things a human should look at before
       // this goes to a client, and they are invisible if they only reach a log.
       job.agentWarnings = ag.faults;
@@ -10917,7 +11478,7 @@ async function runJob(job) {
     // SKIP_PUSH=on: local test mode — stop here, don't push/PR to GitHub.
     // Assembled /site/ is already on disk for review in the browser. The
     // outer `finally` below still runs (finishedAt/postStatus/mirrorPool).
-    if ((process.env.SKIP_PUSH || "on").toLowerCase() === "on") {
+    if ((process.env.SKIP_PUSH || "off").toLowerCase() === "on") {
       job.status = "done";
       // Everything after this point never runs under SKIP_PUSH — mark those
       // steps "skipped" rather than leaving them "pending" forever, which
@@ -10939,6 +11500,11 @@ async function runJob(job) {
     // liveUrl is THIS job's beta site. Without it the archive name falls back to
     // onboarding.json's betaSiteUrl — one shared file that the job never updates —
     // so the zip ends up named after whichever client submitted the form last.
+    if (outputFormat === "gitops" && GITOPS_AGENT_WIDGETS) {
+      try { await convertSiteToElementor(job); }
+      catch (e) { console.warn(`[elementor-agent ${job.draftId}] conversion failed, pushing html widgets:`, e.message); }
+      jobStep(job, 4, "running", "Building theme, pushing, opening PR…");
+    }
     const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, format: outputFormat === "gitops" ? "gitops" : undefined }, 15 * 60 * 1000);
     job.prUrl = push.prUrl; job.branch = push.branch;
     // What reached the remote, for the "Pushed to git" panel on the job card. Kept
@@ -10990,30 +11556,18 @@ async function runJob(job) {
 
     // 6 — CI watch → auto-fix → auto-merge
     // GitOps repos gate differently: their "Deploy to WordPress" check only
-    // succeeds for the branch the site actually deploys (main), so a PR-branch
-    // CI wait would spin for 40 min. Merge, then watch the main deployment run.
+    // succeeds for the branch the site actually deploys, so a PR-branch CI wait
+    // would spin for 40 min. Merge into that branch (the PR was opened against
+    // it — beta whenever the repo has one), then ask the site itself which commit
+    // it has reconciled. That, not the GitHub run, is the answer: the run gets
+    // cancelled whenever an admin-sync push lands right after the merge, even
+    // though WordPress deploys fine.
     if (outputFormat === "gitops") {
-      jobStep(job, 5, "running", "Merging PR (GitOps deploys from main)…");
+      const base = push.baseBranch || await resolveDeployBranch(job.repo);
+      jobStep(job, 5, "running", `Merging PR into ${base} (the branch this site deploys)…`);
       await awaitApprovalIfNeeded(job, "g99-" + slug, 5);
       if (!job.mergedExternally) await localApi("/api/pr-merge", { prUrl: job.prUrl });
-      jobStep(job, 5, "running", "Merged — waiting for WordPress deployment run on main…");
-      // Match the deployment run to THIS merge's SHA — "latest run on main" can be
-      // an older, already-completed deploy and reports a false success.
-      let mergeSha = "";
-      try { mergeSha = (await sh(`gh api repos/${job.repo}/commits/main --jq .sha`)).stdout.trim(); } catch (e) { /* fall back to latest */ }
-      let deployOk = false, lastState = "";
-      for (let i = 0; i < 90; i++) {           // ~15 min
-        const r = mergeSha
-          ? await sh(`gh run list --repo ${job.repo} --branch main --workflow wordpress-deployment.yml --limit 5 --json status,conclusion,headSha --jq "[.[] | select(.headSha==\\"${mergeSha}\\")][0] | if . then .status + \\":\\" + (.conclusion // \\"\\") else \\"\\" end"`)
-          : await sh(`gh run list --repo ${job.repo} --branch main --workflow wordpress-deployment.yml --limit 1 --json status,conclusion --jq ".[0] | .status + \\":\\" + (.conclusion // \\"\\")"`);
-        lastState = (r.stdout || "").trim();
-        if (/completed:success/.test(lastState)) { deployOk = true; break; }
-        if (/completed:(failure|cancelled|timed_out)/.test(lastState)) break;
-        jobStep(job, 5, "running", `Deployment run: ${lastState || "queued"}…`);
-        await sleep(10000);
-      }
-      jobStep(job, 5, "done", deployOk ? "Merged — WordPress deployment succeeded" : `Merged — deployment run state: ${lastState || "not observed"} (check the repo Actions tab)`);
-      if (!deployOk) throw new Error(`WordPress deployment did not succeed (${lastState || "no run observed"}) — see the repo's Actions tab`);
+      await awaitRevisionDeploy(job, 5, job.liveUrl, base);
       // Same tail as a theme build: live check, after-audit + report, TED artifacts.
       // Skipping it (as this branch used to) left cro_audit_after and the
       // MOCKUPS_CAPTURED / SERVICE_PAGES_CREATED pushes silently unfired.
@@ -13138,7 +13692,10 @@ function slugify(s) {
 // services_offered arrives dirty — a name with a comma inside parens gets split
 // across array items ("Neurotoxins (Botox", "Dysport)"). Rejoin unclosed parens.
 function cleanServiceList(raw) {
-  const arr = Array.isArray(raw) ? raw.slice() : (raw ? [String(raw)] : []);
+  // A plain string arrives comma-joined ("Botox, Dermal Fillers, Morpheus8") — split
+  // it into items first, same as if it had come in as an array, before the
+  // paren-rejoin pass below runs.
+  const arr = Array.isArray(raw) ? raw.slice() : (raw ? String(raw).split(",") : []);
   const out = []; let buf = null;
   for (let t of arr) {
     t = String(t).trim(); if (!t) continue;
@@ -14165,7 +14722,45 @@ const ENRICH_STEPS = ["Pull latest code", "Plan services + brand guide", "Genera
 // pages run here too, for free, because that function was already written to
 // take any ctx.pages list, not just the 4 core ones.
 const MAX_NEW_SERVICE_PAGES = 6;
-const SERVICES_STEPS = ["Read core pages + tokens", "Generate service pages (agent)", "Update header/footer nav", "Link services.html", "Assemble"];
+const SERVICES_STEPS = ["Read core pages + tokens", "Generate service pages (agent)", "Update header/footer nav", "Link services.html", "Assemble", "Push to WordPress"];
+
+/**
+ * Service pages get their own push: the core build pushed before this job existed,
+ * and its push only knows the four core pages. Runs only when the core build pushed
+ * too (SKIP_PUSH off) — then converts the pages to Elementor widgets when
+ * GITOPS_AGENT_WIDGETS is on, opens a PR against the site's deploy branch (beta
+ * when the repo has one), merges it and waits for the site to report the deploy.
+ * pagesOnly: this push touches only its own page folders, never the stylesheet,
+ * snippets or site.json the core push shipped. The services landing page goes
+ * along because this job added links to it after the core push.
+ */
+async function pushServicePages(job, P, services, siteDir) {
+  const STEP = 5;
+  const skip = (why) => jobStep(job, STEP, "skipped", why);
+  if ((process.env.SKIP_PUSH || "off").toLowerCase() === "on") return skip("SKIP_PUSH=on — not pushed");
+  const parent = JOBS.get(P.parentDraftId);
+  if (!parent || !parent.pushed || !parent.repo) return skip("the core build did not push, so there is no site to add these pages to");
+  const pages = [
+    ...services.map((s) => ({ file: `${s.slug}.html`, slug: s.slug, title: s.name })),
+    { file: "services.html", slug: "services", title: "Services" },
+  ].filter((p) => fs.existsSync(path.join(siteDir, p.file)));
+  if (GITOPS_AGENT_WIDGETS) {
+    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
+    catch (e) { console.warn(`[services ${job.draftId}] Elementor conversion failed, pushing html widgets:`, e.message); }
+  }
+  jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${parent.repo}…`);
+  mirrorToParent(job, "running", `Pushing ${pages.length} page(s) to WordPress…`);
+  const push = await localApi("/api/push-wordpress", {
+    format: "gitops", skipRebind: true, githubRepo: parent.repo, liveUrl: parent.liveUrl,
+    siteDir, pages, pagesOnly: true, answers: P.answers || {},
+  }, 15 * 60 * 1000);
+  if (push.noChanges) return jobStep(job, STEP, "done", "No changes — the site already has these pages");
+  job.prUrl = push.prUrl; job.repo = parent.repo; job.liveUrl = parent.liveUrl;
+  const base = push.baseBranch || await resolveDeployBranch(parent.repo);
+  jobStep(job, STEP, "running", `Merging PR into ${base}…`);
+  await localApi("/api/pr-merge", { prUrl: push.prUrl });
+  await awaitRevisionDeploy(job, STEP, parent.liveUrl, base);
+}
 // {header, footer} straight out of the model, so it can be spliced into every
 // page verbatim rather than re-parsed out of a full document each time.
 const CHROME_UPDATE_SCHEMA = {
@@ -14229,9 +14824,14 @@ async function runServicesJob(job) {
 
     const A = P.answers || {};
     const { services, total, truncated } = selectServices(A, MAX_NEW_SERVICE_PAGES);
-    if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
+    if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); jobStep(job, 5, "skipped", "no service pages to push"); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
     if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
     jobStep(job, 0, "done", `${services.length} service page(s)${truncated ? ` (capped from ${total} — see server log)` : ""}`);
+    // Recorded here, not recomputed later: postBetaSiteComment() needs the exact
+    // slug/name pairs this run actually chose, and selectServices() is not
+    // guaranteed to return the same list twice (services_offered can change on
+    // disk between now and job completion, and the cap can differ run to run).
+    job.newPageSlugs = services.map((s) => ({ slug: s.slug, label: s.name }));
 
     const client = {
       name: job.businessName || A.business_name || "",
@@ -14351,6 +14951,49 @@ async function runServicesJob(job) {
       jobStep(job, 3, "done", `services.html link-back skipped (${String(e.message).slice(0, 80)})`);
     }
     jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — same folder as the core pages`);
+    // Store the finished site against the PARENT's version, so the preview can
+    // actually show it.
+    //
+    // Nothing here did that before. runJob() records history through
+    // HISTORY.onJobStart/onJobFinish; this is a different function and never
+    // touched it, so service pages were written to disk and stopped there —
+    // /preview/<client>/v22/botox.html answered 404 on job 233 because the page
+    // had never been stored, only generated. Two smaller reasons it would have
+    // missed anyway: record.js walks a fixed four-slug map with no room for a
+    // service page, and it reads GEN/site while this job writes to
+    // GEN/exports/<parent>/site.
+    //
+    // The parent's generation, not a new one: a build is one version, and the
+    // service pages are the second half of the same build. savePage upserts, so
+    // this also refreshes the core pages — step 2 above rewrote their header and
+    // footer to carry the new links, which left the stored copies stale.
+    //
+    // Best effort, like every other history call: a preview that cannot be
+    // written is not a reason to fail a build that succeeded.
+    try {
+      const parentJob = JOBS.get(String(P.parentDraftId));
+      const genId = parentJob && parentJob._histGenId;
+      if (!genId) {
+        console.warn(`[services ${job.draftId}] no parent generation id — pages built but not previewable`);
+      } else {
+        let stored = 0;
+        for (const f of fs.readdirSync(siteDir)) {
+          if (!f.toLowerCase().endsWith(".html")) continue;
+          // "home" is what the preview router calls index.html; every other page
+          // answers to its own bare slug, which slugForPath already resolves.
+          const slug = f.toLowerCase() === "index.html" ? "home" : f.replace(/\.html$/i, "");
+          const html = fs.readFileSync(path.join(siteDir, f), "utf8");
+          if (!html.trim()) continue;
+          await HISTORY_DB.savePage(genId, slug, html);
+          stored++;
+        }
+        console.log(`[services ${job.draftId}] stored ${stored} page(s) against V${parentJob._histVersion}`);
+        jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — ${stored} page(s) stored on V${parentJob._histVersion}`);
+      }
+    } catch (e) {
+      console.warn(`[services ${job.draftId}] could not store pages for preview (non-fatal):`, e.message);
+    }
+    await pushServicePages(job, P, services, siteDir);
     job.status = "done";
     mirrorToParent(job, "done", `${services.length} service page(s) added`);
   } catch (e) {
@@ -19723,6 +20366,15 @@ const server = http.createServer(async (req, res) => {
       if (!fs.existsSync(f) || !fs.statSync(f).isFile()) return send(res, 404, "text/plain", "not found");
       return send(res, 200, MIME[path.extname(f).toLowerCase()] || "application/octet-stream", fs.readFileSync(f));
     }
+    // Per-page extracted content, written by postContentComment() alongside the
+    // content.create TED comment — same segment allow-list as /pr-artifacts/.
+    if (p.startsWith("/content/")) {
+      const parts = p.slice("/content/".length).split("/").map(decodeURIComponent);
+      if (parts.length !== 2 || parts.some((x) => !isSafeArtifactSegment(x)) || !parts[1].endsWith(".txt")) return send(res, 404, "text/plain", "not found");
+      const f = path.join(GEN, "exports", parts[0], "content", parts[1]);
+      if (!fs.existsSync(f) || !fs.statSync(f).isFile()) return send(res, 404, "text/plain", "not found");
+      return send(res, 200, "text/plain; charset=utf-8", fs.readFileSync(f));
+    }
     if (p === "/styles.css") return send(res, 200, "text/css", fs.readFileSync(path.join(DIR, "public", "styles.css")));
     if (p === "/dashboard" || p === "/dashboard.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "dashboard.html")));
     if (p === "/dashboard.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "dashboard.js")));
@@ -21144,7 +21796,7 @@ const server = http.createServer(async (req, res) => {
         : enqueueJob(j.payload).job;
       return json(res, 202, { ok: true, jobId: nj.draftId });
     }
-    // Retry JUST the "Theme activation watch" step (and everything after it —
+    // Retry JUST the "Live site check" step (and everything after it —
     // CRO after-audit, auto-enrich) on a build job, in place, instead of re-running
     // Stitch/PR/CI. Only makes sense once the PR is already merged (job.themeSlug set).
     if (p === "/api/job-retry-step" && req.method === "POST") {
@@ -23042,6 +23694,18 @@ const server = http.createServer(async (req, res) => {
       if (body.format === "gitops") {
         const { compileGitops } = require("./lib/gitops/compile");
         const { ensureMotionChannel, PLUGIN_REL } = require("./lib/gitops/motionChannel");
+        // A services push (runServicesJob) ships only its own pages, read from the job's
+        // export folder rather than GEN/site (another build may have rebound it since),
+        // with that job's answers rather than onboarding.json (another client's, maybe).
+        // pagesOnly = touch nothing site-wide: no stylesheet, snippets, site.json,
+        // artifact media, zip or motion-channel patch.
+        const pagesOnly = !!body.pagesOnly;
+        const siteDirG = body.siteDir ? path.resolve(String(body.siteDir)) : path.join(GEN, "site");
+        if (siteDirG !== path.join(GEN, "site") && !siteDirG.startsWith(path.join(GEN, "exports") + path.sep)) {
+          return json(res, 400, { error: "siteDir must be generated/site or a folder under generated/exports" });
+        }
+        const pageListG = Array.isArray(body.pages) && body.pages.length ? body.pages : undefined;
+        const aG = body.answers && typeof body.answers === "object" ? body.answers : a;
         // Look at what we are actually deploying INTO before generating: the
         // repo says which theme/templates exist, the live site says which
         // Elementor edition is installed. Both change what we may emit —
@@ -23081,7 +23745,11 @@ const server = http.createServer(async (req, res) => {
         const stepsG = [];
         const runG = async (cmd, cwd) => { const r = await sh(cmd, cwd); stepsG.push({ cmd, code: r.code, err: (r.stderr || "").slice(-300) }); return r; };
         try {
-          let r = await runG(`git clone --depth 1 -c core.longpaths=true "${await ghCloneUrl(repo)}" "${tmpG}"`);
+          // Build from, and open the PR against, the branch the site deploys — beta
+          // whenever the repo has one. Main is exactly the wrong base for a beta site:
+          // the pages would merge somewhere WordPress never reads.
+          const baseG = await resolveDeployBranch(repo);
+          let r = await runG(`git clone --depth 1 --branch ${baseG} -c core.longpaths=true "${await ghCloneUrl(repo)}" "${tmpG}"`);
           if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
           // Reuse the repo's existing git_id per slug so the import updates pages
           // in place (stable _g99_git_id) instead of delete+create.
@@ -23091,6 +23759,14 @@ const server = http.createServer(async (req, res) => {
           };
           const target = await probeTarget(tmpG, body.liveUrl || onb.betaSiteUrl || "");
           console.log(`[gitops] target ${repo}: theme=${target.theme || "?"} elementor=${target.elementor} pro=${target.elementorPro} templates=[${target.templates.join(",")}] css→${target.cssTarget}${target.notes.length ? " · " + target.notes.join(" · ") : ""}`);
+          // Every page we ship is an Elementor document on elementor_canvas. Without
+          // Elementor, WordPress renders an empty body, and the control plugin rejects
+          // the template outright ("Invalid page template") — dripdocx, 2026-09-25.
+          // Stop here, before anything is committed. Only when the live probe actually
+          // answered: a failed fetch is not evidence that Elementor is missing.
+          if (!target.elementor && !target.notes.some((n) => n.startsWith("live probe failed"))) {
+            throw new Error(`Elementor is not installed on ${body.liveUrl || onb.betaSiteUrl || repo} — install and activate Elementor (and Elementor Pro) on the site, then retry. Nothing was pushed.`);
+          }
           // CSS delivery: default to inlining the stylesheet inside a hidden
           // per-page wrapper. The Customizer "Additional CSS" resource is verified
           // by exact byte compare and rolls the whole deploy back on any WordPress
@@ -23100,10 +23776,14 @@ const server = http.createServer(async (req, res) => {
           // leaks CSS text onto the page where it is stripped. cssManaged=true opts
           // back into the resources/custom-css.css channel for sites where it works.
           const useInline = body.cssManaged ? false : true;
-          const { files, pages } = compileGitops(path.join(GEN, "site"), a, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline });
+          // Pages the Elementor agent converted (only when GITOPS_AGENT_WIDGETS ran in the job
+          // and the page is unchanged since) ship as native widgets; the rest as html widgets.
+          const agentDocs = readAgentDocs(siteDirG, pageListG);
+          if (Object.keys(agentDocs).length) console.log(`[gitops] native Elementor widgets for: ${Object.keys(agentDocs).join(", ")}`);
+          const { files, pages } = compileGitops(siteDirG, aG, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline, agentDocs, pages: pageListG, pagesOnly });
           // When inlining, we do not ship the managed stylesheet at all, and we
           // drop any copy an earlier push left in the repo (it would keep failing).
-          if (useInline) {
+          if (useInline && !pagesOnly) {
             files.delete("resources/custom-css.css");
             try { fs.rmSync(path.join(tmpG, "resources", "custom-css.css"), { force: true }); } catch (e) { /* absent */ }
           }
@@ -23175,10 +23855,10 @@ const server = http.createServer(async (req, res) => {
             // the real push. Images are most of what a designer's artifact adds,
             // so leaving them out would have made this the least useful part to
             // check locally.
-            writeArtifactMedia(outDir);
+            if (!pagesOnly) writeArtifactMedia(outDir);
             // Build the archive here too — a dry run that skipped it would not
             // actually verify the artifact the real push is going to commit.
-            const zipDry = writeSiteZip(outDir);
+            const zipDry = pagesOnly ? "" : writeSiteZip(outDir);
             fs.rmSync(tmpG, { recursive: true, force: true });
             return json(res, 200, { dryRun: true, format: "gitops", pages, outDir,
               files: [...files.keys()], siteZip: zipDry || null,
@@ -23186,21 +23866,22 @@ const server = http.createServer(async (req, res) => {
           }
           for (const pslug of pages) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
-          writeArtifactMedia(tmpG);
+          if (!pagesOnly) writeArtifactMedia(tmpG);
 
-          // Site identity: the tab title / og meta come from site.json (blogname),
-          // which otherwise keeps the previous client's name.
-          try {
+          // Site identity is NEVER changed by a build push. The g99-control plugin
+          // refuses a deploy that renames the site: build nuvo-widgets-push-1790306623811
+          // set blogname to the job's business name and the whole deploy failed with
+          // "Access denied." at the default-kit step and rolled back; putting the old
+          // name back let the identical pages deploy. So blogname and blogdescription
+          // stay exactly as WordPress has them — a different business name is logged
+          // for someone to set in WP admin, not pushed.
+          if (!pagesOnly) try {
             const sj = path.join(tmpG, "resources", "site.json");
             const site = JSON.parse(fs.readFileSync(sj, "utf8"));
-            // WP stores these options HTML-escaped (& → &amp;), and the plugin's
-            // post-apply verify compares raw strings — any &/<
-            // in the value triggers "verification failed; rolling back". Keep them escapable-free.
-            const optSafe = (s) => String(s || "").replace(/&/g, "and").replace(/[<>"]/g, "").trim();
-            site.blogname = optSafe(a.business_name) || site.blogname;
-            // No business name here — WP renders the front-page title as
-            // "blogname – blogdescription", so repeating the name doubles it.
-            site.blogdescription = optSafe(a.tagline || "Advanced Aesthetics and Wellness").slice(0, 120);
+            const wanted = String(aG.business_name || "").trim();
+            if (wanted && wanted !== String(site.blogname || "").trim()) {
+              console.warn(`[gitops] ${repo}: site name stays "${site.blogname || ""}" (job says "${wanted}") — a build push must not rename the site; set it in WP admin if needed`);
+            }
             // A fresh template repo ships show_on_front="posts", so the generated
             // home page would sit at /home/ while / shows the blog. Point the
             // front page at our home page's git_id.
@@ -23217,11 +23898,11 @@ const server = http.createServer(async (req, res) => {
           // version-bumped so MuPluginUpdater promotes it). No-op once the canonical
           // plugin ships these features.
           let motion = { ready: false, patched: false, notes: [] };
-          try {
+          if (!pagesOnly) try {
             motion = ensureMotionChannel(tmpG);
             console.log(`[gitops] motion channel: ${motion.ready ? "ready" : "unavailable"}${motion.patched ? " — self-healed this repo's g99-control" : ""}${motion.notes.length ? " · " + motion.notes.join(" · ") : ""}`);
           } catch (e) { console.warn("[gitops] motion channel check failed:", e.message); }
-          const zipRel = writeSiteZip(tmpG);
+          const zipRel = pagesOnly ? "" : writeSiteZip(tmpG);
           await runG(`git checkout -b "${branchG}"`, tmpG);
           // Stage everything we may have touched under resources/: pages,
           // site.json, and any custom-css.css deletion. A single -A on the dir is
@@ -23244,9 +23925,9 @@ const server = http.createServer(async (req, res) => {
           if (staged.code === 0) {
             fs.rmSync(tmpG, { recursive: true, force: true });
             console.log(`[gitops] ${repo}: no changes — repo already matches generated output`);
-            return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true });
+            return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true, baseBranch: baseG });
           }
-          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${a.business_name} generated pages (${pages.join(", ")})${zipRel ? " + site archive" : ""}"`, tmpG);
+          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${aG.business_name} generated pages (${pages.join(", ")})${zipRel ? " + site archive" : ""}"`, tmpG);
           if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-200));
           r = await runG(`git push -u origin "${branchG}"`, tmpG);
           if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
@@ -23255,18 +23936,20 @@ const server = http.createServer(async (req, res) => {
           const shaG = (await runG(`git rev-parse --short HEAD`, tmpG)).stdout.trim();
           const filesG = (await runG(`git show --name-only --format=""`, tmpG)).stdout
             .split("\n").map((x) => x.trim()).filter(Boolean);
-          const prBodyG = `Generated **${a.business_name}** pages in G99 GitOps format (\`resources/pages/{${pages.join(",")}}\`).\\n\\n`
-            + `Each section is its own Elementor container + \`html\` widget, compiled by the Growth99 Website Build Tool webgen engine.\\n\\n`
+          const prBodyG = `Generated **${aG.business_name}** pages in G99 GitOps format (\`resources/pages/{${pages.join(",")}}\`).\\n\\n`
+            + (Object.keys(agentDocs).length
+              ? `Native Elementor widgets (converted by the build tool's Elementor agent) for: ${Object.keys(agentDocs).join(", ")}. Other pages: one Elementor container + \`html\` widget per section.\\n\\n`
+              : `Each section is its own Elementor container + \`html\` widget, compiled by the Growth99 Website Build Tool webgen engine.\\n\\n`)
             + `**Detected target:** theme \`${target.theme || "?"}\` · Elementor ${target.elementor ? (target.elementorPro ? "Pro" : "free") : "not detected"} · page template \`${target.pageTemplate || "(theme default)"}\` · CSS → ${target.cssTarget}`
             + (target.notes.length ? `\\n\\n_${target.notes.join(" · ")}_` : "")
             + (motion.patched ? `\\n\\n**Motion channel self-healed** on this repo's g99-control so premium.js renders site-wide: ${motion.notes.join("; ")}.` : "")
             + (zipRel ? `\\n\\n**Site archive:** \\\`${zipRel}\\\` — the built site as a downloadable zip. Not read by the MU-plugin; it sits outside \\\`resources/\\\` purely as the build artifact.` : "");
-          r = await runG(`gh pr create --repo ${repo} --base main --head "${branchG}" --title "GitOps: ${a.business_name} generated pages" --body "${prBodyG}"`, tmpG);
+          r = await runG(`gh pr create --repo ${repo} --base ${baseG} --head "${branchG}" --title "GitOps: ${aG.business_name} generated pages" --body "${prBodyG}"`, tmpG);
           const prUrlG = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size,
-            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG });
+            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });
@@ -23536,6 +24219,18 @@ const server = http.createServer(async (req, res) => {
       const f = path.join(base, rel);
       if (f.startsWith(base) && fs.existsSync(f) && fs.statSync(f).isFile()) return send(res, 200, MIME[path.extname(f)] || "text/html", fs.readFileSync(f));
       return send(res, 404, "text/html", `<h1>No build snapshot for draft ${escHtml(draftId)}</h1><p>It may not have finished assembling yet.</p>`);
+    }
+
+    // Extracted page content .txt files, linked from the TED content.create comment
+    // (TED's own media upload only accepts png/jpeg/gif/webp/pdf, so a .txt can't go
+    // there — this serves it ourselves instead). e.g. /content/<draftId>/index.txt
+    const contentM = p.match(/^\/content\/([a-z0-9_-]+)\/([a-z0-9_-]+\.txt)$/i);
+    if (contentM) {
+      const draftId = contentM[1].replace(/[^a-z0-9_-]/gi, "");
+      const file = contentM[2].replace(/[^a-z0-9_.-]/gi, "");
+      const f = path.join(GEN, "exports", draftId, "content", file);
+      if (fs.existsSync(f) && fs.statSync(f).isFile()) return send(res, 200, "text/plain; charset=utf-8", fs.readFileSync(f));
+      return send(res, 404, "text/plain", "not found");
     }
 
     const siteM = p.match(/^\/(site(?:-gemini)?)(?:\/(.*))?$/);
