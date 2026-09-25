@@ -74,7 +74,7 @@ t("MOVE a section after another, and an element into a container", () => {
 
 t("REMOVE a section; DUPLICATE gets fresh ids and its page CSS", () => {
   const root = site();
-  run(root, "REMOVE ad1\nDUPLICATE aa1");
+  run(root, 'REMOVE ad1 CONTAINING "faq"\nDUPLICATE aa1');
   const j = read(root);
   assert.deepStrictEqual(j.elements.map((e) => e.id).filter((id) => id !== j.elements[1].id), ["aa1", "ab1", "ac1"]);
   const copy = j.elements[1];
@@ -142,10 +142,80 @@ t("HIDE and SHOW per device", () => {
 t("one bad command refuses them all, and the page is not written", () => {
   const root = site();
   const before = fs.readFileSync(path.join(root, G), "utf8");
-  for (const bad of ["MOVE ac1 BEFORE ab1\nREMOVE zzz9", "MOVE ab1 INTO ab2", "MOVE ab1 INTO ab3", "MOVE the benefits up", "REMOVE ab1\nMOVE ab4 AFTER aa1", "COPY nowhere:bb1 AFTER aa1", "COPY sculptra-in-west-des-moines-ia:bb1"]) {
+  for (const bad of ["MOVE ac1 BEFORE ab1\nREMOVE zzz9", "MOVE ab1 INTO ab2", "MOVE ab1 INTO ab3", "MOVE the benefits up", 'REMOVE ab1 CONTAINING "Benefits"\nMOVE ab4 AFTER aa1', "REMOVE ab1", 'REMOVE ab1 CONTAINING "Sculptra in Grimes"',
+    'REMOVE ab1 CONTAINING "Benefits" NOT "Long-term"',"COPY nowhere:bb1 AFTER aa1", "COPY sculptra-in-west-des-moines-ia:bb1"]) {
     assert.throws(() => run(root, bad), /layout|command/, bad);
     assert.strictEqual(fs.readFileSync(path.join(root, G), "utf8"), before, bad);
   }
+});
+
+// An FAQ, a team card, and a legacy column row, shaped like the real ones.
+function richPage() {
+  const root = site();
+  const j = read(root);
+  const q = (n) => ({ item_title: `Question ${n}`, _id: `q${n}` });
+  const a = (n) => c(`an${n}`, [w(`at${n}`, "text-editor", { editor: `<p>Answer ${n}</p>` })]);
+  j.elements.push(c("faq1", [{ id: "acc1", elType: "widget", widgetType: "nested-accordion", settings: { items: [q(1), q(2), q(3)] }, elements: [a(1), a(2), a(3)] }]));
+  j.elements.push(c("team1", [c("card1", [w("n1", "heading", { title: "Ayushi Patel" })]), c("card2", [w("n2", "heading", { title: "Dr Chen" })])]));
+  j.elements.push({ id: "row1", elType: "section", settings: {}, elements: [
+    { id: "col1", elType: "column", settings: { _column_size: 33 }, elements: [w("p1", "heading", { title: "Maria Lopez" })] },
+    { id: "col2", elType: "column", settings: { _column_size: 33 }, elements: [w("p2", "heading", { title: "Jo Kim" })] },
+    { id: "col3", elType: "column", settings: { _column_size: 34 }, elements: [w("p3", "heading", { title: "Sam Ray" })] }] });
+  fs.writeFileSync(path.join(root, G), JSON.stringify(j, null, 4));
+  return root;
+}
+const acc = (root) => { const f = (els) => { for (const e of els) { if (e.id === "acc1") return e; const h = f(e.elements || []); if (h) return h; } }; return f(read(root).elements); };
+
+t("an accordion's questions and answers move, go and duplicate together", () => {
+  const root = richPage();
+  run(root, 'MOVE an3 BEFORE an1');
+  assert.deepStrictEqual(acc(root).settings.items.map((i) => i.item_title), ["Question 3", "Question 1", "Question 2"]);
+  assert.deepStrictEqual(acc(root).elements.map((e) => e.id), ["an3", "an1", "an2"]);
+  run(root, 'REMOVE an1 CONTAINING "Answer 1"');
+  assert.deepStrictEqual(acc(root).settings.items.map((i) => i.item_title), ["Question 3", "Question 2"]);
+  run(root, "DUPLICATE an2");
+  const x = acc(root);
+  assert.deepStrictEqual(x.settings.items.map((i) => i.item_title), ["Question 3", "Question 2", "Question 2"]);
+  assert.notStrictEqual(x.settings.items[2]._id, x.settings.items[1]._id);
+  assert.strictEqual(x.elements.length, 3);
+  // Out of the accordion, into another, or from another page: refused.
+  assert.throws(() => run(root, "MOVE an2 AFTER faq1"), /only be reordered or duplicated inside it/);
+  assert.throws(() => run(root, "COPY sculptra-in-west-des-moines-ia:bb1 INTO acc1 LAST", "layout@sculptra-in-west-des-moines-ia"), /cannot go inside an accordion/);
+});
+
+t("an accordion already out of step is left for a person", () => {
+  const root = richPage();
+  const j = read(root);
+  j.elements[4].elements[0].settings.items.pop();
+  fs.writeFileSync(path.join(root, G), JSON.stringify(j, null, 4));
+  assert.throws(() => run(root, 'REMOVE an1 CONTAINING "Answer 1"'), /out of step/);
+});
+
+t("removing a team card checks it is one person, not the team", () => {
+  const root = richPage();
+  assert.throws(() => run(root, 'REMOVE team1 CONTAINING "Ayushi" NOT "Dr Chen"'), /one level too high/);
+  const r = run(root, 'REMOVE card1 CONTAINING "ayushi" NOT "Dr Chen"');
+  assert.deepStrictEqual(r.removedText, ["Ayushi Patel"]);
+});
+
+t("a container left empty goes with its last child, and never the page", () => {
+  const root = richPage();
+  const r = run(root, 'REMOVE ac2 CONTAINING "How It Works"');
+  assert.deepStrictEqual(r.cascaded, ["ac1"]);
+  assert.ok(!tops(root).includes("ac1"));
+  const lone = site();
+  const j = read(lone); j.elements = [c("only", [w("o1", "heading", { title: "Only" })])];
+  fs.writeFileSync(path.join(lone, G), JSON.stringify(j, null, 4));
+  assert.throws(() => run(lone, 'REMOVE o1 CONTAINING "Only"'), /nothing on it/);
+});
+
+t("a legacy row is re-filled to 100% after a column goes", () => {
+  const root = richPage();
+  const r = run(root, 'REMOVE col2 CONTAINING "Jo Kim" NOT "Maria"');
+  const row = read(root).elements.find((e) => e.id === "row1");
+  // Proportional, whole numbers, exactly 100: 33 and 34 of 67 become 49 and 51.
+  assert.deepStrictEqual(row.elements.map((x) => x.settings._column_size), [49, 51]);
+  assert.deepStrictEqual(r.reflowed, ["col1", "col3"]);
 });
 
 t("a small change makes a small diff", () => {

@@ -5,7 +5,7 @@
 //   node test-bank/run.js list                         cases and item counts
 //   node test-bank/run.js coverage                     what share of real work the tool can do today
 //   node test-bank/run.js fetch                        cache the TED cases' text and screenshots
-//   node test-bank/run.js understand [--case a,b] [--model kimi-k3:cloud] [--parallel 2]
+//   node test-bank/run.js understand [--case a,b] [--model kimi-k3:cloud|gemini-3.6-flash] [--parallel 2]
 //   node test-bank/run.js grade <results-dir>          re-grade saved answers (no model calls)
 //
 // `understand` needs OLLAMA_API_KEY; `fetch` needs TED_API_TOKEN. Both are read
@@ -135,6 +135,31 @@ function ollama(model) {
   };
 }
 
+// Gemini, for when the Ollama account is out of quota. Keys rotate on 429/503
+// the way the server's geminiCall does.
+function gemini(model) {
+  return async (parts, opts = {}) => {
+    const keys = String(process.env.GEMINI_KEYS || "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (!keys.length) throw new Error("GEMINI_KEYS is not set");
+    const body = { contents: [{ role: "user", parts }], generationConfig: { temperature: opts.temperature ?? 0.2,
+      maxOutputTokens: Math.min(opts.maxOutputTokens || 32000, 65536), ...(opts.json ? { responseMimeType: "application/json" } : {}) } };
+    let last = "";
+    for (const key of keys) {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body),
+        signal: AbortSignal.timeout(Math.max(opts.timeoutMs || 0, 300000)) });
+      if ([401, 403, 429, 503].includes(r.status)) { last = `${model} → ${r.status}`; continue; }   // a revoked key is skipped like a busy one
+      const d = await r.json();
+      if (!r.ok) throw new Error(`${model} ${r.status}: ${JSON.stringify(d).slice(0, 160)}`);
+      const txt = ((d.candidates || [])[0] || {}).content?.parts?.map((p) => p.text || "").join("") || "";
+      if (!txt) throw new Error(`${model} returned an empty answer`);
+      return txt;
+    }
+    throw new Error(`every Gemini key is busy (${last})`);
+  };
+}
+const modelCall = (model) => (/^gemini/.test(model) ? gemini(model) : ollama(model));
+
 // ---- grading ----------------------------------------------------------------
 
 // What the tool should say for an item, given what it can do today: a change
@@ -229,7 +254,7 @@ async function runOne(kase, model, outDir) {
   const checklist = await UNDERSTAND.understand({
     title: req.title, text: req.text, images: req.images, links: req.links,
     pages: site.pages, inventory: INV.inventoryText(site.pages), businessName: site.businessName, liveUrl: site.liveUrl,
-  }, ollama(model));
+  }, modelCall(model));
   const seconds = Math.round((Date.now() - t0) / 1000);
   fs.writeFileSync(path.join(outDir, `${kase.id}.answer.json`), JSON.stringify({ caseId: kase.id, model, seconds, imageCount: req.images.length, checklist }, null, 1));
   return { ...SCORE.gradeCase(withToday(kase, req.images.length > 0), checklist), seconds };

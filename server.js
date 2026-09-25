@@ -12145,7 +12145,7 @@ async function runEditJob(job) {
       return fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : "";
     };
     const srcWrite = (rel, content) => {
-      if (gitops) { GJ.writeVirtual(tmp, rel, content); return; }
+      if (gitops) return GJ.writeVirtual(tmp, rel, content);
       const abs = path.join(tmp, rel);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, content);
@@ -12420,7 +12420,11 @@ async function runEditJob(job) {
         // output doesn't reliably include one, which fails CI on a style issue unrelated to the
         // actual edit.
         if (/\.php$/i.test(f.path)) content = content.replace(/\s*$/, "\n");
-        srcWrite(f.path, content);
+        const wrote = srcWrite(f.path, content);
+        // A removal names what it took out, so the outcome can say it in words
+        // and a person can see at a glance it was the right block.
+        const owner = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+        if (owner && wrote && Array.isArray(wrote.removedText) && wrote.removedText.length) owner.removed = (owner.removed || []).concat(wrote.removedText);
         } catch (e) {
           // On a checklist run one item's failure is that item's answer, not
           // the whole run's. Anything else fails the run as it always did.
