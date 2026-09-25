@@ -305,8 +305,16 @@ const CLAUDE = require("./lib/llm/claude-call.js");
 // localApi() over HTTP, which an async-context approach would lose. Each call
 // lands in the job's Logs drawer as one line, and in full on job.claudeCalls.
 let CURRENT_JOB = null;
+// "The running job" stopped being enough once work outlived its job: the
+// after-audit now runs in the background while the next job (services) is
+// already current, and its call landed in the wrong job's log. JOB_CTX carries
+// the owning job down every async path a job starts — timers, background
+// promises, and localApi() hops over HTTP (x-job-id, re-entered in the request
+// handler). CURRENT_JOB stays as the fallback for anything started outside one.
+const { AsyncLocalStorage } = require("async_hooks");
+const JOB_CTX = new AsyncLocalStorage();
 CLAUDE.onCall((rec) => {
-  const job = CURRENT_JOB;
+  const job = JOB_CTX.getStore() || CURRENT_JOB;
   if (!job) return;
   (job.claudeCalls ||= []).push(rec);
   if (job.claudeCalls.length > 200) job.claudeCalls.splice(0, job.claudeCalls.length - 200);
@@ -3646,7 +3654,9 @@ function localApi(pathName, body, timeoutMs = 30 * 60 * 1000) {
     const data = JSON.stringify(body || {});
     const r = http.request({
       host: "127.0.0.1", port: PORT, path: pathName, method: "POST",
-      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data), "x-admin-key": process.env.ADMIN_PASSWORD || "" },
+      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data), "x-admin-key": process.env.ADMIN_PASSWORD || "",
+        // Which job this hop belongs to, so the handler can restore JOB_CTX (see its definition).
+        "x-job-id": String((JOB_CTX.getStore() || {}).draftId || "") },
     }, (rs) => {
       let s = "";
       rs.on("data", (c) => s += c);
@@ -9498,7 +9508,7 @@ async function processJobQueue() {
   const job = JOBS.get(id);
   CURRENT_JOB = job || null;
   const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob };
-  try { await ((job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
+  try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
     JOB_RUNNING = false;
@@ -9920,18 +9930,33 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
   // still reports final URLs rather than falling back to assembled ones.
   job.deployConfirmed = true;
 
-  // 8 — after-audit + comparison + report
+  // 8 — after-audit + comparison + report, in the BACKGROUND.
+  //
+  // Nothing after this point reads job.after: the home artifacts, the TED
+  // comments and the services job all work from the pages, not the score. But
+  // jobs run one at a time, so awaiting a multi-minute audit here held the
+  // queued services job hostage (dripdocx, 2026-09-25: 6+ min). The step still
+  // goes running → done/error on its own, and jobStep() re-posts status then,
+  // so the score still reaches G99/TED — just after the job itself is done.
+  if (job._beforeAudit) await job._beforeAudit;   // a retried tail may reach here first
   jobStep(job, 7, "running", "Auditing the new live site…");
-  job.after = await localApi("/api/cro-audit-url", { url: job.liveUrl });
-  job.delta = job.before ? job.after.overall - job.before.overall : null;
-  job.reportUrl = writeComparisonReport(job);
-  await postPrComment(job);
-  jobStep(job, 7, "done", job.before ? `${job.before.overall} → ${job.after.overall} (${job.delta >= 0 ? "+" : ""}${job.delta})` : `New site: ${job.after.overall}/100`);
-  // Single event, carries both facts — TED fans this out to the two subtasks ("CRO audit — new
-  // site" gets just the score, "Before / after comparison" gets just the delta) from this one push.
-  pushSubtaskStep(job, "cro_audit_after", "done", {
-    afterScore: job.after.overall, beforeScore: job.before ? job.before.overall : null, delta: job.delta,
-    detail: job.before ? `${job.before.overall} → ${job.after.overall} (${job.delta >= 0 ? "+" : ""}${job.delta})` : `New site: ${job.after.overall}/100`,
+  const settle7 = (status, detail) => { const cur = job.currentStep; jobStep(job, 7, status, detail); job.currentStep = cur; saveJobs(); };
+  (async () => {
+    job.after = await localApi("/api/cro-audit-url", { url: job.liveUrl });
+    job.delta = job.before ? job.after.overall - job.before.overall : null;
+    job.reportUrl = writeComparisonReport(job);
+    await postPrComment(job);
+    const detail = job.before ? `${job.before.overall} → ${job.after.overall} (${job.delta >= 0 ? "+" : ""}${job.delta})` : `New site: ${job.after.overall}/100`;
+    settle7("done", detail);
+    // Single event, carries both facts — TED fans this out to the two subtasks ("CRO audit — new
+    // site" gets just the score, "Before / after comparison" gets just the delta) from this one push.
+    pushSubtaskStep(job, "cro_audit_after", "done", {
+      afterScore: job.after.overall, beforeScore: job.before ? job.before.overall : null, delta: job.delta, detail,
+    });
+    notify(`✅ Beta site *${job.businessName}*: CRO ${job.before ? job.before.overall + "→" + job.after.overall : job.after.overall} · ${job.prUrl || ""}`);
+  })().catch((e) => {
+    console.warn(`[after-audit ${job.draftId}] failed (build already done):`, e.message);
+    settle7("error", "After-audit failed: " + String(e.message).slice(0, 200));
   });
 
   try { await syncSiteRegistry(); } catch (e) { /* non-fatal: keep registry current so the new site is editable */ }
@@ -9972,7 +9997,8 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
   }
 
   job.status = "done";
-  notify(`✅ Beta site *${job.businessName}*: CRO ${job.before ? job.before.overall + "→" + job.after.overall : job.after && job.after.overall} · ${job.prUrl || ""}`);
+  // The "✅ Beta site" notify moved into the background after-audit above: it
+  // quotes the CRO score, which is not known yet at this point.
 }
 
 // Manual retry entry point for the "Live site check" step (and everything
@@ -10855,14 +10881,26 @@ async function runJob(job) {
     job.answers = A; job.referenceWebsite = onb.referenceWebsite || ""; job.existingWebsite = onb.existingWebsite || "";
 
     // 1 — CRO of the existing site (skippable: no URL = no before-audit).
+    // Runs alongside compose + page generation instead of in front of them: it
+    // only feeds the before/after comparison at the very end, and it is a ~80s
+    // Claude call nothing in between reads. job._beforeAudit is awaited before
+    // the SKIP_PUSH stop / push further down, so job.before is settled by the time the
+    // report or the after-audit needs it. A failure stays what it was: an error
+    // on step 0 and the build carries on.
     if (onb.existingWebsite) {
       jobStep(job, 0, "running", "Auditing " + onb.existingWebsite);
-      try {
-        job.before = await localApi("/api/cro-audit", { url: onb.existingWebsite });
-        jobStep(job, 0, "done", `Existing site: ${job.before.overall}/100`);
-        pushSubtaskStep(job, "cro_audit_before", "done", { score: job.before.overall,
-          detail: `Existing site: ${job.before.overall}/100` });
-      } catch (e) { jobStep(job, 0, "error", "audit failed (continuing): " + e.message); }
+      // Restore currentStep: this settles while a later step is running, and
+      // currentStep is what the log and a crash handler attribute things to.
+      const settle = (status, detail) => { const cur = job.currentStep; jobStep(job, 0, status, detail); job.currentStep = cur; };
+      const audit = localApi("/api/cro-audit", { url: onb.existingWebsite })
+        .then((rep) => {
+          job.before = rep;
+          settle("done", `Existing site: ${rep.overall}/100`);
+          pushSubtaskStep(job, "cro_audit_before", "done", { score: rep.overall, detail: `Existing site: ${rep.overall}/100` });
+        })
+        .catch((e) => settle("error", "audit failed (continuing): " + e.message));
+      // Non-enumerable: saveJobs() serialises the job, and a Promise has no business in jobs.json.
+      Object.defineProperty(job, "_beforeAudit", { value: audit, enumerable: false, configurable: true, writable: true });
     } else {
       jobStep(job, 0, "done", "No existing website — skipped");
       pushSubtaskStep(job, "cro_audit_before", "done", { detail: "No existing website — skipped" });
@@ -11483,6 +11521,11 @@ async function runJob(job) {
     } catch (e) { console.warn("site snapshot for zip export failed (non-fatal):", e.message); }
     jobStep(job, 3, "done", `Assembled (${bound.chromeSource || "AI chrome"})`);
     } // end !isCloneBuild — clone mode skips Stitch generation + AI-chrome assembly
+
+    // The before-audit has been running beside generation (step 1). Settle it
+    // here, before anything can end the job — the SKIP_PUSH stop just below,
+    // the push, or the tail that compares against job.before.
+    if (job._beforeAudit) await job._beforeAudit;
 
     // SKIP_PUSH=on: local test mode — stop here, don't push/PR to GitHub.
     // Assembled /site/ is already on disk for review in the browser. The
@@ -20323,6 +20366,11 @@ async function runPerformPrJob(job) {
 }
 
 const server = http.createServer(async (req, res) => {
+  // A localApi() hop from inside a job: re-dispatch this request inside that
+  // job's JOB_CTX so its Claude calls log against the job that asked. Only once —
+  // the second pass already has a store — and only for a job this process knows.
+  const hopJob = req.headers["x-job-id"] && !JOB_CTX.getStore() && JOBS.get(String(req.headers["x-job-id"]));
+  if (hopJob) return JOB_CTX.run(hopJob, () => server.emit("request", req, res));
   try {
     const u = new URL(req.url, `http://localhost:${PORT}`);
     const p = u.pathname;
