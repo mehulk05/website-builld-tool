@@ -12671,6 +12671,44 @@ async function runEditJob(job) {
 // Snapshot restore: put the theme tree back exactly as it was at one commit and
 // ship it through the same PR → CI → approval → merge path as an edit. No AI, no
 // force-push, no history rewrite — the restore is just another commit forward.
+// Why an undo could not be applied, in words a person can act on: WHAT changed
+// after the edit (the site menu, the about page) and WHO changed it (someone in
+// WordPress admin, or a later change). The old message said only "the same
+// part of the site has been changed again since", which on Sage and Silence
+// (PR #1) read like a fault when the real story was that someone had rebuilt
+// the menus by hand in WordPress — and put the removed item back already.
+function undoConflictMessage({ files = [], later = [], src = "edit" } = {}) {
+  const nameOf = (f) => {
+    let m;
+    if (f === "resources/menus.json") return "the site menu";
+    if (f === "resources/site.json") return "the site settings";
+    if ((m = f.match(/^resources\/(?:pages|astra-portfolios|posts)\/([^/]+)\//))) return m[1] === "home" ? "the home page" : `the /${m[1]}/ page`;
+    if ((m = f.match(/^resources\/templates\/([^/]+)\//))) return /header/i.test(m[1]) ? "the site header" : /footer/i.test(m[1]) ? "the site footer" : `the "${m[1]}" template`;
+    return f.split("/").pop();
+  };
+  const names = [...new Set(files.map(nameOf))];
+  const what = !names.length ? "this part of the site"
+    : names.length === 1 ? names[0]
+    : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+  const many = names.length > 1;
+  const When = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getUTCDate()} ${d.toLocaleString("en-GB", { month: "short", timeZone: "UTC" })}, ${d.toISOString().slice(11, 16)} UTC`; };
+  const synced = later.filter((c) => /\[g99-admin-sync\]/i.test(c.subject));
+  const others = later.filter((c) => !/\[g99-admin-sync\]/i.test(c.subject));
+  const who = [
+    synced.length ? `in WordPress admin (saved ${When(synced[0].date)})` : "",
+    others.length ? `by a later change ("${others[0].subject.slice(0, 80)}"${others.length > 1 ? ` and ${others.length - 1} more` : ""})` : "",
+  ].filter(Boolean).join(", and ");
+  const target = names.length ? what : "the page";
+  const asNow = many ? "as they are now" : "as it is now";
+  return [
+    `This can't be undone automatically: ${what} ${many ? "were" : "was"} changed after this edit${who ? " - " + who : ""}.`,
+    "Undoing it now would overwrite that.",
+    src === "edit"
+      ? `Check ${target} ${asNow}, and ask for any fix as a new change.`
+      : `Check the wording on ${target} ${asNow}, and correct it there.`,
+  ].join(" ");
+}
+
 async function runRestoreJob(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
@@ -12718,11 +12756,17 @@ async function runRestoreJob(job) {
       const parents = (await run(`git rev-list --parents -n 1 ${full}`, tmp)).stdout.trim().split(/\s+/).length - 1;
       r = await run(`git revert --no-commit ${parents > 1 ? "-m 1 " : ""}${full}`, tmp);
       if (r.code) {
+        // Which files clashed, and what changed them after the edit — read
+        // before the revert is abandoned, so the refusal can say what actually
+        // happened instead of a generic "changed again since".
+        const clashed = (await run("git diff --name-only --diff-filter=U", tmp)).stdout.split("\n").map((l) => l.trim()).filter(Boolean);
         await run("git revert --abort", tmp).catch(() => {});
         await run("git reset --hard", tmp).catch(() => {});
-        throw new Error(P.undoSrc === "edit"
-          ? "this change cannot be undone automatically — the same part of the site has been changed again since. Ask for the fix as a new change instead."
-          : "this change cannot be undone automatically — the wording has been edited again since. Correct it directly on the page instead.");
+        const log = clashed.length
+          ? (await run(`git log --format=%h%x09%cI%x09%an%x09%s ${full}..HEAD -- ${clashed.map((f) => `"${f}"`).join(" ")}`, tmp)).stdout
+          : "";
+        const later = log.split("\n").filter(Boolean).map((l) => { const [sha, date, author, ...subj] = l.split("\t"); return { sha, date, author, subject: subj.join("\t") }; });
+        throw new Error(undoConflictMessage({ files: clashed, later, src: P.undoSrc }));
       }
     } else {
     // 2 — swap the theme tree for the one at that commit. Removing first is what
@@ -23765,7 +23809,7 @@ module.exports = {
   closeSupersededPerformPrs,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
-  tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo,
+  tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
   applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
