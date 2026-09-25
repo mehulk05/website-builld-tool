@@ -1,0 +1,327 @@
+
+=== 2026-09-02T03:42:43.819Z Jatin Meshram
+[attachment] FYI
+
+=== 2026-09-02T05:30:22.873Z Sanjay Ashok Gole
+[attachment] FYI
+Homepage under the Our Expertise in Aesthetic Treatments, on this page https://btyco.gogroth.com/treatments/ and also in the dropdown. Please update the categories to - Done
+[attachment]Wellness - **Same as is
+Laser - **previously Skin
+Injectables - **same as is
+Skin - **previously Skincare
+[attachment]
+[attachment]
+Can we please forward this to our design team to redesign the -page? https://btyco.gogroth.com/membership/ - Designer Work on this page
+Client said: can we concept a new layout for our BeautyCollective membership page? We want it to feel more eye catching.  
+Please add a SHOP page on the header right beside the Gift Cards. Then we need to carefully migrate all the products https://btyco.com/shop/ - Pending
+Then after migrating the products, please add all the new arrivals here on the homepage - Pending
+[attachment]
+https://btyco.gogroth.com/our-gallery/ Please add - Done
+[attachment]
+
+=== 2026-09-03T11:31:03.034Z Jatin Meshram
+[attachment] FYI
+Please use this design for the membership page:-
+https://www.figma.com/proto/E70SSgMCEczBMtU9GNOzH4/1224-%7C-Midtown-Skin-DBA--Beauty-Co?node-id=584-400&viewport=-1589%2C208%2C0.21&t=i15d7mIqQlkAp8dq-1&scaling=contain&content-scaling=responsive&page-id=0%3A1
+[attachment]
+
+=== 2026-09-03T12:41:38.265Z Sanjay Ashok Gole
+[attachment] FYI
+Please add a SHOP page on the header right beside the Gift Cards. Then we need to carefully migrate all the products https://btyco.com/shop/ - All Products are migrated from live site
+[attachment]
+
+=== 2026-09-04T07:31:51.875Z Sanjay Ashok Gole
+[attachment] FYI
+https://btyco.gogroth.com/membership/
+[attachment]
+
+=== 2026-09-04T12:25:47.033Z Jefferson San Miguel
+[attachment] 
+Homepage under OUR GALLERY, please highlight these 
+ [attachment][attachment]
+ [attachment][attachment]
+[attachment]
+https://btyco.gogroth.com/membership/
+Update the first photo to 
+File #:  492462839
+2.1 Can we change the box background to :
+File #:  2172484261
+[attachment]
+2.2 Please update this to 
+Value: $275
+[attachment]
+2.3 Update the female background to below 
+[attachment]
+[attachment]
+https://btyco.gogroth.com/shop/
+We need to separate the products per categories or brand just like what it exactly shows on the live site https://btyco.com/shop/
+
+=== 2026-09-07T04:10:19.581Z Jatin Meshram
+[attachment] FYI
+
+=== 2026-09-07T09:41:55.276Z Sanjay Ashok Gole
+[attachment] FYI
+Homepage under OUR GALLERY, please highlight these
+[attachment]
+https://btyco.gogroth.com/membership/
+Update the first photo to
+[attachment]2.1 Can we change the box background to :
+[attachment]2.2 Please update this to
+[attachment]2.3 Update the female background to below
+[attachment]
+https://btyco.gogroth.com/shop/ - 
+We need to separate the products per categories or brand just like what it exactly shows on the live site https://btyco.com/shop/
+[attachment]
+
+=== 2026-09-08T14:21:03.082Z Jefferson San Miguel
+[attachment] 
+ [attachment] 
+Please update the title to just 
+SHOP
+[attachment]
+
+=== 2026-09-09T04:09:13.517Z Jatin Meshram
+[attachment] FYI
+
+=== 2026-09-09T04:32:11.832Z Sanjay Ashok Gole
+[attachment] FYI
+Done
+[attachment]
+
+=== 2026-09-22T21:18:37.808Z Jefferson San Miguel
+[attachment] 
+Please add a new tab here first. MEET THE TEAM
+[attachment]1.1 Then on this page https://btyco.gogroth.com/about-us/
+Please migrate the team member headshots and bios. Please make this as inspiration for the layout of the team. https://ruma.com/team/
+1.2 and since we need to create a separate landing page for each team member, please make this as inspo https://artisanplasticsurgery.com/our-team/dr-diane-alexander/
+1.3 Then please update the headshots accordingly: 
+OVRIONA
+[attachment]
+KRISTEN WISELY
+[attachment]
+ERICA
+[attachment]
+Please update this background to File #:  2168781252
+[attachment]2.1 then we need to update/REMOVE all the brand logos and visit the live site https://btyco.com/
+Make sure we ONLY add the logos on the rotating banner 
+Homepage under OUR PHILOSOPHY, please use this photo in high reso
+[attachment]
+then under OUR APPROACH please use :
+BIG PHOTO
+[attachment]
+Small photo 
+[attachment]
+On the Meet The Team, please use 
+[attachment]
+IG photos can we please update these photos 
+[attachment]
+ [attachment][attachment]
+[attachment]
+[attachment]
+[attachment]
+https://btyco.gogroth.com/contact-us/ Please update the first photo to 
+[attachment]
+https://btyco.gogroth.com/about-us/ Please update the first photo and use 
+[attachment]
+ Please update the photos 
+https://btyco.gogroth.com/membership/
+[attachment]
+Then under Beauty Collective Facial 
+use 
+[attachment]
+Please update the photos of the services (MAIN SERVICE and WHY CHOOSE US) 
+NOTE: I know we are using the same photos for why choose us but we have to update them and use different photos for each. 
+BOTOX
+[attachment]
+WHY CHOOSE US
+[attachment]
+Kybella
+[attachment]
+WHY CHOOSE US
+[attachment]
+SCULPTRA
+[attachment]
+WHY CHOOSE 
+[attachment]
+DERMAL FILLERS
+[attachment]
+WHY CHOOSE
+[attachment]
+SKINVIVE
+[attachment]
+WHY CHOOSE
+[attachment]
+VITAMIN INJECTIONS
+[attachment]
+WHY CHOOSE US
+[attachment]
+HORMONE REPLACEMENT THERAPY
+[attachment]
+WHY CHOOSE
+[attachment]
+HALO TRIBRID™
+[attachment]
+WHY CHOOSE US
+[attachment]
+MOXI LASER
+[attachment]
+WHY CHOOSE US
+[attachment]
+BBL® HEROIC LASER
+[attachment]
+WHY CHOOSE US
+[attachment]
+SKIN PEN MICRONEEDLING
+[attachment]
+WHY CHOOSE
+[attachment]
+BBL HEROIC + MOXI
+[attachment]
+WHY CHOOSE US
+[attachment]
+DEKA LASER 
+[attachment]
+WHY CHOOSE US
+[attachment]
+THE PERFECT DERMA PEEL
+[attachment]
+WHY CHOOSE US
+[attachment]
+HYDRAFACIAL
+[attachment]
+WHY CHOOSE US
+[attachment]
+Natural Growth Factor
+[attachment]
+WHY CHOOSE US
+[attachment]
+FACIAL TREATMENT
+[attachment]
+WHY CHOOSE US 
+[attachment]
+https://btyco.gogroth.com/services/sculptra-in-raleigh-nc/
+On the Sculptra® Body Treatments, can we move that under the How Sculptra® Works section please .
+
+=== 2026-09-23T04:45:45.353Z Jatin Meshram
+[attachment] FYI
+
+=== 2026-09-23T13:20:49.348Z Sanjay Ashok Gole
+[attachment] Fyi
+Please add a new tab here first. MEET THE TEAM - Done
+https://btyco.gogroth.com/meet-the-team/
+[attachment][attachment]
+Homepage under OUR PHILOSOPHY, please use this photo in high reso - Done
+[attachment]then under OUR APPROACH please use : - Done
+[attachment] On the Meet The Team, please use - Done
+[attachment]
+IG photos can we please update these photos - Done
+[attachment]
+https://btyco.gogroth.com/contact-us/ Please update the first photo to - Done
+[attachment]
+https://btyco.gogroth.com/about-us/ Please update the first photo and use - Done
+[attachment]Please update the photos - Done
+https://btyco.gogroth.com/membership/
+[attachment]
+Then under Beauty Collective Facial use - Done
+[attachment]On the Sculptra® Body Treatments, can we move that under the How Sculptra® Works section please . - Done
+[attachment]
+
+=== 2026-09-23T13:32:15.725Z Jefferson San Miguel
+Please update headshot of KARLI DAWSON
+[attachment]
+
+=== 2026-09-24T12:44:09.543Z Jatin Meshram
+[attachment] FYI 
+Need clarification:-
+1.1 Then on this page https://btyco.gogroth.com/about-us/
+Please migrate the team member headshots and bios. Please make this as inspiration for the layout of the team. https://ruma.com/team/
+1.2 and since we need to create a separate landing page for each team member, please make this as inspo https://artisanplasticsurgery.com/our-team/dr-diane-alexander/
+On the Ruma, a pop-up has been added to the About page. There are no separate pages created for each team member, and we have very limited content for the team members. Therefore, creating individual pages for all of them would not be visually appealing.
+Do we need to add pop-up or seprate pages please confirm.
+Please update this background to File #:  2168781252
+[attachment]2.1 then we need to update/REMOVE all the brand logos and visit the live site https://btyco.com/
+Make sure we ONLY add the logos on the rotating banner
+What do we need to do here? Can you please clarify again?
+
+=== 2026-09-24T13:20:25.733Z Sanjay Ashok Gole
+[attachment] FYI
+Please update this background to File #:  2168781252 - Done
+[attachment]Please update the photos of the services (MAIN SERVICE and WHY CHOOSE US)
+NOTE: I know we are using the same photos for why choose us but we have to update them and use different photos for each.
+BOTOX - Done
+https://btyco.gogroth.com/services/botox-in-raleigh-nc/
+[attachment]
+Kybella - Done
+https://btyco.gogroth.com/services/kybella-in-raleigh-nc/
+[attachment]SCULPTRA - Done
+https://btyco.gogroth.com/services/sculptra-in-raleigh-nc/
+[attachment]
+DERMAL FILLERS - Done
+https://btyco.gogroth.com/services/fillers-in-raleigh-nc/
+[attachment]
+SKINVIVE - Done
+https://btyco.gogroth.com/services/skinvive-in-raleigh-nc/
+[attachment]VITAMIN INJECTIONS - Done
+https://btyco.gogroth.com/services/vitamin-injection-in-raleigh-nc/
+[attachment]HORMONE REPLACEMENT THERAPY - Done
+https://btyco.gogroth.com/services/hormone-replacement-therapy-in-raleigh-nc/
+[attachment]
+HALO TRIBRID™ - Done
+https://btyco.gogroth.com/services/halo-tribrid-laser-skin-resurfacing-in-raleigh-nc/
+[attachment]
+MOXI LASER - Done
+https://btyco.gogroth.com/services/moxi-laser-skin-rejuvenation-in-raleigh-nc/
+[attachment]
+BBL® HEROIC LASER - Done
+https://btyco.gogroth.com/services/bbl-heroic-laser-skin-resurfacing-in-raleigh-nc/
+[attachment]SKIN PEN MICRONEEDLING - Done
+https://btyco.gogroth.com/services/skinpen-in-raleigh-nc/
+[attachment]
+BBL HEROIC + MOXI - Done
+https://btyco.gogroth.com/services/bbl-heroic-moxi-in-raleigh-nc/
+[attachment]DEKA LASER - Done
+https://btyco.gogroth.com/deka-laser-in-raleigh-nc/
+[attachment]THE PERFECT DERMA PEEL - Done
+https://btyco.gogroth.com/services/the-perfect-derma-peel-in-raleigh-nc/
+HYDRAFACIAL - Done
+https://btyco.gogroth.com/services/hydrafacial-body-treatments/
+Natural Growth Factor - Done
+https://btyco.gogroth.com/services/natural-growth-factor-injections-in-raleigh-nc/
+FACIAL TREATMENT - Done
+https://btyco.gogroth.com/services/facial-in-raleigh-nc/
+https://btyco.gogroth.com/services/sculptra-in-raleigh-nc/ - Done
+On the Sculptra® Body Treatments, can we move that under the How Sculptra® Works section please .
+[attachment]
+
+=== 2026-09-24T14:51:34.740Z Jefferson San Miguel
+[attachment] 
+Re: Client feedback - **1224 | Midtown Skin DBA, Beauty Co | btyco.com
+First, lets remove the MEET OUR TEAM sectipn here https://btyco.gogroth.com/about-us/. 
+1.1 Then please add the team headshots and bios on this page https://btyco.gogroth.com/meet-the-team/. 
+then the inspiration of the layout would be like ruma but the photos should be colored not black and white. 
+[attachment]then when we click the arrow icons, it should go to their own provider landing page to read their bio. 
+this is the inspiration layout https://artisanplasticsurgery.com/our-team/dr-diane-alexander/
+add the photo to the right and name title, bio to the left. Add also buttons below BOOK AN APPOINTMENT and EXPLORE TREATMENTS
+[attachment]
+1.2 Plese dont forget to update the provider photos/headshots I provided on the above task. 
+On the beta site we have incorrect logos added, please check the live site https://btyco.com/, you will see all the updated logos we need to add. Please check accordingly
+then use this new stock background please File #:  263397111.
+homepage under OUR PHILOSOPHY, the photo is super pixelated, can we please reupload in high quality? Its blurry or pixelated. 
+[attachment]
+Homepage under MEET THE TEAM, please use this photo 
+[attachment]
+Question, for the SHOP, do we already have their woocommerce set up? We can use whatever system they are using for check out, like stripe. Just migrate the same check out process they are using on the live site. 
+https://btyco.gogroth.com/membership/, please use this photo 
+[attachment]
+DID WE UPDATE ALL THE SERVICE PHOTOS ACROSS THE BETA SITE? IM SEEING SOME PAGES THAT WE ARE STILL USING THE OLD PHOTOS. FOR EXAMPLE https://btyco.gogroth.com/treatments/. 
+AGAIN PLEASE CHECK ALL PAGES AND MAKE SURE WE UPDATED THEM 
+Please revisit this point, you forgot to update the photos 
+BBL® HEROic™ Laser Skin Resurfacing
+[attachment]
+https://btyco.gogroth.com/services/the-perfect-derma-peel-in-raleigh-nc/
+Please move down the Benefits of The Perfect Derma Peel under the How The Perfect Derma Peel Works section
+https://btyco.gogroth.com/services/hydrafacial-body-treatments/
+Please move down the Benefits of HydraFacial® Body Treatment under the How HydraFacial® Body Treatment Works section
+
+=== 2026-09-25T04:06:00.173Z Jatin Meshram
+[attachment] FYI

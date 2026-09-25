@@ -1,0 +1,1618 @@
+{
+ "name": "optimize",
+ "businessName": "Optimize Wellness",
+ "liveUrl": "https://chooseoptimizewellness.gogroth.com",
+ "repo": "G99agency/chooseoptimizewellness.com",
+ "branch": "beta",
+ "pagesFetchedAt": "2026-09-25",
+ "pages": [
+  {
+   "path": "/locations/",
+   "title": "Locations",
+   "type": "page",
+   "slug": "contact-us-6"
+  },
+  {
+   "path": "/services-grimes/",
+   "title": "Services",
+   "type": "page",
+   "slug": "services-grimes"
+  },
+  {
+   "path": "/home-grimes/",
+   "title": "Home – GRIMES",
+   "type": "page",
+   "slug": "home-2-2"
+  },
+  {
+   "path": "/home-west-des-moines/",
+   "title": "Home – WEST DES MOINES",
+   "type": "page",
+   "slug": "home-2"
+  },
+  {
+   "path": "/thank-you/",
+   "title": "Thank You",
+   "type": "page",
+   "slug": "contact-us-3-2-2-2"
+  },
+  {
+   "path": "/careers/",
+   "title": "Careers",
+   "type": "page",
+   "slug": "careers"
+  },
+  {
+   "path": "/terms-conditions/",
+   "title": "Terms & Conditions",
+   "type": "page",
+   "slug": "privacy-policy-2"
+  },
+  {
+   "path": "/flexible-financing/",
+   "title": "Flexible Financing",
+   "type": "page",
+   "slug": "flexible-financing"
+  },
+  {
+   "path": "/cancellation-policy/",
+   "title": "Cancellation/No-Show Policy",
+   "type": "page",
+   "slug": "cancellation-policy"
+  },
+  {
+   "path": "/privacy-policy/",
+   "title": "Privacy Policy",
+   "type": "page",
+   "slug": "privacy-policy"
+  },
+  {
+   "path": "/services-west-des-moines/",
+   "title": "Services",
+   "type": "page",
+   "slug": "services"
+  },
+  {
+   "path": "/membership/",
+   "title": "Membership",
+   "type": "page",
+   "slug": "contact-us-5"
+  },
+  {
+   "path": "/meet-the-providers/",
+   "title": "Meet the providers",
+   "type": "page",
+   "slug": "contact-us-4"
+  },
+  {
+   "path": "/blogs/",
+   "title": "Blogs",
+   "type": "page",
+   "slug": "contact-us-3"
+  },
+  {
+   "path": "/west-des-moines-reviews/",
+   "title": "West Des Moines Reviews",
+   "type": "page",
+   "slug": "contact-us-2-2"
+  },
+  {
+   "path": "/grimes-reviews/",
+   "title": "Grimes Reviews",
+   "type": "page",
+   "slug": "contact-us-2"
+  },
+  {
+   "path": "/contact-us/",
+   "title": "Contact Us",
+   "type": "page",
+   "slug": "contact-us"
+  },
+  {
+   "path": "/",
+   "title": "Home",
+   "type": "home",
+   "slug": "home"
+  },
+  {
+   "path": "/services/shapescale-in-west-des-moines-ia/",
+   "title": "ShapeScale in West Des Moines, IA",
+   "type": "service",
+   "slug": "shapescale-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/peptides-in-west-des-moines-ia/",
+   "title": "Peptides in West Des Moines, IA",
+   "type": "service",
+   "slug": "condition-peptides-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/shapescale-in-grimes-ia/",
+   "title": "ShapeScale in Grimes, IA",
+   "type": "service",
+   "slug": "shapescale-in-grimes-ia"
+  },
+  {
+   "path": "/services/peptides-in-grimes-ia/",
+   "title": "Peptides in Grimes, IA",
+   "type": "service",
+   "slug": "condition-peptides-in-grimes-ia"
+  },
+  {
+   "path": "/services/hormone-therapy-in-west-des-moines-ia/",
+   "title": "Hormone Therapy in West Des Moines, IA",
+   "type": "service",
+   "slug": "hormone-therapy-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/skinbetter-science-in-grimes-ia/",
+   "title": "SkinBetter Science® in Grimes, IA",
+   "type": "service",
+   "slug": "skinbetter-science-in-grimes-ia"
+  },
+  {
+   "path": "/services/sculptra-in-grimes-ia/",
+   "title": "Sculptra® in Grimes, IA",
+   "type": "service",
+   "slug": "sculptra-in-grimes-ia"
+  },
+  {
+   "path": "/services/ozone-therapy-in-grimes-ia/",
+   "title": "Ozone Therapy in Grimes, IA",
+   "type": "service",
+   "slug": "ozone-therapy-in-grimes-ia"
+  },
+  {
+   "path": "/services/neurotoxins-in-grimes-ia/",
+   "title": "Neurotoxins in Grimes, IA",
+   "type": "service",
+   "slug": "neurotoxins-in-grimes-ia"
+  },
+  {
+   "path": "/services/nad-therapy-in-grimes-ia/",
+   "title": "NAD+ Therapy in Grimes, IA",
+   "type": "service",
+   "slug": "nad-therapy-in-grimes-ia"
+  },
+  {
+   "path": "/services/microneedling-with-exosomes-in-grimes-ia/",
+   "title": "Microneedling with Exosomes in Grimes, IA",
+   "type": "service",
+   "slug": "microneedling-with-exosomes-in-grimes-ia"
+  },
+  {
+   "path": "/services/medical-weight-loss-in-grimes-ia/",
+   "title": "Medical Weight Loss in Grimes, IA",
+   "type": "service",
+   "slug": "medical-weight-loss-in-grimes-ia"
+  },
+  {
+   "path": "/services/iv-therapy-and-vitamin-injections-in-grimes-ia/",
+   "title": "IV Therapy & Vitamin Injections in Grimes, IA",
+   "type": "service",
+   "slug": "iv-therapy-vitamin-injections-in-grimes-ia"
+  },
+  {
+   "path": "/services/hormone-therapy-in-grimes-ia/",
+   "title": "Hormone Therapy in Grimes, IA",
+   "type": "service",
+   "slug": "hormone-therapy-in-grimes-ia"
+  },
+  {
+   "path": "/services/dermal-fillers-in-grimes-ia/",
+   "title": "Dermal Fillers in Grimes, IA",
+   "type": "service",
+   "slug": "dermal-fillers-in-grimes-ia"
+  },
+  {
+   "path": "/services/collagen-pin-microneedling-in-grimes-ia/",
+   "title": "Collagen P.I.N.® Microneedling in Grimes, IA",
+   "type": "service",
+   "slug": "collagen-pin-microneedling-in-grimes-ia"
+  },
+  {
+   "path": "/services/sculptra-in-west-des-moines-ia/",
+   "title": "Sculptra® in West Des Moines, IA",
+   "type": "service",
+   "slug": "sculptra-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/ozone-therapy-in-west-des-moines-ia/",
+   "title": "Ozone Therapy in West Des Moines, IA",
+   "type": "service",
+   "slug": "ozone-therapy-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/neurotoxins-in-west-des-moines-ia/",
+   "title": "Neurotoxins in West Des Moines, IA",
+   "type": "service",
+   "slug": "neurotoxins-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/nad-therapy-in-west-des-moines-ia/",
+   "title": "NAD+ Therapy in West Des Moines, IA",
+   "type": "service",
+   "slug": "nad-therapy-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/microneedling-with-exosomes-in-west-des-moines-ia/",
+   "title": "Microneedling with Exosomes in West Des Moines, IA",
+   "type": "service",
+   "slug": "microneedling-with-exosomes-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/medical-weight-loss-in-west-des-moines-ia/",
+   "title": "Medical Weight Loss in West Des Moines, IA",
+   "type": "service",
+   "slug": "medical-weight-loss-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/dermal-fillers-in-west-des-moines-ia/",
+   "title": "Dermal Fillers in West Des Moines, IA",
+   "type": "service",
+   "slug": "dermal-fillers-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/collagen-pin-microneedling-in-west-des-moines-ia/",
+   "title": "Collagen P.I.N.® Microneedling in West Des Moines, IA",
+   "type": "service",
+   "slug": "collagen-pin-microneedling-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/aquafirmexs-facial-in-west-des-moines-ia/",
+   "title": "AquaFirmeXS™ Facial in West Des Moines, IA",
+   "type": "service",
+   "slug": "aquafirmexs-facial-in-west-des-moines-ia"
+  },
+  {
+   "path": "/services/skinbetter-science-in-west-des-moines-ia/",
+   "title": "SkinBetter Science® in West Des Moines, IA",
+   "type": "service",
+   "slug": "smooth-dynamic-wrinkles-and-refresh-appearance-with-expert-natural-looking-botox-treatments-2"
+  },
+  {
+   "path": "/concerns/skin-rejuvenation-and-resurfacing-in-grimes-ia/",
+   "title": "Skin Rejuvenation and Resurfacing in Grimes, IA",
+   "type": "service",
+   "slug": "skin-rejuvenation-and-resurfacing-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/mental-well-being-and-confidence-in-grimes-ia/",
+   "title": "Mental Well-Being and Confidence in Grimes, IA",
+   "type": "service",
+   "slug": "mental-well-being-and-confidence-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/hormonal-health-and-metabolic-wellness-in-grimes-ia/",
+   "title": "Hormonal Health and Metabolic Wellness in Grimes, IA",
+   "type": "service",
+   "slug": "hormonal-health-and-metabolic-wellness-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/hair-restoration-and-scalp-health-in-grimes-ia/",
+   "title": "Hair Restoration and Scalp Health in Grimes, IA",
+   "type": "service",
+   "slug": "hair-restoration-and-scalp-health-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/facial-aging-and-wrinkle-treatments-in-grimes-ia/",
+   "title": "Facial Aging & Wrinkle Treatments in Grimes, IA",
+   "type": "service",
+   "slug": "facial-aging-wrinkle-treatments-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/energy-recovery-and-iv-therapy-in-grimes-ia/",
+   "title": "Energy, Recovery, and IV Therapy in Grimes, IA",
+   "type": "service",
+   "slug": "energy-recovery-and-iv-therapy-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/cellular-health-longevity-and-ozone-therapy-in-grimes-ia/",
+   "title": "Cellular Health, Longevity, and Ozone Therapy in Grimes, IA",
+   "type": "service",
+   "slug": "condition-cellular-health-longevity-and-ozone-therapy-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/skin-rejuvenation-and-resurfacing-in-west-des-moines-ia/",
+   "title": "Skin Rejuvenation and Resurfacing in West Des Moines, IA",
+   "type": "service",
+   "slug": "skin-rejuvenation-and-resurfacing-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/mental-well-being-and-confidence-in-west-des-moines-ia/",
+   "title": "Mental Well-being and Confidence in West Des Moines, IA",
+   "type": "service",
+   "slug": "mental-well-being-and-confidence-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/hormonal-health-and-metabolic-wellness-in-west-des-moines-ia/",
+   "title": "Hormonal Health and Metabolic Wellness in West Des Moines, IA",
+   "type": "service",
+   "slug": "hormonal-health-and-metabolic-wellness-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/hair-restoration-and-scalp-health-in-west-des-moines-ia/",
+   "title": "Hair Restoration and Scalp Health in West Des Moines, IA",
+   "type": "service",
+   "slug": "hair-restoration-and-scalp-health-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/facial-aging-and-wrinkle-treatments-in-west-des-moines-ia/",
+   "title": "Facial Aging and Wrinkle Treatments in West Des Moines, IA",
+   "type": "service",
+   "slug": "facial-aging-and-wrinkle-treatments-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/energy-recovery-and-iv-therapy-in-west-des-moines-ia/",
+   "title": "Energy, Recovery and IV Therapy in West Des Moines, IA",
+   "type": "service",
+   "slug": "energy-recovery-and-iv-therapy-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/cellular-health-longevity-and-ozone-therapy-in-west-des-moines-ia/",
+   "title": "Cellular Health, Longevity and Ozone Therapy in West Des Moines, IA",
+   "type": "service",
+   "slug": "condition-cellular-health-longevity-and-ozone-therapy-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/weight-related-low-self-esteem-in-west-des-moines-ia/",
+   "title": "Weight-Related Low Self-Esteem in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-weight-related-low-self-esteem-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/weakened-immune-system-treatment-in-west-des-moines-ia/",
+   "title": "Weakened Immune System Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-weakened-immune-system-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/vitamin-d-deficiency-treatment-in-west-des-moines-ia/",
+   "title": "Vitamin D Deficiency Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-vitamin-d-deficiency-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/uneven-skin-tone-and-texture-treatment-in-west-des-moines-ia/",
+   "title": "Uneven Skin Tone and Texture Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-uneven-skin-tone-and-texture-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/undefined-lip-border-treatment-in-west-des-moines-ia/",
+   "title": "Undefined Lip Border Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-undefined-lip-border-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/uncontrolled-hunger-and-food-cravings-treatment-in-west-des-moines-ia/",
+   "title": "Uncontrolled Hunger and Food Cravings Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-uncontrolled-hunger-and-food-cravings-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/travel-fatigue-and-jet-lag-treatment-in-west-des-moines-ia/",
+   "title": "Travel Fatigue and Jet Lag Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-travel-fatigue-and-jet-lag-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/trapezius-hypertrophy-and-trap-tox-treatment-in-west-des-moines-ia/",
+   "title": "Trapezius Hypertrophy and Trap Tox Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-trapezius-hypertrophy-and-trap-tox-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/sun-damage-and-hyperpigmentation-treatment-in-west-des-moines-ia/",
+   "title": "Sun Damage and Hyperpigmentation Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-sun-damage-and-hyperpigmentation-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/stress-induced-hair-loss-treatment-in-west-des-moines-ia/",
+   "title": "Stress-Induced Hair Loss Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-stress-induced-hair-loss-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/slow-wound-and-injury-healing-treatment-in-west-des-moines-ia/",
+   "title": "Slow Wound and Injury Healing Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-slow-wound-and-injury-healing-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/slow-muscle-recovery-treatment-in-west-des-moines-ia/",
+   "title": "Slow Muscle Recovery Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-slow-muscle-recovery-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/slow-fat-metabolism-treatment-in-west-des-moines-ia/",
+   "title": "Slow Fat Metabolism Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "slow-fat-metabolism-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/slow-and-suppressed-metabolism-treatment-in-west-des-moines-ia/",
+   "title": "Slow and Suppressed Metabolism Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "slow-and-suppressed-metabolism-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/sleep-disturbances-and-insomnia-treatment-in-west-des-moines-ia/",
+   "title": "Sleep Disturbances and Insomnia Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "sleep-disturbances-and-insomnia-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/skin-laxity-treatment-in-west-des-moines-ia/",
+   "title": "Skin Laxity Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "skin-laxity-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/skin-dehydration-and-dryness-treatment-in-west-des-moines-ia/",
+   "title": "Skin Dehydration and Dryness Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "skin-dehydration-and-dryness-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/sensitive-skin-reaction-treatment-in-west-des-moines-ia/",
+   "title": "Sensitive Skin Reaction Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "sensitive-skin-reaction-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/rough-skin-and-texture-irregularities-treatment-in-west-des-moines-ia/",
+   "title": "Rough Skin and Texture Irregularities Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "rough-skin-and-texture-irregularities-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/rosacea-treatment-in-west-des-moines-ia/",
+   "title": "Rosacea Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "rosacea-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/receding-hairline-treatment-in-west-des-moines-ia/",
+   "title": "Receding Hairline Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "receding-hairline-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/prenatal-nutritional-depletion-treatment-in-west-des-moines-ia/",
+   "title": "Prenatal Nutritional Depletion Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "prenatal-nutritional-depletion-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/post-surgical-recovery-treatment-in-west-des-moines-ia/",
+   "title": "Post-Surgical Recovery Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "post-surgical-recovery-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/post-acne-marks-and-inflammation-treatment-in-west-des-moines-ia/",
+   "title": "Post-Acne Marks and Inflammation Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "post-acne-marks-and-inflammation-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/poor-scalp-circulation-treatment-in-west-des-moines-ia/",
+   "title": "Poor Scalp Circulation Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "poor-scalp-circulation-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/poor-focus-and-mental-sharpness-treatment-in-west-des-moines-ia/",
+   "title": "Poor Focus and Mental Sharpness Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "poor-focus-and-mental-sharpness-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/poor-circulation-and-reduced-blood-flow-treatment-in-west-des-moines-ia/",
+   "title": "Poor Circulation and Reduced Blood Flow Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "poor-circulation-and-reduced-blood-flow-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/oxidative-stress-treatment-in-west-des-moines-ia/",
+   "title": "Oxidative Stress Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "oxidative-stress-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/overweight-and-obesity-treatment-in-west-des-moines-ia/",
+   "title": "Overweight and Obesity Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "overweight-and-obesity-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/overall-facial-aging-treatment-in-west-des-moines-ia/",
+   "title": "Overall Facial Aging Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "overall-facial-aging-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/nutrient-malabsorption-and-vitamin-deficiency-treatment-in-west-des-moines-ia/",
+   "title": "Nutrient Malabsorption and Vitamin Deficiency Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "nutrient-malabsorption-and-vitamin-deficiency-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/neurological-support-general-in-west-des-moines-ia/",
+   "title": "Neurological Support (General) in West Des Moines, IA",
+   "type": "service",
+   "slug": "neurological-support-general-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/nasolabial-folds-laugh-lines-treatment-in-west-des-moines-ia/",
+   "title": "Nasolabial Folds (Laugh Lines) Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "nasolabial-folds-laugh-lines-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/mthfr-gene-mutation-treatment-in-west-des-moines-ia/",
+   "title": "MTHFR Gene Mutation Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "mthfr-gene-mutation-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/mood-swings-and-irritability-treatment-in-west-des-moines-ia/",
+   "title": "Mood Swings and Irritability Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "mood-swings-and-irritability-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/menopause-and-perimenopause-treatment-in-west-des-moines-ia/",
+   "title": "Menopause and Perimenopause Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "menopause-and-perimenopause-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/melasma-treatment-in-west-des-moines-ia/",
+   "title": "Melasma Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "melasma-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/masseter-hypertrophy-and-wide-jawline-treatment-in-west-des-moines-ia/",
+   "title": "Masseter Hypertrophy and Wide Jawline Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "masseter-hypertrophy-and-wide-jawline-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/low-testosterone-in-men-treatment-in-west-des-moines-ia/",
+   "title": "Low Testosterone in Men Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "low-testosterone-in-men-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/low-physical-stamina-and-endurance-treatment-in-west-des-moines-ia/",
+   "title": "Low Physical Stamina and Endurance Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "low-physical-stamina-and-endurance-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/low-mood-and-depression-adjacent-symptoms-in-west-des-moines-ia/",
+   "title": "Low Mood and Depression-Adjacent Symptoms in West Des Moines, IA",
+   "type": "service",
+   "slug": "low-mood-and-depression-adjacent-symptoms-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/low-libido-and-sexual-stamina-circulatory-treatment-in-west-des-moines-ia/",
+   "title": "Low Libido and Sexual Stamina (Circulatory) Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "low-libido-and-sexual-stamina-circulatory-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/low-libido-and-sexual-dysfunction-treatment-in-west-des-moines-ia/",
+   "title": "Low Libido and Sexual Dysfunction Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "low-libido-and-sexual-dysfunction-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/loss-of-skin-elasticity-and-firmness-treatment-in-west-des-moines-ia/",
+   "title": "Loss of Skin Elasticity and Firmness Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "loss-of-skin-elasticity-and-firmness-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/loss-of-muscle-mass-and-decreased-stamina-treatment-in-west-des-moines-ia/",
+   "title": "Loss of Muscle Mass and Decreased Stamina Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "loss-of-muscle-mass-and-decreased-stamina-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/long-covid-and-post-viral-syndrome-treatment-in-west-des-moines-ia/",
+   "title": "Long COVID and Post-Viral Syndrome Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "long-covid-and-post-viral-syndrome-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/longevity-and-healthy-aging-support-in-west-des-moines-ia/",
+   "title": "Longevity and Healthy Aging Support in West Des Moines, IA",
+   "type": "service",
+   "slug": "longevity-and-healthy-aging-support-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/liver-detox-impairment-treatment-in-west-des-moines-ia/",
+   "title": "Liver Detox Impairment Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "liver-detox-impairment-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/lip-thinning-and-loss-of-lip-volume-treatment-in-west-des-moines-ia/",
+   "title": "Lip Thinning and Loss of Lip Volume Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "lip-thinning-and-loss-of-lip-volume-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/lip-lines-and-lip-flip-treatment-in-west-des-moines-ia/",
+   "title": "Lip Lines and Lip Flip Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-lip-lines-and-lip-flip-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/joint-pain-and-chronic-pain-treatment-in-west-des-moines-ia/",
+   "title": "Joint Pain and Chronic Pain Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-joint-pain-and-chronic-pain-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/insulin-resistance-and-poor-blood-sugar-control-treatment-in-west-des-moines-ia/",
+   "title": "Insulin Resistance and Poor Blood Sugar Control Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-insulin-resistance-and-poor-blood-sugar-control-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/inflammatory-flare-up-treatment-in-west-des-moines-ia/",
+   "title": "Inflammatory Flare-Up Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-inflammatory-flare-up-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/impaired-cellular-waste-clearance-treatment-in-west-des-moines-ia/",
+   "title": "Impaired Cellular Waste Clearance Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-impaired-cellular-waste-clearance-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/hot-flashes-and-night-sweats-treatment-in-west-des-moines-ia/",
+   "title": "Hot Flashes and Night Sweats Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-hot-flashes-and-night-sweats-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/hormone-related-weight-gain-treatment-in-west-des-moines-ia/",
+   "title": "Hormone-Related Weight Gain Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-hormone-related-weight-gain-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/hormone-related-hair-loss-treatment-in-west-des-moines-ia/",
+   "title": "Hormone-Related Hair Loss Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-hormone-related-hair-loss-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/hormonal-imbalance-general-in-west-des-moines-ia/",
+   "title": "Hormonal Imbalance (General) in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-hormonal-imbalance-general-in-west-des-moines-ia"
+  },
+  {
+   "path": "/hangover-recovery-treatment-in-west-des-moines-ia/",
+   "title": "Hangover Recovery Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-hangover-recovery-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/hair-thinning-treatment-in-west-des-moines-ia/",
+   "title": "Hair Thinning Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-hair-thinning-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/gut-dysfunction-and-digestive-imbalance-treatment-in-west-des-moines-ia/",
+   "title": "Gut Dysfunction and Digestive Imbalance Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-gut-dysfunction-and-digestive-imbalance-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/general-scalp-health-decline-treatment-in-west-des-moines-ia/",
+   "title": "General Scalp Health Decline Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-general-scalp-health-decline-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/frown-lines-and-11s-treatment-in-west-des-moines-ia/",
+   "title": "Frown Lines and “11s” Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-frown-lines-and-11s-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/frequent-illness-and-low-immunity-treatment-in-west-des-moines-ia/",
+   "title": "Frequent Illness and Low Immunity Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-frequent-illness-and-low-immunity-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/free-radical-and-pollution-skin-damage-treatment-in-west-des-moines-ia/",
+   "title": "Free Radical and Pollution Skin Damage Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-free-radical-and-pollution-skin-damage-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/forehead-lines-treatment-in-west-des-moines-ia/",
+   "title": "Forehead Lines Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-forehead-lines-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/facial-wrinkles-and-fine-lines-treatment-in-west-des-moines-ia/",
+   "title": "Facial Wrinkles and Fine Lines Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-facial-wrinkles-and-fine-lines-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/facial-hollowing-and-overall-volume-loss-treatment-in-west-des-moines-ia/",
+   "title": "Facial Hollowing and Overall Volume Loss Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-facial-hollowing-and-overall-volume-loss-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/excessive-hair-shedding-treatment-in-west-des-moines-ia/",
+   "title": "Excessive Hair Shedding Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-excessive-hair-shedding-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/environmental-toxin-accumulation-treatment-in-west-des-moines-ia/",
+   "title": "Environmental Toxin Accumulation Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-environmental-toxin-accumulation-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/enlarged-pore-treatment-in-west-des-moines-ia/",
+   "title": "Enlarged Pore Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-enlarged-pore-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/dull-and-tired-looking-skin-treatment-in-west-des-moines-ia/",
+   "title": "Dull and Tired-Looking Skin Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-dull-and-tired-looking-skin-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/dormant-and-weakened-hair-follicle-treatment-in-west-des-moines-ia/",
+   "title": "Dormant and Weakened Hair Follicle Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-dormant-and-weakened-hair-follicle-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/detoxification-support-treatment-in-west-des-moines-ia/",
+   "title": "Detoxification Support Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-detoxification-support-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/dark-spots-and-localized-pigmentation-treatment-in-west-des-moines-ia/",
+   "title": "Dark Spots and Localized Pigmentation Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-dark-spots-and-localized-pigmentation-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/dark-patches-and-uneven-pigmentation-treatment-in-west-des-moines-ia/",
+   "title": "Dark Patches and Uneven Pigmentation Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-dark-patches-and-uneven-pigmentation-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/crows-feet-treatment-in-west-des-moines-ia/",
+   "title": "Crow’s Feet Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-crows-feet-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/crown-thinning-treatment-in-west-des-moines-ia/",
+   "title": "Crown Thinning Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-crown-thinning-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/compromised-skin-barrier-treatment-in-west-des-moines-ia/",
+   "title": "Compromised Skin Barrier Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-compromised-skin-barrier-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/collagen-depletion-treatment-in-west-des-moines-ia/",
+   "title": "Collagen Depletion Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-collagen-depletion-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/cognitive-decline-and-memory-issues-in-west-des-moines-ia/",
+   "title": "Cognitive Decline and Memory Issues in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-cognitive-decline-and-memory-issues-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/clogged-pores-and-skin-congestion-treatment-in-west-des-moines-ia/",
+   "title": "Clogged Pores and Skin Congestion Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-clogged-pores-and-skin-congestion-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/chronic-migraine-and-headache-treatment-in-west-des-moines-ia/",
+   "title": "Chronic Migraine and Headache Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-chronic-migraine-and-headache-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/chronic-inflammation-treatment-in-west-des-moines-ia/",
+   "title": "Chronic Inflammation Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-chronic-inflammation-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/chronic-fatigue-and-low-energy-treatment-in-west-des-moines-ia/",
+   "title": "Chronic Fatigue and Low Energy Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-chronic-fatigue-and-low-energy-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/chronic-dieting-and-weight-cycling-treatment-in-west-des-moines-ia/",
+   "title": "Chronic Dieting and Weight Cycling Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-chronic-dieting-and-weight-cycling-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/chronic-dehydration-treatment-in-west-des-moines-ia/",
+   "title": "Chronic Dehydration Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-chronic-dehydration-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/chronic-acne-and-persistent-breakout-treatment-in-west-des-moines-ia/",
+   "title": "Chronic Acne and Persistent Breakout Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-chronic-acne-and-persistent-breakout-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/cheek-volume-loss-and-flat-cheeks-treatment-in-west-des-moines-ia/",
+   "title": "Cheek Volume Loss and Flat Cheeks Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-cheek-volume-loss-and-flat-cheeks-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/cellular-aging-and-dna-damage-treatment-in-west-des-moines-ia/",
+   "title": "Cellular Aging and DNA Damage Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-cellular-aging-and-dna-damage-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/burnout-treatment-in-west-des-moines-ia/",
+   "title": "Burnout Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-burnout-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/brittle-hair-skin-and-nails-treatment-in-west-des-moines-ia/",
+   "title": "Brittle Hair, Skin, and Nails Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-brittle-hair-skin-and-nails-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/brain-fog-and-poor-concentration-treatment-in-west-des-moines-ia/",
+   "title": "Brain Fog and Poor Concentration Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-brain-fog-and-poor-concentration-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/b12-and-b-complex-deficiency-treatment-in-west-des-moines-ia/",
+   "title": "B12 and B-Complex Deficiency Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-b12-and-b-complex-deficiency-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/autoimmune-scalp-condition-treatment-in-west-des-moines-ia/",
+   "title": "Autoimmune Scalp Condition Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-autoimmune-scalp-condition-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/autoimmune-and-inflammatory-scalp-condition-treatment-in-west-des-moines-ia/",
+   "title": "Autoimmune and Inflammatory Scalp Condition Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-autoimmune-and-inflammatory-scalp-condition-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/appearance-related-low-confidence-in-west-des-moines-ia/",
+   "title": "Appearance-Related Low Confidence in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-appearance-related-low-confidence-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/anxiety-and-chronic-stress-treatment-in-west-des-moines-ia/",
+   "title": "Anxiety and Chronic Stress Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-anxiety-and-chronic-stress-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/androgenetic-alopecia-treatment-in-west-des-moines-ia/",
+   "title": "Androgenetic Alopecia Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-androgenetic-alopecia-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/allergy-treatment-in-west-des-moines-ia/",
+   "title": "Allergy Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-allergy-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/adrenal-fatigue-and-high-cortisol-treatment-in-west-des-moines-ia/",
+   "title": "Adrenal Fatigue and High Cortisol Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-adrenal-fatigue-and-high-cortisol-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/acute-illness-recovery-treatment-in-west-des-moines-ia/",
+   "title": "Acute Illness Recovery Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-acute-illness-recovery-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/acne-scar-treatment-in-west-des-moines-ia/",
+   "title": "Acne Scar Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-acne-scar-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/acid-reflux-and-gerd-treatment-in-west-des-moines-ia/",
+   "title": "Acid Reflux and GERD Treatment in West Des Moines, IA",
+   "type": "service",
+   "slug": "concerns-acid-reflux-and-gerd-treatment-in-west-des-moines-ia"
+  },
+  {
+   "path": "/concerns/weight-related-low-self-esteem-in-grimes-ia/",
+   "title": "Weight-Related Low Self-Esteem in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-weight-related-low-self-esteem-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/mthfr-gene-mutation-treatment-in-grimes-ia/",
+   "title": "MTHFR Gene Mutation Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-mthfr-gene-mutation-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/weakened-immune-system-treatment-in-grimes-ia/",
+   "title": "Weakened Immune System Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-weakened-immune-system-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/mood-swings-and-irritability-treatment-in-grimes-ia/",
+   "title": "Mood Swings and Irritability Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-mood-swings-and-irritability-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/excessive-hair-shedding-treatment-in-grimes-ia/",
+   "title": "Excessive Hair Shedding Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "excessive-hair-shedding-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/vitamin-d-deficiency-treatment-in-grimes-ia/",
+   "title": "Vitamin D Deficiency Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "vitamin-d-deficiency-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/environmental-toxin-accumulation-treatment-in-grimes-ia/",
+   "title": "Environmental Toxin Accumulation Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "environmental-toxin-accumulation-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/menopause-and-perimenopause-treatment-in-grimes-ia/",
+   "title": "Menopause and Perimenopause Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "menopause-and-perimenopause-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/uneven-skin-tone-and-texture-treatment-in-grimes-ia/",
+   "title": "Uneven Skin Tone and Texture Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "uneven-skin-tone-and-texture-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/melasma-treatment-in-grimes-ia/",
+   "title": "Melasma Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "melasma-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/enlarged-pore-treatment-in-grimes-ia/",
+   "title": "Enlarged Pore Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "enlarged-pore-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/undefined-lip-border-treatment-in-grimes-ia/",
+   "title": "Undefined Lip Border Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "undefined-lip-border-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/masseter-hypertrophy-and-wide-jawline-treatment-in-grimes-ia/",
+   "title": "Masseter Hypertrophy and Wide Jawline Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "masseter-hypertrophy-and-wide-jawline-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/dull-and-tired-looking-skin-treatment-in-grimes-ia/",
+   "title": "Dull and Tired-Looking Skin Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "dull-and-tired-looking-skin-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/uncontrolled-hunger-and-food-cravings-treatment-in-grimes-ia/",
+   "title": "Uncontrolled Hunger and Food Cravings Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "uncontrolled-hunger-and-food-cravings-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/low-testosterone-in-men-treatment-in-grimes-ia/",
+   "title": "Low Testosterone in Men Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "low-testosterone-in-men-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/dormant-and-weakened-hair-follicle-treatment-in-grimes-ia/",
+   "title": "Dormant and Weakened Hair Follicle Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "dormant-and-weakened-hair-follicle-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/travel-fatigue-and-jet-lag-treatment-in-grimes-ia/",
+   "title": "Travel Fatigue and Jet Lag Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "travel-fatigue-and-jet-lag-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/low-physical-stamina-and-endurance-treatment-in-grimes-ia/",
+   "title": "Low Physical Stamina and Endurance Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "low-physical-stamina-and-endurance-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/detoxification-support-treatment-in-grimes-ia/",
+   "title": "Detoxification Support Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "detoxification-support-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/trapezius-hypertrophy-and-trap-tox-treatment-in-grimes-ia/",
+   "title": "Trapezius Hypertrophy and Trap Tox Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "trapezius-hypertrophy-and-trap-tox-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/low-mood-and-depression-adjacent-symptoms-in-grimes-ia/",
+   "title": "Low Mood and Depression-Adjacent Symptoms in Grimes, IA",
+   "type": "service",
+   "slug": "low-mood-and-depression-adjacent-symptoms-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/dark-spots-and-localized-pigmentation-treatment-in-grimes-ia/",
+   "title": "Dark Spots and Localized Pigmentation Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "dark-spots-and-localized-pigmentation-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/sun-damage-and-hyperpigmentation-treatment-in-grimes-ia/",
+   "title": "Sun Damage and Hyperpigmentation Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "sun-damage-and-hyperpigmentation-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/low-libido-and-sexual-stamina-circulatory-treatment-in-grimes-ia/",
+   "title": "Low Libido and Sexual Stamina (Circulatory) Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "low-libido-and-sexual-stamina-circulatory-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/dark-patches-and-uneven-pigmentation-treatment-in-grimes-ia/",
+   "title": "Dark Patches and Uneven Pigmentation Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "dark-patches-and-uneven-pigmentation-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/stress-induced-hair-loss-treatment-in-grimes-ia/",
+   "title": "Stress-Induced Hair Loss Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "stress-induced-hair-loss-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/low-libido-and-sexual-dysfunction-treatment-in-grimes-ia/",
+   "title": "Low Libido and Sexual Dysfunction Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "low-libido-and-sexual-dysfunction-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/crows-feet-treatment-in-grimes-ia/",
+   "title": "Crow’s Feet Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "crows-feet-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/loss-of-skin-elasticity-and-firmness-treatment-in-grimes-ia/",
+   "title": "Loss of Skin Elasticity and Firmness Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "loss-of-skin-elasticity-and-firmness-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/slow-wound-and-injury-healing-treatment-in-grimes-ia/",
+   "title": "Slow Wound and Injury Healing Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "slow-wound-and-injury-healing-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/crown-thinning-treatment-in-grimes-ia/",
+   "title": "Crown Thinning Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "crown-thinning-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/loss-of-muscle-mass-and-decreased-stamina-treatment-in-grimes-ia/",
+   "title": "Loss of Muscle Mass and Decreased Stamina Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "loss-of-muscle-mass-and-decreased-stamina-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/slow-muscle-recovery-treatment-in-grimes-ia/",
+   "title": "Slow Muscle Recovery Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "slow-muscle-recovery-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/compromised-skin-barrier-treatment-in-grimes-ia/",
+   "title": "Compromised Skin Barrier Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "compromised-skin-barrier-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/long-covid-and-post-viral-syndrome-treatment-in-grimes-ia/",
+   "title": "Long COVID and Post-Viral Syndrome Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "long-covid-and-post-viral-syndrome-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/slow-fat-metabolism-treatment-in-grimes-ia/",
+   "title": "Slow Fat Metabolism Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "slow-fat-metabolism-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/collagen-depletion-treatment-in-grimes-ia/",
+   "title": "Collagen Depletion Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "collagen-depletion-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/longevity-and-healthy-aging-support-in-grimes-ia/",
+   "title": "Longevity and Healthy Aging Support in Grimes, IA",
+   "type": "service",
+   "slug": "longevity-and-healthy-aging-support-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/slow-and-suppressed-metabolism-treatment-in-grimes-ia/",
+   "title": "Slow and Suppressed Metabolism Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "slow-and-suppressed-metabolism-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/cognitive-decline-and-memory-issues-in-grimes-ia/",
+   "title": "Cognitive Decline and Memory Issues in Grimes, IA",
+   "type": "service",
+   "slug": "cognitive-decline-and-memory-issues-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/liver-detox-impairment-treatment-in-grimes-ia/",
+   "title": "Liver Detox Impairment Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "liver-detox-impairment-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/sleep-disturbances-and-insomnia-treatment-in-grimes-ia/",
+   "title": "Sleep Disturbances and Insomnia Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "sleep-disturbances-and-insomnia-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/clogged-pores-and-skin-congestion-treatment-in-grimes-ia/",
+   "title": "Clogged Pores and Skin Congestion Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "clogged-pores-and-skin-congestion-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/lip-thinning-and-loss-of-lip-volume-treatment-in-grimes-ia/",
+   "title": "Lip Thinning and Loss of Lip Volume Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "lip-thinning-and-loss-of-lip-volume-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/skin-laxity-treatment-in-grimes-ia/",
+   "title": "Skin Laxity Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "skin-laxity-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/chronic-migraine-and-headache-treatment-in-grimes-ia/",
+   "title": "Chronic Migraine and Headache Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "chronic-migraine-and-headache-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/lip-lines-and-lip-flip-treatment-in-grimes-ia/",
+   "title": "Lip Lines and Lip Flip Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "lip-lines-and-lip-flip-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/skin-dehydration-and-dryness-treatment-in-grimes-ia/",
+   "title": "Skin Dehydration and Dryness Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "skin-dehydration-and-dryness-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/chronic-inflammation-treatment-in-grimes-ia/",
+   "title": "Chronic Inflammation Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "chronic-inflammation-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/joint-pain-and-chronic-pain-treatment-in-grimes-ia/",
+   "title": "Joint Pain and Chronic Pain Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "joint-pain-and-chronic-pain-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/sensitive-skin-reaction-treatment-in-grimes-ia/",
+   "title": "Sensitive Skin Reaction Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-sensitive-skin-reaction-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/chronic-fatigue-and-low-energy-treatment-in-grimes-ia/",
+   "title": "Chronic Fatigue and Low Energy Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-chronic-fatigue-and-low-energy-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/insulin-resistance-and-poor-blood-sugar-control-treatment-in-grimes-ia/",
+   "title": "Insulin Resistance and Poor Blood Sugar Control Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-insulin-resistance-and-poor-blood-sugar-control-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/rough-skin-and-texture-irregularities-treatment-in-grimes-ia/",
+   "title": "Rough Skin and Texture Irregularities Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-rough-skin-and-texture-irregularities-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/chronic-dieting-and-weight-cycling-treatment-in-grimes-ia/",
+   "title": "Chronic Dieting and Weight Cycling Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-chronic-dieting-and-weight-cycling-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/inflammatory-flare-up-treatment-in-grimes-ia/",
+   "title": "Inflammatory Flare-Up Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-inflammatory-flare-up-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/rosacea-treatment-in-grimes-ia/",
+   "title": "Rosacea Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-rosacea-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/chronic-dehydration-treatment-in-grimes-ia/",
+   "title": "Chronic Dehydration Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-chronic-dehydration-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/receding-hairline-treatment-in-grimes-ia/",
+   "title": "Receding Hairline Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-receding-hairline-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/impaired-cellular-waste-clearance-treatment-in-grimes-ia/",
+   "title": "Impaired Cellular Waste Clearance Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "concerns-impaired-cellular-waste-clearance-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/chronic-acne-and-persistent-breakout-treatment-in-grimes-ia/",
+   "title": "Chronic Acne and Persistent Breakout Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "chronic-acne-and-persistent-breakout-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/prenatal-nutritional-depletion-treatment-in-grimes-ia/",
+   "title": "Prenatal Nutritional Depletion Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "prenatal-nutritional-depletion-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/hot-flashes-and-night-sweats-treatment-in-grimes-ia/",
+   "title": "Hot Flashes and Night Sweats Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "hot-flashes-and-night-sweats-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/cheek-volume-loss-and-flat-cheeks-treatment-in-grimes-ia/",
+   "title": "Cheek Volume Loss and Flat Cheeks Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "cheek-volume-loss-and-flat-cheeks-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/hormone-related-weight-gain-treatment-in-grimes-ia/",
+   "title": "Hormone-Related Weight Gain Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "hormone-related-weight-gain-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/post-surgical-recovery-treatment-in-grimes-ia/",
+   "title": "Post-Surgical Recovery Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "post-surgical-recovery-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/cellular-aging-and-dna-damage-treatment-in-grimes-ia/",
+   "title": "Cellular Aging and DNA Damage Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "cellular-aging-and-dna-damage-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/hormone-related-hair-loss-treatment-in-grimes-ia/",
+   "title": "Hormone-Related Hair Loss Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "hormone-related-hair-loss-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/post-acne-marks-and-inflammation-treatment-in-grimes-ia/",
+   "title": "Post-Acne Marks and Inflammation Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "post-acne-marks-and-inflammation-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/burnout-treatment-in-grimes-ia/",
+   "title": "Burnout Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "burnout-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/hormonal-imbalance-general-in-grimes-ia/",
+   "title": "Hormonal Imbalance (General) in Grimes, IA",
+   "type": "service",
+   "slug": "hormonal-imbalance-general-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/poor-scalp-circulation-treatment-in-grimes-ia/",
+   "title": "Poor Scalp Circulation Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "poor-scalp-circulation-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/brittle-hair-skin-and-nails-treatment-in-grimes-ia/",
+   "title": "Brittle Hair Skin and Nails Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "brittle-hair-skin-and-nails-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/hangover-recovery-treatment-in-grimes-ia/",
+   "title": "Hangover Recovery Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "hangover-recovery-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/poor-focus-and-mental-sharpness-treatment-in-grimes-ia/",
+   "title": "Poor Focus and Mental Sharpness Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "poor-focus-and-mental-sharpness-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/brain-fog-and-poor-concentration-treatment-in-grimes-ia/",
+   "title": "Brain Fog and Poor Concentration Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "brain-fog-and-poor-concentration-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/hair-thinning-treatment-in-grimes-ia/",
+   "title": "Hair Thinning Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "hair-thinning-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/poor-circulation-and-reduced-blood-flow-treatment-in-grimes-ia/",
+   "title": "Poor Circulation and Reduced Blood Flow Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "poor-circulation-and-reduced-blood-flow-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/bloating-treatment-in-grimes-ia/",
+   "title": "Bloating Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "bloating-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/gut-dysfunction-and-digestive-imbalance-treatment-in-grimes-ia/",
+   "title": "Gut Dysfunction and Digestive Imbalance Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "gut-dysfunction-and-digestive-imbalance-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/oxidative-stress-treatment-in-grimes-ia/",
+   "title": "Oxidative Stress Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "oxidative-stress-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/b12-and-b-complex-deficiency-treatment-in-grimes-ia/",
+   "title": "B12 and B-Complex Deficiency Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "b12-and-b-complex-deficiency-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/general-scalp-health-decline-treatment-in-grimes-ia/",
+   "title": "General Scalp Health Decline Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "general-scalp-health-decline-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/overweight-and-obesity-treatment-in-grimes-ia/",
+   "title": "Overweight and Obesity Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "overweight-and-obesity-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/autoimmune-scalp-condition-treatment-in-grimes-ia/",
+   "title": "Autoimmune Scalp Condition Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "autoimmune-scalp-condition-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/frown-lines-and-11s-treatment-in-grimes-ia/",
+   "title": "Frown Lines and “11s” Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "frown-lines-and-11s-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/overall-facial-aging-treatment-in-grimes-ia/",
+   "title": "Overall Facial Aging Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "overall-facial-aging-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/autoimmune-and-inflammatory-scalp-condition-treatment-in-grimes-ia/",
+   "title": "Autoimmune and Inflammatory Scalp Condition Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "autoimmune-and-inflammatory-scalp-condition-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/frequent-illness-and-low-immunity-treatment-in-grimes-ia/",
+   "title": "Frequent Illness and Low Immunity Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "frequent-illness-and-low-immunity-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/nutrient-malabsorption-and-vitamin-deficiency-treatment-in-grimes-ia/",
+   "title": "Nutrient Malabsorption and Vitamin Deficiency Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "nutrient-malabsorption-and-vitamin-deficiency-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/appearance-related-low-confidence-in-grimes-ia/",
+   "title": "Appearance-Related Low Confidence in Grimes, IA",
+   "type": "service",
+   "slug": "appearance-related-low-confidence-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/neurological-support-general-in-grimes-ia/",
+   "title": "Neurological Support (General) in Grimes, IA",
+   "type": "service",
+   "slug": "neurological-support-general-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/free-radical-and-pollution-skin-damage-treatment-in-grimes-ia/",
+   "title": "Free Radical and Pollution Skin Damage Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "free-radical-and-pollution-skin-damage-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/anxiety-and-chronic-stress-treatment-in-grimes-ia/",
+   "title": "Anxiety and Chronic Stress Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "anxiety-and-chronic-stress-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/nasolabial-folds-laugh-lines-treatment-in-grimes-ia/",
+   "title": "Nasolabial Folds Laugh Lines Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "nasolabial-folds-laugh-lines-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/forehead-lines-treatment-in-grimes-ia/",
+   "title": "Forehead Lines Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "forehead-lines-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/androgenetic-alopecia-treatment-in-grimes-ia/",
+   "title": "Androgenetic Alopecia Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "androgenetic-alopecia-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/facial-wrinkles-and-fine-lines-treatment-in-grimes-ia/",
+   "title": "Facial Wrinkles and Fine Lines Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "facial-wrinkles-and-fine-lines-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/allergy-treatment-in-grimes-ia/",
+   "title": "Allergy Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "allergy-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/facial-hollowing-and-overall-volume-loss-treatment-in-grimes-ia/",
+   "title": "Facial Hollowing and Overall Volume Loss Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "facial-hollowing-and-overall-volume-loss-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/adrenal-fatigue-and-high-cortisol-treatment-in-grimes-ia/",
+   "title": "Adrenal Fatigue and High Cortisol Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "adrenal-fatigue-and-high-cortisol-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/acute-illness-recovery-treatment-in-grimes-ia/",
+   "title": "Acute Illness Recovery Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "acute-illness-recovery-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/acne-scar-treatment-in-grimes-ia/",
+   "title": "Acne Scar Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "acne-scar-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/concerns/acid-reflux-and-gerd-treatment-in-grimes-ia/",
+   "title": "Acid Reflux and GERD Treatment in Grimes, IA",
+   "type": "service",
+   "slug": "condition-acid-reflux-and-gerd-treatment-in-grimes-ia"
+  },
+  {
+   "path": "/services/iv-therapy-in-west-des-moines/",
+   "title": "IV Therapy in West Des Moines, IA",
+   "type": "service",
+   "slug": "iv-therapy"
+  }
+ ]
+}

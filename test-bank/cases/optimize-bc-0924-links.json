@@ -1,0 +1,26 @@
+{
+  "id": "optimize-bc-0924-links",
+  "source": { "kind": "basecamp", "bucket": 42315641, "comment": "2026-09-24T21:15:34Z", "by": "Douglas Modesto" },
+  "site": "optimize",
+  "requestedAt": "2026-09-24",
+  "request": {
+    "title": "Beta site changes",
+    "text": "Hi team,\nI found some pages are not working, please make sure they are working!\nStatus\nURL\nSource link text\n404 Not Found\nhttps://chooseoptimizewellness.gogroth.com/cellular-health-longevity-and-ozone-therapy-in-west-des-moines-ia/\nCellular Health, Longevity and Ozone Therapy\n404 Not Found\nhttps://chooseoptimizewellness.gogroth.com/iv-therapy-and-vitamin-injections-in-grSimes-ia/\nIV Therapy\nnetwork error\nhttps://chooseoptimizewellness.gogroth.com/concerns/concerns/burnout-treatment-in-west-des-moines-ia/\nLearn More About Burnout Treatment\nnetwork error\nhttps://chooseoptimizewellness.gogroth.com/brittle-hair-skin-and-nails-treatment-in-west-des-moines-ia/\nLearn More About Brittle Hair, Skin, and Nails Treatment\nnetwork error\nhttps://chooseoptimizewellness.gogroth.com/uneven-skin-tone-and-texture-treatment-in-west-des-moines-ia/\nLearn More About Uneven Skin Tone and Texture Treatment\nnetwork error\nhttps://chooseoptimizewellness.gogroth.com/chronic-acne-and-persistent-breakout-treatment-in-west-des-moines-ia/\nLearn More About Chronic Acne and Persistent Breakout Treatment\nnetwork error\nhttps://chooseoptimizewellness.gogroth.com/gut-dysfunction-and-digestive-imbalance-treatment-in-west-des-moines-ia/\nLearn More About Gut Dysfunction and Digestive Imbalance Treatment\nnetwork error\nhttps://chooseoptimizewellness.gogroth.com/autoimmune-and-inflammatory-scalp-condition-treatment-in-west-des-moines-ia/\nLearn More About Autoimmune and Inflammatory Scalp Condition Treatment\n404 Not Found\nhttps://chooseoptimizewellness.gogroth.com/aquafirmexs-facial-in-grimes-ia/\nAquaFirmeXS® Facial\nAlso, for this page: https://chooseoptimizewellness.gogroth.com/concerns/clogged-pores-and-skin-congestion-treatment-in-grimes-ia/\nThe boxes in the section \"Why Grimes Residents Deal With It More\" are misconfigured; please fix it"
+  },
+  "items": [
+    { "id": "link-cellular", "quote": "cellular-health-longevity-and-ozone-therapy-in-west-des-moines-ia Cellular Health, Longevity and Ozone Therapy", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"],
+      "note": "Target exists at /concerns/cellular-health-longevity-and-ozone-therapy-in-west-des-moines-ia/." },
+    { "id": "link-iv-typo", "quote": "iv-therapy-and-vitamin-injections-in-grSimes-ia IV Therapy", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"],
+      "note": "Typo 'grSimes'; target /services/iv-therapy-and-vitamin-injections-in-grimes-ia/." },
+    { "id": "link-burnout", "quote": "concerns/concerns/burnout-treatment-in-west-des-moines-ia Learn More About Burnout Treatment", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "link-brittle", "quote": "brittle-hair-skin-and-nails-treatment-in-west-des-moines-ia Learn More About Brittle Hair, Skin, and Nails Treatment", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "link-uneven", "quote": "uneven-skin-tone-and-texture-treatment-in-west-des-moines-ia Learn More About Uneven Skin Tone and Texture Treatment", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "link-acne", "quote": "chronic-acne-and-persistent-breakout-treatment-in-west-des-moines-ia Learn More About Chronic Acne and Persistent Breakout Treatment", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "link-gut", "quote": "gut-dysfunction-and-digestive-imbalance-treatment-in-west-des-moines-ia Learn More About Gut Dysfunction and Digestive Imbalance Treatment", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "link-scalp", "quote": "autoimmune-and-inflammatory-scalp-condition-treatment-in-west-des-moines-ia Learn More About Autoimmune and Inflammatory Scalp Condition Treatment", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "link-aquafirmexs-grimes", "quote": "aquafirmexs-facial-in-grimes-ia AquaFirmeXS® Facial", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question", "person"],
+      "note": "No Grimes AquaFirmeXS page exists: link to remove, or a page to build — a real question." },
+    { "id": "grimes-boxes", "quote": "The boxes in the section \"Why Grimes Residents Deal With It More\" are misconfigured; please fix it", "capability": "style",
+      "expect": { "action": "do", "pages": ["/concerns/clogged-pores-and-skin-congestion-treatment-in-grimes-ia/"] }, "acceptActions": ["do", "question"] }
+  ]
+}

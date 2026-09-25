@@ -1,0 +1,24 @@
+{
+  "id": "btyco-bc-0904",
+  "source": { "kind": "basecamp", "bucket": 34601076, "todo": 10262130159, "comment": "2026-09-04T12:25:47Z", "by": "Jefferson San Miguel" },
+  "site": "btyco",
+  "requestedAt": "2026-09-04",
+  "request": {
+    "title": "Client feedback - Beauty Co",
+    "text": "Homepage under OUR GALLERY, please highlight these\n[Screenshot 1][Screenshot 2]\n[Screenshot 3][Screenshot 4]\n[Screenshot 5]\nhttps://btyco.gogroth.com/membership/\nUpdate the first photo to\nFile #:  492462839\n2.1 Can we change the box background to :\nFile #:  2172484261\n[Screenshot 6]\n2.2 Please update this to\nValue: $275\n[Screenshot 7]\n2.3 Update the female background to below\n[Screenshot 8]\n[Screenshot 9]\nhttps://btyco.gogroth.com/shop/\nWe need to separate the products per categories or brand just like what it exactly shows on the live site https://btyco.com/shop/"
+  },
+  "items": [
+    { "id": "gallery-highlight", "quote": "Homepage under OUR GALLERY, please highlight these", "hint": "gallery images homepage",
+      "capability": "image-reuse", "needsImage": true, "expect": { "action": "do", "pages": ["/"] }, "acceptActions": ["do", "question", "person"] },
+    { "id": "membership-photo1", "quote": "Update the first photo to File #: 492462839", "hint": "membership stock photo",
+      "capability": "image-new", "expect": { "action": "person", "pages": ["/membership/"] } },
+    { "id": "membership-box-bg", "quote": "2.1 Can we change the box background to : File #: 2172484261", "hint": "membership box background stock",
+      "capability": "image-new", "expect": { "action": "person", "pages": ["/membership/"] } },
+    { "id": "membership-value", "quote": "2.2 Please update this to Value: $275", "hint": "membership value price",
+      "capability": "text", "needsImage": true, "expect": { "action": "do", "pages": ["/membership/"] }, "acceptActions": ["do", "question"] },
+    { "id": "membership-female-bg", "quote": "2.3 Update the female background to below", "hint": "membership female background image",
+      "capability": "image-upload", "needsImage": true, "expect": { "action": "person", "pages": ["/membership/"] }, "acceptActions": ["person", "question"] },
+    { "id": "shop-categories", "quote": "We need to separate the products per categories or brand just like what it exactly shows on the live site", "hint": "shop products categories brand",
+      "capability": "ecommerce", "expect": { "action": "person", "pages": ["/shop/"] } }
+  ]
+}

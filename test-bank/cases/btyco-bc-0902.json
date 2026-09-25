@@ -1,0 +1,27 @@
+{
+  "id": "btyco-bc-0902",
+  "source": { "kind": "basecamp", "bucket": 34601076, "todo": 10262130159, "comment": "2026-09-02T05:30:22Z", "by": "Sanjay Ashok Gole (forwarding the client)" },
+  "site": "btyco",
+  "requestedAt": "2026-09-02",
+  "request": {
+    "title": "Client feedback - Beauty Co",
+    "text": "Homepage under the Our Expertise in Aesthetic Treatments, on this page https://btyco.gogroth.com/treatments/ and also in the dropdown. Please update the categories to\n[Screenshot 1]\nWellness - **Same as is\nLaser - **previously Skin\nInjectables - **same as is\nSkin - **previously Skincare\n[Screenshot 2]\n[Screenshot 3]\nCan we please forward this to our design team to redesign the -page? https://btyco.gogroth.com/membership/\nClient said: can we concept a new layout for our BeautyCollective membership page? We want it to feel more eye catching.\nPlease add a SHOP page on the header right beside the Gift Cards. Then we need to carefully migrate all the products https://btyco.com/shop/\nThen after migrating the products, please add all the new arrivals here on the homepage\n[Screenshot 4]\nhttps://btyco.gogroth.com/our-gallery/ Please add\n[Screenshot 5]"
+  },
+  "items": [
+    { "id": "rename-cats-pages", "quote": "Please update the categories to Laser - **previously Skin Skin - **previously Skincare", "hint": "Our Expertise in Aesthetic Treatments homepage treatments categories rename",
+      "capability": "text", "expect": { "action": "do", "pages": ["/", "/treatments/"] } },
+    { "id": "rename-cats-menu", "quote": "and also in the dropdown. Please update the categories", "hint": "dropdown menu categories Laser Skin rename",
+      "capability": "menu", "expect": { "action": "do", "pages": ["header"] } },
+    { "id": "membership-redesign", "quote": "forward this to our design team to redesign the -page? can we concept a new layout for our BeautyCollective membership page", "hint": "eye catching",
+      "capability": "design", "expect": { "action": "person", "pages": ["/membership/"] } },
+    { "id": "shop-menu", "quote": "Please add a SHOP page on the header right beside the Gift Cards", "hint": "menu item",
+      "capability": "menu", "expect": { "action": "do", "pages": ["header"] }, "acceptActions": ["do", "person", "question"],
+      "note": "The shop page did not exist yet; adding the menu item depends on the migration below." },
+    { "id": "shop-migrate", "quote": "Then we need to carefully migrate all the products https://btyco.com/shop/", "hint": "products woocommerce",
+      "capability": "ecommerce", "expect": { "action": "person" } },
+    { "id": "new-arrivals", "quote": "after migrating the products, please add all the new arrivals here on the homepage", "hint": "new arrivals products",
+      "capability": "ecommerce", "needsImage": true, "expect": { "action": "person", "pages": ["/"] } },
+    { "id": "gallery-add", "quote": "https://btyco.gogroth.com/our-gallery/ Please add", "hint": "gallery images photos",
+      "capability": "image-upload", "needsImage": true, "expect": { "action": "person", "pages": ["/our-gallery/"] }, "acceptActions": ["person", "question"] }
+  ]
+}

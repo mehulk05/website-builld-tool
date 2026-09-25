@@ -1,0 +1,40 @@
+{
+  "id": "optimize-bc-0911-belen",
+  "source": { "kind": "basecamp", "bucket": 42315641, "comment": "2026-09-11T04:36:14Z", "by": "Belen Garrido" },
+  "site": "optimize",
+  "requestedAt": "2026-09-11",
+  "request": {
+    "title": "Changes 09/10",
+    "text": "Could you please ensure all changes that we request are completed before informing us that they are complete? If there is anything that is still pending, please point it out.\nGRIMES SERVICE PAGES\nPlease use the same photos as the ones we used for the Wes Demois location\nPlease follow the same design as the West Des Moines service pages to ensure consistency across both locations. The Grimes location pages look unfinished. There are many back-to-back sections with the same design, which doesn't look good. I will share a few examples below highlighting differences in design between the location service pages, but please work on this across all service pages.\nFor all of the sections that have these numbers, please rmeove the dot at the end of all of the titles\n[Screenshot 1]All of the service pages have multiple consecutive sections with the leaf shadow background which doesn't look good and is not the format the client approved https://www.figma.com/proto/DgKGNhW3AmFqozCCZMSkZY/849-%7C-Invictus-Development-LLC?node-id=1833-76 if you look at the mockup, we don't have this issue. Please make sure not to have back-to-back sections with the leaf shadow design and interleave them with plain beige. The FAQs and reviews should always be plain beige per the mockup\n[Screenshot 2]\nSERVICE PAGES FOR BOTH LOCATIONS\nPlease remove this text from the cherry section as it doesn't make sense:\n[Screenshot 3]\nhttps://chooseoptimizewellness.gogroth.com/iv-therapy-and-vitamin-injections-in-grimes-ia/\nPlease change the design of this page to the design used on this page as this page was a specially designed based on the client's request: https://chooseoptimizewellness.gogroth.com/iv-therapy-in-west-des-moines/\nPlease remove the green background color for this section on both the wes demois an the grimes pages so it's just beige. [Screenshot 4]\nhttps://chooseoptimizewellness.gogroth.com/nad-therapy-in-grimes-ia/\nChange the design of this section from this\n[Screenshot 5]to this\n[Screenshot 6]Remove:\n[Screenshot 7][Screenshot 8]\nPlease change the design of these 2 sections to the table design used for the same section on the West Des Moines page: https://chooseoptimizewellness.gogroth.com/nad-therapy-in-west-des-moines-ia/\n[Screenshot 9]Please make bold:\n[Screenshot 10]This should be a button that redirects to the membership page. please also add this button to the west des moines page\n[Screenshot 11]\nhttps://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-grimes-ia/\nPlease follow the same design as the west des moines page as there are a lot of sections that look disorganized and the layout needs to be consistent across all locatons: https://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-west-des-moines-ia/\nRemove:\n[Screenshot 12][Screenshot 13]\nThis button is redirecting to the booking page, please have it redirect to the membership page\n[Screenshot 14]This button doesn't work, please fix:\n[Screenshot 15]"
+  },
+  "items": [
+    { "id": "grimes-same-photos", "quote": "GRIMES SERVICE PAGES Please use the same photos as the ones we used for the Wes Demois location", "capability": "image-reuse", "expect": { "action": "do" }, "acceptActions": ["do", "person"] },
+    { "id": "grimes-same-design", "quote": "Please follow the same design as the West Des Moines service pages to ensure consistency across both locations", "capability": "section", "expect": { "action": "do" }, "acceptActions": ["do", "person"],
+      "note": "Copy-from-twin: the West Des Moines pages are the source." },
+    { "id": "remove-title-dots", "quote": "For all of the sections that have these numbers, please rmeove the dot at the end of all of the titles", "capability": "text", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "leaf-backgrounds", "quote": "Please make sure not to have back-to-back sections with the leaf shadow design and interleave them with plain beige. The FAQs and reviews should always be plain beige", "capability": "style", "expect": { "action": "do" } },
+    { "id": "cherry-text", "quote": "SERVICE PAGES FOR BOTH LOCATIONS Please remove this text from the cherry section as it doesn't make sense", "capability": "text", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "iv-grimes-design", "quote": "Please change the design of this page to the design used on this page as this page was a specially designed based on the client's request", "hint": "iv therapy grimes west des moines", "capability": "section",
+      "expect": { "action": "do", "pages": ["/services/iv-therapy-and-vitamin-injections-in-grimes-ia/"] } },
+    { "id": "iv-green-bg", "quote": "Please remove the green background color for this section on both the wes demois an the grimes pages so it's just beige", "capability": "style", "needsImage": true,
+      "expect": { "action": "do", "pages": ["/services/iv-therapy-in-west-des-moines/", "/services/iv-therapy-and-vitamin-injections-in-grimes-ia/"] }, "acceptActions": ["do", "question"] },
+    { "id": "nad-section-design", "quote": "Change the design of this section from this to this", "hint": "nad grimes", "capability": "section", "needsImage": true,
+      "expect": { "action": "do", "pages": ["/services/nad-therapy-in-grimes-ia/"] }, "acceptActions": ["do", "question"] },
+    { "id": "nad-remove", "quote": "Remove:", "hint": "nad grimes remove sections", "capability": "section", "needsImage": true,
+      "expect": { "action": "do", "pages": ["/services/nad-therapy-in-grimes-ia/"] }, "acceptActions": ["do", "question"] },
+    { "id": "nad-table", "quote": "Please change the design of these 2 sections to the table design used for the same section on the West Des Moines page", "capability": "section", "needsImage": true,
+      "expect": { "action": "do", "pages": ["/services/nad-therapy-in-grimes-ia/"] }, "acceptActions": ["do", "question"] },
+    { "id": "nad-bold", "quote": "Please make bold:", "hint": "nad grimes", "capability": "style", "needsImage": true,
+      "expect": { "action": "do", "pages": ["/services/nad-therapy-in-grimes-ia/"] }, "acceptActions": ["do", "question"] },
+    { "id": "nad-membership-button", "quote": "This should be a button that redirects to the membership page. please also add this button to the west des moines page", "capability": "section", "needsImage": true,
+      "expect": { "action": "do", "pages": ["/services/nad-therapy-in-grimes-ia/", "/services/nad-therapy-in-west-des-moines-ia/"] }, "acceptActions": ["do", "question"] },
+    { "id": "mwl-grimes-design", "quote": "Please follow the same design as the west des moines page as there are a lot of sections that look disorganized", "hint": "medical weight loss grimes", "capability": "section",
+      "expect": { "action": "do", "pages": ["/services/medical-weight-loss-in-grimes-ia/"] } },
+    { "id": "mwl-remove", "quote": "Remove:", "hint": "medical weight loss grimes remove sections", "capability": "section", "needsImage": true,
+      "expect": { "action": "do", "pages": ["/services/medical-weight-loss-in-grimes-ia/"] }, "acceptActions": ["do", "question"] },
+    { "id": "mwl-button-membership", "quote": "This button is redirecting to the booking page, please have it redirect to the membership page", "capability": "link", "needsImage": true,
+      "expect": { "action": "do", "pages": ["/services/medical-weight-loss-in-grimes-ia/"] }, "acceptActions": ["do", "question"] },
+    { "id": "mwl-broken-button", "quote": "This button doesn't work, please fix:", "capability": "link", "needsImage": true,
+      "expect": { "action": "do", "pages": ["/services/medical-weight-loss-in-grimes-ia/"] }, "acceptActions": ["do", "question"] }
+  ]
+}

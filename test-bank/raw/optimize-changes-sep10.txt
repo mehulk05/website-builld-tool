@@ -1,0 +1,616 @@
+
+=== 2026-09-10T20:56:05.204Z Douglas Modesto
+Hi team, 
+Please make sure all these changes are applied by tomorrow Sept 11th. We don't have much time to have everything ready for September 15th. 
+NOTE: all feedabk should be checked for both locations!!
+See video for reference: https://www.loom.com/share/e9d7187476944838b9be017358030630
+HOME PAGE (Master)
+Improve your wellness and boost
+ YOUR CONFIDENCE YOUR WAY! Section needs to update images accordingly to the service page
+The section “Expert Aesthetic Treatments” I asked to add the Learn More button, and it was not added
+HOME PAGE (West Des Moines)
+The section “FEEL BETTER FROM THE INSIDE OUT, ON YOUR TERMS” needs to update images
+HOME PAGE (Grimes)
+The section “BETTER ENERGY AND REAL CONFIDENCE, BUILT AROUND YOUR SCHEDULE” needs to update images
+Grimes location for IV Therapy needs to update the image and breadcrumb
+ABOUT PAGE
+Intro text needs to be fixed; the line breaks are wrong
+Our purpose: can we add a “see more buttom”?
+Christina and Daniel bio: check if we have it in the back end of the current live site
+SERVICE PAGES (West Des Moines)
+IV Therapy and Vitamin Injections page:
+ is not built as the content posted
+Our Approach should not have numbers (USE ARROWS AS IN THE APPROVED MOCKUP)
+How we match has numbers 
+Do not add prices 
+Drop-downs are not properly built and do not meet standards 
+NAD+ Therapy We do not need to number the section Our Approach (content document does not have numbers)(USE ARROWS AS IN THE APPROVED MOCKUP)
+Medical Weight Loss:
+Our Approach has boxes wich differ from other pages 
+We can use the arrows as there in the approved mockup (USE ARROWS AS IN THE APPROVED MOCKUP)
+Check the example in the Hormone therapy page
+Medical Options section do not need numbers 
+Ozone Therapy:Our Approach is numbered (no need)(USE ARROWS AS IN THE APPROVED MOCKUP)
+Peptides:
+Need to change first image
+Why people come in for it - No need the numbers 
+Our Approach - no numbers are needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Dermal Fillers:
+Our Approach has numbers (USE ARROWS AS IN THE APPROVED MOCKUP)
+Where fillers work need to bold words of the area
+Membership need to bold the memberships name
+Collagen Pin:Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+SkinBetter:
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Section What to Expect and when needs re-work
+The order the sections are shown is also not what is the content doc
+Pairs with sections is not redirecting
+Neurotoxins:
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+The order of the sections are not obeying the document 
+Aquafirmex:
+Why it matters box needs better alignment 
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Pairs well with is not redirecting 
+Microneedling with exosomes:
+Why it matters box needs better alignment 
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+What to expect needs rework
+Safety and what we’ll be straight about also need better alignment
+Sculptra
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Section “Where Sculptra Works Well” needs better alignment 
+Sculptra or Filler section box “Plenty of People” needs to be out of the box
+Results and timeline need better editing and is missing content  and it is not in the right order
+ShapeScale:
+Image needs to change
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Pairs With is not redirecting 
+[attachment] Some of the tasks in here have been previously requested and marked as completed, but I have checked and it was not. Please make sure the team is checking both locations for these notes as the pages are supposed to have the same structure.
+[attachment] in the video I walked you guys through all the notes I wrote, please watch the video if you don't understand all the notes. Please make sure we have all these completed by tomorrow so I can talk to Belen about it. 
+[attachment]FYI
+
+=== 2026-09-11T03:52:46.294Z Harshit Saxena
+Hello [attachment] FYI
+
+=== 2026-09-11T04:36:14.074Z Belen Garrido
+Hi [attachment] ,
+Could you please ensure all changes that we request are completed before informing us that they are complete? If there is anything that is still pending, please point it out.
+GRIMES SERVICE PAGES
+Please use the same photos as the ones we used for the Wes Demois location
+Please follow the same design as the West Des Moines service pages to ensure consistency across both locations. The Grimes location pages look unfinished. There are many back-to-back sections with the same design, which doesn't look good. I will share a few examples below highlighting differences in design between the location service pages, but please work on this across all service pages.
+For all of the sections that have these numbers, please rmeove the dot at the end of all of the titles
+[attachment]All of the service pages have multiple consecutive sections with the leaf shadow background which doesn't look good and is not the format the client approved https://www.figma.com/proto/DgKGNhW3AmFqozCCZMSkZY/849-%7C-Invictus-Development-LLC?node-id=1833-76&viewport=-772%2C202%2C0.07&t=9D3jdYQfVckwhvLh-1&scaling=min-zoom&content-scaling=fixed&page-id=1707%3A4335 if you look at the mockup, we don't have this issue. Please make sure not to have back-to-back sections with the leaf shadow design and interleave them with plain beige. The FAQs and reviews should always be plain beige per the mockup
+[attachment]
+SERVICE PAGES FOR BOTH LOCATIONS
+Please remove this text from the cherry section as it doesn't make sense:
+[attachment]
+https://chooseoptimizewellness.gogroth.com/iv-therapy-and-vitamin-injections-in-grimes-ia/
+Please change the design of this page to the design used on this page as this page was a specially designed based on the client's request: https://chooseoptimizewellness.gogroth.com/iv-therapy-in-west-des-moines/
+Please remove the green background color for this section on both the wes demois an the grimes pages so it's just beige. [attachment] FYI
+[attachment]https://chooseoptimizewellness.gogroth.com/nad-therapy-in-grimes-ia/
+Change the design of this section from this
+[attachment]to this
+[attachment]Remove:
+ [attachment][attachment]
+Please change the design of these 2 sections to the table design used for the same section on the West Des Moines page: https://chooseoptimizewellness.gogroth.com/nad-therapy-in-west-des-moines-ia/
+[attachment]Please make bold:
+[attachment]This should be a button that redirects to the membership page. please also add this button to the west des moines page
+[attachment]
+https://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-grimes-ia/
+Please follow the same design as the west des moines page as there are a lot of sections that look disorganized and the layout needs to be consistent across all locatons: https://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-west-des-moines-ia/
+Remove:
+ [attachment][attachment]
+This button is redirecting to the booking page, please have it redirect to the membership page
+[attachment]This button doesn't work, please fix:
+[attachment]
+
+=== 2026-09-11T14:05:09.243Z Harshit Saxena
+Hello [attachment] 
+Yes, the live site currently has bios for Christina Ferrer and Daniel Ferrer, but the bio content for both is combined into a single paragraph.
+We require separate bio content for each individual so that their profiles can be presented independently.
+Peptides:- Please provied me with an image
+
+=== 2026-09-14T10:45:05.229Z Aman Deep
+[attachment] 
+See video for reference: https://www.loom.com/share/e9d7187476944838b9be017358030630
+HOME PAGE (Master)
+Improve your wellness and boost
+YOUR CONFIDENCE YOUR WAY! Section needs to update images accordingly to the service page
+The section “Expert Aesthetic Treatments” I asked to add the Learn More button, and it was not added
+Updated
+https://chooseoptimizewellness.gogroth.com/
+ [attachment][attachment][attachment]
+HOME PAGE (West Des Moines)
+The section “FEEL BETTER FROM THE INSIDE OUT, ON YOUR TERMS” needs to update images
+Updated
+https://chooseoptimizewellness.gogroth.com/home-west-des-moines/
+ [attachment][attachment][attachment]
+HOME PAGE (Grimes)
+The section “BETTER ENERGY AND REAL CONFIDENCE, BUILT AROUND YOUR SCHEDULE” needs to update images
+Grimes location for IV Therapy needs to update the image and breadcrumb
+Updated
+https://chooseoptimizewellness.gogroth.com/home-grimes/
+ [attachment][attachment][attachment]
+ABOUT PAGE
+Intro text needs to be fixed; the line breaks are wrong
+Our purpose: can we add a “see more buttom”?
+Christina and Daniel bio: check if we have it in the back end of the current live site
+Updated
+[attachment]
+SERVICE PAGES (West Des Moines)
+IV Therapy and Vitamin Injections page:
+ is not built as the content posted
+Our Approach should not have numbers (USE ARROWS AS IN THE APPROVED MOCKUP)
+How we match has numbers 
+Do not add prices 
+Drop-downs are not properly built and do not meet standards
+Updated
+https://chooseoptimizewellness.gogroth.com/iv-therapy-and-vitamin-injections-in-grimes-ia/
+https://chooseoptimizewellness.gogroth.com/iv-therapy-in-west-des-moines/
+[attachment][attachment]
+NAD+ Therapy We do not need to number the section Our Approach (content document does not have numbers)(USE ARROWS AS IN THE APPROVED MOCKUP)
+Updated
+https://chooseoptimizewellness.gogroth.com/nad-therapy-in-grimes-ia/
+https://chooseoptimizewellness.gogroth.com/nad-therapy-in-west-des-moines-ia/
+[attachment]
+Medical Weight Loss:
+Our Approach has boxes wich differ from other pages 
+We can use the arrows as there in the approved mockup (USE ARROWS AS IN THE APPROVED MOCKUP)
+Check the example in the Hormone therapy page
+Medical Options section do not need numbers
+Updated
+https://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-grimes-ia/
+https://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-west-des-moines-ia/
+[attachment]
+Ozone Therapy:Our Approach is numbered (no need)(USE ARROWS AS IN THE APPROVED MOCKUP)
+Updated
+https://chooseoptimizewellness.gogroth.com/ozone-therapy-in-grimes-ia/
+https://chooseoptimizewellness.gogroth.com/ozone-therapy-in-west-des-moines-ia/
+[attachment]
+Peptides:
+Need to change first image
+Why people come in for it - No need the numbers 
+Our Approach - no numbers are needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Updated
+https://chooseoptimizewellness.gogroth.com/peptides-in-grimes-ia/
+https://chooseoptimizewellness.gogroth.com/peptides-in-west-des-moines-ia/
+[attachment][attachment]
+Dermal Fillers:
+Our Approach has numbers (USE ARROWS AS IN THE APPROVED MOCKUP)
+Where fillers work need to bold words of the area
+Membership need to bold the memberships name
+Updated
+https://chooseoptimizewellness.gogroth.com/dermal-fillers-in-grimes-ia/
+https://chooseoptimizewellness.gogroth.com/dermal-fillers-in-west-des-moines-ia/
+ [attachment][attachment]
+[attachment]
+Collagen Pin:Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Updated
+https://chooseoptimizewellness.gogroth.com/collagen-pin-microneedling-in-grimes-ia/
+https://chooseoptimizewellness.gogroth.com/collagen-pin-microneedling-in-west-des-moines-ia/
+[attachment]
+SkinBetter:
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Section What to Expect and when needs re-work
+The order the sections are shown is also not what is the content doc
+Pairs with sections is not redirecting
+Updated
+https://chooseoptimizewellness.gogroth.com/skinbetter-science-in-grimes-ia/
+https://chooseoptimizewellness.gogroth.com/skinbetter-science-in-west-des-moines-ia/
+ [attachment][attachment][attachment]
+[attachment]
+Neurotoxins:
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+The order of the sections are not obeying the document
+Updated
+https://chooseoptimizewellness.gogroth.com/neurotoxins-in-grimes-ia/
+https://chooseoptimizewellness.gogroth.com/neurotoxins-in-west-des-moines-ia/
+[attachment][attachment]
+Aquafirmex:
+Why it matters box needs better alignment 
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Pairs well with is not redirecting
+Updated
+https://chooseoptimizewellness.gogroth.com/aquafirmexs-facial-in-west-des-moines-ia/
+ [attachment][attachment]
+[attachment]
+Microneedling with exosomes:
+Why it matters box needs better alignment 
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+What to expect needs rework
+Safety and what we’ll be straight about also need better alignment
+Updated
+https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-west-des-moines-ia/
+https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-grimes-ia/
+ [attachment][attachment][attachment]
+[attachment]
+Sculptra
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Section “Where Sculptra Works Well” needs better alignment 
+Sculptra or Filler section box “Plenty of People” needs to be out of the box
+Results and timeline need better editing and is missing content  and it is not in the right order
+Updated
+https://chooseoptimizewellness.gogroth.com/sculptra-in-west-des-moines-ia/
+https://chooseoptimizewellness.gogroth.com/sculptra-in-grimes-ia/
+[attachment][attachment][attachment]
+ShapeScale:
+Image needs to change
+Our Approach - no numbers needed (USE ARROWS AS IN THE APPROVED MOCKUP)
+Pairs With is not redirecting 
+Updated
+https://chooseoptimizewellness.gogroth.com/shapescale-in-west-des-moines-ia/
+https://chooseoptimizewellness.gogroth.com/shapescale-in-grimes-ia/
+ [attachment][attachment][attachment]
+GRIMES SERVICE PAGES
+Please use the same photos as the ones we used for the Wes Demois location
+Updated
+https://chooseoptimizewellness.gogroth.com/
+https://chooseoptimizewellness.gogroth.com/home-grimes/
+https://chooseoptimizewellness.gogroth.com/home-west-des-moines/
+Please follow the same design as the West Des Moines service pages to ensure consistency across both locations. The Grimes location pages look unfinished. There are many back-to-back sections with the same design, which doesn't look good. I will share a few examples below highlighting differences in design between the location service pages, but please work on this across all service pages.
+Updated
+For all of the sections that have these numbers, please rmeove the dot at the end of all of the titles
+Updated
+[attachment]All of the service pages have multiple consecutive sections with the leaf shadow background which doesn't look good and is not the format the client approved https://www.figma.com/proto/DgKGNhW3AmFqozCCZMSkZY/849-%7C-Invictus-Development-LLC?node-id=1833-76&viewport=-772%2C202%2C0.07&t=9D3jdYQfVckwhvLh-1&scaling=min-zoom&content-scaling=fixed&page-id=1707%3A4335 if you look at the mockup, we don't have this issue. Please make sure not to have back-to-back sections with the leaf shadow design and interleave them with plain beige. The FAQs and reviews should always be plain beige per the mockup
+Updated
+[attachment]
+SERVICE PAGES FOR BOTH LOCATIONS
+Please remove this text from the cherry section as it doesn't make sense:
+Removed
+[attachment]
+https://chooseoptimizewellness.gogroth.com/iv-therapy-and-vitamin-injections-in-grimes-ia/
+Please change the design of this page to the design used on this page as this page was a specially designed based on the client's request: https://chooseoptimizewellness.gogroth.com/iv-therapy-in-west-des-moines/
+Updated
+[attachment]Please remove the green background color for this section on both the wes demois an the grimes pages so it's just beige.
+Removed
+https://chooseoptimizewellness.gogroth.com/nad-therapy-in-grimes-ia/
+Change the design of this section from this
+Updated
+[attachment]Remove:
+Removed
+[attachment][attachment]
+Please change the design of these 2 sections to the table design used for the same section on the West Des Moines page: https://chooseoptimizewellness.gogroth.com/nad-therapy-in-west-des-moines-ia/
+Updated
+[attachment]Please make bold:
+Updated
+[attachment]This should be a button that redirects to the membership page. please also add this button to the west des moines page
+Updated
+[attachment]
+https://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-grimes-ia/
+Please follow the same design as the west des moines page as there are a lot of sections that look disorganized and the layout needs to be consistent across all locatons: https://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-west-des-moines-ia/
+Updated
+Remove:
+Removed
+[attachment][attachment]This button is redirecting to the booking page, please have it redirect to the membership page
+Updated
+[attachment]This button doesn't work, please fix:
+Updated
+[attachment]
+
+=== 2026-09-15T00:19:44.943Z Douglas Modesto
+Hi team, 
+please see below:
+About page:
+Intro text need to have learn more button 
+Read more about button needs to disappear when click on it, and would be better “show more”/”Show less”
+Christina Ferrer bio:Christina brings decades of experience in operations, accounting, and financial services. As the lead operations executive, she oversees daily clinic operations and partners closely with our Medical Director to ensure our team is fully supported to deliver exceptional care.
+Daniel bio:Daniel has a background in sales, business consulting, medical health insurance, and HR. He leads brand strategy, employee programs, marketing, community engagement, and company culture, ensuring Optimize remains rooted in the communities we serve while upholding a supportive, mission-driven workplace. Their personal health journeys, experience as consumers of private pay practices, and passion for holistic wellness drive their vision for serving the local community.
+Membership page:Please remove the verbiage “No Contract/Commitment” from any membership that shows it 
+Home page (West Des Moines):Intro text is very long we need to adapt a show more button or have the images rolling together 
+Service pages (west des moines)
+IV Drip
+The list of IV therapy is the same for all categories, need to update it properly: https://optimizewellness-my.sharepoint.com/:w:/g/personal/daniel_chooseoptimizewellness_com/IQCGp6g1hw4LRaEfZgUqsVArAZhxkH-zaxnabW7-JLGoKGY?rtime=6UNDq5MS30g
+Make sure all the therapies have description, list me the ones missing!
+Remove “Essential Drips” “Optimized Drips — $195” “Vitamin Injections — $40 each”
+Medical Weight Loss
+Need a image 
+Centralize better image two
+Remove Results and timeline
+Ozone Therapy:Remove Results and timeline
+Hormone Therapy:
+Remove Results and timeline
+Pellets vs. Injection Therapy: make the first colunm bold
+Peptides:
+Change image one (https://drive.google.com/file/d/1lLiv1Fsa8nqNhUIsGS86LML3QhGSOxd-/view?usp=sharing)
+Remove the Results and Timeline
+Pairs with section news revision 
+Dermal Fillers:
+Need to change the first image (https://drive.google.com/file/d/1VyEaufGngsKNdUO1pglJwJUWYEvLxmsq/view?usp=sharing)
+Need to add right information about timeline
+Collagen Microneedling:Remove the results and timeline
+SkinBetter:Remove the results and timeline
+AquaFirmRemove the results and timeline
+Microneedling and ExosomesFonts are too large for what to expect  (create boxes)
+Sculptra:Fonts are too large for what to expect  (create boxes)
+Shapescale
+Remove the results and timeline
+Pairs with needs re-editing
+
+=== 2026-09-15T04:05:46.645Z Harshit Saxena
+Hello [attachment] 
+FYI
+
+=== 2026-09-15T05:18:42.949Z Belen Garrido
+Hi [attachment],
+Please see this header organization changes
+https://www.loom.com/share/d086496e966d46f6a7d83d6e1983fa0b
+https://chooseoptimizewellness.gogroth.com/hormone-therapy-in-grimes-ia/
+Change design of this section to the one on the West Des Moines page
+grimes
+[attachment]
+west des moines
+[attachment]Replace;
+Not really possible to miss
+[attachment]Levels drop quickly and symptoms can return
+[attachment]Can be delivered in the same pellet, no separate medication
+[attachment]
+Requires additional supplementation
+[attachment]
+Minor scarring at the insertion site is possible
+[attachment]
+Requires comfort with self-injection
+[attachment]
+CTA AT BOTTOM OF THE PAGES
+There is a spacing issue after the parenthesis; fix: (515) 985-2676
+[attachment]
+https://chooseoptimizewellness.gogroth.com/peptides-in-grimes-ia/ and https://chooseoptimizewellness.gogroth.com/peptides-in-west-des-moines-ia/
+Please fix, that should not be divided into, needs to look like 2nd screenshot
+[attachment]needs to look like this
+[attachment]https://chooseoptimizewellness.gogroth.com/peptides-in-west-des-moines-ia/
+Fix issue with background
+[attachment]https://chooseoptimizewellness.gogroth.com/dermal-fillers-in-grimes-ia/
+change design of the section to match the design of this same section on this page: https://chooseoptimizewellness.gogroth.com/dermal-fillers-in-west-des-moines-ia/
+[attachment]needs to look like this
+[attachment]
+change the design of this section from this
+[attachment]
+to this
+[attachment]
+Add a button that says "Learn more about Sculptra" and link it here: https://chooseoptimizewellness.gogroth.com/sculptra-in-grimes-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/collagen-pin-microneedling-in-grimes-ia/
+Please change design of this section from this
+[attachment]to this
+[attachment]
+change design from this
+[attachment]to this
+[attachment]
+https://chooseoptimizewellness.gogroth.com/collagen-pin-microneedling-in-west-des-moines-ia/
+Change design from this
+[attachment]to this
+[attachment]https://chooseoptimizewellness.gogroth.com/skinbetter-science-in-west-des-moines-ia/
+Please tighten this up, it's too spread out
+[attachment]Should look like this
+[attachment]
+https://chooseoptimizewellness.gogroth.com/neurotoxins-in-grimes-ia/
+Please add booking button that says: Book a Neurotoxin Consultation
+[attachment]change design from this
+[attachment]to this
+[attachment]
+On both this page and the West Des Moines page, this design doesn't make sense for this text as on the content file, it's not a list of bullet points.
+[attachment]
+Change to this:
+[attachment]https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-grimes-ia/
+Add a booking button below the description titled: Book a Microneedling Consultation
+[attachment]
+https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-west-des-moines-ia/
+Please tighten this up, it's too spread out
+[attachment]needs to look like this
+[attachment]
+This design doesn't make sense on this page and this page: https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-west-des-moines-ia/ please just remove the bullet points and center align the content in a paragraph format:
+[attachment]remove leaf shadow backroud on both this page ans the west des moines page:
+[attachment]
+https://chooseoptimizewellness.gogroth.com/sculptra-in-west-des-moines-ia/
+Please tighten this up, it's too spread out:
+[attachment]
+https://chooseoptimizewellness.gogroth.com/shapescale-in-grimes-ia/ AND https://chooseoptimizewellness.gogroth.com/shapescale-in-west-des-moines-ia/
+The design on this section for both pages do not match the design for the rest of the pages:
+[attachment]Change to this drop-down design unless, for some reason, it doesn't look good (if so, please provide a screenshot)
+[attachment]On both pages, change the design of this section from this
+[attachment]
+to this
+[attachment]On both pages, please fix design of this section from this
+[attachment]
+to this
+[attachment]
+https://chooseoptimizewellness.gogroth.com/shapescale-in-grimes-ia/
+remove the leaf background
+[attachment]
+
+=== 2026-09-15T10:32:06.659Z Himanshu Chouhan
+[attachment] 
+https://chooseoptimizewellness.gogroth.com/hormone-therapy-in-grimes-ia/
+Change design of this section to the one on the West Des Moines page
+grimes
+Done
+[attachment]
+Replace;
+Not really possible to miss
+[attachment]Levels drop quickly and symptoms can return
+[attachment]
+Can be delivered in the same pellet, no separate medication
+[attachment]
+Requires additional supplementation
+[attachment]Minor scarring at the insertion site is possible
+[attachment]Requires comfort with self-injection
+[attachment]CTA AT BOTTOM OF THE PAGES
+There is a spacing issue after the parenthesis; fix: (515) 985-2676
+[attachment]
+https://chooseoptimizewellness.gogroth.com/peptides-in-grimes-ia/ and https://chooseoptimizewellness.gogroth.com/peptides-in-west-des-moines-ia/
+Please fix, that should not be divided into, needs to look like 2nd screenshot
+Done
+[attachment]https://chooseoptimizewellness.gogroth.com/peptides-in-west-des-moines-ia/
+Fix issue with background
+[attachment]https://chooseoptimizewellness.gogroth.com/dermal-fillers-in-grimes-ia/
+change design of the section to match the design of this same section on this page: https://chooseoptimizewellness.gogroth.com/dermal-fillers-in-west-des-moines-ia/
+Done
+[attachment]change the design of this section from this
+[attachment]Add a button that says "Learn more about Sculptra" and link it here: https://chooseoptimizewellness.gogroth.com/sculptra-in-grimes-ia/
+Done
+[attachment]https://chooseoptimizewellness.gogroth.com/collagen-pin-microneedling-in-grimes-ia/
+Please change design of this section from this
+Done
+[attachment]change design from this
+Done
+[attachment]https://chooseoptimizewellness.gogroth.com/collagen-pin-microneedling-in-west-des-moines-ia/
+Change design from this
+Done
+[attachment]https://chooseoptimizewellness.gogroth.com/skinbetter-science-in-west-des-moines-ia/
+Please tighten this up, it's too spread out
+Done
+[attachment]https://chooseoptimizewellness.gogroth.com/neurotoxins-in-grimes-ia/
+Please add booking button that says: Book a Neurotoxin Consultation
+Done
+[attachment]
+[attachment]On both this page and the West Des Moines page, this design doesn't make sense for this text as on the content file, it's not a list of bullet points.
+Done
+[attachment]
+https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-grimes-ia/
+Add a booking button below the description titled: Book a Microneedling Consultation
+Done
+[attachment]
+https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-west-des-moines-ia/
+Please tighten this up, it's too spread out
+[attachment]This design doesn't make sense on this page and this page: https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-west-des-moines-ia/ please just remove the bullet points and center align the content in a paragraph format:
+Done
+[attachment]
+remove leaf shadow backroud on both this page ans the west des moines page:
+ [attachment][attachment]
+https://chooseoptimizewellness.gogroth.com/sculptra-in-west-des-moines-ia/
+Please tighten this up, it's too spread out:
+Done
+[attachment]
+https://chooseoptimizewellness.gogroth.com/shapescale-in-grimes-ia/ AND https://chooseoptimizewellness.gogroth.com/shapescale-in-west-des-moines-ia/
+The design on this section for both pages do not match the design for the rest of the pages:
+[attachment]On both pages, change the design of this section from this
+Done
+[attachment]
+[attachment]
+[attachment]
+
+=== 2026-09-15T11:53:35.258Z Apurva Ghute
+[attachment] [attachment] 
+1.https://chooseoptimizewellness.gogroth.com/meet-the-providers/
+[attachment]2.https://chooseoptimizewellness.gogroth.com/membership/
+[attachment]3.https://chooseoptimizewellness.gogroth.com/home-west-des-moines/
+[attachment]4.https://chooseoptimizewellness.gogroth.com/iv-therapy-in-west-des-moines/
+[attachment]https://chooseoptimizewellness.gogroth.com/iv-therapy-and-vitamin-injections-in-grimes-ia/
+[attachment]Therapies don't have description are
+1.NAD+
+2.Arginine
+3.NAD+ IV Therapy
+5.https://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/medical-weight-loss-in-grimes-ia/
+[attachment]6.https://chooseoptimizewellness.gogroth.com/ozone-therapy-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/ozone-therapy-in-grimes-ia/
+[attachment]7.https://chooseoptimizewellness.gogroth.com/hormone-therapy-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/hormone-therapy-in-grimes-ia/
+[attachment]8.https://chooseoptimizewellness.gogroth.com/peptides-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/peptides-in-grimes-ia/
+[attachment]9.We need content about timeline
+https://chooseoptimizewellness.gogroth.com/dermal-fillers-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/dermal-fillers-in-grimes-ia/
+[attachment]10.https://chooseoptimizewellness.gogroth.com/collagen-pin-microneedling-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/collagen-pin-microneedling-in-grimes-ia/
+[attachment]11.removed timelines section but here we had content
+https://chooseoptimizewellness.gogroth.com/skinbetter-science-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/skinbetter-science-in-grimes-ia/
+[attachment]12.https://chooseoptimizewellness.gogroth.com/aquafirmexs-facial-in-west-des-moines-ia/
+[attachment]13.https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/microneedling-with-exosomes-in-grimes-ia/
+[attachment]14.https://chooseoptimizewellness.gogroth.com/sculptra-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/sculptra-in-grimes-ia/
+[attachment]15.https://chooseoptimizewellness.gogroth.com/shapescale-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/shapescale-in-grimes-ia/
+[attachment]
+
+=== 2026-09-15T14:24:39.647Z Harshit Saxena
+Hello [attachment] [attachment] 
+1 . For the Header we need to create custom plugin so it will take time
+_______
+2 .https://chooseoptimizewellness.gogroth.com/iv-therapy-in-west-des-moines/ Therapies don't have description are
+1.NAD+
+2.Arginine
+3.NAD+ IV Therapy
+3 . removed timelines section but here we have content so could you please confirm if we can remove 
+https://chooseoptimizewellness.gogroth.com/skinbetter-science-in-west-des-moines-ia/ 
+4. https://chooseoptimizewellness.gogroth.com/dermal-fillers-in-west-des-moines-ia/ we require content for the timeline section
+
+=== 2026-09-15T14:55:12.452Z Apurva Ghute
+[attachment] [attachment] 
+For header part services under particular location, we will have to develop that custom plugin, With javascript and additional script it is not working, earliar vertical mega menu were free but now that functionality is paid
+
+=== 2026-09-16T04:29:47.898Z Belen Garrido
+Hi [attachment] ,
+Please see here:
+Like we discussed via direct message, under the services drop-down and for each location, please add the service pages without them being divided into the wellness services and aesthetic services so the client can start reviewing in case the custom plugin is not ready. Once this is done, please link the location home pages for each location under the Locations menu item.
+https://chooseoptimizewellness.gogroth.com/neurotoxins-in-grimes-ia/
+Please change this section from this design:
+[attachment]to this
+[attachment]
+https://chooseoptimizewellness.gogroth.com/iv-therapy-and-vitamin-injections-in-grimes-ia/
+Please make this section and add booking button
+[attachment]
+ look like this section on the west des moines page:
+[attachment]Please mvoe this section above the "OPTIMIZE NOW. PAY LATER." section and remove the leaf shadown background
+[attachment]
+https://chooseoptimizewellness.gogroth.com/ozone-therapy-in-grimes-ia/
+change the design of this section from this
+[attachment]
+to this and use the same photo:
+[attachment]
+
+=== 2026-09-16T05:04:39.671Z Harshit Saxena
+Hello [attachment] FYI
+
+=== 2026-09-16T12:26:13.673Z Apurva Ghute
+[attachment] [attachment] 
+1.https://chooseoptimizewellness.gogroth.com/neurotoxins-in-grimes-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/neurotoxins-in-west-des-moines-ia/
+[attachment]2.https://chooseoptimizewellness.gogroth.com/iv-therapy-and-vitamin-injections-in-grimes-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/iv-therapy-in-west-des-moines/
+[attachment]3.https://chooseoptimizewellness.gogroth.com/ozone-therapy-in-grimes-ia/
+[attachment]4.header
+https://chooseoptimizewellness.gogroth.com/
+[attachment]
+
+=== 2026-09-17T00:18:57.890Z Douglas Modesto
+HI [attachment] 
+Please see this loom video: https://www.loom.com/share/3f40f84dadfc4b398a941308346a2508
+Standardize dropdown menu fonts
+Confirm that the font used in the dropdown menus matches the header/navigation font.
+Specifically check Grimes and West Des Moines.
+All location/menu items should use the same font styling consistently.
+Fix Financing navigation from Grimes service pages
+The Financing link works correctly from the homepage and West Des Moines pages.
+It appears to not redirect correctly from service pages associated with the Grimes location.
+Ensure the Financing link works from every page on the website, regardless of location or service.
+Fix the Concerns dropdown across all pages
+The correct Concerns dropdown should display only the 7 hub pages.
+Some service pages are still showing the old dropdown containing all individual condition pages.
+Remove the old version and make sure the same updated Concerns dropdown is used sitewide.
+Update expandable sections on the Meet the Providers page
+Change these buttons:
+“Read More About Our Mission” → “Show More”
+Vision button → “Show More”
+Purpose button → “Show More”
+Make these sections behave exactly like the existing provider Show More / Show Less functionality.
+When Show More is clicked:
+The section should expand.
+The button should move to the bottom of the expanded content.
+The button should change to “Show Less.”
+When Show Less is clicked, the content should collapse again.
+The current behavior where the original “Read More” button remains in its initial position after expansion should be removed.
+
+=== 2026-09-17T03:53:00.188Z Jatin Meshram
+[attachment] FYI
+
+=== 2026-09-17T06:36:25.097Z Apurva Ghute
+[attachment] [attachment] 
+1.https://chooseoptimizewellness.gogroth.com/
+[attachment]2.https://chooseoptimizewellness.gogroth.com/home-grimes/
+Fixed financing link
+[attachment]3.https://chooseoptimizewellness.gogroth.com/home-grimes/
+[attachment]https://chooseoptimizewellness.gogroth.com/home-west-des-moines/
+[attachment]4.https://chooseoptimizewellness.gogroth.com/meet-the-providers/
+[attachment]

@@ -1,0 +1,248 @@
+
+=== 2026-09-18T19:10:06.609Z Douglas Modesto
+Hi team,
+Please see the changes we need to work on below:
+MEET THE PROVIDERS PAGE:
+Ref: https://chooseoptimizewellness.gogroth.com/meet-the-providers/
+Loom Ref: https://www.loom.com/share/cc2817ddc9bb4802b45a9442c9978146
+Remove the staff below:
+Carmen
+Landra
+Kaley
+Jillian
+Kelly
+Maddie
+Sam
+Zu
+Morgan
+Michelle
+Please organize the staff as shown below:
+Clinical Support:
+Laura and Iliana
+Functional Wellness:
+Brian, Emily, Jen, Mallorie, Kyla, Angela, Brianna 
+Aesthetic Injectors:
+Mallorie, Kyla, Angela, Brianna
+For the section "Our Team" the client requested to have only the staff names and titles. Please remove the sentence below the name and title of each staff member.
+
+=== 2026-09-21T03:34:42.623Z Harshit Saxena
+Hello [attachment] FYI
+
+=== 2026-09-21T05:58:31.991Z Apurva Ghute
+[attachment] [attachment] 
+Need Clarification: Is Jen same as jennifer?
+https://chooseoptimizewellness.gogroth.com/meet-the-providers/
+[attachment]
+
+=== 2026-09-21T22:18:08.465Z Douglas Modesto
+Hi team, 
+See this link for a google folder with a few images:
+https://drive.google.com/drive/folders/1e52PkXYdc4M1nIRwIrGypJu1a-ElAQf6?usp=sharing
+Please add the images according to the list below:
+Adria Facial Rebalancing – Front View — Dermal Fillers and Sculptra pages
+Facial Rebalancing – Adria, 40s — Dermal Fillers and Sculptra pages
+Facial Rebalancing – Late 40s Patient — Dermal Fillers and Sculptra pages
+Facial Rebalancing – 30s Patient — Neurotoxin page only
+Facial Rebalancing – Older Patient — Dermal Fillers and Sculptra pages
+Before & After – Lips — Dermal Fillers page only
+NOTE: add the images to the section "Results and Timeline"
+
+=== 2026-09-22T03:47:18.146Z Harshit Saxena
+Hello [attachment] FYI
+
+=== 2026-09-22T10:19:15.002Z Apurva Ghute
+[attachment] [attachment] 
+https://chooseoptimizewellness.gogroth.com/services/sculptra-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/services/sculptra-in-grimes-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/services/dermal-fillers-in-west-des-moines-ia/
+We need content for this page
+[attachment]https://chooseoptimizewellness.gogroth.com/services/dermal-fillers-in-grimes-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/services/neurotoxins-in-grimes-ia/
+We need Content for this section ,earlier it was removed as per requirements
+[attachment]https://chooseoptimizewellness.gogroth.com/services/neurotoxins-in-west-des-moines-ia/
+[attachment]
+
+=== 2026-09-23T02:43:33.333Z Douglas Modesto
+Hi [attachment] 
+In the about page, in the section with the staff. 
+Please remove the auto-scrolling effect. 
+Client requested to have only the arrows for scrolling
+
+=== 2026-09-23T03:30:28.691Z Harshit Saxena
+Hello [attachment] FYI
+
+=== 2026-09-23T04:31:05.710Z Apurva Ghute
+[attachment] [attachment] 
+https://chooseoptimizewellness.gogroth.com/meet-the-providers/
+Removed auto-scroll
+[attachment]
+
+=== 2026-09-24T03:54:51.733Z Harshit Saxena
+Hello [attachment] 
+Hi team,
+Please see below the list of all changes:
+SEE THIS VIDEO FOR REFERENCE: https://www.loom.com/share/40e09268b3b54795b6ebf086216c8585
+HOMEPAGE
+In the header, please change the menu "Concerns" to "Focus Areas"
+In the header, under the SHOP dropdown:
+Change "Biote" to "Supplement Store" and replace the Biote store link with this one:
+http://www.designsforhealth.com/u/optimize
+Change "Skinbetter" to "skincare"
+The stats with numbers should say "5+ years of experience", "7500+ happy clients" and "400+ 5-star reviews"
+For the section below.. can we place white shadowing behind the green letters or something to make them more visible?
+[attachment]
+The pictures below in Aesthetics area don't fit. Can we replace the photo on the left of the lobby with the model pic on the right? I would also like to replace the treatment room with something else as well.
+[attachment][attachment]
+SERVICE PAGES:
+CHECK THE TASK BELOW IN ALL PAGES IN BOTH LOCATIONS
+The below financing should not be on every page. Financing section should only be on the weight-loss, Hormone, hair restoration (Concern Menu), Neurotoxin, Dermal filler pages. 
+[attachment]On the image above, the client requested to have the image cropped or blurred and have the nurse to be removed from the picture. She can be blurred or partially covered to only show the client (for pages this pic is relevant: weight-loss, Hormone, hair restoration (Concern Menu), Neurotoxin, Dermal filler pages. ) We can also try to remove her with AI
+NAD+ PAGE: (BOTH LOCATIONS)
+Please remove the section below:
+[attachment]
+MEDICAL WEIGHT LOSS:
+For this service, Medical Weight Loss (both locations) (https://chooseoptimizewellness.gogroth.com/services/medical-weight-loss-in-grimes-ia/)
+The first image, can we make her underwear match our blue peacock green or even black so the white doesn't get washed out on the page? 
+The image in the section "OPTIMIZE NOW. PAY LATER.", please change to this image: 641696829 - ONLY CHANGE IN THE PAGE
+MEET THE PROVIDERS PAGE
+Please eliminate the "show more" option and just have it open full view from the beginning
+Photos- some of the staff heads are cut off, please centralize them
+Please change the "read bio" hyperlink and have it after their titles so if the customer wants to read more they can.
+Under Brian, it should say " Clinical Director" .
+TALK TO BELEN:
+IV Therapy: page is not even formatted properly. I honestly started reviewing it and quit due to how bad the page looked with formatting. Can you have your team do a thorough quality review on all of these pages?
+Mental wellbeing page(CONCERNS): has a picture that makes us look like a shrink office. That needs to be rewritten and changed to tying back to hormones and vitamin deficiency and weight-loss related addictions. 
+CLARIFICATION NEEDED FROM DANIEL:
+As for the titles in the concern section, "Ozone Therapy" is not a symptom or concern, neither is IV Therapy...those are treatments. -- Clarify what he means since Ozone therapy is listed under Wellness Services and not under concerns
+He proposed new names for the categories of concerns but we have 7 pages we are missing one
+For the two images in the homepage, please see this website: https://stock.adobe.com/
+Feel free to select any image you would like to see in the top and send me the file number of the image and we will add them
+CHECK WITH THE TEAM:
+Video in the herospace client says it is delayed, is there anything we can do?
+FOR CONTENT TEAM:
+IV Therapy page??
+Hormone Page: The section below needs to be reworded. While they can pay for a single treatment, we should be telling them that the hormone therapy is a long-term treatment plan, not a single treatment, even if they just pay for the treatments as they go, they still need to commit to continual treatments.
+Medical Weight Loss Page: We need to add some "Shapescale" info into the page which helps track muscle, fat, BMI etc. ... we aren't just looking at LBS lost but total body composition. We also need to add the shapescale into step 1 with consultation, labs, and 3D body/wellness composition scan.
+NAD+ Page:
+The copy does not make sense in this opening section... We should NOT be telling them NAD+ can be terrible nor saying that us dripping it slowly is a competitive advantage. This should be about coming to us because we have RN's/Nurse Practitioners onsite to monitor them and provide education etc.
+
+=== 2026-09-24T12:56:22.773Z Apurva Ghute
+[attachment] [attachment] 
+1.
+In the header, please change the menu "Concerns" to "Focus Areas"-done
+In the header, under the SHOP dropdown:
+Change "Biote" to "Supplement Store" and replace the Biote store link with this one:
+http://www.designsforhealth.com/u/optimize
+Change "Skinbetter" to "skincare"-done
+The stats with numbers should say "5+ years of experience", "7500+ happy clients" and "400+ 5-star reviews"-done
+For the section below.. can we place white shadowing behind the green letters or something to make them more visible? -done
+The pictures below in Aesthetics area don't fit. Can we replace the photo on the left of the lobby with the model pic on the right? I would also like to replace the treatment room with something else as well.-done
+https://chooseoptimizewellness.gogroth.com/
+[attachment]https://chooseoptimizewellness.gogroth.com/home-west-des-moines/
+[attachment]https://chooseoptimizewellness.gogroth.com/home-grimes/
+[attachment]
+removed this section from other pages
+[attachment]3.removed results and timeline section
+https://chooseoptimizewellness.gogroth.com/services/nad-therapy-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/services/nad-therapy-in-grimes-ia/
+[attachment]4.
+The first image, can we make her underwear match our blue peacock green or even black so the white doesn't get washed out on the page? -done
+The image in the section "OPTIMIZE NOW. PAY LATER.", please change to this image: 641696829 - ONLY CHANGE IN THE PAGE-done
+https://chooseoptimizewellness.gogroth.com/services/medical-weight-loss-in-west-des-moines-ia/
+[attachment]https://chooseoptimizewellness.gogroth.com/services/medical-weight-loss-in-grimes-ia/
+[attachment]
+Please eliminate the "show more" option and just have it open full view from the beginning-done
+Photos- some of the staff heads are cut off, please centralize them-done
+Please change the "read bio" hyperlink and have it after their titles so if the customer wants to read more they can.-done brought arroe closer
+Under Brian, it should say " Clinical Director" -done 
+https://chooseoptimizewellness.gogroth.com/meet-the-providers/
+[attachment]
+
+=== 2026-09-24T21:08:00.050Z Douglas Modesto
+** ERRATUM: I had previously added this task to another project, I'm adding the task in here in the correct project. My appologies **
+Hi team,
+Please see below the list of all changes:
+SEE THIS VIDEO FOR REFERENCE: https://www.loom.com/share/40e09268b3b54795b6ebf086216c8585
+HOMEPAGE
+In the header, please change the menu "Concerns" to "Focus Areas"
+In the header, under the SHOP dropdown:
+Change "Biote" to "Supplement Store" and replace the Biote store link with this one:
+http://www.designsforhealth.com/u/optimize
+Change "Skinbetter" to "skincare"
+The stats with numbers should say "5+ years of experience", "7500+ happy clients" and "400+ 5-star reviews"
+For the section below.. can we place white shadowing behind the green letters or something to make them more visible?
+[attachment]
+The pictures below in Aesthetics area don't fit. Can we replace the photo on the left of the lobby with the model pic on the right? I would also like to replace the treatment room with something else as well.
+[attachment][attachment]
+SERVICE PAGES:
+CHECK THE TASK BELOW IN ALL PAGES IN BOTH LOCATIONS
+The below financing should not be on every page. Financing section should only be on the weight-loss, Hormone, hair restoration (Concern Menu), Neurotoxin, Dermal filler pages. 
+[attachment]On the image above, the client requested to have the image cropped or blurred and have the nurse to be removed from the picture. She can be blurred or partially covered to only show the client (for pages this pic is relevant: weight-loss, Hormone, hair restoration (Concern Menu), Neurotoxin, Dermal filler pages. ) We can also try to remove her with AI
+NAD+ PAGE: (BOTH LOCATIONS)
+Please remove the section below:
+[attachment]
+MEDICAL WEIGHT LOSS:
+For this service, Medical Weight Loss (both locations) (https://chooseoptimizewellness.gogroth.com/services/medical-weight-loss-in-grimes-ia/)
+The first image, can we make her underwear match our blue peacock green or even black so the white doesn't get washed out on the page? 
+The image in the section "OPTIMIZE NOW. PAY LATER.", please change to this image: 641696829 - ONLY CHANGE IN THE PAGE
+MEET THE PROVIDERS PAGE
+Please eliminate the "show more" option and just have it open full view from the beginning
+Photos- some of the staff heads are cut off, please centralize them
+Please change the "read bio" hyperlink and have it after their titles so if the customer wants to read more they can.
+Under Brian, it should say " Clinical Director" .
+TALK TO BELEN:
+IV Therapy: page is not even formatted properly. I honestly started reviewing it and quit due to how bad the page looked with formatting. Can you have your team do a thorough quality review on all of these pages?
+Mental wellbeing page(CONCERNS): has a picture that makes us look like a shrink office. That needs to be rewritten and changed to tying back to hormones and vitamin deficiency and weight-loss related addictions. 
+CLARIFICATION NEEDED FROM DANIEL:
+As for the titles in the concern section, "Ozone Therapy" is not a symptom or concern, neither is IV Therapy...those are treatments. -- Clarify what he means since Ozone therapy is listed under Wellness Services and not under concerns
+He proposed new names for the categories of concerns but we have 7 pages we are missing one
+For the two images in the homepage, please see this website: https://stock.adobe.com/
+Feel free to select any image you would like to see in the top and send me the file number of the image and we will add them
+CHECK WITH THE TEAM:
+Video in the herospace client says it is delayed, is there anything we can do?
+FOR CONTENT TEAM:
+IV Therapy page??
+Hormone Page: The section below needs to be reworded. While they can pay for a single treatment, we should be telling them that the hormone therapy is a long-term treatment plan, not a single treatment, even if they just pay for the treatments as they go, they still need to commit to continual treatments.
+Medical Weight Loss Page: We need to add some "Shapescale" info into the page which helps track muscle, fat, BMI etc. ... we aren't just looking at LBS lost but total body composition. We also need to add the shapescale into step 1 with consultation, labs, and 3D body/wellness composition scan.
+NAD+ Page:
+The copy does not make sense in this opening section... We should NOT be telling them NAD+ can be terrible nor saying that us dripping it slowly is a competitive advantage. This should be about coming to us because we have RN's/Nurse Practitioners onsite to monitor them and provide education etc.
+[attachment]
+
+=== 2026-09-24T21:15:34.030Z Douglas Modesto
+Hi [attachment],
+I found some pages are not working, please make sure they are working!
+Status
+URL
+Source link text
+404 Not Found
+https://chooseoptimizewellness.gogroth.com/cellular-health-longevity-and-ozone-therapy-in-west-des-moines-ia/
+Cellular Health, Longevity and Ozone Therapy
+404 Not Found
+https://chooseoptimizewellness.gogroth.com/iv-therapy-and-vitamin-injections-in-grSimes-ia/
+IV Therapy
+network error
+https://chooseoptimizewellness.gogroth.com/concerns/concerns/burnout-treatment-in-west-des-moines-ia/
+Learn More About Burnout Treatment
+network error
+https://chooseoptimizewellness.gogroth.com/brittle-hair-skin-and-nails-treatment-in-west-des-moines-ia/
+Learn More About Brittle Hair, Skin, and Nails Treatment
+network error
+https://chooseoptimizewellness.gogroth.com/uneven-skin-tone-and-texture-treatment-in-west-des-moines-ia/
+Learn More About Uneven Skin Tone and Texture Treatment
+network error
+https://chooseoptimizewellness.gogroth.com/chronic-acne-and-persistent-breakout-treatment-in-west-des-moines-ia/
+Learn More About Chronic Acne and Persistent Breakout Treatment
+network error
+https://chooseoptimizewellness.gogroth.com/gut-dysfunction-and-digestive-imbalance-treatment-in-west-des-moines-ia/
+Learn More About Gut Dysfunction and Digestive Imbalance Treatment
+network error
+https://chooseoptimizewellness.gogroth.com/autoimmune-and-inflammatory-scalp-condition-treatment-in-west-des-moines-ia/
+Learn More About Autoimmune and Inflammatory Scalp Condition Treatment
+404 Not Found
+https://chooseoptimizewellness.gogroth.com/aquafirmexs-facial-in-grimes-ia/
+AquaFirmeXS® Facial
+Also, for this page: https://chooseoptimizewellness.gogroth.com/concerns/clogged-pores-and-skin-congestion-treatment-in-grimes-ia/
+The boxes in the section "Why Grimes Residents Deal With It More" are misconfigured; please fix it
+
+=== 2026-09-25T03:35:31.199Z Harshit Saxena
+Hello [attachment] FYI
