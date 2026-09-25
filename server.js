@@ -14,6 +14,7 @@ const zlib = require("zlib");
 const GJ = require("./gitops-json");
 const GATE = require("./gitops-validate");
 const JMERGE = require("./gitops-merge");
+const SHARED = require("./gitops-templates");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -6680,12 +6681,31 @@ function tedItemFiles(root, it, pages) {
     if (!dir) continue;
     out.push(`${dir}/elementor.json::doc`);
     if (/^(style|layout|section)$/.test(it.kind)) out.push(`${dir}/elementor.json::css`);
+    // The shared blocks this page shows — a CTA, a logo strip, a form, the
+    // provider popups. Their words are not in the page's file, so without
+    // them "the CTA at the bottom of the pages" had nothing to change.
+    for (const t of SHARED.embedded(root, dir)) {
+      if (!(it.shared || (it.shared = [])).some((x) => x.dir === t.dir)) it.shared.push(t);
+      out.push(`${t.dir}/elementor.json::doc`);
+      if (/^(layout|section)$/.test(it.kind)) out.push(`${t.dir}/elementor.json::layout`);
+    }
     if (/^(layout|section)$/.test(it.kind)) {
       const own = refs.filter((slug) => !dir.endsWith(`/${slug}`));
       out.push(`${dir}/elementor.json::layout${own.length ? "@" + own.join(",") : ""}`);
     }
   }
   return [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
+}
+
+// Which of an item's files are shared blocks, and the rule for touching one:
+// a block on 254 pages is a site-wide edit, a popup on one page is not.
+function sharedNote(it) {
+  const list = (it.shared || []).filter((t) => (it.files || []).some((f) => f.startsWith(t.dir + "/")));
+  if (!list.length) return "";
+  return "\n\nSHARED BLOCKS these pages show (their text is NOT in the page's own file; changing one changes it on every page that uses it):\n"
+    + list.map((t) => `- ${t.dir}/elementor.json — ${t.type === "popup" ? "popup" : "block"} "${t.title}", on ${t.pages} page${t.pages === 1 ? "" : "s"}`).join("\n")
+    + "\nEdit a shared block when the text you need is in it and the request means it everywhere it appears (a phone number, \"the CTA at the bottom of the pages\", a provider's bio in their popup). "
+    + "If the request is about this page only and the block is on other pages too, leave it and say it is shared.";
 }
 
 // After the deploy: photograph the pages each item changed and ask the model
@@ -12372,7 +12392,7 @@ async function runEditJob(job) {
         const itemManifest = only ? manifest.filter((f) => only.has(f.path)) : manifest;
         const itemSource = only ? source.filter((f) => only.has(f.rel)) : source;
         const one = { changes: [ch], constraints: [], unclear: [] };
-        const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}`;
+        const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}${sharedNote(it)}`;
         const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one) };
         try {
           const p = await editPlan(itemManifest, { ...itemBrief,

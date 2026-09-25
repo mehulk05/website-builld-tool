@@ -26,6 +26,7 @@ const fs = require("fs");
 const path = require("path");
 
 const DOC_DIRS = ["pages", "astra-portfolios", "templates", "posts", "products"];
+let SHARED_INDEX = null;   // set per render: template id -> { title, pages }
 const DEVICES = ["desktop", "tablet", "mobile"];
 const VERBS = ["MOVE", "REMOVE", "DUPLICATE", "COPY", "REPLACE", "HIDE", "SHOW"];
 
@@ -54,7 +55,10 @@ function widgetLabel(el) {
   const t = el.widgetType || "widget";
   const text = strip(s.title || s.title_text || s.editor || s.text || s.button_text || s.html || s.description_text || "");
   if (t === "image" && s.image && s.image.url) return `image ${path.basename(String(s.image.url))}`;
-  if (t === "template") return `template ${s.template_id || ""}`.trim();
+  if (t === "template") {
+    const hit = SHARED_INDEX && SHARED_INDEX.byId.get(String(s.template_id));
+    return hit ? `shared block "${hit.title}" (on ${SHARED_INDEX.usage.get(hit.id) || 0} pages — edit its own file, not here)` : `template ${s.template_id || ""}`.trim();
+  }
   const rows = Object.values(s).find((v) => Array.isArray(v) && v.length && typeof v[0] === "object");
   const extra = rows && !text ? ` (${rows.length} items: ${clip(rows.map((r) => strip(r.text || r.title || r.item_title || r.tab_title || "")).filter(Boolean).join(" / "), 60)})` : "";
   return `${t}${text ? ` "${clip(text, 60)}"` : ""}${extra}`;
@@ -129,6 +133,7 @@ function renderLayout(root, rel, sel) {
   const s = parseSelector(sel);
   const file = rel.split("::")[0];
   const j = JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
+  try { SHARED_INDEX = require("./gitops-templates").index(root); } catch (e) { SHARED_INDEX = null; }
   const out = [header(file, s.refs), outline(j.elements)];
   for (const slug of s.refs) {
     const f = docFileFor(root, slug);
