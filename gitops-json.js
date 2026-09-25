@@ -302,7 +302,10 @@ function stringifyLike(abs, obj) {
   const tail = before === null || /\n$/.test(before) ? "\n" : "";
   const raw = before !== null && /[^\x00-\x7f]/.test(before);
   const out = JSON.stringify(obj, null, before === null ? 4 : indentOf(before));
-  return (raw ? out : toPhpAscii(out)) + tail;
+  const text = (raw ? out : toPhpAscii(out)) + tail;
+  // Line endings too: a file checked out on Windows is CRLF, and writing it
+  // back as LF would mark every line of it changed.
+  return before !== null && before.includes("\r\n") ? text.split("\n").join("\r\n") : text;
 }
 function writeJson(abs, obj) {
   fs.writeFileSync(abs, stringifyLike(abs, obj));
