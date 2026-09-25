@@ -1,0 +1,9 @@
+{
+  "id": "ted-74044",
+  "source": { "kind": "ted", "taskId": 74044 },
+  "site": "nuvo",
+  "requestedAt": "2026-09-22",
+  "items": [
+    { "id": "our-services", "quote": "change \"Our Services\" to \"View All Our Services\"", "capability": "text", "expect": { "action": "do", "pages": ["/"] } }
+  ]
+}

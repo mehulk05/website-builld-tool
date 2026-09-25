@@ -1,0 +1,10 @@
+{
+  "id": "ted-74635",
+  "source": { "kind": "ted", "taskId": 74635 },
+  "site": "nuvo",
+  "requestedAt": "2026-09-24",
+  "items": [
+    { "id": "philosophy-heading", "quote": "change the heading on the homepage from \"OUR PHILOSOPHY\" to \"OUR PHILOSOPHY TEST\"", "capability": "text", "expect": { "action": "do", "pages": ["/"] } },
+    { "id": "sentence-case", "quote": "And make the heading text in \"Sentence case\" not in capital.", "capability": "style", "expect": { "action": "do", "pages": ["/"] } }
+  ]
+}

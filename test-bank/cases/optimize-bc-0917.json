@@ -1,0 +1,19 @@
+{
+  "id": "optimize-bc-0917",
+  "source": { "kind": "basecamp", "bucket": 42315641, "comment": "2026-09-17T00:18:57Z", "by": "Douglas Modesto" },
+  "site": "optimize",
+  "requestedAt": "2026-09-17",
+  "request": {
+    "title": "Changes 09/17",
+    "text": "Please see this loom video: https://www.loom.com/share/3f40f84dadfc4b398a941308346a2508\nStandardize dropdown menu fonts\nConfirm that the font used in the dropdown menus matches the header/navigation font.\nSpecifically check Grimes and West Des Moines.\nAll location/menu items should use the same font styling consistently.\nFix Financing navigation from Grimes service pages\nThe Financing link works correctly from the homepage and West Des Moines pages.\nIt appears to not redirect correctly from service pages associated with the Grimes location.\nEnsure the Financing link works from every page on the website, regardless of location or service.\nFix the Concerns dropdown across all pages\nThe correct Concerns dropdown should display only the 7 hub pages.\nSome service pages are still showing the old dropdown containing all individual condition pages.\nRemove the old version and make sure the same updated Concerns dropdown is used sitewide.\nUpdate expandable sections on the Meet the Providers page\nChange these buttons:\n“Read More About Our Mission” → “Show More”\nVision button → “Show More”\nPurpose button → “Show More”\nMake these sections behave exactly like the existing provider Show More / Show Less functionality.\nWhen Show More is clicked:\nThe section should expand.\nThe button should move to the bottom of the expanded content.\nThe button should change to “Show Less.”\nWhen Show Less is clicked, the content should collapse again.\nThe current behavior where the original “Read More” button remains in its initial position after expansion should be removed."
+  },
+  "items": [
+    { "id": "dropdown-fonts", "quote": "Standardize dropdown menu fonts Confirm that the font used in the dropdown menus matches the header/navigation font", "capability": "style", "expect": { "action": "do", "pages": ["header"] } },
+    { "id": "financing-link", "quote": "Fix Financing navigation from Grimes service pages. It appears to not redirect correctly from service pages associated with the Grimes location", "capability": "link", "expect": { "action": "do" }, "acceptActions": ["do", "question"] },
+    { "id": "concerns-dropdown", "quote": "Fix the Concerns dropdown across all pages. The correct Concerns dropdown should display only the 7 hub pages", "capability": "menu", "expect": { "action": "do", "pages": ["header"] }, "acceptActions": ["do", "question"] },
+    { "id": "mission-button", "quote": "“Read More About Our Mission” → “Show More”", "capability": "text", "expect": { "action": "do", "pages": ["/meet-the-providers/"] } },
+    { "id": "vision-button", "quote": "Vision button → “Show More”", "capability": "text", "expect": { "action": "do", "pages": ["/meet-the-providers/"] } },
+    { "id": "purpose-button", "quote": "Purpose button → “Show More”", "capability": "text", "expect": { "action": "do", "pages": ["/meet-the-providers/"] } },
+    { "id": "show-less-behaviour", "quote": "Make these sections behave exactly like the existing provider Show More / Show Less functionality. The button should move to the bottom of the expanded content", "capability": "setting", "expect": { "action": "do", "pages": ["/meet-the-providers/"] } }
+  ]
+}
