@@ -131,6 +131,19 @@ t("REPLACE … KEEP TEXT takes the other design and keeps this page's words", ()
   assert.strictEqual(fs.readFileSync(path.join(root, G), "utf8"), before);
 });
 
+t("every command's result passes the commit gate, given what the commands declared", () => {
+  const GATE = require("./gitops-validate");
+  for (const cmds of ["REPLACE ab1 WITH sculptra-in-west-des-moines-ia:bb1", "COPY sculptra-in-west-des-moines-ia:bb3 AFTER ab1",
+    'REMOVE ad1 CONTAINING "FAQ"', "MOVE ac1 BEFORE ab1", "DUPLICATE aa1", "HIDE ab1 ON mobile"]) {
+    const root = site();
+    const before = fs.readFileSync(path.join(root, G), "utf8");
+    const r = run(root, cmds, "layout@sculptra-in-west-des-moines-ia");
+    const after = fs.readFileSync(path.join(root, G), "utf8");
+    const declared = { removed: new Set(r.idsRemoved), added: new Set(r.idsAdded) };
+    assert.deepStrictEqual(GATE.validateFile(G, before, after, { declared }), [], cmds);
+  }
+});
+
 t("HIDE and SHOW per device", () => {
   const root = site();
   run(root, "HIDE ab1 ON mobile, tablet");

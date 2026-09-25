@@ -410,6 +410,7 @@ function applyLayout(doc, text, root, file) {
   if (bad.length) throw new Error(`${file}: layout command(s) not understood — ${bad.slice(0, 3).join("; ")}`);
   if (!cmds.length) throw new Error(`${file}: no layout commands came back`);
   const elements = doc.elements = Array.isArray(doc.elements) ? doc.elements : [];
+  const idsBefore = allIds(elements);
   const others = new Map();
   const sourceDoc = (slug) => {
     if (!slug) return doc;
@@ -549,6 +550,11 @@ function applyLayout(doc, text, root, file) {
     report.updated++;
   }
   if (!report.updated) throw new Error(`${file}: layout not changed — every section named already matches the other page`);
+  // What the commands meant to take out and put in, so the commit gate can tell
+  // a deliberate REPLACE from a page reprinted with new ids.
+  const idsAfter = allIds(elements);
+  report.idsRemoved = [...idsBefore].filter((x) => !idsAfter.has(x));
+  report.idsAdded = [...idsAfter].filter((x) => !idsBefore.has(x));
   const addCss = css.filter(Boolean).join("\n");
   if (addCss) {
     doc.document_settings = doc.document_settings || {};

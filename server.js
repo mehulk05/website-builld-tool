@@ -12,6 +12,7 @@ const zlib = require("zlib");
 // GitOps JSON sites (resources/**.json) presented to the edit pipeline as text
 // files. See gitops-json.js for why the pipeline is adapted rather than forked.
 const GJ = require("./gitops-json");
+const GATE = require("./gitops-validate");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -12288,6 +12289,17 @@ async function runEditJob(job) {
       maxHits: 5, visibleOnly: true, wordSafe: true, refused: reviewRefused,
     } : { ...swapBase, maxHits: tedItems ? Math.max(EDIT_SWAP_MAX_HITS, 60) : EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true };
     const swaps = workOrder ? applyTextSwaps(workOrder, source, tmp, swapOpts) : [];
+    // Which checklist items wrote which files, and which ids a structural
+    // command meant to remove or add — both read by the commit gate below.
+    const gateOwners = new Map(), gateDeclared = new Map();
+    for (const s of swaps) {
+      const it = tedItems && tedItems[s.n - 1];
+      if (!it) continue;
+      for (const f of s.files || []) {
+        const real = GJ.realPath(typeof f === "string" ? f : (f.rel || f.path || ""));
+        (gateOwners.get(real) || gateOwners.set(real, new Set()).get(real)).add(it);
+      }
+    }
     job.textSwaps = swaps;
     // Recorded on the job so the outcome can say a blind swap was declined.
     // Silence here would be the same failure in a quieter form: the change still
@@ -12424,6 +12436,13 @@ async function runEditJob(job) {
         // A removal names what it took out, so the outcome can say it in words
         // and a person can see at a glance it was the right block.
         const owner = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+        const real = GJ.realPath(f.path);
+        if (owner) (gateOwners.get(real) || gateOwners.set(real, new Set()).get(real)).add(owner);
+        if (wrote && Array.isArray(wrote.idsRemoved)) {
+          const d = gateDeclared.get(real) || gateDeclared.set(real, { removed: new Set(), added: new Set() }).get(real);
+          wrote.idsRemoved.forEach((x) => d.removed.add(x));
+          wrote.idsAdded.forEach((x) => d.added.add(x));
+        }
         if (owner && wrote && Array.isArray(wrote.removedText) && wrote.removedText.length) owner.removed = (owner.removed || []).concat(wrote.removedText);
         } catch (e) {
           // On a checklist run one item's failure is that item's answer, not
@@ -12445,7 +12464,40 @@ async function runEditJob(job) {
         if (!fs.existsSync(path.join(themeAbs, req))) throw new Error(`edit would remove required ${req} — aborted`);
       }
     };
+    // The commit gate (ported from the support agent's ResourceValidator): every
+    // changed resource file, before against after, for the breakages that pass
+    // every other check — a reprinted page, an emptied section, a short row, a
+    // link written into the words, a changed git_id, an image that does not
+    // exist. A file that fails goes back to how it was, and the items that
+    // touched it say why, instead of a broken beta page someone has to notice.
+    const runGate = async () => {
+      if (!gitops) return;
+      const st = (await run("git status --porcelain -- resources", tmp)).stdout || "";
+      const files = st.split(/\r?\n/).map((l) => l.slice(3).trim().replace(/^"|"$/g, "")).filter((f) => /\.json$/.test(f));
+      for (const file of files) {
+        const abs = path.join(tmp, file);
+        let before = null;
+        // sh() never throws: a file new in this change has no HEAD version, and
+        // reading its failed `git show` as "" would restore it as an empty file.
+        const shown = await run(`git show "HEAD:${file}"`, tmp);
+        if (shown.code === 0) before = shown.stdout;
+        const after = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : null;
+        const problems = GATE.validateFile(file, before, after, {
+          declared: gateDeclared.get(file), exists: (rel) => fs.existsSync(path.join(tmp, rel)) });
+        if (!problems.length) continue;
+        // Back through git, so the file keeps the line endings this checkout uses.
+        if (before === null) fs.rmSync(abs, { force: true });
+        else await run(`git checkout HEAD -- "${file}"`, tmp);
+        job.gateRefused = (job.gateRefused || []).concat({ file, problems });
+        console.warn(`edit job ${job.draftId}: the safety check undid ${file} —`, problems[0]);
+        for (const it of gateOwners.get(file) || []) {
+          it.result = { status: "not_done", note: `stopped by the safety check, nothing was changed for it: ${problems[0]}` };
+        }
+      }
+      ({ manifest, source } = scanTheme());
+    };
     if (plan.files.length) await applyPlan(plan);
+    await runGate();
     jobStep(job, 2, "done", plan.files.length
       ? `${plan.files.length} file(s) written`
       : `${swaps.length} exact swap(s) applied — no model rewrite needed`);
@@ -12497,6 +12549,7 @@ async function runEditJob(job) {
         plan2.files = (plan2.files || []).filter(f => f && f.path && allowed(f.path)).slice(0, 6);
         if (plan2.files.length) {
           await applyPlan(plan2, retryBrief);
+          await runGate();
           job.retried = true;
           job.editPlan = [...job.editPlan, ...plan2.files.map(f => ({ path: f.path, op: f.op }))]
             .filter((f, i, a) => a.findIndex((x) => x.path === f.path) === i);
