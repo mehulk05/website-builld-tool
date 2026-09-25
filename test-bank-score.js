@@ -19,7 +19,7 @@ const kase = {
     { id: "menu", quote: "In the header, please change the menu \"Concerns\" to \"Focus Areas\"", capability: "menu", expect: { action: "do", pages: ["header"] } },
     { id: "brian", quote: "Under Brian, it should say \"Clinical Director\"", capability: "text", expect: { action: "do", pages: ["/meet-the-providers/"] } },
     { id: "blur", quote: "have the image cropped or blurred and have the nurse removed", capability: "image-edit", expect: { action: "person" } },
-    { id: "move", quote: "move the Benefits section under the How It Works section", capability: "link", expect: { action: "do", pages: ["/a/"] } },
+    { id: "move", quote: "move the Benefits section under the How It Works section", capability: "setting", expect: { action: "do", pages: ["/a/"] } },
   ],
 };
 

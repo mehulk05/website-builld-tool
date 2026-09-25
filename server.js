@@ -6670,7 +6670,11 @@ function tedItemFiles(root, it, pages) {
     if (p === "header" || p === "footer") {
       const tdir = path.join(root, "resources", "templates");
       if (fs.existsSync(tdir)) {
-        for (const slug of fs.readdirSync(tdir)) if (slug.toLowerCase().includes(p)) out.push(`resources/templates/${slug}/elementor.json::doc`);
+        for (const slug of fs.readdirSync(tdir)) {
+          if (!slug.toLowerCase().includes(p)) continue;
+          out.push(`resources/templates/${slug}/elementor.json::doc`);
+          if (it.kind === "link") out.push(`resources/templates/${slug}/elementor.json::links`);
+        }
       }
       if (p === "header") out.push("resources/menus.json::doc");
       continue;
@@ -6680,6 +6684,7 @@ function tedItemFiles(root, it, pages) {
     const dir = TED_INV.repoDirFor(root, slug) || (p === "/" ? TED_INV.repoDirFor(root, "home") : null);
     if (!dir) continue;
     out.push(`${dir}/elementor.json::doc`);
+    if (it.kind === "link") out.push(`${dir}/elementor.json::links`);
     if (/^(style|layout|section)$/.test(it.kind)) out.push(`${dir}/elementor.json::css`);
     // The shared blocks this page shows — a CTA, a logo strip, a form, the
     // provider popups. Their words are not in the page's file, so without
@@ -6688,11 +6693,17 @@ function tedItemFiles(root, it, pages) {
       if (!(it.shared || (it.shared = [])).some((x) => x.dir === t.dir)) it.shared.push(t);
       out.push(`${t.dir}/elementor.json::doc`);
       if (/^(layout|section)$/.test(it.kind)) out.push(`${t.dir}/elementor.json::layout`);
+      if (it.kind === "link") out.push(`${t.dir}/elementor.json::links`);
     }
     if (/^(layout|section)$/.test(it.kind)) {
       const own = refs.filter((slug) => !dir.endsWith(`/${slug}`));
       out.push(`${dir}/elementor.json::layout${own.length ? "@" + own.join(",") : ""}`);
     }
+  }
+  // "Route every Book Now button to…", "all links to the old site": one command
+  // over the whole site instead of one model call per page against a file cap.
+  if (it.kind === "link" && ((it.pages || []).length >= 4 || /\b(all|every|throughout|site-?wide|across|anywhere)\b/i.test(`${it.quote} ${it.instruction}`))) {
+    out.unshift("resources/site.json::links");
   }
   return [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
 }
@@ -11183,6 +11194,7 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - Inside a block whose key is "html" you are editing raw page HTML — headers, footers, sections and their inline styles all live there. Any other key is one Elementor field: plain text or light inline HTML only.
 - A path ending "::css" is that page's stylesheet. "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link — its header says how to rename, relink, remove ([[REMOVE]]) or add an item.
 - To ADD a section to a page, insert one new block using the literal id "new" and key "html", positioned after the block it should follow.
+- A path ending "::links" is every link on a page (and every button, image or card that could have one) with where it goes; "resources/site.json::links" is the same for the WHOLE SITE, grouped by target. Use them — never ::doc — to change where something points, make an image or card clickable, open in the same or a new tab, remove a link, turn words in a paragraph into a link, or re-point every link to one target at once ("all Book Now buttons" → the site-wide view, one RELINK command). You do not rewrite the list: return the view with LINK / UNLINK / TAB / RELINK / LINK WORDS commands added at the end, exactly as its header shows. Write this site's own pages as {{SITE_URL}}/<path>/.
 - A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
 - Do not touch image URLs, element ids, class names or the site's palette unless the request is explicitly about them.`;
@@ -12465,6 +12477,9 @@ async function runEditJob(job) {
           wrote.idsAdded.forEach((x) => d.added.add(x));
         }
         if (owner && wrote && Array.isArray(wrote.removedText) && wrote.removedText.length) owner.removed = (owner.removed || []).concat(wrote.removedText);
+        if (owner && wrote && Array.isArray(wrote.changed) && wrote.changed.length && wrote.changed[0].to !== undefined) owner.linked = (owner.linked || []).concat(wrote.changed);
+        // A site-wide links change writes many pages; each is this item's.
+        if (owner && wrote && Array.isArray(wrote.files)) for (const rf of wrote.files) (gateOwners.get(rf) || gateOwners.set(rf, new Set()).get(rf)).add(owner);
         } catch (e) {
           // On a checklist run one item's failure is that item's answer, not
           // the whole run's. Anything else fails the run as it always did.

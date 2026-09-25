@@ -10,7 +10,7 @@ const CAPABILITIES = {
   menu:           { status: "yes",     what: "rename, relink, add or remove a menu item",                                     since: "PR #21" },
   style:          { status: "partial", what: "spacing, font size/weight/colour, letter spacing, shadows, hover, backgrounds — via page CSS only" },
   responsive:     { status: "partial", what: "mobile/tablet-only fixes — via CSS media queries only" },
-  link:           { status: "no",      what: "where a button or link on a page points; broken links" },
+  link:           { status: "yes",     what: "where a button, image, card or menu item points; every link to one target at once; same/new tab; broken links", since: "link commands (::links)" },
   "image-reuse":  { status: "no",      what: "swap an image for one already on the site, crop/position an image" },
   "image-upload": { status: "no",      what: "put an image the requester attached onto the site" },
   section:        { status: "yes",     what: "move, remove, duplicate or reorder sections/blocks; copy a section or a design from another page", since: "section commands (::layout)" },
