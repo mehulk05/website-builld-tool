@@ -13,6 +13,7 @@ const zlib = require("zlib");
 // files. See gitops-json.js for why the pipeline is adapted rather than forked.
 const GJ = require("./gitops-json");
 const GATE = require("./gitops-validate");
+const JMERGE = require("./gitops-merge");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -12776,6 +12777,38 @@ function undoConflictMessage({ files = [], later = [], src = "edit" } = {}) {
   ].join(" ");
 }
 
+// Resolves a conflicted revert by merging each clashing JSON file as a tree:
+// base = the file right after the change, ours = right before it (what the
+// undo restores), theirs = the file now. Every clashing file must be JSON and
+// merge cleanly, or nothing is resolved and the caller refuses as before.
+async function undoByJsonMerge(tmp, full, run) {
+  const clashed = (await run("git diff --name-only --diff-filter=U", tmp)).stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (!clashed.length || !clashed.every((file) => /\.json$/i.test(file))) return { ok: false, conflicts: [] };
+  const show = async (rev, file) => {
+    const x = await run(`git show "${rev}:${file}"`, tmp);
+    if (x.code) return undefined;
+    try { return JSON.parse(x.stdout); } catch (e) { return null; }
+  };
+  const results = [];
+  const conflicts = [];
+  for (const file of clashed) {
+    const base = await show(full, file), ours = await show(`${full}^1`, file), now = await show("HEAD", file);
+    if (base === null || ours === null || now === null) return { ok: false, conflicts: [`${file} is not valid JSON on one side`] };
+    const m = JMERGE.merge(base, ours, now);
+    if (m.merged === undefined) { conflicts.push(...m.conflicts.map((c) => `${file}: ${c}`)); continue; }
+    results.push({ file, merged: m.merged });
+  }
+  if (conflicts.length) return { ok: false, conflicts };
+  for (const { file, merged } of results) {
+    // Written in the file's own format (indent, escaping, line endings), read
+    // off the current version, so the undo's diff is only the undo.
+    await run(`git checkout HEAD -- "${file}"`, tmp);
+    GJ.writeJson(path.join(tmp, file), merged);
+    await run(`git add -- "${file}"`, tmp);
+  }
+  return { ok: true, files: results.map((x) => x.file), conflicts: [] };
+}
+
 async function runRestoreJob(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
@@ -12822,6 +12855,20 @@ async function runRestoreJob(job) {
       // was the mainline. Left alone, that refusal read as "edited again since".
       const parents = (await run(`git rev-list --parents -n 1 ${full}`, tmp)).stdout.trim().split(/\s+/).length - 1;
       r = await run(`git revert --no-commit ${parents > 1 ? "-m 1 " : ""}${full}`, tmp);
+      // A line-based revert collides with the WordPress admin syncs that keep
+      // rewriting the same JSON files. Merge the trees instead: take the change
+      // out, keep everything that landed since, and stop only where both
+      // changed the same value.
+      if (r.code) {
+        const resolved = await undoByJsonMerge(tmp, full, run);
+        if (resolved.ok) {
+          r = { code: 0 };
+          job.undoMerged = resolved.files;
+          jobStep(job, 1, "running", `Undone by merging ${resolved.files.length} file(s) that were edited again since`);
+        } else if (resolved.conflicts.length) {
+          job.undoConflicts = resolved.conflicts.slice(0, 10);
+        }
+      }
       if (r.code) {
         // Which files clashed, and what changed them after the edit — read
         // before the revert is abandoned, so the refusal can say what actually
@@ -23881,6 +23928,7 @@ module.exports = {
   applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall,
+  undoByJsonMerge,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
   tedClients, tedClientIdFor, tedSiteFields, tedRepoUsable, withTedFields, resolveClientSite,
   tedResolveSubtaskRequest, tedTaskComments, isEmailSubtask, TED_EMAIL_SUFFIX, TED_AUTOMATION_MARK,
