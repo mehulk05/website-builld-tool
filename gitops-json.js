@@ -23,6 +23,7 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
+const LAYOUT = require("./gitops-layout");
 
 const SEP = "::";
 
@@ -331,6 +332,7 @@ function readVirtual(root, rel) {
   const j = readJson(abs);
   if (base === "elementor.json") {
     if (s.sel === "css") return String((j.document_settings || {}).custom_css || "");
+    if (LAYOUT.parseSelector(s.sel)) return LAYOUT.renderLayout(root, rel, s.sel);
     if (s.sel === "audit") {
       const blocks = collectBlocks(j).filter((b) => b.entries.length || blockImage(b.settings) || blockLink(b.settings));
       return blocks.length ? renderAudit(blocks) : "";
@@ -373,6 +375,8 @@ function writeVirtual(root, rel, content) {
       j.document_settings = j.document_settings || {};
       j.document_settings.custom_css = content;
       report = { updated: 1 };
+    } else if (LAYOUT.parseSelector(s.sel)) {
+      report = LAYOUT.applyLayout(j, content, root, s.file);
     } else {                                        // ::doc and ::audit both fold back through applyDoc
       report = applyDoc(j, content);
       if (!report.updated && !report.added) {

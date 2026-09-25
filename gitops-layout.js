@@ -1,0 +1,457 @@
+// The ::layout view — a page's STRUCTURE, and commands to change it.
+//
+// ::doc lets a model change words; nothing let it change where things are. Yet
+// a fifth of real revision requests are about structure: "move Benefits under
+// How It Works", "remove the Meet Our Team section", "use the same design as the
+// West Des Moines page", "add this button to the other location's page too".
+//
+// Structure is not edited by rewriting it. A model handed a tree to rewrite will
+// drop a branch when it runs short of output, and a dropped branch is a deleted
+// section. So the view is an outline to READ, and the change is a short list of
+// commands the model writes under it:
+//
+//   MOVE <id> BEFORE|AFTER <id>          MOVE <id> INTO <container> [FIRST|LAST]
+//   REMOVE <id>                          DUPLICATE <id> [BEFORE|AFTER <id> | INTO <container> FIRST|LAST]
+//   COPY <slug>:<id> BEFORE|AFTER <id>   COPY <slug>:<id> INTO <container> [FIRST|LAST]
+//   REPLACE <id> WITH [<slug>:]<id>      HIDE|SHOW <id> ON desktop,tablet,mobile
+//
+// Every command is checked before any is applied, and one bad command refuses
+// the lot: half of a reorder is a page nobody asked for.
+//
+// A virtual path is "<page>/elementor.json::layout", or "::layout@a,b" to also
+// list pages a and b as places a section may be copied FROM (their outline is
+// shown for reference; they are never written).
+"use strict";
+const fs = require("fs");
+const path = require("path");
+
+const DOC_DIRS = ["pages", "astra-portfolios", "templates", "posts", "products"];
+const DEVICES = ["desktop", "tablet", "mobile"];
+const VERBS = ["MOVE", "REMOVE", "DUPLICATE", "COPY", "REPLACE", "HIDE", "SHOW"];
+
+function parseSelector(sel) {
+  const m = String(sel || "").match(/^layout(?:@([a-z0-9,_-]+))?$/i);
+  if (!m) return null;
+  return { refs: m[1] ? m[1].split(",").filter(Boolean) : [] };
+}
+
+// The elementor.json of another resource, by slug, whichever tier it is in.
+function docFileFor(root, slug) {
+  for (const d of DOC_DIRS) {
+    const f = path.join(root, "resources", d, slug, "elementor.json");
+    if (fs.existsSync(f)) return f;
+  }
+  return null;
+}
+
+// ---- the outline --------------------------------------------------------------
+const strip = (s) => String(s == null ? "" : s).replace(/<[^>]+>/g, " ").replace(/&nbsp;|&#160;/g, " ")
+  .replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+
+function widgetLabel(el) {
+  const s = el.settings || {};
+  const t = el.widgetType || "widget";
+  const text = strip(s.title || s.title_text || s.editor || s.text || s.button_text || s.html || s.description_text || "");
+  if (t === "image" && s.image && s.image.url) return `image ${path.basename(String(s.image.url))}`;
+  if (t === "template") return `template ${s.template_id || ""}`.trim();
+  const rows = Object.values(s).find((v) => Array.isArray(v) && v.length && typeof v[0] === "object");
+  const extra = rows && !text ? ` (${rows.length} items: ${clip(rows.map((r) => strip(r.text || r.title || r.item_title || r.tab_title || "")).filter(Boolean).join(" / "), 60)})` : "";
+  return `${t}${text ? ` "${clip(text, 60)}"` : ""}${extra}`;
+}
+// A container is named by the first words inside it, which is what a sender
+// calls a section: "the Benefits section".
+function firstText(el) {
+  for (const c of el.elements || []) {
+    if (c.elType === "widget") {
+      const s = c.settings || {};
+      const t = strip(s.title || s.title_text || s.editor || s.text || s.html || "");
+      if (t) return t;
+    } else {
+      const t = firstText(c);
+      if (t) return t;
+    }
+  }
+  return "";
+}
+function hiddenOn(el) {
+  const s = el.settings || {};
+  return DEVICES.filter((d) => s[`hide_${d}`] === `hidden-${d}`);
+}
+function outline(elements, maxDepth = 99) {
+  const lines = [];
+  const walk = (el, depth) => {
+    if (!el || typeof el !== "object") return;
+    const pad = "  ".repeat(depth);
+    const hid = hiddenOn(el);
+    const flag = hid.length ? `  [hidden on ${hid.join(", ")}]` : "";
+    if (el.elType === "widget") lines.push(`${pad}[${el.id}] ${widgetLabel(el)}${flag}`);
+    else {
+      const kids = (el.elements || []).length;
+      const name = firstText(el);
+      lines.push(`${pad}[${el.id}] ${depth === 0 ? "SECTION" : el.elType || "container"}${name ? ` "${clip(name, 50)}"` : ""} (${kids} inside)${flag}`);
+      if (depth < maxDepth) for (const c of el.elements || []) walk(c, depth + 1);
+    }
+  };
+  for (const el of elements || []) walk(el, 0);
+  return lines.join("\n");
+}
+
+function header(rel, refs) {
+  return [
+    `<!-- G99 LAYOUT VIEW of ${rel}`,
+    "",
+    "     The page's structure, top to bottom. Each line is one element: [id] what it is.",
+    "     Indentation is nesting. A top-level SECTION is what a person calls a section.",
+    "",
+    "     You do not edit the outline. To change the structure, return this view with",
+    "     commands added at the very end, one per line, using ids from the outline:",
+    "",
+    "       MOVE <id> BEFORE <id>        MOVE <id> AFTER <id>        MOVE <id> INTO <id> FIRST|LAST",
+    "       REMOVE <id>",
+    "       DUPLICATE <id>               (the copy goes right after it; or add BEFORE|AFTER <id> / INTO <id> FIRST|LAST)",
+    refs.length ? "       COPY <page>:<id> BEFORE|AFTER <id>      COPY <page>:<id> INTO <id> FIRST|LAST" : null,
+    refs.length ? "       REPLACE <id> WITH <page>:<id>           (swap a section for the other page's version — ITS WORDS TOO)" : null,
+    refs.length ? "       REPLACE <id> WITH <page>:<id> KEEP TEXT (the other page's design, THIS page's words. Use it for" : null,
+    refs.length ? "                                               \"same design as\" requests; refused if the pieces differ)" : null,
+    "       HIDE <id> ON mobile          SHOW <id> ON mobile         (devices: desktop, tablet, mobile, comma-separated)",
+    "",
+    "     Write only the commands the request needs, keywords in capitals. Everything except",
+    "     the command lines is ignored, so the outline cannot be damaged. Text is NOT changed here.",
+    "-->",
+    "",
+  ].filter((l) => l !== null).join("\n");
+}
+
+function renderLayout(root, rel, sel) {
+  const s = parseSelector(sel);
+  const file = rel.split("::")[0];
+  const j = JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
+  const out = [header(file, s.refs), outline(j.elements)];
+  for (const slug of s.refs) {
+    const f = docFileFor(root, slug);
+    if (!f) continue;
+    const other = JSON.parse(fs.readFileSync(f, "utf8"));
+    out.push("", `<!-- REFERENCE — page "${slug}", for COPY and REPLACE only (write it as ${slug}:<id>). This page is not changed.`,
+      outline(other.elements, 2).replace(/--/g, "- -"), "-->");
+  }
+  out.push("", "COMMANDS:", "");
+  return out.join("\n");
+}
+
+// ---- the commands -------------------------------------------------------------
+function parseCommands(text) {
+  const body = String(text || "").replace(/<!--[\s\S]*?-->/g, "");
+  const cmds = [], bad = [];
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^[-*]\s+/, "").replace(/`/g, "");
+    const verb = (line.match(/^([A-Z]+)\b/) || [])[1];
+    if (!verb || !VERBS.includes(verb)) continue;
+    const id = "([A-Za-z0-9]+)", ref = "(?:([a-z0-9_-]+):)?([A-Za-z0-9]+)", where = "(?:\\s+(BEFORE|AFTER)\\s+([A-Za-z0-9]+)|\\s+INTO\\s+([A-Za-z0-9]+)(?:\\s+(FIRST|LAST))?)";
+    let m;
+    const pos = (m, i) => (m[i] ? { rel: m[i], target: m[i + 1] } : m[i + 2] ? { rel: m[i + 3] === "FIRST" ? "FIRST" : "LAST", target: m[i + 2], into: true } : null);
+    if ((m = line.match(new RegExp(`^MOVE\\s+${id}${where}\\s*$`)))) cmds.push({ op: "MOVE", id: m[1], at: pos(m, 2), line });
+    else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}\\s*$`)))) cmds.push({ op: "REMOVE", id: m[1], line });
+    else if ((m = line.match(new RegExp(`^DUPLICATE\\s+${id}(?:${where})?\\s*$`)))) cmds.push({ op: "DUPLICATE", id: m[1], at: pos(m, 2), line });
+    else if ((m = line.match(new RegExp(`^COPY\\s+${ref}${where}\\s*$`)))) cmds.push({ op: "COPY", from: m[1] || "", id: m[2], at: pos(m, 3), line });
+    else if ((m = line.match(new RegExp(`^REPLACE\\s+${id}\\s+WITH\\s+${ref}(\\s+KEEP\\s+TEXT)?\\s*$`)))) cmds.push({ op: "REPLACE", id: m[1], from: m[2] || "", src: m[3], keepText: !!m[4], line });
+    else if ((m = line.match(/^(HIDE|SHOW)\s+([A-Za-z0-9]+)\s+ON\s+([a-z, ]+)$/i))) {
+      const devs = m[3].toLowerCase().split(/[\s,]+/).filter(Boolean);
+      if (devs.every((d) => DEVICES.includes(d))) cmds.push({ op: m[1].toUpperCase(), id: m[2], devices: devs, line });
+      else bad.push(`"${line}": devices are desktop, tablet, mobile`);
+    } else bad.push(`"${line}": not a command this view understands`);
+  }
+  return { cmds, bad };
+}
+
+// Where each element sits: its parent's child list and its index there.
+function locate(elements, id) {
+  const stack = [elements];
+  while (stack.length) {
+    const list = stack.pop();
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i];
+      if (!el || typeof el !== "object") continue;
+      if (String(el.id) === id) return { list, i, el };
+      if (Array.isArray(el.elements)) stack.push(el.elements);
+    }
+  }
+  return null;
+}
+const contains = (el, id) => (el.elements || []).some((c) => String(c.id) === id || contains(c, id));
+const isContainer = (el) => el && el.elType !== "widget";
+
+function allIds(elements, out = new Set()) {
+  for (const el of elements || []) { if (el && el.id) out.add(String(el.id)); allIds(el && el.elements, out); }
+  return out;
+}
+function freshId(taken) {
+  let id;
+  do { id = Math.random().toString(16).slice(2, 9); } while (taken.has(id) || !/[a-f]/.test(id));
+  taken.add(id);
+  return id;
+}
+// A deep copy with every id renewed, and the old→new map, so page CSS written
+// against the originals can follow the copy.
+function cloneFresh(el, taken, map) {
+  const c = JSON.parse(JSON.stringify(el));
+  const walk = (n) => { const nid = freshId(taken); map.set(String(n.id), nid); n.id = nid; (n.elements || []).forEach(walk); };
+  walk(c);
+  return c;
+}
+
+// Page CSS aimed at the copied elements, re-aimed at the copies. Elementor's
+// per-element custom CSS lives in the element's own settings and travels with
+// it; this is the page-level stylesheet, where rules name elements by id.
+function cssBlocks(css) {
+  const out = [];
+  let i = 0, start = 0, depth = 0;
+  for (; i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}") { depth--; if (depth === 0) { out.push(css.slice(start, i + 1)); start = i + 1; } }
+  }
+  return out.map((b) => b.trim()).filter(Boolean);
+}
+function cssFor(css, map) {
+  if (!css || !map.size) return "";
+  const ids = [...map.keys()];
+  const hit = (s) => ids.some((id) => s.includes(`elementor-element-${id}`) || s.includes(`#${id}`) || s.includes(`[data-id="${id}"]`));
+  const swap = (s) => ids.reduce((acc, id) => acc.split(`elementor-element-${id}`).join(`elementor-element-${map.get(id)}`)
+    .split(`[data-id="${id}"]`).join(`[data-id="${map.get(id)}"]`), s);
+  const kept = [];
+  for (const b of cssBlocks(String(css))) {
+    if (!hit(b)) continue;
+    const at = b.match(/^(@[^{]+)\{([\s\S]*)\}$/);
+    if (at) {
+      const inner = cssBlocks(at[2]).filter(hit);
+      if (inner.length) kept.push(`${at[1].trim()} {\n${inner.map(swap).join("\n")}\n}`);
+    } else kept.push(swap(b));
+  }
+  return kept.join("\n");
+}
+
+// A section copied from the other location's page says the other location:
+// "Why West Des Moines Residents Choose Us" on the Grimes page, a button to the
+// West Des Moines booking page. Location pages are "<service>-in-<place>-<st>",
+// so the place is read off both slugs and swapped in every string the copy
+// carries — wording in the case it was written in, and URL slugs.
+function placeOf(slug) {
+  const m = String(slug || "").match(/^.*-in-([a-z0-9-]+?)(?:-[a-z]{2})?$/);
+  return m ? m[1] : null;
+}
+function localize(node, fromSlug, toSlug) {
+  const a = placeOf(fromSlug), b = placeOf(toSlug);
+  if (!a || !b || a === b) return 0;
+  const words = (p) => p.split("-");
+  const title = (p) => words(p).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+  const re = new RegExp(`\\b${words(a).join("[ -]")}\\b`, "gi");
+  let n = 0;
+  const swap = (s) => s.replace(re, (hit) => {
+    n++;
+    if (hit.includes("-")) return b;                                // a URL slug
+    if (hit === hit.toUpperCase()) return title(b).toUpperCase();
+    if (hit === hit.toLowerCase()) return words(b).join(" ");
+    return title(b);
+  });
+  const walk = (v) => {
+    if (typeof v === "string") return swap(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") { for (const k of Object.keys(v)) if (k !== "id") v[k] = walk(v[k]); return v; }
+    return v;
+  };
+  walk(node);
+  return n;
+}
+const slugOfFile = (file) => path.basename(path.dirname(String(file || "")));
+
+// "Use the same design as the other location's page" is a request about
+// design: the two locations' pages are written separately, on purpose, and
+// taking the other page's section wholesale would put its words — and the
+// duplicate-content problem the separate copy exists to avoid — on this page.
+// KEEP TEXT takes the other section's structure and styling and pours this
+// section's own words into it, widget by widget in order. It only works when
+// the two hold the same pieces (two headings, three list items…); otherwise
+// words would be lost or invented, so it refuses and says what differs.
+const TEXT_FIELDS = ["title", "editor", "text", "button_text", "title_text", "description_text", "html", "caption",
+  "testimonial_content", "testimonial_name", "testimonial_job", "alert_title", "alert_description", "inner_text"];
+const ROW_FIELDS = ["text", "title", "item_title", "item_description", "description", "content", "tab_title", "tab_content"];
+// Not design either: where a button goes, and the ids a booking popup or a
+// form is wired to ("button_css_id": "blvd_booking" is what opens the booking
+// widget on these sites). This page's own are kept.
+const FUNCTION_FIELDS = ["link", "button_link", "website_link", "url", "link_to", "cta_link",
+  "button_css_id", "_element_id", "template_id", "form_id", "shortcode"];
+function widgetsOf(el, out = []) {
+  for (const c of el.elements || []) { if (c.elType === "widget") out.push(c); else widgetsOf(c, out); }
+  return out;
+}
+function carriesText(w) {
+  const s = w.settings || {};
+  return TEXT_FIELDS.some((k) => typeof s[k] === "string" && s[k].trim())
+    || Object.values(s).some((v) => Array.isArray(v) && v.some((r) => r && typeof r === "object" && ROW_FIELDS.some((k) => typeof r[k] === "string" && r[k].trim())));
+}
+function keepText(own, copy) {
+  const mine = widgetsOf(own).filter(carriesText), theirs = widgetsOf(copy).filter(carriesText);
+  const sig = (ws) => ws.map((w) => w.widgetType).join(", ");
+  if (sig(mine) !== sig(theirs)) {
+    return `the two sections hold different pieces (this page: ${sig(mine) || "none"}; the other: ${sig(theirs) || "none"}), so this page's words cannot be kept as they are`;
+  }
+  mine.forEach((m, i) => {
+    const a = m.settings || {}, b = theirs[i].settings = theirs[i].settings || {};
+    for (const k of TEXT_FIELDS.concat(FUNCTION_FIELDS)) if (k in a || k in b) { if (k in a) b[k] = JSON.parse(JSON.stringify(a[k])); else delete b[k]; }
+    for (const [k, rows] of Object.entries(a)) {
+      if (!Array.isArray(rows) || !Array.isArray(b[k])) continue;
+      rows.forEach((r, j) => {
+        if (!r || typeof r !== "object") return;
+        if (!b[k][j]) b[k][j] = JSON.parse(JSON.stringify(r));
+        else for (const f of ROW_FIELDS) if (f in r) b[k][j][f] = r[f];
+      });
+      b[k].length = rows.length;
+    }
+  });
+  // Widgets with no words that still point somewhere: an embedded template
+  // (a location's own hero or booking block), a form, a shortcode.
+  for (const t of ["template", "form", "shortcode"]) {
+    const a = widgetsOf(own).filter((w) => w.widgetType === t), b = widgetsOf(copy).filter((w) => w.widgetType === t);
+    a.forEach((w, i) => {
+      if (!b[i]) return;
+      b[i].settings = b[i].settings || {};
+      for (const k of FUNCTION_FIELDS) if (w.settings && k in w.settings) b[i].settings[k] = JSON.parse(JSON.stringify(w.settings[k]));
+    });
+  }
+  return "";
+}
+
+function sameBarIds(a, b) {
+  const bare = (el) => JSON.stringify(el, (k, v) => (k === "id" ? undefined : v));
+  return bare(a) === bare(b);
+}
+
+function place(elements, node, at, fallback) {
+  if (!at) { fallback.list.splice(fallback.i + 1, 0, node); return; }
+  const t = locate(elements, at.target);
+  // Only reachable when an earlier command moved the target inside the element
+  // now being placed — refused rather than lost.
+  if (!t) throw new Error(`${at.target} is no longer on the page where this command expects it`);
+  if (at.into) { t.el.elements = t.el.elements || []; if (at.rel === "FIRST") t.el.elements.unshift(node); else t.el.elements.push(node); }
+  else t.list.splice(at.rel === "BEFORE" ? t.i : t.i + 1, 0, node);
+}
+
+/**
+ * Applies the commands in a returned ::layout view to the parsed page.
+ * @param doc   the page's elementor.json, parsed (changed in place)
+ * @param text  the view as the model returned it
+ * @param root  the repository, for COPY/REPLACE from another page
+ */
+function applyLayout(doc, text, root, file) {
+  const { cmds, bad } = parseCommands(text);
+  if (bad.length) throw new Error(`${file}: layout command(s) not understood — ${bad.slice(0, 3).join("; ")}`);
+  if (!cmds.length) throw new Error(`${file}: no layout commands came back`);
+  const elements = doc.elements = Array.isArray(doc.elements) ? doc.elements : [];
+  const others = new Map();
+  const sourceDoc = (slug) => {
+    if (!slug) return doc;
+    if (!others.has(slug)) {
+      const f = root && docFileFor(root, slug);
+      others.set(slug, f ? JSON.parse(fs.readFileSync(f, "utf8")) : null);
+    }
+    return others.get(slug);
+  };
+
+  // Check everything first, against the page as each command will find it:
+  // commands run in order, so a later one may name an element an earlier one
+  // moved, but never one an earlier one removed.
+  const removed = new Set();
+  const problems = [];
+  const exists = (id) => !removed.has(id) && !!locate(elements, id);
+  const checkAt = (c, at) => {
+    if (!at) return;
+    if (!exists(at.target)) problems.push(`${c.line}: there is no element ${at.target} on this page`);
+    else if (at.into && !isContainer(locate(elements, at.target).el)) problems.push(`${c.line}: ${at.target} is a widget — only a section or container can hold other elements`);
+  };
+  for (const c of cmds) {
+    if (["MOVE", "REMOVE", "DUPLICATE", "REPLACE", "HIDE", "SHOW"].includes(c.op) && !exists(c.id)) { problems.push(`${c.line}: there is no element ${c.id} on this page`); continue; }
+    if (c.op === "MOVE") {
+      checkAt(c, c.at);
+      if (c.at && (c.at.target === c.id || contains(locate(elements, c.id).el, c.at.target))) problems.push(`${c.line}: cannot move an element into or next to itself`);
+    }
+    if (c.op === "DUPLICATE") checkAt(c, c.at);
+    if (c.op === "COPY" || c.op === "REPLACE") {
+      const from = c.from;
+      const src = sourceDoc(from);
+      const srcId = c.op === "COPY" ? c.id : c.src;
+      if (!src) problems.push(`${c.line}: there is no page "${from}"`);
+      else if (!locate(src.elements || [], srcId)) problems.push(`${c.line}: there is no element ${srcId} on ${from || "this page"}`);
+      if (c.op === "COPY") {
+        if (!c.at) problems.push(`${c.line}: say where the copy goes (BEFORE, AFTER or INTO)`);
+        else checkAt(c, c.at);
+      }
+      if (c.keepText && src && locate(src.elements || [], srcId)) {
+        const why = keepText(locate(elements, c.id).el, JSON.parse(JSON.stringify(locate(src.elements, srcId).el)));
+        if (why) problems.push(`${c.line}: ${why}`);
+      }
+    }
+    if (c.op === "REMOVE" || c.op === "REPLACE") {
+      const el = locate(elements, c.id).el;
+      removed.add(c.id);
+      for (const id of allIds(el.elements)) removed.add(id);
+    }
+  }
+  if (problems.length) throw new Error(`${file}: layout not changed — ${problems.slice(0, 3).join("; ")}`);
+
+  const taken = allIds(elements);
+  const css = [];
+  const pageCss = () => String((doc.document_settings || {}).custom_css || "");
+  const report = { updated: 0, moved: 0, removed: 0, added: 0, hidden: 0 };
+  for (const c of cmds) {
+    if (c.op === "MOVE") {
+      const cur = locate(elements, c.id);
+      cur.list.splice(cur.i, 1);
+      place(elements, cur.el, c.at, null);
+      report.moved++;
+    } else if (c.op === "REMOVE") {
+      const cur = locate(elements, c.id);
+      cur.list.splice(cur.i, 1);
+      report.removed++;
+    } else if (c.op === "DUPLICATE") {
+      const cur = locate(elements, c.id);
+      const map = new Map();
+      const copy = cloneFresh(cur.el, taken, map);
+      place(elements, copy, c.at, cur);
+      css.push(cssFor(pageCss(), map));
+      report.added++;
+    } else if (c.op === "COPY" || c.op === "REPLACE") {
+      const src = sourceDoc(c.from);
+      const orig = locate(src.elements || [], c.op === "COPY" ? c.id : c.src).el;
+      const map = new Map();
+      const copy = cloneFresh(orig, taken, map);
+      if (c.keepText) keepText(locate(elements, c.id).el, copy);
+      if (c.from) report.localized = (report.localized || 0) + localize(copy, c.from, slugOfFile(file));
+      // Already the same design: replacing it would only renew its ids — and
+      // break any page CSS aimed at the old ones — for no visible change.
+      if (c.op === "REPLACE" && sameBarIds(locate(elements, c.id).el, copy)) { report.unchanged = (report.unchanged || 0) + 1; continue; }
+      css.push(cssFor(String((src.document_settings || {}).custom_css || ""), map));
+      if (c.op === "COPY") place(elements, copy, c.at, null);
+      else { const cur = locate(elements, c.id); cur.list.splice(cur.i, 1, copy); report.removed++; }
+      report.added++;
+    } else if (c.op === "HIDE" || c.op === "SHOW") {
+      const el = locate(elements, c.id).el;
+      el.settings = el.settings && typeof el.settings === "object" && !Array.isArray(el.settings) ? el.settings : {};
+      for (const d of c.devices) {
+        if (c.op === "HIDE") el.settings[`hide_${d}`] = `hidden-${d}`;
+        else delete el.settings[`hide_${d}`];
+      }
+      report.hidden++;
+    }
+    report.updated++;
+  }
+  if (!report.updated) throw new Error(`${file}: layout not changed — every section named already matches the other page`);
+  const addCss = css.filter(Boolean).join("\n");
+  if (addCss) {
+    doc.document_settings = doc.document_settings || {};
+    const cur = pageCss();
+    doc.document_settings.custom_css = cur + (cur && !cur.endsWith("\n") ? "\n" : "") + addCss + "\n";
+  }
+  return report;
+}
+
+module.exports = { parseSelector, renderLayout, applyLayout, parseCommands, outline, cssFor, docFileFor, localize, placeOf };
