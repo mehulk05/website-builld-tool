@@ -1,0 +1,9 @@
+{
+  "id": "ted-74649",
+  "source": { "kind": "ted", "taskId": 74649 },
+  "site": "sage",
+  "requestedAt": "2026-09-24",
+  "items": [
+    { "id": "remove-blog", "quote": "Remove the blog from the menu", "capability": "menu", "expect": { "action": "do", "pages": ["header"] } }
+  ]
+}

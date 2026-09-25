@@ -1,0 +1,24 @@
+{
+  "id": "optimize-bc-0921-results-images",
+  "source": { "kind": "basecamp", "bucket": 42315641, "comment": "2026-09-21T22:18:08Z", "by": "Douglas Modesto" },
+  "site": "optimize",
+  "requestedAt": "2026-09-21",
+  "request": {
+    "title": "Beta site feedback",
+    "text": "Hi team,\nSee this link for a google folder with a few images:\nhttps://drive.google.com/drive/folders/1e52PkXYdc4M1nIRwIrGypJu1a-ElAQf6?usp=sharing\nPlease add the images according to the list below:\nAdria Facial Rebalancing – Front View — Dermal Fillers and Sculptra pages\nFacial Rebalancing – Adria, 40s — Dermal Fillers and Sculptra pages\nFacial Rebalancing – Late 40s Patient — Dermal Fillers and Sculptra pages\nFacial Rebalancing – 30s Patient — Neurotoxin page only\nFacial Rebalancing – Older Patient — Dermal Fillers and Sculptra pages\nBefore & After – Lips — Dermal Fillers page only\nNOTE: add the images to the section \"Results and Timeline\""
+  },
+  "items": [
+    { "id": "adria-front", "quote": "Adria Facial Rebalancing – Front View — Dermal Fillers and Sculptra pages", "capability": "image-upload",
+      "expect": { "action": "person", "pages": ["/services/dermal-fillers-in-west-des-moines-ia/", "/services/dermal-fillers-in-grimes-ia/", "/services/sculptra-in-west-des-moines-ia/", "/services/sculptra-in-grimes-ia/"] } },
+    { "id": "adria-40s", "quote": "Facial Rebalancing – Adria, 40s — Dermal Fillers and Sculptra pages", "capability": "image-upload",
+      "expect": { "action": "person", "pages": ["/services/dermal-fillers-in-west-des-moines-ia/", "/services/dermal-fillers-in-grimes-ia/", "/services/sculptra-in-west-des-moines-ia/", "/services/sculptra-in-grimes-ia/"] } },
+    { "id": "late-40s", "quote": "Facial Rebalancing – Late 40s Patient — Dermal Fillers and Sculptra pages", "capability": "image-upload",
+      "expect": { "action": "person", "pages": ["/services/dermal-fillers-in-west-des-moines-ia/", "/services/dermal-fillers-in-grimes-ia/", "/services/sculptra-in-west-des-moines-ia/", "/services/sculptra-in-grimes-ia/"] } },
+    { "id": "30s", "quote": "Facial Rebalancing – 30s Patient — Neurotoxin page only", "capability": "image-upload",
+      "expect": { "action": "person", "pages": ["/services/neurotoxins-in-west-des-moines-ia/", "/services/neurotoxins-in-grimes-ia/"] } },
+    { "id": "older", "quote": "Facial Rebalancing – Older Patient — Dermal Fillers and Sculptra pages", "capability": "image-upload",
+      "expect": { "action": "person", "pages": ["/services/dermal-fillers-in-west-des-moines-ia/", "/services/dermal-fillers-in-grimes-ia/", "/services/sculptra-in-west-des-moines-ia/", "/services/sculptra-in-grimes-ia/"] } },
+    { "id": "lips", "quote": "Before & After – Lips — Dermal Fillers page only", "capability": "image-upload",
+      "expect": { "action": "person", "pages": ["/services/dermal-fillers-in-west-des-moines-ia/", "/services/dermal-fillers-in-grimes-ia/"] } }
+  ]
+}

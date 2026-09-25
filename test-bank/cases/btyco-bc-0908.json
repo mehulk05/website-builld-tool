@@ -1,0 +1,15 @@
+{
+  "id": "btyco-bc-0908",
+  "source": { "kind": "basecamp", "bucket": 34601076, "todo": 10262130159, "comment": "2026-09-08T14:21:03Z", "by": "Jefferson San Miguel" },
+  "site": "btyco",
+  "requestedAt": "2026-09-08",
+  "request": {
+    "title": "Client feedback - Beauty Co",
+    "text": "[Screenshot 1]\nPlease update the title to just\nSHOP\n[Screenshot 2]"
+  },
+  "items": [
+    { "id": "shop-title", "quote": "Please update the title to just SHOP", "hint": "shop page title heading",
+      "capability": "text", "needsImage": true, "expect": { "action": "do" }, "acceptActions": ["do", "question"],
+      "note": "Only the screenshot says which title; the team changed the shop page heading." }
+  ]
+}

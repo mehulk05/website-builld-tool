@@ -41,3 +41,7 @@ scratch-*.js
 
 # Personal Claude Code settings (permissions etc). Not team-wide.
 .claude/settings.local.json
+
+# Test bank: cached TED screenshots (client material) and model run outputs.
+test-bank/cache/
+test-bank/results/

@@ -1,0 +1,400 @@
+{
+ "name": "btyco",
+ "businessName": "Beauty Co",
+ "liveUrl": "https://btyco.gogroth.com",
+ "repo": "G99agency/btyco.com",
+ "branch": "beta",
+ "pagesFetchedAt": "2026-09-25",
+ "pages": [
+  {
+   "path": "/jennifer-turner-2/",
+   "title": "Erica Duchesne",
+   "type": "page",
+   "slug": "jennifer-turner-2"
+  },
+  {
+   "path": "/meet-the-team-4/",
+   "title": "Adrianna Kowalczyk",
+   "type": "page",
+   "slug": "meet-the-team-4"
+  },
+  {
+   "path": "/sydney-sharpe-2/",
+   "title": "Ovriona Weaver",
+   "type": "page",
+   "slug": "sydney-sharpe-2"
+  },
+  {
+   "path": "/meet-the-team-3/",
+   "title": "Rachael Mixon",
+   "type": "page",
+   "slug": "meet-the-team-3"
+  },
+  {
+   "path": "/jennifer-turner/",
+   "title": "Jennifer Turner",
+   "type": "page",
+   "slug": "jennifer-turner"
+  },
+  {
+   "path": "/sydney-sharpe/",
+   "title": "Sydney Sharpe",
+   "type": "page",
+   "slug": "sydney-sharpe"
+  },
+  {
+   "path": "/dr-roger-stewart-collins/",
+   "title": "Dr. Roger Stewart Collins",
+   "type": "page",
+   "slug": "dr-roger-stewart-collins"
+  },
+  {
+   "path": "/kelly/",
+   "title": "Kelly",
+   "type": "page",
+   "slug": "meet-the-team"
+  },
+  {
+   "path": "/meet-the-team/",
+   "title": "MEET THE TEAM",
+   "type": "page",
+   "slug": "meet-the-team-2"
+  },
+  {
+   "path": "/shop/",
+   "title": "Shop",
+   "type": "page",
+   "slug": "shop"
+  },
+  {
+   "path": "/our-gallery/",
+   "title": "Our Gallery",
+   "type": "page",
+   "slug": "our-gallery"
+  },
+  {
+   "path": "/glossary-of-terminology/",
+   "title": "Glossary Of Terminology",
+   "type": "page",
+   "slug": "glossary-of-terminology"
+  },
+  {
+   "path": "/product-return-refund-policy/",
+   "title": "Refund Policy",
+   "type": "page",
+   "slug": "product-return-refund-policy"
+  },
+  {
+   "path": "/skin/",
+   "title": "Skin",
+   "type": "page",
+   "slug": "skin"
+  },
+  {
+   "path": "/wellness/",
+   "title": "Wellness",
+   "type": "page",
+   "slug": "wellness"
+  },
+  {
+   "path": "/skincare/",
+   "title": "Skincare",
+   "type": "page",
+   "slug": "skincare"
+  },
+  {
+   "path": "/injectables/",
+   "title": "Injectables",
+   "type": "page",
+   "slug": "injectables"
+  },
+  {
+   "path": "/product-returns-refunds-policy/",
+   "title": "Policies",
+   "type": "page",
+   "slug": "product-returns-refunds-policy"
+  },
+  {
+   "path": "/test/",
+   "title": "Test",
+   "type": "page",
+   "slug": "test"
+  },
+  {
+   "path": "/terms-conditions/",
+   "title": "Terms & Conditions",
+   "type": "page",
+   "slug": "terms-conditions"
+  },
+  {
+   "path": "/privacy-policy/",
+   "title": "Privacy Policy",
+   "type": "page",
+   "slug": "privacy-policy"
+  },
+  {
+   "path": "/membership/",
+   "title": "Membership",
+   "type": "page",
+   "slug": "membership"
+  },
+  {
+   "path": "/blogs/",
+   "title": "Blogs",
+   "type": "page",
+   "slug": "blogs"
+  },
+  {
+   "path": "/thank-you/",
+   "title": "Thank You",
+   "type": "page",
+   "slug": "thank-you"
+  },
+  {
+   "path": "/self-assessment/",
+   "title": "Self Assessment",
+   "type": "page",
+   "slug": "self-assessment"
+  },
+  {
+   "path": "/reviews/",
+   "title": "Reviews",
+   "type": "page",
+   "slug": "reviews"
+  },
+  {
+   "path": "/treatments/",
+   "title": "Treatments",
+   "type": "page",
+   "slug": "treatments"
+  },
+  {
+   "path": "/contact-us/",
+   "title": "Contact Us",
+   "type": "page",
+   "slug": "contact-us"
+  },
+  {
+   "path": "/about-us/",
+   "title": "About Us",
+   "type": "page",
+   "slug": "about-us"
+  },
+  {
+   "path": "/my-account/",
+   "title": "My account",
+   "type": "page",
+   "slug": "my-account"
+  },
+  {
+   "path": "/checkout/",
+   "title": "Checkout",
+   "type": "page",
+   "slug": "checkout"
+  },
+  {
+   "path": "/cart/",
+   "title": "Cart",
+   "type": "page",
+   "slug": "cart"
+  },
+  {
+   "path": "/shop-old/",
+   "title": "Shop-Old",
+   "type": "page",
+   "slug": "shop-old"
+  },
+  {
+   "path": "/",
+   "title": "Home",
+   "type": "home",
+   "slug": "home"
+  },
+  {
+   "path": "/the-beautyco-glow/",
+   "title": "The BeautyCo GLOW in Raleigh, NC",
+   "type": "service",
+   "slug": "the-beautyco-glow-in-raleigh-nc"
+  },
+  {
+   "path": "/services/visia-skin-anaylsis/",
+   "title": "VISIA® Skin Analysis in Raleigh, NC",
+   "type": "service",
+   "slug": "visia-skin-analysis-in-raleigh-nc"
+  },
+  {
+   "path": "/services/full-face-assessment-in-raleigh-nc/",
+   "title": "Full-Face Assessment in Raleigh, NC",
+   "type": "service",
+   "slug": "full-face-assessment-in-raleigh-nc"
+  },
+  {
+   "path": "/services/deka-consultation/",
+   "title": "DEKA Consultation in Raleigh, NC",
+   "type": "service",
+   "slug": "deka-consultation-in-raleigh-nc"
+  },
+  {
+   "path": "/deka-laser-in-raleigh-nc/",
+   "title": "DEKA Laser Treatment in Raleigh, NC",
+   "type": "service",
+   "slug": "deka-laser-in-raleigh-nc"
+  },
+  {
+   "path": "/services/subnovii-plasma-pen-in-raleigh-nc/",
+   "title": "Subnovii Plasma Pen Skin Tightening in Raleigh, NC",
+   "type": "service",
+   "slug": "subnovii-plasma-pen-in-raleigh-nc"
+  },
+  {
+   "path": "/services/skintyte-bbl-skin-in-raleigh-nc/",
+   "title": "SkinTyte® BBL® Skin Tightening in Raleigh, NC",
+   "type": "service",
+   "slug": "skintyte-bbl-skin-in-raleigh-nc"
+  },
+  {
+   "path": "/services/bbl-heroic-moxi-in-raleigh-nc/",
+   "title": "BBL® HEROic™ + Moxi® in Raleigh, NC",
+   "type": "service",
+   "slug": "bbl-heroic-moxi-in-raleigh-nc"
+  },
+  {
+   "path": "/services/bbl-heroic-laser-skin-resurfacing-in-raleigh-nc/",
+   "title": "BBL® HEROic™ Laser Skin Resurfacing in Raleigh, NC",
+   "type": "service",
+   "slug": "bbl-heroic-laser-skin-resurfacing-in-raleigh-nc"
+  },
+  {
+   "path": "/services/halo-tribrid-laser-skin-resurfacing-in-raleigh-nc/",
+   "title": "HALO TRIBRID™ Laser Skin Resurfacing in Raleigh, NC",
+   "type": "service",
+   "slug": "halo-tribrid-laser-skin-resurfacing-in-raleigh-nc"
+  },
+  {
+   "path": "/services/moxi-laser-skin-rejuvenation-in-raleigh-nc/",
+   "title": "Moxi® Laser Skin Rejuvenation in Raleigh, NC",
+   "type": "service",
+   "slug": "moxi-laser-skin-rejuvenation-in-raleigh-nc"
+  },
+  {
+   "path": "/services/tetra-co2-coolpeel-in-raleigh-nc/",
+   "title": "Tetra CO₂ CoolPeel® Laser in Raleigh, NC",
+   "type": "service",
+   "slug": "tetra-co2-coolpeel-in-raleigh-nc"
+  },
+  {
+   "path": "/services/the-ultimate-duo-in-raleigh-nc/",
+   "title": "The Ultimate Duo in Raleigh, NC",
+   "type": "service",
+   "slug": "the-ultimate-duo-in-raleigh-nc"
+  },
+  {
+   "path": "/services/virtue-rf-microneedling-in-raleigh-nc/",
+   "title": "Virtue RF Microneedling in Raleigh, NC",
+   "type": "service",
+   "slug": "virtue-rf-microneedling-in-raleigh-nc"
+  },
+  {
+   "path": "/services/skinpen-in-raleigh-nc/",
+   "title": "SkinPen® Microneedling in Raleigh, NC",
+   "type": "service",
+   "slug": "skinpen-in-raleigh-nc"
+  },
+  {
+   "path": "/services/zo-3-step-peel-in-raleigh-nc/",
+   "title": "ZO® 3-Step Peel™ in Raleigh, NC",
+   "type": "service",
+   "slug": "zo-3-step-peel-in-raleigh-nc"
+  },
+  {
+   "path": "/services/the-perfect-derma-peel-in-raleigh-nc/",
+   "title": "The Perfect Derma Peel in Raleigh, NC",
+   "type": "service",
+   "slug": "the-perfect-derma-peel-in-raleigh-nc"
+  },
+  {
+   "path": "/services/facial-in-raleigh-nc/",
+   "title": "Facial Treatment in Raleigh, NC",
+   "type": "service",
+   "slug": "facial-in-raleigh-nc"
+  },
+  {
+   "path": "/services/hydrafacial-body-treatments/",
+   "title": "HydraFacial® Body Treatments in Raleigh, NC",
+   "type": "service",
+   "slug": "hydrafacial-body-treatments-in-raleigh-nc"
+  },
+  {
+   "path": "/services/hydrafacial-in-raleigh-nc/",
+   "title": "HydraFacial® in Raleigh, NC",
+   "type": "service",
+   "slug": "hydrafacial-in-raleigh-nc"
+  },
+  {
+   "path": "/services/iv-hydration-therapy-in-raleigh-nc/",
+   "title": "IV Hydration Therapy in Raleigh, NC",
+   "type": "service",
+   "slug": "iv-hydration-therapy-in-raleigh-nc"
+  },
+  {
+   "path": "/services/vitamin-injection-in-raleigh-nc/",
+   "title": "Vitamin Injections in Raleigh, NC",
+   "type": "service",
+   "slug": "vitamin-injection-in-raleigh-nc"
+  },
+  {
+   "path": "/services/medical-weight-loss-in-raleigh-nc/",
+   "title": "Medical Weight Loss Program in Raleigh, NC",
+   "type": "service",
+   "slug": "medical-weight-loss-in-raleigh-nc"
+  },
+  {
+   "path": "/services/hormone-replacement-therapy-in-raleigh-nc/",
+   "title": "Hormone Replacement Therapy in Raleigh, NC",
+   "type": "service",
+   "slug": "hormone-replacement-therapy-in-raleigh-nc"
+  },
+  {
+   "path": "/services/natural-growth-factor-injections-in-raleigh-nc/",
+   "title": "Natural Growth Factor Injections in Raleigh, NC",
+   "type": "service",
+   "slug": "natural-growth-factor-injections-in-raleigh-nc"
+  },
+  {
+   "path": "/services/ariessence-pure-pdgf-in-raleigh-nc/",
+   "title": "Ariessence Pure PDGF in Raleigh, NC",
+   "type": "service",
+   "slug": "ariessence-pure-pdgf-in-raleigh-nc"
+  },
+  {
+   "path": "/services/skinvive-in-raleigh-nc/",
+   "title": "SkinVive™ in Raleigh, NC",
+   "type": "service",
+   "slug": "skinvive-in-raleigh-nc"
+  },
+  {
+   "path": "/services/kybella-in-raleigh-nc/",
+   "title": "Kybella® in Raleigh, NC",
+   "type": "service",
+   "slug": "kybella-in-raleigh-nc"
+  },
+  {
+   "path": "/services/sculptra-in-raleigh-nc/",
+   "title": "Sculptra® in Raleigh, NC",
+   "type": "service",
+   "slug": "sculptra-in-raleigh-nc"
+  },
+  {
+   "path": "/services/fillers-in-raleigh-nc/",
+   "title": "Dermal Fillers in Raleigh, NC",
+   "type": "service",
+   "slug": "fillers-in-raleigh-nc"
+  },
+  {
+   "path": "/services/botox-in-raleigh-nc/",
+   "title": "BOTOX ® in Raleigh, NC",
+   "type": "service",
+   "slug": "botox-in-raleigh-nc"
+  }
+ ]
+}

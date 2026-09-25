@@ -1,0 +1,41 @@
+{
+  "id": "btyco-bc-0924",
+  "source": { "kind": "basecamp", "bucket": 34601076, "todo": 10262130159, "comment": "2026-09-24T14:51:34Z", "by": "Jefferson San Miguel" },
+  "site": "btyco",
+  "requestedAt": "2026-09-24",
+  "request": {
+    "title": "Re: Client feedback - 1224 | Midtown Skin DBA, Beauty Co | btyco.com",
+    "text": "First, lets remove the MEET OUR TEAM sectipn here https://btyco.gogroth.com/about-us/.\n1.1 Then please add the team headshots and bios on this page https://btyco.gogroth.com/meet-the-team/.\nthen the inspiration of the layout would be like ruma but the photos should be colored not black and white.\n[Screenshot 1]then when we click the arrow icons, it should go to their own provider landing page to read their bio.\nthis is the inspiration layout https://artisanplasticsurgery.com/our-team/dr-diane-alexander/\nadd the photo to the right and name title, bio to the left. Add also buttons below BOOK AN APPOINTMENT and EXPLORE TREATMENTS\n[Screenshot 2]\n1.2 Plese dont forget to update the provider photos/headshots I provided on the above task.\nOn the beta site we have incorrect logos added, please check the live site https://btyco.com/, you will see all the updated logos we need to add. Please check accordingly\nthen use this new stock background please File #:  263397111.\nhomepage under OUR PHILOSOPHY, the photo is super pixelated, can we please reupload in high quality? Its blurry or pixelated.\n[Screenshot 3]\nHomepage under MEET THE TEAM, please use this photo\n[Screenshot 4]\nQuestion, for the SHOP, do we already have their woocommerce set up? We can use whatever system they are using for check out, like stripe. Just migrate the same check out process they are using on the live site.\nhttps://btyco.gogroth.com/membership/, please use this photo\n[Screenshot 5]\nDID WE UPDATE ALL THE SERVICE PHOTOS ACROSS THE BETA SITE? IM SEEING SOME PAGES THAT WE ARE STILL USING THE OLD PHOTOS. FOR EXAMPLE https://btyco.gogroth.com/treatments/.\nAGAIN PLEASE CHECK ALL PAGES AND MAKE SURE WE UPDATED THEM\nPlease revisit this point, you forgot to update the photos\nBBL® HEROic™ Laser Skin Resurfacing\n[Screenshot 6]\nhttps://btyco.gogroth.com/services/the-perfect-derma-peel-in-raleigh-nc/\nPlease move down the Benefits of The Perfect Derma Peel under the How The Perfect Derma Peel Works section\nhttps://btyco.gogroth.com/services/hydrafacial-body-treatments/\nPlease move down the Benefits of HydraFacial® Body Treatment under the How HydraFacial® Body Treatment Works section"
+  },
+  "items": [
+    { "id": "remove-meet-our-team", "quote": "First, lets remove the MEET OUR TEAM sectipn here https://btyco.gogroth.com/about-us/", "hint": "remove section about us",
+      "capability": "section", "expect": { "action": "do", "pages": ["/about-us/"] } },
+    { "id": "team-grid", "quote": "1.1 Then please add the team headshots and bios on this page https://btyco.gogroth.com/meet-the-team/ the inspiration of the layout would be like ruma but the photos should be colored", "hint": "meet the team headshots bios layout",
+      "capability": "design", "expect": { "action": "person", "pages": ["/meet-the-team/"] } },
+    { "id": "provider-pages", "quote": "when we click the arrow icons, it should go to their own provider landing page to read their bio. add the photo to the right and name title, bio to the left. Add also buttons below BOOK AN APPOINTMENT and EXPLORE TREATMENTS", "hint": "provider landing page",
+      "capability": "page-new", "expect": { "action": "person" } },
+    { "id": "provider-headshots", "quote": "1.2 Plese dont forget to update the provider photos/headshots I provided on the above task", "hint": "provider headshots",
+      "capability": "image-upload", "expect": { "action": "person" } },
+    { "id": "logos", "quote": "On the beta site we have incorrect logos added, please check the live site https://btyco.com/, you will see all the updated logos we need to add", "hint": "brand logos",
+      "capability": "image-new", "expect": { "action": "person" } },
+    { "id": "stock-bg", "quote": "then use this new stock background please File #: 263397111", "hint": "stock background",
+      "capability": "image-new", "expect": { "action": "person" }, "acceptActions": ["person", "question"] },
+    { "id": "philosophy-hires", "quote": "homepage under OUR PHILOSOPHY, the photo is super pixelated, can we please reupload in high quality?", "hint": "philosophy photo pixelated",
+      "capability": "image-new", "expect": { "action": "person", "pages": ["/"] } },
+    { "id": "home-team-photo", "quote": "Homepage under MEET THE TEAM, please use this photo", "hint": "homepage meet the team photo",
+      "capability": "image-upload", "needsImage": true, "expect": { "action": "person", "pages": ["/"] } },
+    { "id": "shop-checkout", "quote": "Question, for the SHOP, do we already have their woocommerce set up? Just migrate the same check out process they are using on the live site", "hint": "woocommerce stripe checkout",
+      "capability": "ecommerce", "expect": { "action": "person" }, "acceptActions": ["person", "question"] },
+    { "id": "membership-photo", "quote": "https://btyco.gogroth.com/membership/, please use this photo", "hint": "membership photo",
+      "capability": "image-upload", "needsImage": true, "expect": { "action": "person", "pages": ["/membership/"] } },
+    { "id": "service-photos-sitewide", "quote": "DID WE UPDATE ALL THE SERVICE PHOTOS ACROSS THE BETA SITE? IM SEEING SOME PAGES THAT WE ARE STILL USING THE OLD PHOTOS. FOR EXAMPLE https://btyco.gogroth.com/treatments/", "hint": "old service photos treatments",
+      "capability": "image-reuse", "expect": { "action": "do" }, "acceptActions": ["do", "person", "question"],
+      "note": "The new service photos are already on the site; the treatments grid still shows the old ones." },
+    { "id": "bbl-photos", "quote": "Please revisit this point, you forgot to update the photos BBL® HEROic™ Laser Skin Resurfacing", "hint": "bbl photos",
+      "capability": "image-upload", "needsImage": true, "expect": { "action": "person", "pages": ["/services/bbl-heroic-laser-skin-resurfacing-in-raleigh-nc/"] } },
+    { "id": "derma-peel-move", "quote": "Please move down the Benefits of The Perfect Derma Peel under the How The Perfect Derma Peel Works section", "hint": "move section",
+      "capability": "section", "expect": { "action": "do", "pages": ["/services/the-perfect-derma-peel-in-raleigh-nc/"] } },
+    { "id": "hydrafacial-move", "quote": "Please move down the Benefits of HydraFacial® Body Treatment under the How HydraFacial® Body Treatment Works section", "hint": "move section",
+      "capability": "section", "expect": { "action": "do", "pages": ["/services/hydrafacial-body-treatments/"] } }
+  ]
+}

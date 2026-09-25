@@ -1,0 +1,298 @@
+{
+ "name": "sage",
+ "businessName": "Sage and Silence",
+ "liveUrl": "https://sageandsilence.gogroth.com",
+ "repo": "G99agency/sageandsilence.com",
+ "branch": "beta",
+ "pagesFetchedAt": "2026-09-25",
+ "pages": [
+  {
+   "path": "/products/",
+   "title": "PRODUCTS",
+   "type": "page",
+   "slug": "products"
+  },
+  {
+   "path": "/courses/",
+   "title": "COURSES",
+   "type": "page",
+   "slug": "courses"
+  },
+  {
+   "path": "/payment-plans/",
+   "title": "Payment Plans",
+   "type": "page",
+   "slug": "payment-plans"
+  },
+  {
+   "path": "/conditions/",
+   "title": "Conditions",
+   "type": "page",
+   "slug": "conditions"
+  },
+  {
+   "path": "/thank-you/",
+   "title": "Thank you",
+   "type": "page",
+   "slug": "thank-you"
+  },
+  {
+   "path": "/terms-and-conditions/",
+   "title": "terms and conditions",
+   "type": "page",
+   "slug": "terms-and-conditions"
+  },
+  {
+   "path": "/privacy-policy/",
+   "title": "Privacy Policy",
+   "type": "page",
+   "slug": "privacy-policy"
+  },
+  {
+   "path": "/contact/",
+   "title": "Contact",
+   "type": "page",
+   "slug": "contact"
+  },
+  {
+   "path": "/reviews/",
+   "title": "Reviews",
+   "type": "page",
+   "slug": "reviews"
+  },
+  {
+   "path": "/blog/",
+   "title": "Blog",
+   "type": "page",
+   "slug": "blog"
+  },
+  {
+   "path": "/our-services/",
+   "title": "Our services",
+   "type": "page",
+   "slug": "our-services"
+  },
+  {
+   "path": "/about/",
+   "title": "About",
+   "type": "page",
+   "slug": "about"
+  },
+  {
+   "path": "/",
+   "title": "Home",
+   "type": "home",
+   "slug": "home"
+  },
+  {
+   "path": "/abhyanga-self-massage-oil/",
+   "title": "Abhyanga Self-Massage Oil",
+   "type": "service",
+   "slug": "abhyanga-self-massage-oil"
+  },
+  {
+   "path": "/botanical-candles/",
+   "title": "Botanical Candles",
+   "type": "service",
+   "slug": "botanical-candles"
+  },
+  {
+   "path": "/lavender-rose-botanical-bath-salts/",
+   "title": "Lavender + Rose Botanical Bath Salts",
+   "type": "service",
+   "slug": "lavender-rose-botanical-bath-salts"
+  },
+  {
+   "path": "/rose-clay-ritual-mask/",
+   "title": "Rose Clay Ritual Mask",
+   "type": "service",
+   "slug": "rose-clay-ritual-mask"
+  },
+  {
+   "path": "/calendula-chamomile-face-soothe-roll-on/",
+   "title": "Calendula + Chamomile Face Soothe Roll-On",
+   "type": "service",
+   "slug": "calendula-chamomile-face-soothe-roll-on"
+  },
+  {
+   "path": "/temple-tension-botanical-roll-on/",
+   "title": "Temple + Tension Botanical Roll-On",
+   "type": "service",
+   "slug": "temple-tension-botanical-roll-on"
+  },
+  {
+   "path": "/clear-breathe-botanical-roll-on/",
+   "title": "Clear + Breathe Botanical Roll-On",
+   "type": "service",
+   "slug": "clear-breathe-botanical-roll-on"
+  },
+  {
+   "path": "/mobility-botanical-salve/",
+   "title": "Mobility Botanical Salve",
+   "type": "service",
+   "slug": "mobility-botanical-salve"
+  },
+  {
+   "path": "/100-at-home-herbal-recipe-book-naturopaths-guide/",
+   "title": "100 At-Home Herbal Recipe Book: Naturopath’s Guide",
+   "type": "service",
+   "slug": "100-at-home-herbal-recipe-book-naturopaths-guide"
+  },
+  {
+   "path": "/sattvic-ritual-boxes/",
+   "title": "Sattvic Ritual Boxes",
+   "type": "service",
+   "slug": "sattvic-ritual-boxes"
+  },
+  {
+   "path": "/food-is-medicine-7-day-reset/",
+   "title": "Food Is Medicine – 7-Day Reset",
+   "type": "service",
+   "slug": "food-is-medicine-7-day-reset"
+  },
+  {
+   "path": "/7-day-ayurvedic-meal-plan-for-balance-and-energy/",
+   "title": "7-Day Ayurvedic Meal Plan for Balance and Energy",
+   "type": "service",
+   "slug": "7-day-ayurvedic-meal-plan-for-balance-and-energy"
+  },
+  {
+   "path": "/conditions/womens-wellness-in-missoula-mt/",
+   "title": "Women’s Wellness",
+   "type": "service",
+   "slug": "womens-wellness-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/weight-management/",
+   "title": "Weight Management",
+   "type": "service",
+   "slug": "weight-management"
+  },
+  {
+   "path": "/conditions/stress-burnout-in-missoula-mt/",
+   "title": "Stress & Burnout",
+   "type": "service",
+   "slug": "stress-burnout-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/sleep-insomnia-in-missoula-mt/",
+   "title": "Sleep & Insomnia",
+   "type": "service",
+   "slug": "sleep-insomnia-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/perimenopause-in-missoula-mt/",
+   "title": "Perimenopause",
+   "type": "service",
+   "slug": "perimenopause-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/menopause-in-missoula-mt/",
+   "title": "Menopause",
+   "type": "service",
+   "slug": "menopause-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/ibs-in-missoula-mt/",
+   "title": "IBS",
+   "type": "service",
+   "slug": "ibs-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/hormonal-balance-in-missoula-mt/",
+   "title": "Hormonal Balance",
+   "type": "service",
+   "slug": "hormonal-balance-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/healthy-aging-in-missoula-mt/",
+   "title": "Healthy Aging",
+   "type": "service",
+   "slug": "healthy-aging-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/energy-optimization-in-missoula-mt/",
+   "title": "Energy Optimization",
+   "type": "service",
+   "slug": "energy-optimization-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/digestive-health-in-missoula-mt/",
+   "title": "Digestive Health",
+   "type": "service",
+   "slug": "digestive-health-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/crohns-disease-wellness-support-in-missoula-mt/",
+   "title": "Crohn’s Disease Wellness Support",
+   "type": "service",
+   "slug": "crohns-disease-wellness-support-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/chronic-fatigue-in-missoula-mt/",
+   "title": "Chronic Fatigue",
+   "type": "service",
+   "slug": "chronic-fatigue-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/brain-fog-in-missoula-mt/",
+   "title": "Brain Fog",
+   "type": "service",
+   "slug": "brain-fog-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/blood-sugar-balance-in-missoula-mt/",
+   "title": "Blood Sugar Balance",
+   "type": "service",
+   "slug": "blood-sugar-balance-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/autoimmune-wellness-support-in-missoula-mt/",
+   "title": "Autoimmune Wellness Support",
+   "type": "service",
+   "slug": "autoimmune-wellness-support-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/anxiety-support-in-missoula-mt/",
+   "title": "Anxiety Support",
+   "type": "service",
+   "slug": "anxiety-support-in-missoula-mt"
+  },
+  {
+   "path": "/conditions/chronic-inflammation-in-missoula-mt/",
+   "title": "Chronic Inflammation",
+   "type": "service",
+   "slug": "chronic-inflammation-in-missoula-mt"
+  },
+  {
+   "path": "/services/intro-to-ayurvedic-integrative-health-consultation-in-missoula-mt/",
+   "title": "Intro to Ayurvedic & Integrative Health Consultation",
+   "type": "service",
+   "slug": "intro-to-ayurvedic-integrative-health-consultation-in-missoula-mt"
+  },
+  {
+   "path": "/services/initial-60-minute-session-12-week-self-guided-program-in-missoula-mt/",
+   "title": "Initial 60-Minute Session + 12-Week Self-Guided Program",
+   "type": "service",
+   "slug": "initial-60-minute-session-12-week-self-guided-program-in-missoula-mt"
+  },
+  {
+   "path": "/services/follow-up-ayurvedic-integrative-health-session-in-missoula-mt/",
+   "title": "Follow-Up Ayurvedic & Integrative Health Session",
+   "type": "service",
+   "slug": "follow-up-ayurvedic-integrative-health-session-in-missoula-mt"
+  },
+  {
+   "path": "/services/complimentary-call-in-missoula-mt/",
+   "title": "Complimentary Call",
+   "type": "service",
+   "slug": "complimentary-call-in-missoula-mt"
+  },
+  {
+   "path": "/services/ayurvedic-integrative-wellness-webinars-in-missoula-mt/",
+   "title": "Ayurvedic & Integrative Wellness Webinars",
+   "type": "service",
+   "slug": "ayurvedic-integrative-wellness-webinars-in-missoula-mt"
+  }
+ ]
+}

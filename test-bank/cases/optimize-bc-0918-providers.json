@@ -1,0 +1,19 @@
+{
+  "id": "optimize-bc-0918-providers",
+  "source": { "kind": "basecamp", "bucket": 42315641, "comment": "2026-09-18T19:10:06Z", "by": "Douglas Modesto" },
+  "site": "optimize",
+  "requestedAt": "2026-09-18",
+  "request": {
+    "title": "Beta site feedback",
+    "text": "Hi team,\nPlease see the changes we need to work on below:\nMEET THE PROVIDERS PAGE:\nRef: https://chooseoptimizewellness.gogroth.com/meet-the-providers/\nLoom Ref: https://www.loom.com/share/cc2817ddc9bb4802b45a9442c9978146\nRemove the staff below:\nCarmen\nLandra\nKaley\nJillian\nKelly\nMaddie\nSam\nZu\nMorgan\nMichelle\nPlease organize the staff as shown below:\nClinical Support:\nLaura and Iliana\nFunctional Wellness:\nBrian, Emily, Jen, Mallorie, Kyla, Angela, Brianna\nAesthetic Injectors:\nMallorie, Kyla, Angela, Brianna\nFor the section \"Our Team\" the client requested to have only the staff names and titles. Please remove the sentence below the name and title of each staff member."
+  },
+  "items": [
+    { "id": "remove-staff", "quote": "Remove the staff below: Carmen Landra Kaley Jillian Kelly Maddie Sam Zu Morgan Michelle", "capability": "section",
+      "expect": { "action": "do", "pages": ["/meet-the-providers/"] } },
+    { "id": "organize-staff", "quote": "Please organize the staff as shown below: Clinical Support: Laura and Iliana Functional Wellness: Brian, Emily, Jen Aesthetic Injectors", "capability": "section",
+      "expect": { "action": "do", "pages": ["/meet-the-providers/"] }, "acceptActions": ["do", "question"],
+      "note": "The team asked whether Jen is Jennifer — a question is a fair answer." },
+    { "id": "our-team-sentence", "quote": "For the section \"Our Team\" the client requested to have only the staff names and titles. Please remove the sentence below the name and title", "capability": "text",
+      "expect": { "action": "do", "pages": ["/meet-the-providers/"] } }
+  ]
+}
