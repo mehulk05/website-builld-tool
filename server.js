@@ -7106,10 +7106,15 @@ async function tedUnderstand({ title, text, refImages, liveUrl, root, businessNa
 }
 
 // The repository views one item may change: each page's editable text, its
-// stylesheet for a style or layout change, and the header or footer template
-// (plus the menu labels) for anything site-wide.
+// stylesheet for a style or layout change, its structure (::layout) for a
+// section to move, remove, duplicate or copy in from another page, and the
+// header or footer template (plus the menu labels) for anything site-wide.
 function tedItemFiles(root, it, pages) {
   const out = [];
+  // Pages the item may copy from, shown inside each page's ::layout view — the
+  // model writing one page's commands sees no other file.
+  const refs = /^(layout|section)$/.test(it.kind)
+    ? TED_INV.relatedPages(it, pages).filter((slug) => TED_INV.repoDirFor(root, slug)) : [];
   for (const p of it.pages || []) {
     if (p === "header" || p === "footer") {
       const tdir = path.join(root, "resources", "templates");
@@ -7125,6 +7130,10 @@ function tedItemFiles(root, it, pages) {
     if (!dir) continue;
     out.push(`${dir}/elementor.json::doc`);
     if (/^(style|layout|section)$/.test(it.kind)) out.push(`${dir}/elementor.json::css`);
+    if (/^(layout|section)$/.test(it.kind)) {
+      const own = refs.filter((slug) => !dir.endsWith(`/${slug}`));
+      out.push(`${dir}/elementor.json::layout${own.length ? "@" + own.join(",") : ""}`);
+    }
   }
   return [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
 }
@@ -11706,6 +11715,7 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - Inside a block whose key is "html" you are editing raw page HTML — headers, footers, sections and their inline styles all live there. Any other key is one Elementor field: plain text or light inline HTML only.
 - A path ending "::css" is that page's stylesheet. "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link — its header says how to rename, relink, remove ([[REMOVE]]) or add an item.
 - To ADD a section to a page, insert one new block using the literal id "new" and key "html", positioned after the block it should follow.
+- A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
 - Do not touch image URLs, element ids, class names or the site's palette unless the request is explicitly about them.`;
 
@@ -24507,6 +24517,8 @@ module.exports = {
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
   applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent,
+  // The per-item edit path, driven directly by the test bank's edit stage.
+  editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
   tedClients, tedClientIdFor, tedSiteFields, tedRepoUsable, withTedFields, resolveClientSite,
   tedResolveSubtaskRequest, tedTaskComments, isEmailSubtask, TED_EMAIL_SUFFIX, TED_AUTOMATION_MARK,

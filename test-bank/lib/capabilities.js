@@ -13,7 +13,7 @@ const CAPABILITIES = {
   link:           { status: "no",      what: "where a button or link on a page points; broken links" },
   "image-reuse":  { status: "no",      what: "swap an image for one already on the site, crop/position an image" },
   "image-upload": { status: "no",      what: "put an image the requester attached onto the site" },
-  section:        { status: "no",      what: "move, remove, duplicate or reorder sections/blocks; copy a design from another page" },
+  section:        { status: "yes",     what: "move, remove, duplicate or reorder sections/blocks; copy a section or a design from another page", since: "section commands (::layout)" },
   setting:        { status: "no",      what: "a widget option: autoplay, 'show more', accordion, carousel arrows, animations" },
   "page-new":     { status: "no",      what: "create a new page (team page, landing page, provider page)" },
   // Never the tool's, by design — a person does these, and the tool's job is to
