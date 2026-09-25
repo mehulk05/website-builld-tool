@@ -169,8 +169,9 @@ const PAGES = [
   await t("the outcome says what was not done, and why", () => assert.match(outcome, /Not done \(1\).*the section is still there/));
   await t("anything left over tags the assignee", () => assert.match(outcome, /Over to you <span data-member-id="15"/));
   await t("the outcome carries the undo link and the PR", () => {
-    assert.match(outcome, /Undo everything this run changed: <a href="https:\/\/tool\/undo\?t=abc">/);
-    assert.match(outcome, /pull\/9/);
+    assert.match(outcome, /<a href="https:\/\/tool\/undo\?t=abc">Undo here<\/a>/);
+    assert.match(outcome, /<a href="https:\/\/github.com\/a\/b\/pull\/9">Pull request #9<\/a>/);
+    assert.ok(!outcome.includes(">https://tool/undo"), "the address itself is not shown as the link text");
   });
   await t("a run that stopped says so, and claims nothing done", () => {
     const x = R.outcomeComment(cl, { jobId: "j", error: "CI failed" });

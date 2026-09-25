@@ -7072,6 +7072,19 @@ function mintReviewToken({ siteId, themeSlug, reviewer, email, dept, minutes, ta
 // GitOps site — whose change is under resources/ — refused every revert as
 // "outside the theme". src says which kind of comment the link came from, so
 // the answer can be worded for it: a content-review pair, or a Studio edit.
+// What an undo needs from GitHub about a pull request: the commit it merged,
+// whether it is merged, and its title. gh names the commit "mergeCommit"
+// ({ oid }); the undo asked for "mergeCommitSha", which gh rejects outright
+// ("Unknown JSON field"), so every undo link answered "could not be read on
+// GitHub" from the day it was written.
+function prMergeInfo(stdout) {
+  let d = null;
+  try { d = JSON.parse(String(stdout || "")); } catch (e) { return null; }
+  if (!d || typeof d !== "object") return null;
+  const sha = (d.mergeCommit && d.mergeCommit.oid) || d.mergeCommitSha || "";
+  return { mergeCommitSha: sha ? String(sha) : "", state: String(d.state || ""), title: String(d.title || "") };
+}
+
 function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pagePath, src, siteKind, themePath, muPath, summary, jobId }) {
   if (!REVIEW_SECRET) throw new Error("REVIEW_SECRET not set — cannot mint undo links");
   const body = Buffer.from(JSON.stringify({
@@ -20253,8 +20266,9 @@ const server = http.createServer(async (req, res) => {
 
       // The squash sha is only knowable after the merge, so it is resolved now
       // rather than baked into a link minted the moment the PR opened.
-      const view = await sh(`gh pr view ${d.pr} --repo ${d.repo} --json mergeCommitSha,state,title`);
-      let pr = null; try { pr = JSON.parse(view.stdout || "{}"); } catch (e) { pr = null; }
+      const view = await sh(`gh pr view ${d.pr} --repo ${d.repo} --json mergeCommit,state,title`);
+      const pr = prMergeInfo(view.stdout);
+      if (!view.stdout || view.code) console.warn(`undo: gh pr view ${d.repo}#${d.pr} failed:`, String(view.stderr || view.stdout || "").slice(0, 200));
       if (!pr || !pr.mergeCommitSha) return page("That change cannot be undone", "Its pull request could not be read on GitHub. A developer will need to look.");
       if (pr.state !== "MERGED") return page("There is nothing to undo yet", "That change never reached the site.");
 
@@ -23751,7 +23765,7 @@ module.exports = {
   closeSupersededPerformPrs,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
-  tedReviewOutcomeComment, mintUndoToken, verifyUndoToken,
+  tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
   applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
