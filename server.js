@@ -9904,7 +9904,35 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
   // check is "are our generated pages live?" — everything after this step is
   // identical for both formats, which is what keeps the TED events firing.
   jobStep(job, 6, "running", "Waiting for deploy + activation on " + job.liveUrl);
-  let active = false;
+  // A GitOps merge has already been confirmed by WordPress itself: awaitRevisionDeploy
+  // waited for the control plugin to report this exact commit reconciled and set
+  // job.deployedSha, and it throws with the plugin's reason ("Reconcile failed: …")
+  // when the site rejects it. That is the answer to "is it live?"; guessing again from
+  // the page HTML failed a live Nucell site over the capitalisation of its name. What
+  // remains is one look at the home page, so a site that deploys but cannot render
+  // Elementor is reported instead of silently passing — reported, not thrown, because
+  // the deploy itself succeeded. The HTML poll below stays for the paths that have no
+  // deployedSha (a no-changes re-run, theme builds).
+  if (opts.gitops && job.deployedSha) {
+    let rendered = false, lastSeen = "";
+    for (let i = 0; i < 6 && !rendered; i++) {
+      try {
+        const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 15000);
+        const r = await fetch(job.liveUrl, { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
+        clearTimeout(timer);
+        const html = await r.text();
+        rendered = r.ok && /data-elementor-type|elementor-widget-/.test(html);
+        lastSeen = r.ok ? "no Elementor markup" : "HTTP " + r.status;
+      } catch (e) { lastSeen = String(e.message || e).slice(0, 60); }
+      if (!rendered) { jobStep(job, 6, "running", `Deployed ${job.deployedSha.slice(0, 8)} — waiting for the pages to render (${i + 1}/6)…`); await sleep(10000); }
+    }
+    jobStep(job, 6, "done", rendered
+      ? `Pages live on ${job.liveUrl} (WordPress deployed ${job.deployedSha.slice(0, 8)})`
+      : `WordPress deployed ${job.deployedSha.slice(0, 8)}, but ${job.liveUrl} shows ${lastSeen} — is Elementor active on the site?`);
+    if (!rendered) job.renderWarning = lastSeen;
+    job.deployConfirmed = true;
+  }
+  let active = !!(opts.gitops && job.deployedSha);
   for (let i = 0; i < 40 && !active; i++) {
     try {
       if (opts.gitops) {
@@ -9928,7 +9956,7 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
     if (!active) { jobStep(job, 6, "running", `Not live yet (check ${i + 1}/40)…`); await sleep(15000); }
   }
   if (!active) throw new Error((opts.gitops ? "generated pages" : "theme") + " not detected on live within ~10 min — deploy may be slow; retry this step again");
-  jobStep(job, 6, "done", (opts.gitops ? "Pages live on " : "Theme active on ") + job.liveUrl);
+  if (!(opts.gitops && job.deployedSha)) jobStep(job, 6, "done", (opts.gitops ? "Pages live on " : "Theme active on ") + job.liveUrl);
   // Marks "final Beta Site URLs are real" for postBetaSiteComment() — set here,
   // as early as possible, so a later failure (after-audit, mockup capture, etc.)
   // still reports final URLs rather than falling back to assembled ones.
