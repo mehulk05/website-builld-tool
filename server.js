@@ -5661,7 +5661,10 @@ function betaSiteCommentHtml(kind, pages, jobLabel) {
     return `<p><strong>Beta site is ready.</strong></p><ul>${rows}</ul>` + foot;
   }
   if (kind === "services") {
-    return `<p><strong>New service page(s) added.</strong></p><ul>${rows}</ul>` + foot;
+    return `<p><strong>Service pages added to the beta site.</strong></p><ul>${rows}</ul>` + foot;
+  }
+  if (kind === "services-assembled") {
+    return `<p><strong>Service pages ready for review.</strong></p><ul>${rows}</ul>` + foot;
   }
   return `<p><strong>Assembled site is ready for review.</strong></p><ul>${rows}</ul>` + foot;
 }
@@ -5748,7 +5751,10 @@ async function postServicesComment(job) {
     console.warn(`TED: could not build page URLs for services job ${job.draftId} — skipping its comment`);
     return;
   }
-  const text = betaSiteCommentHtml(kind, pages, job.draftId);
+  // kind still picks the URL shape above; the heading is the services one, so the
+  // thread reads "Beta site is ready" once (core build) and then "Service pages
+  // added to the beta site", instead of announcing the beta site a second time.
+  const text = betaSiteCommentHtml(kind === "final" ? "services" : "services-assembled", pages, job.draftId);
   const eventKey = `beta-site-ready:${job.draftId}:services`;
   const ai = await tedSayAsAi(parentTaskId, text, eventKey, { rawHtml: true });
   job.tedBetaCommentPosted = { kind: "services", at: new Date().toISOString() };
