@@ -9916,7 +9916,11 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
         // carry g99-sec / elementor-widget-html, but a page the Elementor agent
         // converted to native widgets may carry neither — so any rendered Elementor
         // widget counts. A site without Elementor installed renders none of these.
-        active = /g99-sec|elementor-widget-|data-elementor-type/.test(html) && html.includes(String(job.businessName || "").slice(0, 12));
+        // The name match ignores case: the agent writes the brand as the client
+        // styles it ("NuCell Regen Center") while businessName is "Nucell Regen
+        // Center", and a case-sensitive match failed a live Nucell site.
+        active = /g99-sec|elementor-widget-|data-elementor-type/.test(html)
+          && html.toLowerCase().includes(String(job.businessName || "").slice(0, 12).toLowerCase());
       } else {
         active = (await localApi("/api/theme-live", { url: job.liveUrl, slug })).active;
       }
