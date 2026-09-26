@@ -9975,22 +9975,12 @@ async function runThemeActivationTail(job, slug, A, opts = {}) {
     job.mockups = homeMockup ? [homeMockup] : [];
     saveJobs();
 
-    if (job.businessId) {
-      const hubspotDealId = (job.payload || {}).hubspotDealId || null;
-      const hubspotCompanyId = (job.payload || {}).hubspotCompanyId || null;
-      // Content-task payload: a single "Home" page entry whose brief is the composed home content.
-      const homePages = [{
-        name: "Home", slug: "home", status: "done", engine: "stitch",
-        sourceUrl: job.liveUrl, brief: String(job.homeContent || "").slice(0, 3000),
-      }];
-      tedPushArtifacts("MOCKUPS_CAPTURED", {
-        businessId: job.businessId, draftId: job.draftId, mockups: job.mockups, hubspotDealId, hubspotCompanyId,
-      }).then(r => console.log(`[ted-push] MOCKUPS_CAPTURED biz=${job.businessId} -> ${JSON.stringify(r).slice(0, 200)}`));
-      tedPushArtifacts("SERVICE_PAGES_CREATED", {
-        businessId: job.businessId, draftId: job.draftId, servicePages: homePages, siteUrl: job.liveUrl, hubspotDealId, hubspotCompanyId,
-      }).then(r => console.log(`[ted-push] SERVICE_PAGES_CREATED biz=${job.businessId} -> ${JSON.stringify(r).slice(0, 200)}`));
-    }
-    jobStep(job, ENRICH_STEP_IDX, "done", job.mockups.length ? "Home mockup + content sent to TED" : "Home content sent (mockup unavailable)");
+    // No tedPushArtifacts here any more. MOCKUPS_CAPTURED and SERVICE_PAGES_CREATED make TED
+    // post its own "Service pages created — Home" / "Screenshots — 1 page" comments AND mark
+    // mockup.create + content.create Completed — from the home page alone, before the services
+    // job has built a single service page (Drip Docx, 2026-09-25). The real content and mockup
+    // comments come from postContentComment / postMockupComment, core and service runs both.
+    jobStep(job, ENRICH_STEP_IDX, "done", job.mockups.length ? "Home mockup captured" : "Home mockup unavailable");
   } catch (e) {
     console.error("home artifact push failed (non-fatal):", e.message);
     jobStep(job, ENRICH_STEP_IDX, "error", "Could not send home artifacts: " + e.message);
