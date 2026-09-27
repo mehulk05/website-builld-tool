@@ -11384,6 +11384,9 @@ async function runJob(job) {
       // one message for the six minutes the build takes and looks hung.
       const ag = await generateAgentSite({
         referenceUrl, siteDir, client: agentClient, services: knownServices,
+        // The brand the client confirmed on the onboarding form, when there is
+        // one — the agent used to ignore it and read the reference instead.
+        brand: (job.payload || {}).brand || null,
         // CLAUDE.claudeCall, not a bare claudeCall — there is no such binding in
         // this file. Wrapped so the agent's spend lands in this job's meter, the
         // same way designgen's calls are wrapped at boot.
@@ -11419,7 +11422,17 @@ async function runJob(job) {
       // its own system. Overwrite that step's detail now that the real,
       // used colors are known, so nothing displayed ever disagrees with the
       // pages that shipped.
-      jobStep(job, 1, "done", `Palette ${ag.tokens.colors.brand}/${ag.tokens.colors.ink} · ${ag.tokens.fonts.display} (agent-derived — the colors actually used)`);
+      jobStep(job, 1, "done", `Palette ${ag.tokens.colors.brand}/${ag.tokens.colors.ink} · ${ag.tokens.fonts.display}`
+        + (ag.tokens.confirmedBrand ? " (client-confirmed)" : " (from the site's theme — the colors actually used)"));
+      // The swatches under that step are drawn from job.composed. Leaving them on
+      // compose-brand's numbers showed a brown/gold palette over a site built in
+      // something else entirely; point them at what the pages were built with.
+      // Primary = ink (darkest), Secondary = the tint, Accent = the brand colour —
+      // the same roles assignPaletteRoles() gives compose-brand's own palette.
+      if (job.composed) Object.assign(job.composed, {
+        primary: ag.tokens.colors.ink, secondary: ag.tokens.colors.cream, accent: ag.tokens.colors.brand,
+        headingFont: ag.tokens.fonts.display, bodyFont: ag.tokens.fonts.body,
+      });
       // Surfaced, not thrown. These are the things a human should look at before
       // this goes to a client, and they are invisible if they only reach a log.
       job.agentWarnings = ag.faults;
