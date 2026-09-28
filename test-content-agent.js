@@ -215,6 +215,24 @@ const planWork = {
     assert.strictEqual(h.posted.find((p) => p.body.type === "failed").body.error, "CI failed twice");
   });
 
+  await t("report: TED rate-limiting the plan twice does not lose it (prod request 8)", async () => {
+    const h = harness({ work: planWork, claudeResult: { type: "question", question: { text: "Which one?", options: [] } } });
+    await h.api.accept({ requestId: 42 });
+    // A TED that answers 429 to the first two tries at the outcome, like prod did.
+    const posted = h.posted;
+    let refusals = 2;
+    const job = h.queued[0];
+    const realPush = posted.push.bind(posted);
+    posted.push = (entry) => {
+      if (entry.body.type === "question" && refusals-- > 0) {
+        throw new Error('HTTP 429: {"error":"rate_limited","message":"API token request rate exceeded. Retry after 1s."}');
+      }
+      return realPush(entry);
+    };
+    await h.api.runPlanJob(job);
+    assert.strictEqual(posted.filter((p) => p.body.type === "question").length, 1, "the question got through after two 429s");
+  });
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();
