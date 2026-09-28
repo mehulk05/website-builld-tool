@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Growth99 · Content Guidelines</title>
+<link rel="stylesheet" href="/theme.css?v=10">
+<style>
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 28px 34px 90px; display: flex; flex-direction: column; gap: 20px; }
+  .head h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
+  .head p { margin: 6px 0 0; color: var(--ink-2); font-size: 13px; max-width: 72ch; }
+  .cols { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
+  .card-t { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); overflow: hidden; min-width: 0; }
+  .card-t > header { padding: 12px 16px; border-bottom: 1px solid var(--line-2); font-size: 12.5px; font-weight: 700; }
+  .list { list-style: none; margin: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+  .list button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 10px; padding: 9px 11px; cursor: pointer; font: inherit; color: inherit; }
+  .list button:hover { background: var(--surface-2); }
+  .list button[aria-current="true"] { background: var(--accent-soft); }
+  .list button[aria-current="true"] b { color: var(--accent); }
+  .list b { display: block; font-size: 12.5px; font-weight: 700; }
+  .list i { display: block; font-style: normal; font-size: 11.5px; color: var(--ink-2); margin-top: 2px; }
+  .sep { font-size: 10.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 10px 11px 4px; }
+  .doc { padding: 24px 32px 32px; font-size: 13px; line-height: 1.65; color: var(--ink); max-width: 880px; }
+  .doc p { margin: 6px 0 10px; color: var(--ink-2); }
+  .doc h1 { font-size: 19px; font-weight: 800; letter-spacing: -.01em; margin: 0 0 10px; }
+  .doc h2 { font-size: 15.5px; font-weight: 800; margin: 26px 0 8px; padding-top: 14px; border-top: 1px solid var(--line-2); }
+  .doc h3 { font-size: 13.5px; font-weight: 800; margin: 18px 0 6px; }
+  .doc h4 { font-size: 13px; font-weight: 700; margin: 14px 0 4px; color: var(--ink-2); }
+  .doc b { color: var(--ink); font-weight: 700; }
+  .doc ul, .doc ol { padding-left: 20px; margin: 4px 0 10px; color: var(--ink-2); }
+  .doc li { margin: 3px 0; }
+  .doc li::marker { color: var(--accent); }
+  .doc hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
+  .doc blockquote { margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 10px 10px 0; color: var(--ink-2); }
+  .doc .tw { overflow-x: auto; margin: 10px 0 14px; border: 1px solid var(--line); border-radius: 10px; }
+  .doc table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .doc th, .doc td { border-bottom: 1px solid var(--line-2); padding: 7px 10px; text-align: left; vertical-align: top; color: var(--ink-2); }
+  .doc th { background: var(--surface-2); font-weight: 700; color: var(--ink); }
+  .doc tbody tr:last-child td { border-bottom: 0; }
+  .doc code { font-family: var(--mono); font-size: 11.5px; background: var(--surface-2); border: 1px solid var(--line-2); padding: 1px 5px; border-radius: 5px; }
+  .doc pre { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; color: var(--ink-2); }
+  .note { font-size: 12px; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 16px; }
+</style>
+</head>
+<body data-title="Content Guidelines">
+<main class="wrap">
+  <div class="head">
+    <h1>Content guidelines</h1>
+    <p id="sub">The Growth99 docs that page copy is written to, and the condensed rules the page writer actually receives on every build.</p>
+  </div>
+  <div class="cols">
+    <aside class="card-t"><header>Documents</header><ul class="list" id="list"></ul></aside>
+    <section class="card-t"><div class="doc" id="doc"><span class="spin"></span></div></section>
+  </div>
+</main>
+<script src="/nav.js"></script>
+<script src="/rules-view.js"></script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // A Markdown reader for these docs: headings, rules, lists (nested), tables,
+  // quotes, code blocks, bold, italics, links and inline code.
+  function md(src) {
+    const inline = (t) => esc(t)
+      .replace(/\\([\\`*_{}\[\]()#+\-.!|>~])/g, "$1")
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/__([^_]+)__/g, "<b>$1</b>")
+      .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, "$1<em>$2</em>")
+      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    const out = []; let list = null, table = null, para = [], quote = [], code = null;
+    const flush = () => {
+      if (para.length) { out.push("<p>" + para.map(inline).join(" ") + "</p>"); para = []; }
+      if (quote.length) { out.push("<blockquote>" + quote.map(inline).join("<br>") + "</blockquote>"); quote = []; }
+      if (list) {
+        // Two spaces of indent per level nest a list inside the item above.
+        const html = []; const stack = [];
+        for (const it of list) {
+          while (stack.length && it.depth < stack[stack.length - 1].depth) html.push(`</li></${stack.pop().tag}>`);
+          const top = stack[stack.length - 1];
+          if (!top || it.depth > top.depth) { html.push(`<${it.tag}>`); stack.push({ tag: it.tag, depth: it.depth }); }
+          else html.push("</li>");
+          html.push("<li>" + inline(it.text));
+        }
+        while (stack.length) html.push(`</li></${stack.pop().tag}>`);
+        out.push(html.join("")); list = null;
+      }
+      if (table) {
+        const [h, ...rows] = table;
+        out.push('<div class="tw"><table><thead><tr>' + h.map((c) => "<th>" + inline(c) + "</th>").join("") + "</tr></thead><tbody>"
+          + rows.map((r) => "<tr>" + r.map((c) => "<td>" + inline(c) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>");
+        table = null;
+      }
+    };
+    for (const raw of src.replace(/\r/g, "").split("\n")) {
+      if (code) { if (/^\s*```/.test(raw)) { out.push("<pre>" + esc(code.join("\n")) + "</pre>"); code = null; } else code.push(raw); continue; }
+      if (/^\s*```/.test(raw)) { flush(); code = []; continue; }
+      const line = raw.replace(/\s+$/, "");
+      let m;
+      if (!line.trim()) { flush(); continue; }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); out.push("<hr>"); continue; }
+      if ((m = line.match(/^(#{1,6})\s+(.*?)\s*#*$/))) { flush(); const n = Math.min(4, m[1].length); out.push(`<h${n}>${inline(m[2])}</h${n}>`); continue; }
+      if ((m = line.match(/^\s*>\s?(.*)$/))) { if (para.length || list || table) flush(); quote.push(m[1]); continue; }
+      if (/^\s*\|/.test(line)) {
+        if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) continue;
+        if (!table) { flush(); table = []; }
+        table.push(line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim())); continue;
+      }
+      if ((m = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/))) {
+        if (para.length || table || quote.length) flush();
+        (list = list || []).push({ depth: Math.floor(m[1].length / 2), tag: /\d/.test(m[2]) ? "ol" : "ul", text: m[3] });
+        continue;
+      }
+      if (list && /^\s{2,}\S/.test(raw)) { list[list.length - 1].text += " " + line.trim(); continue; }
+      if (list || table || quote.length) flush();
+      para.push(line.trim());
+    }
+    if (code) out.push("<pre>" + esc(code.join("\n")) + "</pre>");
+    flush();
+    return out.join("\n");
+  }
+
+  let DATA = null, CUR = null;
+  function items() {
+    return [
+      { sep: "What the writer receives" },
+      ...DATA.rules.map((r, i) => ({ key: "rule" + i, title: r.title, sub: "Condensed from " + r.source, rule: r })),
+      { sep: "Source documents" },
+      ...DATA.docs.map((d) => ({ key: d.file, title: d.title, sub: d.usedFor, doc: d })),
+    ];
+  }
+  function renderList() {
+    $("list").innerHTML = items().map((x) => x.sep ? `<li class="sep">${esc(x.sep)}</li>`
+      : `<li><button data-k="${esc(x.key)}" aria-current="${x.key === CUR}"><b>${esc(x.title)}</b><i>${esc(x.sub)}</i></button></li>`).join("");
+  }
+  async function show(key) {
+    CUR = key; renderList();
+    try { history.replaceState(null, "", "#" + encodeURIComponent(key)); } catch (e) { /* ignore */ }
+    const it = items().find((x) => x.key === key);
+    if (!it) return;
+    if (it.rule) {
+      $("doc").innerHTML = `<div class="note">This is the exact text added to the page writer's prompt on every build while guidelines are on. It is a hand-condensed version of <b>${esc(it.rule.source)}</b>; editing the doc does not change it.</div>${window.G99Rules ? G99Rules.render(it.rule.text, "rules") : `<pre>${esc(it.rule.text)}</pre>`}`;
+      return;
+    }
+    $("doc").innerHTML = '<span class="spin"></span>';
+    const r = await fetch("/api/guidelines/doc?file=" + encodeURIComponent(it.doc.file));
+    $("doc").innerHTML = r.ok ? `<div class="note">Used for: <b>${esc(it.doc.usedFor)}</b> · file <code>content-guidelines/${esc(it.doc.file)}</code></div>` + md(await r.text()) : "Could not load this document.";
+  }
+  $("list").addEventListener("click", (e) => { const b = e.target.closest("button[data-k]"); if (b) show(b.dataset.k); });
+
+  fetch("/api/guidelines").then((r) => r.json()).then((d) => {
+    DATA = d;
+    $("sub").textContent += d.enabled ? " Guidelines are ON for new builds." : " Guidelines are OFF on this server (CONTENT_GUIDELINES=off).";
+    const want = decodeURIComponent((location.hash || "").slice(1));
+    show(items().some((x) => x.key === want) ? want : "rule0");
+  }).catch(() => { $("doc").textContent = "Could not load the guidelines."; });
+})();
+</script>
+</body>
+</html>

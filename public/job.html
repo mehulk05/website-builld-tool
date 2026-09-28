@@ -164,6 +164,26 @@
   .disc-btn { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; padding: 0; font: inherit; cursor: pointer; color: var(--ink); }
   .disc-btn .t { font-size: 13.5px; font-weight: 700; }
   .disc-btn .h { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 600; }
+  /* Content sources panel (sourcesCard in job.js) */
+  .cs-head { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 800; }
+  .cs-head a { margin-left: auto; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; }
+  .cs-p { font-size: 12px; color: var(--ink-2); margin: 6px 0 0; }
+  .cs-block { margin-top: 16px; border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px 6px; background: var(--surface-2); }
+  .cs-bh { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+  .cs-pages { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .cs-sec { font-size: 10.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); margin: 14px 0 6px; }
+  .cs-item { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; overflow: hidden; }
+  .cs-item > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 10px 12px; cursor: pointer; }
+  .cs-item > summary::-webkit-details-marker { display: none; }
+  .cs-item > summary:hover { background: var(--surface-2); }
+  .cs-ic { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 9px; background: var(--accent-soft); font-size: 15px; }
+  .cs-t { min-width: 0; display: flex; flex-direction: column; }
+  .cs-t b { font-size: 12.5px; }
+  .cs-t i { font-style: normal; font-size: 11.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cs-chev { margin-left: auto; color: var(--muted); font-size: 20px; line-height: 1; transition: transform .15s ease; display: inline-flex; }
+  .cs-item[open] .cs-chev { transform: rotate(90deg); }
+  .cs-body { padding: 4px 16px 14px 52px; border-top: 1px solid var(--line-2); }
+  @media (max-width: 640px) { .cs-body { padding-left: 14px; } }
   .tech { margin-top: 14px; display: none; }
   .tech.open { display: block; }
   .tech .grid { display: flex; gap: 24px; flex-wrap: wrap; font-size: 12.5px; }
@@ -384,6 +404,7 @@
 </main>
 <div class="toast" id="toast"></div>
 <script src="/nav.js"></script>
+<script src="/rules-view.js"></script>
 <script src="/job.js"></script>
 </body>
 </html>

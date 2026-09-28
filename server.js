@@ -8920,9 +8920,31 @@ function noteEmit(job, patch) {
   return a;
 }
 
+/**
+ * A test run: payload.testRun on one job, or SKIP_PUSH=on for the whole server.
+ * It builds and previews as normal but never pushes to GitHub (so never reaches
+ * the beta site), posts nothing to TED and reports nothing to product service.
+ * A services job inherits it from the build that queued it.
+ */
+function testRunFlag(job) {
+  const P = (job && job.payload) || {};
+  if (P.testRun === true) return true;
+  const parent = P.parentDraftId ? JOBS.get(P.parentDraftId) : null;
+  return Boolean(parent && parent.payload && parent.payload.testRun === true);
+}
+function isTestRun(job) {
+  return (process.env.SKIP_PUSH || "off").toLowerCase() === "on" || testRunFlag(job);
+}
 function postStatus(job, attempt = 0) {
   // Only real client builds are tracked in G99 (edit jobs key off an internal jobId, not a draft).
   if (!job || job.type !== "build") return;
+  if (testRunFlag(job)) {
+    noteEmit(job, {
+      productService: { state: "disabled", error: "test run — not reported" },
+      ted: { state: "disabled", error: "test run — not reported" },
+    });
+    return;
+  }
   if (!G99_STATUS_URL) {
     // Distinct from "pending": nothing is coming, because this deployment has no callback URL.
     // Without this the UI would show a grey dot forever and read as "still working on it".
@@ -9528,20 +9550,23 @@ async function processJobQueue() {
     // One place, guaranteed to run for every build job regardless of which branch
     // it finished on (SKIP_PUSH stop, full success, or any failure) — see
     // postBetaSiteComment()'s own comment for why this is the single call site.
-    if (job && job.type === "build" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
-      postBetaSiteComment(job).catch((e) => console.warn(`TED beta-site comment failed for ${job.draftId}:`, e.message));
-    }
-    // Same choke point, for the services job that runs right after a build —
-    // its own separate comment, not merged with the build's (see
-    // postServicesComment()'s own comment for why).
-    if (job && job.type === "services" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
-      postServicesComment(job).catch((e) => console.warn(`TED services comment failed for ${job.draftId}:`, e.message));
-    }
-    // Same choke point again, for content.create + mockup.create — fires for
-    // both a build job and its services job, same terminal-status gate.
-    if (job && (job.type === "build" || job.type === "services") && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
-      postContentComment(job).catch((e) => console.warn(`TED content comment failed for ${job.draftId}:`, e.message));
-      postMockupComment(job).catch((e) => console.warn(`TED mockup comment failed for ${job.draftId}:`, e.message));
+    // A test run posts nothing to TED (see isTestRun).
+    if (job && !testRunFlag(job)) {
+      if (job && job.type === "build" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
+        postBetaSiteComment(job).catch((e) => console.warn(`TED beta-site comment failed for ${job.draftId}:`, e.message));
+      }
+      // Same choke point, for the services job that runs right after a build —
+      // its own separate comment, not merged with the build's (see
+      // postServicesComment()'s own comment for why).
+      if (job && job.type === "services" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
+        postServicesComment(job).catch((e) => console.warn(`TED services comment failed for ${job.draftId}:`, e.message));
+      }
+      // Same choke point again, for content.create + mockup.create — fires for
+      // both a build job and its services job, same terminal-status gate.
+      if (job && (job.type === "build" || job.type === "services") && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
+        postContentComment(job).catch((e) => console.warn(`TED content comment failed for ${job.draftId}:`, e.message));
+        postMockupComment(job).catch((e) => console.warn(`TED mockup comment failed for ${job.draftId}:`, e.message));
+      }
     }
     processJobQueue();
   }
@@ -11382,8 +11407,15 @@ async function runJob(job) {
       // Every line the agent emits becomes the step's detail, and jobStep saves
       // the job on each call while the UI polls it. Without this the page shows
       // one message for the six minutes the build takes and looks hung.
+      // Growth99 content guidelines (lib/sitegen/guidelines.js). On unless
+      // CONTENT_GUIDELINES=off or this job's payload says contentGuidelines:false.
+      const guidelines = { enabled: require("./lib/sitegen/guidelines.js").guidelinesEnabled(job.payload), answers: A };
+      // What the writer was given and where each part came from, for the job page.
+      job.contentSources = contentSourcesOf({ guidelines, client: agentClient, pages: ["index", "services", "about", "contact"], services: knownServices, answers: A, referenceUrl });
+      saveJobs();
       const ag = await generateAgentSite({
         referenceUrl, siteDir, client: agentClient, services: knownServices,
+        guidelines,
         // The brand the client confirmed on the onboarding form, when there is
         // one — the agent used to ignore it and read the reference instead.
         brand: (job.payload || {}).brand || null,
@@ -11460,7 +11492,7 @@ async function runJob(job) {
       // failure here must never fail the build that already succeeded.
       try {
         if (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered) {
-          const svcJob = enqueueServicesJob({ parentDraftId: job.draftId, businessName: job.businessName, answers: A, referenceUrl });
+          const svcJob = enqueueServicesJob({ parentDraftId: job.draftId, businessName: job.businessName, answers: A, referenceUrl, testRun: (job.payload || {}).testRun === true });
           job.servicesJobId = svcJob.draftId;   // so the build's own page can link to it
           saveJobs();
         }
@@ -11571,13 +11603,13 @@ async function runJob(job) {
     // SKIP_PUSH=on: local test mode — stop here, don't push/PR to GitHub.
     // Assembled /site/ is already on disk for review in the browser. The
     // outer `finally` below still runs (finishedAt/postStatus/mirrorPool).
-    if ((process.env.SKIP_PUSH || "off").toLowerCase() === "on") {
+    if (isTestRun(job)) {
       job.status = "done";
       // Everything after this point never runs under SKIP_PUSH — mark those
       // steps "skipped" rather than leaving them "pending" forever, which
       // reads as "still queued to happen" on a job that's actually done.
       for (let i = job.currentStep + 1; i < job.steps.length; i++) {
-        if (job.steps[i].status === "pending") { job.steps[i].status = "skipped"; job.steps[i].detail = "SKIP_PUSH=on — not run"; }
+        if (job.steps[i].status === "pending") { job.steps[i].status = "skipped"; job.steps[i].detail = testRunFlag(job) ? "Test run — not pushed" : "SKIP_PUSH=on — not run"; }
       }
       console.log(`  SKIP_PUSH=on: stopping after bind-site. Review at ${job.siteUrl}`);
       return;
@@ -14884,6 +14916,32 @@ function newServicesJob(payload) {
     cost: { claude: 0 }, cancelRequested: false,
   };
 }
+/**
+ * What the page writer was given for one build, and where each part came from:
+ * the Growth99 guideline docs (as condensed in lib/sitegen/guidelines.js), this
+ * client's onboarding answers, and the reference website. Shown on the job page
+ * so anyone can see why the copy says what it says.
+ */
+function contentSourcesOf({ guidelines, client, pages, services, answers, referenceUrl }) {
+  const G = require("./lib/sitegen/guidelines.js");
+  const A = answers || {};
+  const used = Object.keys(A).filter((k) => {
+    const v = A[k];
+    return v != null && String(Array.isArray(v) ? v.join("") : v).replace(/^\[\]$/, "").trim() !== "";
+  });
+  return {
+    at: new Date().toISOString(),
+    guidelinesOn: Boolean(guidelines && guidelines.enabled),
+    pages,
+    sections: G.guidelinesSections({ ...(guidelines || {}), client, pages, services })
+      .map(({ id, title, source, from, text }) => ({ id, title, source, from, text })),
+    facts: [
+      { source: "Onboarding answers", detail: "Business facts, services, team, reviews, tone. The form wins on any conflict.", keys: used },
+      ...(referenceUrl ? [{ source: "Reference website", url: referenceUrl,
+        detail: "Its published text fills gaps the form left blank (extra reviews, credentials, hours, pricing). Also the photos, fonts and colours." }] : []),
+    ],
+  };
+}
 function enqueueServicesJob(payload) {
   const job = newServicesJob(payload);
   JOBS.set(job.draftId, job);
@@ -14938,8 +14996,14 @@ async function runServicesJob(job) {
     };
     jobStep(job, 1, "running", "Agent: writing service pages…");
     mirrorToParent(job, "running", `Writing ${services.length} service page(s)…`);
+    // Same content guidelines as the core pages, so service pages follow them too.
+    const guidelines = { enabled: require("./lib/sitegen/guidelines.js").guidelinesEnabled(P), answers: A };
+    job.contentSources = contentSourcesOf({ guidelines, client, pages: services.map((s) => s.slug), services, answers: A, referenceUrl: "" });
+    { const parent = JOBS.get(P.parentDraftId); if (parent) parent.serviceContentSources = job.contentSources; }
+    saveJobs();
     const r = await buildSiteAgent({
       tokens, client,
+      guidelines,
       call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
       log: (m) => {
         console.log(`[services ${job.draftId}] ${m}`);
@@ -20478,6 +20542,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/dashboard" || p === "/dashboard.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "dashboard.html")));
     if (p === "/dashboard.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "dashboard.js")));
     if (p === "/nav.js") return sendNoCache(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "nav.js")));
+    if (p === "/rules-view.js") return sendNoCache(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "rules-view.js")));
     if (p === "/review-links.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "review-links.js")));
     // The widget script for GitOps sites, which pull it straight from here.
     // Public on purpose: it is the same file every classic site already ships
@@ -20775,6 +20840,8 @@ const server = http.createServer(async (req, res) => {
         // GitOps-format repos; absent for normal builds → theme).
         engine: body.engine || undefined,
         output_format: body.output_format || body.outputFormat || undefined,
+        // testRun: build and preview only: no GitHub push, no TED, no product service (isTestRun).
+        testRun: body.testRun === true || undefined,
       });
       console.log(`webhook: ${job.businessName} · repo ${job.repo} · beta ${job.liveUrl}${betaSiteUrl || betaSiteRepo ? "" : " (deal properties missing — using this deployment's defaults)"}`
         + (confirmedBrand ? ` · client-confirmed brand ${confirmedBrand.primaryColor || "?"}/${confirmedBrand.accentColor || "?"} ${confirmedBrand.headingFont || "?"}` : " · no confirmed brand (will derive)"));
@@ -22648,6 +22715,28 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === "/history" || p === "/history.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "history.html")));
+
+    // Content guidelines: the docs in /content-guidelines and the rules the page
+    // writer is actually given (lib/sitegen/guidelines.js), read-only.
+    if (p === "/guidelines" || p === "/guidelines.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "guidelines.html")));
+    if (p === "/api/guidelines") {
+      const G = require("./lib/sitegen/guidelines.js");
+      return json(res, 200, {
+        enabled: G.guidelinesEnabled(null),
+        docs: G.DOCS,
+        rules: [
+          { title: "Writing and SEO rules", source: "seo-content-writing-guidelines.md", text: G.WRITER_RULES },
+          { title: "Compliance rules", source: "content-compliance-standards.md", text: G.COMPLIANCE },
+        ],
+      });
+    }
+    if (p === "/api/guidelines/doc") {
+      const G = require("./lib/sitegen/guidelines.js");
+      const file = String(u.searchParams.get("file") || "");
+      // Only the listed docs, never a path the caller chose.
+      if (!G.DOCS.some((d) => d.file === file)) return json(res, 404, { error: "unknown doc" });
+      return send(res, 200, "text/markdown; charset=utf-8", fs.readFileSync(path.join(DIR, "content-guidelines", file), "utf8"));
+    }
 
     // ==================================================== DESIGNER ARTIFACTS
     // The round trip: the build tool hands a designer the generated site as a

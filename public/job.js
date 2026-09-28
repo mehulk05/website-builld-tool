@@ -318,6 +318,41 @@ function scoresCard(j) {
   </div>`;
 }
 
+/**
+ * What the page writer was given for this build and where each part came from
+ * (server.js contentSourcesOf): the Growth99 guideline docs, this client's
+ * onboarding answers and the reference website. <details data-k> keeps each
+ * part open across the 3s re-render.
+ */
+function sourcesCard(j) {
+  const blocks = [["Core pages", j.contentSources], ["Service pages", j.serviceContentSources]].filter(([, c]) => c);
+  if (!blocks.length) return "";
+  const R = window.G99Rules;
+  const kindOf = (id) => (id === "brand" || id === "brief" ? id : "rules");
+  const det = (k, icon, title, sub, body) => `<details class="cs-item" data-k="${esc(k)}"${OPEN.has(k) ? " open" : ""}>
+      <summary><span class="cs-ic">${icon}</span><span class="cs-t"><b>${title}</b><i>${sub}</i></span><span class="cs-chev">&#8250;</span></summary>
+      <div class="cs-body">${body}</div></details>`;
+  const body = blocks.map(([label, c]) => {
+    const facts = (c.facts || []).map((f, i) => det(`src-${label}-f${i}`, f.url ? "🌐" : "📝", esc(f.source),
+      esc(f.url ? f.url.replace(/^https?:\/\//, "") : (f.keys || []).length + " answers used"),
+      `<p class="cs-p">${esc(f.detail)}</p>` + ((f.keys || []).length && R ? R.chips(f.keys) : ""))).join("");
+    const rules = (c.sections || []).map((x) => det(`src-${label}-${x.id}`, { brand: "🎨", writing: "✍️", compliance: "🛡️", brief: "🎯" }[x.id] || "📄",
+      esc(x.title), `${esc(x.from)} · <a href="/guidelines#${encodeURIComponent(x.source)}">${esc(x.source)}</a>`,
+      R ? R.render(x.text, kindOf(x.id)) : `<pre>${esc(x.text)}</pre>`)).join("");
+    return `<div class="cs-block">
+      <div class="cs-bh"><b>${esc(label)}</b><span class="pill ${c.guidelinesOn ? "good" : ""}">${c.guidelinesOn ? "Guidelines on" : "Guidelines off"}</span>
+        <span class="cs-pages">${esc((c.pages || []).length)} page(s)</span></div>
+      <div class="cs-sec">Facts · what the copy is about</div>${facts}
+      <div class="cs-sec">Rules · how it is written</div>${rules || '<p class="cs-p">No guideline rules on this build.</p>'}
+    </div>`;
+  }).join("");
+  return `<div class="card pad cs">
+    <div class="cs-head">${svg("panel", 16)}<span>Content sources</span><a href="/guidelines">All guidelines ${svg("ext", 12)}</a></div>
+    <p class="cs-p">What the page writer was given for this build, and where each part came from. Open a row to read it.</p>
+    ${body}
+  </div>`;
+}
+
 function techCard(j) {
   const c = j.cost || {};
   return `<div class="card pad">
@@ -868,6 +903,8 @@ function render() {
         ${(j.payload && j.payload.parentDraftId) ? `<a class="btn sm" href="/job?id=${encodeURIComponent(j.payload.parentDraftId)}">${svg("back", 14)}Back to the build run</a>` : ""}
       </div>` : ""}
     </div>
+
+    ${sourcesCard(j)}
 
     ${techCard(j)}
 
