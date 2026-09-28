@@ -300,6 +300,7 @@ if (!GEMINI_KEYS.length) console.warn("⚠ GEMINI_KEYS not set — all AI featur
 // Declared here, above the boot check that reads it — a `const` further down the
 // file is in its temporal dead zone while this runs, which fails at startup.
 const CLAUDE = require("./lib/llm/claude-call.js");
+const { createContentAgent } = require("./lib/ted/content-agent");
 // Jobs run strictly one at a time (processJobQueue), so every Claude call made
 // while one is running belongs to it — including calls that arrive through
 // localApi() over HTTP, which an async-context approach would lose. Each call
@@ -5016,6 +5017,7 @@ function jobStep(job, i, status, detail) {
     if (job.log.length > 500) job.log.splice(0, job.log.length - 500);
   }
   saveJobs();                       // local state always current — the UI polls this
+  if (job.payload && job.payload.contentAgent) contentAgent().onStep(job, i, status);
   const sig = jobSignature(job);
   if (sig === job._lastReportedSig) return;   // detail-only churn: nothing to report outward
   job._lastReportedSig = sig;
@@ -9535,7 +9537,7 @@ async function processJobQueue() {
   JOB_RUNNING = true;
   const job = JOBS.get(id);
   CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob };
+  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j) };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
@@ -9551,6 +9553,9 @@ async function processJobQueue() {
     // it finished on (SKIP_PUSH stop, full success, or any failure) — see
     // postBetaSiteComment()'s own comment for why this is the single call site.
     // A test run posts nothing to TED (see isTestRun).
+    if (job && job.payload && job.payload.contentAgent) {
+      try { contentAgent().onFinished(job); } catch (e) { console.warn(`content-agent outcome for ${job.draftId} failed:`, e.message); }
+    }
     if (job && !testRunFlag(job)) {
       if (job && job.type === "build" && (job.status === "done" || job.status === "error" || job.status === "cancelled")) {
         postBetaSiteComment(job).catch((e) => console.warn(`TED beta-site comment failed for ${job.draftId}:`, e.message));
@@ -9571,6 +9576,47 @@ async function processJobQueue() {
     processJobQueue();
   }
 }
+// The @TED Content Agent (lib/ted/content-agent). Built on first use because the
+// helpers it is handed are declared further down this file.
+let CONTENT_AGENT = null;
+function contentAgent() {
+  return CONTENT_AGENT ||= createContentAgent({
+    tedBase: TED_BASE, tedFetchJson,
+    resolveSite: async (clientId, clientName) => {
+      let site = null;
+      if (clientId) {
+        site = await tedClientSite(clientId, clientName).catch((e) => {
+          console.log(`content-agent: TED client ${clientId} not usable (${e.message}) — falling back to the site list`);
+          return null;
+        });
+      }
+      if (!site) {
+        if (!clientName) throw Object.assign(new Error(`TED client ${clientId} has no repository or beta site, and no name to look it up by`), { status: 409 });
+        site = await resolveClientSite(clientName);
+      }
+      if (!site || !site.githubRepo) throw Object.assign(new Error(`${clientName || clientId} has no repository set`), { status: 409 });
+      return { site, target: await resolveEditTarget(site) };
+    },
+    resolveDeployBranch, cloneDeployBranch, jobStep, saveJobs,
+    queueJob: (job) => { JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue(); return job; },
+    enqueueEditJob,
+    findJob: (pred) => [...JOBS.values()].find(pred),
+    claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+    GJ, literalPresent, TEXTUAL,
+    undoUrl: (job) => {
+      const P = job.payload || {};
+      const pr = job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
+      if (!pr || !P.githubRepo) return null;
+      try {
+        return `${G99_TOOL_PUBLIC_URL}/undo?t=` + mintUndoToken({
+          repo: P.githubRepo, pr, taskId: (P.contentAgent || {}).taskId, siteId: P.siteId, themeSlug: P.themeSlug,
+          reviewer: P.requestedBy, siteKind: P.kind, themePath: P.themePath, muPath: P.muPath, jobId: job.draftId,
+        });
+      } catch (e) { console.warn("content-agent: undo link not minted:", e.message); return null; }
+    },
+  });
+}
+
 function enqueueEditJob(payload) {
   const job = newEditJob(payload);
   JOBS.set(job.draftId, job);
@@ -21495,6 +21541,24 @@ const server = http.createServer(async (req, res) => {
     // field this needs. Everything that decides whether to run — the parent's
     // template key, the client, whether it is one of ours — is read back from
     // TED rather than trusted from the payload.
+    // @TED Content Agent: TED says a request has work (a plan, or an approved
+    // apply). The body carries only the request id; the work is read back from
+    // TED with this tool's own API token, so this route needs no secret of its
+    // own to be safe — a forged call can only start work TED already queued.
+    if (p === "/api/webhook/ted-content" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); }
+      catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set — cannot read the request from TED" });
+      try {
+        const out = await contentAgent().accept(body);
+        return json(res, 202, { ok: true, ...out });
+      } catch (e) {
+        console.warn(`ted-content webhook: request ${body && body.requestId}: ${e.message}`);
+        return json(res, e.status || 502, { error: e.message });
+      }
+    }
+
     if (p === "/api/webhook/ted-subtask" && req.method === "POST") {
       // Refuses outright when no secret is configured, rather than running open
       // — the same rule /api/webhook/email-change and
