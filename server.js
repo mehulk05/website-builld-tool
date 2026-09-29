@@ -11596,6 +11596,15 @@ async function editPlan(manifest, req, ai) {
   // Kimi copied the byte count from the file list into the path
   // ("resources/menus.json::doc (3000)"), which then matched no file.
   for (const f of plan.files || []) if (f && typeof f.path === "string") f.path = f.path.replace(/\s*\(\d+\)\s*$/, "").trim();
+  // Kimi also prefixed a GitOps path with the theme example from the format
+  // line ("web/app/resources/site.json::links"), which then matched nothing.
+  // A path that ends with exactly one listed path is that path.
+  const listed = manifest.map((m) => m.path);
+  for (const f of plan.files || []) {
+    if (!f || typeof f.path !== "string" || listed.includes(f.path)) continue;
+    const hits = listed.filter((p) => f.path.endsWith("/" + p) || f.path.endsWith(p) && f.path.length > p.length && /[/]$/.test(f.path.slice(0, -p.length)));
+    if (hits.length === 1) f.path = hits[0];
+  }
   return plan;
 }
 async function editFileContent(op, path_, instruction, currentContent, planContext, ai, req) {
