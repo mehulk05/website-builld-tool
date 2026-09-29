@@ -53,7 +53,8 @@ function pageRows(j, live) {
     const right = status === "done" ? (st.bytes ? (st.bytes / 1024).toFixed(1) + " KB" : "done")
       : status === "error" ? (st.error || "failed") : (PG_TXT[status] || status);
     const dot = status === "done" ? "done" : status === "error" ? "error" : status === "queued" ? "queued" : "running";
-    return `<div class="pg ${status}"><span class="dot ${dot}"></span><span class="pgn">${esc(label)}</span><span class="pgs">${esc(right)}</span></div>`;
+    const wn = (jobWarnings(j).byFile[(k === "home" ? "index" : k) + ".html"] || []).length;
+    return `<div class="pg ${status}"><span class="dot ${dot}"></span><span class="pgn">${esc(label)}</span><span class="pgs">${esc(right)}</span>${wn ? `<span class="pgw" title="checker warnings on this page">${wn} warning${wn === 1 ? "" : "s"}</span>` : ""}</div>`;
   }).join("")}</div></div>`;
 }
 // Proof that the build reached GitHub, on the step that did the pushing. The PR
@@ -78,6 +79,13 @@ function pushBlock(j) {
       : `<code>${esc(p.commit)}</code>`));
   }
   if (p.siteZip) rows.push(row("Site archive", `<code>${esc(p.siteZip)}</code>`));
+  const ea = j.elementorAgent && Object.entries(j.elementorAgent);
+  if (ea && ea.length) {
+    const native = ea.filter(([, r]) => r && r.native != null);
+    const avg = native.length ? Math.round(native.reduce((a, [, r]) => a + r.native, 0) / native.length) : null;
+    rows.push(row("Elementor", `${native.length}/${ea.length} pages native${avg != null ? ` · ${avg}% native widgets` : ""}`
+      + (native.length < ea.length ? ` · ${ea.length - native.length} kept as html` : "")));
+  }
   const files = Array.isArray(p.files) ? p.files : [];
   const key = "push-files";
   const list = files.length
@@ -307,6 +315,41 @@ function scoresCard(j) {
       ${j.delta == null ? "" : `<span class="pill ${j.delta >= 0 ? "good" : "bad"}" style="font-size:15px;padding:4px 12px">${j.delta >= 0 ? "+" : ""}${j.delta}</span>`}
       <div style="font-size:12px;color:var(--ink-3);font-weight:600;margin-top:6px">CRO score${j.delta == null ? "" : " · " + verdict(j.delta)}</div>
     </div>
+  </div>`;
+}
+
+/**
+ * What the page writer was given for this build and where each part came from
+ * (server.js contentSourcesOf): the Growth99 guideline docs, this client's
+ * onboarding answers and the reference website. <details data-k> keeps each
+ * part open across the 3s re-render.
+ */
+function sourcesCard(j) {
+  const blocks = [["Core pages", j.contentSources], ["Service pages", j.serviceContentSources]].filter(([, c]) => c);
+  if (!blocks.length) return "";
+  const R = window.G99Rules;
+  const kindOf = (id) => (id === "brand" || id === "brief" ? id : "rules");
+  const det = (k, icon, title, sub, body) => `<details class="cs-item" data-k="${esc(k)}"${OPEN.has(k) ? " open" : ""}>
+      <summary><span class="cs-ic">${icon}</span><span class="cs-t"><b>${title}</b><i>${sub}</i></span><span class="cs-chev">&#8250;</span></summary>
+      <div class="cs-body">${body}</div></details>`;
+  const body = blocks.map(([label, c]) => {
+    const facts = (c.facts || []).map((f, i) => det(`src-${label}-f${i}`, f.url ? "🌐" : "📝", esc(f.source),
+      esc(f.url ? f.url.replace(/^https?:\/\//, "") : (f.keys || []).length + " answers used"),
+      `<p class="cs-p">${esc(f.detail)}</p>` + ((f.keys || []).length && R ? R.chips(f.keys) : ""))).join("");
+    const rules = (c.sections || []).map((x) => det(`src-${label}-${x.id}`, { brand: "🎨", writing: "✍️", compliance: "🛡️", brief: "🎯" }[x.id] || "📄",
+      esc(x.title), `${esc(x.from)} · <a href="/guidelines#${encodeURIComponent(x.source)}">${esc(x.source)}</a>`,
+      R ? R.render(x.text, kindOf(x.id)) : `<pre>${esc(x.text)}</pre>`)).join("");
+    return `<div class="cs-block">
+      <div class="cs-bh"><b>${esc(label)}</b><span class="pill ${c.guidelinesOn ? "good" : ""}">${c.guidelinesOn ? "Guidelines on" : "Guidelines off"}</span>
+        <span class="cs-pages">${esc((c.pages || []).length)} page(s)</span></div>
+      <div class="cs-sec">Facts · what the copy is about</div>${facts}
+      <div class="cs-sec">Rules · how it is written</div>${rules || '<p class="cs-p">No guideline rules on this build.</p>'}
+    </div>`;
+  }).join("");
+  return `<div class="card pad cs">
+    <div class="cs-head">${svg("panel", 16)}<span>Content sources</span><a href="/guidelines">All guidelines ${svg("ext", 12)}</a></div>
+    <p class="cs-p">What the page writer was given for this build, and where each part came from. Open a row to read it.</p>
+    ${body}
   </div>`;
 }
 
@@ -694,6 +737,113 @@ function emissionCard(j) {
     <div class="eh">Event delivery</div>${rows}${hist}${resend}</div>`;
 }
 
+// ---- summary + outputs (run-detail redesign) --------------------------------
+// Everything below reads fields the job already carries; nothing here is new
+// data. It exists so the answers people scroll for — how far did it get, what
+// did it produce, did TED get its comments — sit at the top of the page.
+
+// Checker warnings, per generated file. Build runs keep them on agentWarnings,
+// services runs on serviceWarnings; both are "file.html: message" strings.
+function jobWarnings(j) {
+  const list = [].concat(j.agentWarnings || [], j.serviceWarnings || []).map(String);
+  const byFile = {};
+  for (const w of list) {
+    const m = w.match(/^([a-z0-9_-]+\.html):\s*/i);
+    const f = m ? m[1] : "(site)";
+    (byFile[f] ||= []).push(m ? w.slice(m[0].length) : w);
+  }
+  return { list, byFile };
+}
+
+function kpiStrip(j) {
+  const steps = j.steps || [];
+  if (!steps.length) return "";
+  const done = steps.filter((s) => s.status === "done" || s.status === "skipped").length;
+  const pct = Math.round((done / steps.length) * 100);
+  const w = jobWarnings(j);
+  const files = Object.keys(w.byFile).length;
+  const before = j.before ? j.before.overall : null, after = j.after ? j.after.overall : null;
+  const start = Date.parse(j.startedAt || j.createdAt || "");
+  // A finished run without finishedAt (cancelled, crashed) ends at its last
+  // recorded activity — not "now", which would keep counting for days.
+  const lastSeen = Math.max(0, ...(j.log || []).map((l) => l.t || 0), ...steps.map((s) => s.doneAt || s.startedAt || 0));
+  const ended = ["done", "error", "cancelled"].includes(j.status);
+  const end = j.finishedAt ? Date.parse(j.finishedAt) : ended ? lastSeen : Date.now();
+  // No start, or a run that ended before it ever did anything: nothing to time.
+  const mins = Number.isFinite(start) && end ? Math.max(0, Math.round((end - start) / 60000)) : null;
+  const calls = (j.claudeCalls || []).length;
+  const tile = (k, v, sub, cls = "") => `<div class="kpi ${cls}"><span class="kk">${esc(k)}</span><b class="kv2">${v}</b><span class="ks">${esc(sub)}</span></div>`;
+  return `<div class="kpis">
+    ${tile("Run completion", `${done} of ${steps.length}`, `${pct}% completed`)}
+    ${tile("CRO score", `${before == null ? "—" : before} → ${after == null ? "—" : after}`,
+      after != null ? (j.delta >= 0 ? `+${j.delta} after deploy` : `${j.delta} after deploy`) : before != null ? "after-audit pending" : "not audited")}
+    ${tile("Warnings", String(w.list.length), w.list.length ? `across ${files} file${files === 1 ? "" : "s"}` : "none reported", w.list.length ? "warn" : "")}
+    ${tile("Elapsed / cost", `${mins == null ? "—" : mins + "m"} · ${esc(jobCost(j))}`, calls ? `${calls} Claude call${calls === 1 ? "" : "s"}` : "estimated")}
+  </div>`;
+}
+
+function outputsCard(j) {
+  const parent = j.payload && j.payload.parentDraftId;
+  const pr = j.prUrl ? (j.prUrl.match(/\/pull\/(\d+)/) || [])[1] : null;
+  const item = (icon, cls, title, sub, href, label, attrs = "") => `<div class="out">
+      <span class="out-ic ${cls}">${svg(icon, 16)}</span>
+      <div class="out-b"><span class="out-t">${esc(title)}</span><span class="out-s">${esc(sub)}</span></div>
+      ${href ? `<a class="out-a" href="${esc(href)}"${attrs}>${esc(label)}</a>` : `<span class="out-a none">${esc(label)}</span>`}
+    </div>`;
+  const ext = ' target="_blank" rel="noopener"';
+  const rows = [];
+  const view = assembledUrl(j);
+  if (view) rows.push(item("globe", "good", "Assembled preview", `${Object.keys(j.pages || {}).length || ""} ${Object.keys(j.pages || {}).length ? "pages · " : ""}ready`.trim(), view, "Open preview", ext));
+  if (j.prUrl) rows.push(item("code", j.pushed && j.pushed.commit ? "good" : "", pr ? `Pull request #${pr}` : "Pull request",
+    j.pushed && j.pushed.commit ? `${j.pushed.noChanges ? "no changes" : "pushed"} · ${String(j.pushed.commit).slice(0, 8)}` : (j.branch || "open"), j.prUrl, "Open PR", ext));
+  if (j.zipUrl) rows.push(item("download", "", "Site archive", (j.pushed && j.pushed.siteZip) ? String(j.pushed.siteZip).split("/").pop() : "zip of the assembled site", j.zipUrl, "Download", ' data-act="zip"'));
+  if (j.liveUrl) {
+    const live = j.deployConfirmed ? "verified live" : j.status === "error" ? "not verified" : "waiting for deploy";
+    rows.push(item("ext", j.deployConfirmed ? "good" : j.status === "error" ? "bad" : "", "Live site", live, j.liveUrl, "Open site", ext));
+  }
+  if (j.servicesJobId || j.enrichJobId) rows.push(item("spark", "", "Services run", "child run", `/job?id=${encodeURIComponent(j.servicesJobId || j.enrichJobId)}`, "View run"));
+  if (parent) rows.push(item("back", "", "Build run", "parent run", `/job?id=${encodeURIComponent(parent)}`, "View run"));
+  if (j.reportUrl) rows.push(item("activity", "", "Comparison report", "before / after CRO", j.reportUrl, "Open report", ext));
+
+  // TED delivery — the three comments a build (or its services run) posts.
+  const ted = [];
+  if (j.type === "build" || j.type === "services") {
+    const row = (key, flag, what) => {
+      const ok = !!flag;
+      const when = flag && flag.at ? relTime(flag.at) : "";
+      const sub = ok ? `Comment posted${flag.pages ? ` · ${flag.pages} page${flag.pages === 1 ? "" : "s"}` : ""}${when ? " · " + when : ""}`
+        : (["done", "error", "cancelled"].includes(j.status) ? "No comment recorded" : "Posts when the run finishes");
+      return `<div class="ted ${ok ? "ok" : ""}"><span class="dot ${ok ? "done" : "queued"}"></span><div><code>${esc(key)}</code><span>${esc(sub)}</span></div><span class="ted-w">${esc(what)}</span></div>`;
+    };
+    ted.push(row("beta_site.develop", j.tedBetaCommentPosted, "beta site"));
+    ted.push(row("content.create", j.tedContentCommentPosted, "page content"));
+    ted.push(row("mockup.create", j.tedMockupCommentPosted, "screenshots"));
+  }
+  if (!rows.length && !ted.length) return "";
+  return `<div class="card outputs">
+    <div class="card-h pad-h"><h2>Outputs</h2><span class="card-sub">links and handoffs produced by this run</span></div>
+    ${rows.length ? `<div class="outs">${rows.join("")}</div>` : ""}
+    ${ted.length ? `<div class="teds"><div class="teds-h">TED delivery</div><div class="teds-g">${ted.join("")}</div></div>` : ""}
+  </div>`;
+}
+
+function relatedRunCard(j) {
+  const child = j.servicesJobId || j.enrichJobId;
+  const parent = j.payload && j.payload.parentDraftId;
+  if (!child && !parent) return "";
+  const svcStep = (j.steps || []).find((s) => s.key === "service_pages" || /^Service pages/.test(s.label || ""));
+  const link = child ? `/job?id=${encodeURIComponent(child)}` : `/job?id=${encodeURIComponent(parent)}`;
+  return `<div class="card pad related">
+    <div class="card-h"><h2>Related run</h2></div>
+    <span class="card-sub" style="display:block;margin-bottom:10px">Parent and child runs stay connected</span>
+    <a class="rel" href="${esc(link)}">
+      <span class="rel-t">${child ? "Service pages + brand guide" : "The build run"}</span>
+      <span class="rel-s">${child ? `Child of this build${svcStep ? " · " + esc(svcStep.status) : ""}` : "This run belongs to it"}</span>
+      <span class="rel-a">${child ? "View service pages job" : "Back to the build run"} →</span>
+    </a>
+  </div>`;
+}
+
 function render() {
   const j = JOB;
   const st = jobState(j);
@@ -720,15 +870,19 @@ function render() {
     </div>
 
     ${j.awaitingApproval && !j.approved ? `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused for your approval${j.verification ? ` — ${j.verification.done} of ${j.verification.total} item(s) done` : ""}</div><div class="bd">${j.verification && j.verification.missed ? `${j.verification.missed} requested item(s) could not be found in the changes — listed above.` : "The change is written and the pull request is open — it merges only once you approve."}</div></div></div>` : ""}
-    ${j.status === "error" ? `<div class="banner bad">${svg("warn", 18)}<div style="flex:1"><div class="bt">This run failed</div><div class="bd">${esc((j.error || "").slice(0, 240))}</div></div></div>` : ""}
+    ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div><div class="bd brieftext">${esc(j.error || "")}</div></div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
     ${j.status === "done" && j.liveUrl ? successBanner(j) : ""}
+
+    ${kpiStrip(j)}
+
+    <div class="jd-grid">
+    <div class="jd-main">
+
+    ${outputsCard(j)}
+
     ${j.type === "services" && j.status === "done" ? sitePreviewCard(j) : ""}
 
-    ${clientCard(j)}
-
     ${artifactCard(j)}
-
-    ${scoresCard(j)}
 
     ${isEnrich && j.servicePages ? enrichDetailCard(j) : ""}
 
@@ -738,7 +892,7 @@ function render() {
     ${isEdit && j.payload && j.payload.prompt ? `<div class="card pad"><div class="card-h"><h2>The request</h2></div><p class="req">${esc(j.payload.prompt)}</p>${workOrder(j)}</div>` : ""}
 
     <div class="card pad">
-      <div class="card-h"><h2>Progress</h2>${j.prUrl ? `<a class="right linkbtn" href="${esc(j.prUrl)}" target="_blank" rel="noopener">Pull request${svg("ext", 13)}</a>` : ""}</div>
+      <div class="card-h"><h2>Progress</h2><span class="card-sub">${(j.steps || []).length} steps</span>${j.prUrl ? `<a class="right linkbtn" href="${esc(j.prUrl)}" target="_blank" rel="noopener">Pull request${svg("ext", 13)}</a>` : ""}</div>
       <div style="padding-top:10px">${stepper(j)}</div>
       ${emissionCard(j)}
       ${j.editPlan && j.editPlan.length ? `<div class="filebox"><div class="fhead">${j.editPlan.length} file${j.editPlan.length > 1 ? "s" : ""} changed</div>${j.editPlan.map((f) => `<div class="frow"><span class="fop ${esc((f.op || "edit").toLowerCase())}">${esc(f.op || "edit")}</span><span class="fpath">${esc(f.path)}</span></div>`).join("")}</div>` : ""}
@@ -750,7 +904,17 @@ function render() {
       </div>` : ""}
     </div>
 
-    ${techCard(j)}`;
+    ${sourcesCard(j)}
+
+    ${techCard(j)}
+
+    </div>
+    <aside class="jd-side">
+      ${clientCard(j)}
+      ${scoresCard(j)}
+      ${relatedRunCard(j)}
+    </aside>
+    </div>`;
 
   $("techBtn").onclick = () => {
     TECH_OPEN = !TECH_OPEN;

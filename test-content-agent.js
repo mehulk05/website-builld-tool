@@ -1,0 +1,238 @@
+// The @TED Content Agent's build-tool half, end to end with stand-ins for TED,
+// git and Claude: what the webhook accepts, what a plan run reports, what an
+// approved plan becomes as an edit job, and what TED hears as it runs.
+//
+// No network, no git, no model: every collaborator is a fake handed to
+// createContentAgent(), which is exactly the seam server.js uses.
+"use strict";
+const assert = require("assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const GJ = require("./gitops-json");
+const { createContentAgent } = require("./lib/ted/content-agent");
+
+let pass = 0, fail = 0;
+const t = async (name, fn) => {
+  try { await fn(); console.log(`  ok   ${name}`); pass++; }
+  catch (e) { console.log(`  FAIL ${name}\n       ${e.stack}`); fail++; }
+};
+
+// Same rule as server.js's literalPresent, enough for these fixtures.
+const literalPresent = (lit, hay) => String(hay).toLowerCase().includes(String(lit).toLowerCase().trim());
+
+function harness({ work, claudeResult }) {
+  const posted = [], queued = [], edits = [];
+  const jobs = new Map();
+  const d = {
+    tedBase: "https://ted.example",
+    tedFetchJson: async (p, init) => {
+      if (init && init.method === "POST") { posted.push({ path: p, body: JSON.parse(init.body) }); return {}; }
+      if (/\/work$/.test(p)) return work;
+      throw new Error("unexpected TED read " + p);
+    },
+    resolveSite: async () => ({
+      site: { siteId: "ted-77", businessName: "NUVO", githubRepo: "g99/nuvo", liveUrl: "https://nuvo-beta.example" },
+      target: { kind: "classic", themeSlug: "g99-nuvo", themePath: "web/app/themes/g99-nuvo", muPath: "" },
+    }),
+    resolveDeployBranch: async () => "main",
+    cloneDeployBranch: async (repo, dir) => {
+      const theme = path.join(dir, "web/app/themes/g99-nuvo");
+      fs.mkdirSync(theme, { recursive: true });
+      fs.writeFileSync(path.join(theme, "page-botox.php"), "<h1>Botox Treatments in Irvine</h1>\n<p>Book today.</p>");
+    },
+    jobStep: (job, i, status, detail) => {
+      job.steps[i].status = status;
+      if (detail != null) job.steps[i].detail = detail;
+      api.onStep(job, i, status);
+    },
+    saveJobs: () => {},
+    queueJob: (job) => { queued.push(job); jobs.set(job.draftId, job); return job; },
+    enqueueEditJob: (payload) => { const job = { draftId: payload.jobId, type: "edit", payload, status: "queued" }; edits.push(job); return job; },
+    findJob: (pred) => [...jobs.values()].find(pred),
+    claude: async (parts, opts) => {
+      // The agent is told its folder; it writes the result there, as Claude would.
+      assert.ok(opts.tools.includes("Read") && !opts.tools.includes("Bash"), "planner must not get Bash");
+      const work = opts.addDir;
+      assert.ok(fs.readFileSync(path.join(work, "REQUEST.md"), "utf8").includes("weekend"), "request reaches the agent");
+      assert.ok(fs.existsSync(path.join(work, "PLAN.md")), "rules reach the agent");
+      fs.writeFileSync(path.join(work, "out", "result.json"), JSON.stringify(claudeResult));
+      return "wrote out/result.json";
+    },
+    GJ, literalPresent, TEXTUAL: /\.(php|html|css|js|txt|md)$/i,
+    undoUrl: (job) => (job.prUrl ? "https://tool.example/undo?t=abc" : null),
+  };
+  const api = createContentAgent(d);
+  return { api, posted, queued, edits };
+}
+
+const planWork = {
+  requestId: 42, action: "plan", taskId: 501, clientId: 77, clientName: "NUVO",
+  betaSiteUrl: "https://nuvo-beta.example", scope: "pages",
+  pageUrls: ["https://nuvo-beta.example/services/botox"],
+  instruction: "Say we offer weekend appointments.", fileText: null, fileNames: [], conversation: [],
+  approvedPlan: null, callbackUrl: "https://ted.example/api/content-agent/requests/42/events", requestedBy: "Priya",
+};
+
+(async () => {
+  console.log("content agent");
+
+  await t("webhook: a plan request queues a content-plan job built from TED's own answer", async () => {
+    const h = harness({ work: planWork });
+    const out = await h.api.accept({ requestId: 42, action: "apply", instruction: "forged — ignored" });
+    assert.strictEqual(h.queued.length, 1);
+    const job = h.queued[0];
+    assert.strictEqual(job.type, "content-plan");
+    assert.strictEqual(out.jobId, job.draftId);
+    // The action came from TED, not the body.
+    assert.strictEqual(job.payload.contentAgent.action, "plan");
+    assert.strictEqual(job.payload.work.instruction, "Say we offer weekend appointments.");
+  });
+
+  await t("webhook: the same request twice while queued is one job", async () => {
+    const h = harness({ work: planWork });
+    const a = await h.api.accept({ requestId: 42 });
+    const b = await h.api.accept({ requestId: 42 });
+    assert.strictEqual(a.jobId, b.jobId);
+    assert.strictEqual(h.queued.length, 1);
+  });
+
+  await t("webhook: a callback off TED's origin is refused", async () => {
+    const h = harness({ work: { ...planWork, callbackUrl: "https://evil.example/x" } });
+    await assert.rejects(() => h.api.accept({ requestId: 42 }), /callback off/);
+  });
+
+  await t("webhook: a missing request id is a 400", async () => {
+    const h = harness({ work: planWork });
+    await assert.rejects(() => h.api.accept({}), (e) => e.status === 400);
+  });
+
+  await t("plan: a real before is kept, an invented one is dropped and said so", async () => {
+    const h = harness({
+      work: planWork,
+      claudeResult: {
+        type: "plan",
+        plan: {
+          summary: "2 changes on /services/botox",
+          changes: [
+            { page: "/services/botox", section: "Intro", action: "replace", before: "Book today.", after: "Book today — weekend appointments available." },
+            { page: "/services/botox", section: "Hero", action: "replace", before: "Text that is not there", after: "x" },
+          ],
+          notApplied: [],
+        },
+      },
+    });
+    await h.api.accept({ requestId: 42 });
+    await h.api.runPlanJob(h.queued[0]);
+    assert.strictEqual(h.queued[0].status, "done");
+    const plan = h.posted.find((p) => p.body.type === "plan");
+    assert.ok(plan, "a plan was reported");
+    assert.strictEqual(plan.path, "/api/content-agent/requests/42/events");
+    assert.strictEqual(plan.body.plan.changes.length, 1);
+    assert.strictEqual(plan.body.plan.changes[0].before, "Book today.");
+    assert.ok(plan.body.plan.notApplied[0].includes("could not be found"));
+    // Progress went out once per step state, in order.
+    const progress = h.posted.filter((p) => p.body.type === "progress");
+    assert.strictEqual(progress.filter((p) => p.body.step === "content-plan-2" && p.body.stepStatus === "running").length, 1);
+    assert.ok(progress.some((p) => p.body.step === "content-plan-3" && p.body.stepStatus === "done"));
+  });
+
+  await t("plan: nothing placeable becomes a question, not an empty plan", async () => {
+    const h = harness({
+      work: planWork,
+      claudeResult: { type: "plan", plan: { changes: [{ action: "replace", before: "nowhere", after: "y", page: "/services/botox" }] } },
+    });
+    await h.api.accept({ requestId: 42 });
+    await h.api.runPlanJob(h.queued[0]);
+    const q = h.posted.find((p) => p.body.type === "question");
+    assert.ok(q && /couldn't place/.test(q.body.question.text));
+  });
+
+  await t("plan: Claude's own question is passed through", async () => {
+    const h = harness({
+      work: planWork,
+      claudeResult: { type: "question", question: { text: "Hero or footer?", options: ["Hero", "Footer", "Both"] } },
+    });
+    await h.api.accept({ requestId: 42 });
+    await h.api.runPlanJob(h.queued[0]);
+    const q = h.posted.find((p) => p.body.type === "question");
+    assert.deepStrictEqual(q.body.question.options, ["Hero", "Footer", "Both"]);
+  });
+
+  await t("plan: no readable result is reported as failed", async () => {
+    const h = harness({ work: planWork, claudeResult: null });
+    await h.api.accept({ requestId: 42 });
+    const job = h.queued[0];
+    // Claude writes "null": valid JSON, but neither a plan nor a question.
+    await h.api.runPlanJob(job);
+    assert.strictEqual(job.status, "error");
+    assert.ok(/wrote no plan or question/.test(h.posted.find((p) => p.body.type === "failed").body.error));
+  });
+
+  await t("apply: the approved plan becomes an exact-swap work order on an edit job", async () => {
+    const approvedPlan = {
+      summary: "1 change",
+      changes: [
+        { page: "/services/botox", section: "Intro", action: "replace", before: "Book today.", after: "Book today — weekends too." },
+        { page: "/services/botox", section: "FAQ", action: "add", before: null, after: "Q: Weekends? A: Yes." },
+      ],
+      notApplied: [],
+    };
+    const h = harness({ work: { ...planWork, action: "apply", approvedPlan } });
+    const out = await h.api.accept({ requestId: 42 });
+    assert.strictEqual(h.edits.length, 1);
+    const P = h.edits[0].payload;
+    assert.strictEqual(out.jobId, P.jobId);
+    assert.strictEqual(P.source, "ted-content");
+    assert.strictEqual(P.forceApproval, false);
+    assert.strictEqual(P.workOrder.changes[0].replaces, "Book today.");
+    assert.strictEqual(P.workOrder.changes[0].literal, "Book today — weekends too.");
+    assert.ok(!P.workOrder.changes[1].replaces && P.workOrder.changes[1].literal === "Q: Weekends? A: Yes.");
+    // No TED task/subtask id: the ordinary TED outcome comment must stay silent.
+    assert.ok(!P.tedTaskId && !P.tedSubtaskId);
+  });
+
+  await t("apply: finishing reports done with the PR and an undo link", async () => {
+    const approvedPlan = { summary: "1 change", changes: [{ page: "/services/botox", action: "replace", before: "Book today.", after: "Now" }] };
+    const h = harness({ work: { ...planWork, action: "apply", approvedPlan } });
+    await h.api.accept({ requestId: 42 });
+    const job = h.edits[0];
+    Object.assign(job, { status: "done", prUrl: "https://github.com/g99/nuvo/pull/9", editSummary: "Swapped 1 text." });
+    h.api.onFinished(job);
+    await new Promise((r) => setImmediate(r));
+    const done = h.posted.find((p) => p.body.type === "done");
+    assert.strictEqual(done.body.result.previewUrl, "https://nuvo-beta.example/services/botox");
+    assert.strictEqual(done.body.result.undoUrl, "https://tool.example/undo?t=abc");
+  });
+
+  await t("apply: a failed edit job reports failed with its error", async () => {
+    const approvedPlan = { changes: [{ action: "replace", before: "a", after: "b" }] };
+    const h = harness({ work: { ...planWork, action: "apply", approvedPlan } });
+    await h.api.accept({ requestId: 42 });
+    Object.assign(h.edits[0], { status: "error", error: "CI failed twice" });
+    h.api.onFinished(h.edits[0]);
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(h.posted.find((p) => p.body.type === "failed").body.error, "CI failed twice");
+  });
+
+  await t("report: TED rate-limiting the plan twice does not lose it (prod request 8)", async () => {
+    const h = harness({ work: planWork, claudeResult: { type: "question", question: { text: "Which one?", options: [] } } });
+    await h.api.accept({ requestId: 42 });
+    // A TED that answers 429 to the first two tries at the outcome, like prod did.
+    const posted = h.posted;
+    let refusals = 2;
+    const job = h.queued[0];
+    const realPush = posted.push.bind(posted);
+    posted.push = (entry) => {
+      if (entry.body.type === "question" && refusals-- > 0) {
+        throw new Error('HTTP 429: {"error":"rate_limited","message":"API token request rate exceeded. Retry after 1s."}');
+      }
+      return realPush(entry);
+    };
+    await h.api.runPlanJob(job);
+    assert.strictEqual(posted.filter((p) => p.body.type === "question").length, 1, "the question got through after two 429s");
+  });
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

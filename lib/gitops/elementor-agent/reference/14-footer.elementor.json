@@ -1,0 +1,738 @@
+{
+ "id": "c000140",
+ "elType": "container",
+ "settings": {
+  "content_width": "boxed",
+  "boxed_width": {
+   "unit": "px",
+   "size": 1440
+  },
+  "flex_direction": "column",
+  "_element_id": "contact",
+  "background_background": "classic",
+  "background_color": "#15140F",
+  "background_image": {
+   "url": "",
+   "id": "media:renovo-home-b9fe5b8d2d8b"
+  },
+  "background_position": "center right",
+  "background_repeat": "no-repeat",
+  "background_size": "contain",
+  "padding": {
+   "unit": "px",
+   "top": "56",
+   "right": "40",
+   "bottom": "0",
+   "left": "40",
+   "isLinked": false
+  },
+  "flex_gap": {
+   "unit": "px",
+   "size": 12,
+   "column": "12",
+   "row": "12"
+  }
+ },
+ "elements": [
+  {
+   "id": "c000141",
+   "elType": "container",
+   "settings": {
+    "container_type": "grid",
+    "content_width": "full",
+    "grid_columns_grid": {
+     "unit": "fr",
+     "size": 5
+    },
+    "grid_rows_grid": {
+     "unit": "fr",
+     "size": 1
+    },
+    "grid_gaps": {
+     "unit": "px",
+     "column": "32",
+     "row": "32",
+     "isLinked": true
+    },
+    "padding": {
+     "unit": "px",
+     "top": "0",
+     "right": "0",
+     "bottom": "34",
+     "left": "0",
+     "isLinked": false
+    },
+    "grid_columns_grid_tablet": {
+     "unit": "fr",
+     "size": 3
+    },
+    "grid_columns_grid_mobile": {
+     "unit": "fr",
+     "size": 1
+    },
+    "grid_gaps_mobile": {
+     "unit": "px",
+     "column": "20",
+     "row": "28",
+     "isLinked": false
+    }
+   },
+   "elements": [
+    {
+     "id": "c000142",
+     "elType": "container",
+     "settings": {
+      "content_width": "full",
+      "flex_direction": "column"
+     },
+     "elements": [
+      {
+       "id": "w000170",
+       "elType": "widget",
+       "widgetType": "image",
+       "settings": {
+        "image": {
+         "url": "",
+         "id": "media:renovo-home-2258b063f15d"
+        },
+        "alt": "Renovo logo",
+        "align": "left",
+        "width": {
+         "unit": "px",
+         "size": 68
+        }
+       },
+       "elements": []
+      },
+      {
+       "id": "w000171",
+       "elType": "widget",
+       "widgetType": "divider",
+       "settings": {
+        "style": "solid",
+        "weight": {
+         "unit": "px",
+         "size": 2
+        },
+        "width": {
+         "unit": "px",
+         "size": 274
+        },
+        "color": "#89C041",
+        "align": "left"
+       },
+       "elements": []
+      },
+      {
+       "id": "w000172",
+       "elType": "widget",
+       "widgetType": "text-editor",
+       "settings": {
+        "editor": "<p>Board-certified physicians. FDA &amp; Health Canada cleared technology. Serving Toronto, Vaughan &amp; Burlington.</p>",
+        "text_color": "#A49D85",
+        "typography_typography": "custom",
+        "typography_font_size": {
+         "unit": "px",
+         "size": 13
+        },
+        "typography_line_height": {
+         "unit": "em",
+         "size": 1.5
+        }
+       },
+       "elements": []
+      },
+      {
+       "id": "w000173",
+       "elType": "widget",
+       "widgetType": "heading",
+       "settings": {
+        "title": "Contact Info",
+        "header_size": "h5",
+        "title_color": "#FFFFFF",
+        "typography_typography": "custom",
+        "typography_font_family": "Jost",
+        "typography_font_size": {
+         "unit": "px",
+         "size": 18.2
+        },
+        "typography_font_weight": "800",
+        "typography_text_transform": "uppercase"
+       },
+       "elements": []
+      },
+      {
+       "id": "w000174",
+       "elType": "widget",
+       "widgetType": "icon-list",
+       "settings": {
+        "icon_list": [
+         {
+          "_id": "f01",
+          "text": "INFO@RENOVOMEDISPA.COM",
+          "selected_icon": {
+           "value": "far fa-envelope",
+           "library": "fa-regular"
+          },
+          "link": {
+           "url": "#"
+          }
+         },
+         {
+          "_id": "f02",
+          "text": "CALL: +1 (416) 252-0404",
+          "selected_icon": {
+           "value": "fas fa-phone-alt",
+           "library": "fa-solid"
+          }
+         },
+         {
+          "_id": "f03",
+          "text": "FIND A LOCATION NEAR YOU",
+          "selected_icon": {
+           "value": "fas fa-map-marker-alt",
+           "library": "fa-solid"
+          }
+         }
+        ],
+        "icon_color": "#C9C2AC",
+        "text_color": "#C9C2AC",
+        "icon_typography_typography": "custom",
+        "icon_typography_font_size": {
+         "unit": "px",
+         "size": 13
+        },
+        "space_between": {
+         "unit": "px",
+         "size": 9
+        }
+       },
+       "elements": []
+      }
+     ]
+    },
+    {
+     "id": "c000143",
+     "elType": "container",
+     "settings": {
+      "content_width": "full",
+      "flex_direction": "column"
+     },
+     "elements": [
+      {
+       "id": "w000175",
+       "elType": "widget",
+       "widgetType": "heading",
+       "settings": {
+        "title": "3 Locations",
+        "header_size": "h5",
+        "title_color": "#FFFFFF",
+        "typography_typography": "custom",
+        "typography_font_family": "Jost",
+        "typography_font_size": {
+         "unit": "px",
+         "size": 18.2
+        },
+        "typography_font_weight": "800",
+        "typography_text_transform": "uppercase"
+       },
+       "elements": []
+      },
+      {
+       "id": "w000176",
+       "elType": "widget",
+       "widgetType": "icon-list",
+       "settings": {
+        "icon_list": [
+         {
+          "_id": "l01",
+          "text": "TORONTO",
+          "selected_icon": {
+           "value": "",
+           "library": ""
+          },
+          "link": {
+           "url": "#"
+          }
+         },
+         {
+          "_id": "l02",
+          "text": "VAUGHAN",
+          "selected_icon": {
+           "value": "",
+           "library": ""
+          },
+          "link": {
+           "url": "#"
+          }
+         },
+         {
+          "_id": "l03",
+          "text": "BURLINGTON",
+          "selected_icon": {
+           "value": "",
+           "library": ""
+          },
+          "link": {
+           "url": "#"
+          }
+         }
+        ],
+        "text_color": "#C9C2AC",
+        "icon_typography_typography": "custom",
+        "icon_typography_font_size": {
+         "unit": "px",
+         "size": 13
+        },
+        "space_between": {
+         "unit": "px",
+         "size": 9
+        }
+       },
+       "elements": []
+      }
+     ]
+    },
+    {
+     "id": "c000144",
+     "elType": "container",
+     "settings": {
+      "content_width": "full",
+      "flex_direction": "column"
+     },
+     "elements": [
+      {
+       "id": "w000177",
+       "elType": "widget",
+       "widgetType": "heading",
+       "settings": {
+        "title": "Services",
+        "header_size": "h5",
+        "title_color": "#FFFFFF",
+        "typography_typography": "custom",
+        "typography_font_family": "Jost",
+        "typography_font_size": {
+         "unit": "px",
+         "size": 18.2
+        },
+        "typography_font_weight": "800",
+        "typography_text_transform": "uppercase"
+       },
+       "elements": []
+      },
+      {
+       "id": "w000178",
+       "elType": "widget",
+       "widgetType": "icon-list",
+       "settings": {
+        "icon_list": [
+         {
+          "_id": "v01",
+          "text": "COOLSCULPTING",
+          "selected_icon": {
+           "value": "",
+           "library": ""
+          },
+          "link": {
+           "url": "#"
+          }
+         },
+         {
+          "_id": "v02",
+          "text": "BOTOX",
+          "selected_icon": {
+           "value": "",
+           "library": ""
+          },
+          "link": {
+           "url": "#"
+          }
+         },
+         {
+          "_id": "v03",
+          "text": "JUVEDERM",
+          "selected_icon": {
+           "value": "",
+           "library": ""
+          },
+          "link": {
+           "url": "#"
+          }
+         },
+         {
+          "_id": "v04",
+          "text": "SCULPTRA",
+          "selected_icon": {
+           "value": "",
+           "library": ""
+          },
+          "link": {
+           "url": "#"
+          }
+         },
+         {
+          "_id": "v05",
+          "text": "VIEW ALL",
+          "selected_icon": {
+           "value": "",
+           "library": ""
+          },
+          "link": {
+           "url": "#treatments"
+          }
+         }
+        ],
+        "text_color": "#C9C2AC",
+        "icon_typography_typography": "custom",
+        "icon_typography_font_size": {
+         "unit": "px",
+         "size": 13
+        },
+        "space_between": {
+         "unit": "px",
+         "size": 9
+        }
+       },
+       "elements": []
+      }
+     ]
+    },
+    {
+     "id": "c000145",
+     "elType": "container",
+     "settings": {
+      "content_width": "full",
+      "flex_direction": "column"
+     },
+     "elements": [
+      {
+       "id": "w000179",
+       "elType": "widget",
+       "widgetType": "heading",
+       "settings": {
+        "title": "Follow Us",
+        "header_size": "h5",
+        "title_color": "#FFFFFF",
+        "typography_typography": "custom",
+        "typography_font_family": "Jost",
+        "typography_font_size": {
+         "unit": "px",
+         "size": 18.2
+        },
+        "typography_font_weight": "800",
+        "typography_text_transform": "uppercase"
+       },
+       "elements": []
+      },
+      {
+       "id": "w000180",
+       "elType": "widget",
+       "widgetType": "social-icons",
+       "settings": {
+        "social_icon_list": [
+         {
+          "_id": "so1",
+          "social_icon": {
+           "value": "fab fa-instagram",
+           "library": "fa-brands"
+          },
+          "link": {
+           "url": "https://www.instagram.com/Renovo_Toronto/",
+           "is_external": "on"
+          }
+         },
+         {
+          "_id": "so2",
+          "social_icon": {
+           "value": "fab fa-facebook",
+           "library": "fa-brands"
+          },
+          "link": {
+           "url": "https://www.facebook.com/renovomedispa/",
+           "is_external": "on"
+          }
+         },
+         {
+          "_id": "so3",
+          "social_icon": {
+           "value": "fab fa-tiktok",
+           "library": "fa-brands"
+          },
+          "link": {
+           "url": "https://www.tiktok.com/@renovomedicalclinic",
+           "is_external": "on"
+          }
+         }
+        ],
+        "shape": "circle",
+        "align": "left",
+        "icon_color": "custom",
+        "icon_primary_color": "transparent",
+        "icon_secondary_color": "#C9C2AC",
+        "icon_size": {
+         "unit": "px",
+         "size": 16
+        },
+        "icon_spacing": {
+         "unit": "px",
+         "size": 12
+        },
+        "image_border_border": "solid",
+        "image_border_width": {
+         "unit": "px",
+         "top": "1",
+         "right": "1",
+         "bottom": "1",
+         "left": "1",
+         "isLinked": true
+        },
+        "image_border_color": "rgba(255,255,255,0.22)"
+       },
+       "elements": []
+      }
+     ]
+    },
+    {
+     "id": "c000146",
+     "elType": "container",
+     "settings": {
+      "content_width": "full",
+      "flex_direction": "column"
+     },
+     "elements": [
+      {
+       "id": "w000181",
+       "elType": "widget",
+       "widgetType": "heading",
+       "settings": {
+        "title": "Newsletter",
+        "header_size": "h5",
+        "title_color": "#FFFFFF",
+        "typography_typography": "custom",
+        "typography_font_family": "Jost",
+        "typography_font_size": {
+         "unit": "px",
+         "size": 18.2
+        },
+        "typography_font_weight": "800",
+        "typography_text_transform": "uppercase"
+       },
+       "elements": []
+      },
+      {
+       "id": "w000182",
+       "elType": "widget",
+       "widgetType": "text-editor",
+       "settings": {
+        "editor": "<p>Get offers, treatment tips and clinic news.</p>",
+        "text_color": "#A49D85",
+        "typography_typography": "custom",
+        "typography_font_size": {
+         "unit": "px",
+         "size": 12.5
+        }
+       },
+       "elements": []
+      },
+      {
+       "id": "w000183",
+       "elType": "widget",
+       "widgetType": "html",
+       "settings": {
+        "html": "<form><input type=\"email\" placeholder=\"Email Address\" style=\"width:100%;padding:10px 12px;border:none;border-radius:2px;font-size:12.5px;font-family:Inter,sans-serif;background:#fff;margin-bottom:10px;\"><button type=\"button\" style=\"width:100%;padding:11px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;font-weight:700;border-radius:2px;border:1px solid transparent;cursor:pointer;background:#b3893f;color:#fffdf9;\">✉ Subscribe</button></form>"
+       },
+       "elements": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "w000184",
+   "elType": "widget",
+   "widgetType": "divider",
+   "settings": {
+    "style": "solid",
+    "weight": {
+     "unit": "px",
+     "size": 1
+    },
+    "width": {
+     "unit": "%",
+     "size": 100
+    },
+    "color": "rgba(255,255,255,0.12)",
+    "gap": {
+     "unit": "px",
+     "size": 4
+    }
+   },
+   "elements": []
+  },
+  {
+   "id": "w000185",
+   "elType": "widget",
+   "widgetType": "icon-list",
+   "settings": {
+    "view": "inline",
+    "icon_align": "center",
+    "space_between": {
+     "unit": "px",
+     "size": 24
+    },
+    "icon_list": [
+     {
+      "_id": "b01",
+      "text": "Careers",
+      "selected_icon": {
+       "value": "",
+       "library": ""
+      },
+      "link": {
+       "url": "#"
+      }
+     },
+     {
+      "_id": "b02",
+      "text": "Testimonials",
+      "selected_icon": {
+       "value": "",
+       "library": ""
+      },
+      "link": {
+       "url": "#"
+      }
+     },
+     {
+      "_id": "b03",
+      "text": "Privacy Statement",
+      "selected_icon": {
+       "value": "",
+       "library": ""
+      },
+      "link": {
+       "url": "#"
+      }
+     },
+     {
+      "_id": "b04",
+      "text": "Financing",
+      "selected_icon": {
+       "value": "",
+       "library": ""
+      },
+      "link": {
+       "url": "#"
+      }
+     },
+     {
+      "_id": "b05",
+      "text": "Blog",
+      "selected_icon": {
+       "value": "",
+       "library": ""
+      },
+      "link": {
+       "url": "#"
+      }
+     }
+    ],
+    "text_color": "#C9C2AC",
+    "icon_typography_typography": "custom",
+    "icon_typography_font_size": {
+     "unit": "px",
+     "size": 12
+    },
+    "icon_typography_text_transform": "uppercase",
+    "_padding": {
+     "unit": "px",
+     "top": "22",
+     "right": "0",
+     "bottom": "22",
+     "left": "0",
+     "isLinked": false
+    }
+   },
+   "elements": []
+  },
+  {
+   "id": "w000186",
+   "elType": "widget",
+   "widgetType": "divider",
+   "settings": {
+    "style": "solid",
+    "weight": {
+     "unit": "px",
+     "size": 1
+    },
+    "width": {
+     "unit": "%",
+     "size": 100
+    },
+    "color": "rgba(255,255,255,0.12)",
+    "gap": {
+     "unit": "px",
+     "size": 4
+    }
+   },
+   "elements": []
+  },
+  {
+   "id": "c000147",
+   "elType": "container",
+   "settings": {
+    "content_width": "full",
+    "flex_direction": "row",
+    "flex_justify_content": "space-between",
+    "flex_align_items": "center",
+    "flex_wrap": "wrap",
+    "flex_gap": {
+     "unit": "px",
+     "size": 8,
+     "column": "8",
+     "row": "8"
+    },
+    "padding": {
+     "unit": "px",
+     "top": "18",
+     "right": "0",
+     "bottom": "18",
+     "left": "0",
+     "isLinked": false
+    }
+   },
+   "elements": [
+    {
+     "id": "w000187",
+     "elType": "widget",
+     "widgetType": "text-editor",
+     "settings": {
+      "editor": "<p>© 2026 Renovo Medical Clinic. All rights reserved.</p>",
+      "text_color": "#8A8570",
+      "typography_typography": "custom",
+      "typography_font_size": {
+       "unit": "px",
+       "size": 12
+      }
+     },
+     "elements": []
+    },
+    {
+     "id": "w000188",
+     "elType": "widget",
+     "widgetType": "text-editor",
+     "settings": {
+      "editor": "<p>This site is protected by reCAPTCHA and the Renovo <a href=\"#\" style=\"color:#8a8570;text-decoration:none;\">Privacy Policy</a> applies.</p>",
+      "text_color": "#8A8570",
+      "typography_typography": "custom",
+      "typography_font_size": {
+       "unit": "px",
+       "size": 12
+      }
+     },
+     "elements": []
+    }
+   ]
+  }
+ ]
+}

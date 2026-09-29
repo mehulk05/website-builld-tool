@@ -1,0 +1,415 @@
+{
+ "id": "c000001",
+ "elType": "container",
+ "settings": {
+  "content_width": "full",
+  "flex_direction": "column",
+  "background_background": "classic",
+  "background_color": "#FFF0DA",
+  "sticky": "top",
+  "z_index": 50,
+  "padding": {
+   "unit": "px",
+   "top": "12",
+   "right": "40",
+   "bottom": "12",
+   "left": "40",
+   "isLinked": false
+  },
+  "sticky_on": [
+   "desktop",
+   "tablet"
+  ],
+  "padding_mobile": {
+   "unit": "px",
+   "top": "12",
+   "right": "16",
+   "bottom": "14",
+   "left": "16",
+   "isLinked": false
+  }
+ },
+ "elements": [
+  {
+   "id": "c000002",
+   "elType": "container",
+   "settings": {
+    "content_width": "full",
+    "flex_direction": "row",
+    "flex_justify_content": "space-between",
+    "flex_align_items": "center",
+    "flex_gap": {
+     "unit": "px",
+     "size": 16,
+     "column": "16",
+     "row": "16"
+    },
+    "flex_wrap": "nowrap",
+    "flex_direction_mobile": "column",
+    "flex_align_items_mobile": "center",
+    "flex_wrap_mobile": "wrap",
+    "flex_gap_mobile": {
+     "unit": "px",
+     "size": 10,
+     "column": "10",
+     "row": "10"
+    },
+    "padding": {
+     "unit": "px",
+     "top": "0",
+     "right": "0",
+     "bottom": "0",
+     "left": "0",
+     "isLinked": true
+    }
+   },
+   "elements": [
+    {
+     "id": "w000001",
+     "elType": "widget",
+     "widgetType": "image",
+     "settings": {
+      "image": {
+       "url": "",
+       "id": "media:renovo-home-2258b063f15d"
+      },
+      "alt": "Renovo logo",
+      "width": {
+       "unit": "px",
+       "size": 104
+      },
+      "_element_width": "auto",
+      "width_mobile": {
+       "unit": "px",
+       "size": 64
+      }
+     },
+     "elements": []
+    },
+    {
+     "id": "c000003",
+     "elType": "container",
+     "settings": {
+      "content_width": "full",
+      "flex_direction": "column",
+      "flex_align_items": "flex-end",
+      "flex_gap": {
+       "unit": "px",
+       "size": 14,
+       "column": "14",
+       "row": "14"
+      },
+      "_flex_size": "grow",
+      "width": {
+       "unit": "%",
+       "size": 85
+      },
+      "width_mobile": {
+       "unit": "%",
+       "size": 100
+      },
+      "flex_align_items_mobile": "center",
+      "flex_gap_mobile": {
+       "unit": "px",
+       "size": 10,
+       "column": "10",
+       "row": "10"
+      },
+      "padding": {
+       "unit": "px",
+       "top": "0",
+       "right": "0",
+       "bottom": "0",
+       "left": "0",
+       "isLinked": true
+      }
+     },
+     "elements": [
+      {
+       "id": "c000004",
+       "elType": "container",
+       "settings": {
+        "content_width": "full",
+        "flex_direction": "row",
+        "flex_justify_content": "flex-end",
+        "flex_align_items": "center",
+        "flex_gap": {
+         "unit": "px",
+         "size": 16,
+         "column": "16",
+         "row": "16"
+        },
+        "flex_wrap": "wrap",
+        "flex_justify_content_mobile": "center",
+        "flex_wrap_mobile": "wrap",
+        "padding": {
+         "unit": "px",
+         "top": "0",
+         "right": "0",
+         "bottom": "0",
+         "left": "0",
+         "isLinked": true
+        }
+       },
+       "elements": [
+        {
+         "id": "w000002",
+         "elType": "widget",
+         "widgetType": "icon-list",
+         "settings": {
+          "view": "inline",
+          "icon_list": [
+           {
+            "_id": "n01",
+            "text": "Home",
+            "selected_icon": {
+             "value": "",
+             "library": ""
+            },
+            "link": {
+             "url": "#"
+            }
+           },
+           {
+            "_id": "n02",
+            "text": "Treatments",
+            "selected_icon": {
+             "value": "",
+             "library": ""
+            },
+            "link": {
+             "url": "#treatments"
+            }
+           },
+           {
+            "_id": "n03",
+            "text": "Promotions",
+            "selected_icon": {
+             "value": "",
+             "library": ""
+            },
+            "link": {
+             "url": "#promotions"
+            }
+           },
+           {
+            "_id": "n04",
+            "text": "E-Store",
+            "selected_icon": {
+             "value": "",
+             "library": ""
+            },
+            "link": {
+             "url": "#"
+            }
+           },
+           {
+            "_id": "n05",
+            "text": "Financing",
+            "selected_icon": {
+             "value": "",
+             "library": ""
+            },
+            "link": {
+             "url": "#"
+            }
+           },
+           {
+            "_id": "n06",
+            "text": "Gift Card",
+            "selected_icon": {
+             "value": "",
+             "library": ""
+            },
+            "link": {
+             "url": "#"
+            }
+           },
+           {
+            "_id": "n07",
+            "text": "Reviews",
+            "selected_icon": {
+             "value": "",
+             "library": ""
+            },
+            "link": {
+             "url": "#"
+            }
+           },
+           {
+            "_id": "n08",
+            "text": "Careers",
+            "selected_icon": {
+             "value": "",
+             "library": ""
+            },
+            "link": {
+             "url": "#"
+            }
+           },
+           {
+            "_id": "n09",
+            "text": "Contact Us",
+            "selected_icon": {
+             "value": "",
+             "library": ""
+            },
+            "link": {
+             "url": "#contact"
+            }
+           }
+          ],
+          "space_between": {
+           "unit": "px",
+           "size": 12
+          },
+          "text_color": "#2A2116",
+          "icon_typography_typography": "custom",
+          "icon_typography_font_family": "Jost",
+          "icon_typography_font_size": {
+           "unit": "px",
+           "size": 11
+          },
+          "icon_typography_font_weight": "700",
+          "icon_typography_text_transform": "uppercase",
+          "icon_typography_font_size_mobile": {
+           "unit": "px",
+           "size": 11
+          },
+          "space_between_mobile": {
+           "unit": "px",
+           "size": 6
+          }
+         },
+         "elements": []
+        },
+        {
+         "id": "w000003",
+         "elType": "widget",
+         "widgetType": "button",
+         "settings": {
+          "text": "Free Consultation",
+          "link": {
+           "url": "#book"
+          },
+          "size": "xs",
+          "background_color": "#B3893F",
+          "button_text_color": "#FFFFFF",
+          "border_radius": {
+           "unit": "px",
+           "top": "3",
+           "right": "3",
+           "bottom": "3",
+           "left": "3",
+           "isLinked": true
+          },
+          "typography_typography": "custom",
+          "typography_font_size": {
+           "unit": "px",
+           "size": 11
+          },
+          "typography_font_weight": "700",
+          "typography_text_transform": "uppercase"
+         },
+         "elements": []
+        }
+       ]
+      },
+      {
+       "id": "c000005",
+       "elType": "container",
+       "settings": {
+        "content_width": "full",
+        "flex_direction": "row",
+        "flex_justify_content": "flex-end",
+        "flex_align_items": "center",
+        "flex_gap": {
+         "unit": "px",
+         "size": 22,
+         "column": "22",
+         "row": "22"
+        },
+        "flex_wrap": "wrap",
+        "flex_justify_content_mobile": "center",
+        "flex_wrap_mobile": "wrap",
+        "padding": {
+         "unit": "px",
+         "top": "0",
+         "right": "0",
+         "bottom": "0",
+         "left": "0",
+         "isLinked": true
+        }
+       },
+       "elements": [
+        {
+         "id": "w000004",
+         "elType": "widget",
+         "widgetType": "icon-list",
+         "settings": {
+          "icon_list": [
+           {
+            "_id": "p01",
+            "text": "+1 (416) 252-0404",
+            "selected_icon": {
+             "value": "fas fa-phone-alt",
+             "library": "fa-solid"
+            }
+           }
+          ],
+          "icon_color": "#B3893F",
+          "text_color": "#2A2116",
+          "icon_typography_typography": "custom",
+          "icon_typography_font_size": {
+           "unit": "px",
+           "size": 15
+          },
+          "icon_typography_font_weight": "600",
+          "space_between": {
+           "unit": "px",
+           "size": 16
+          }
+         },
+         "elements": []
+        },
+        {
+         "id": "w000005",
+         "elType": "widget",
+         "widgetType": "button",
+         "settings": {
+          "text": "Text Me!",
+          "link": {
+           "url": "#book"
+          },
+          "size": "xs",
+          "background_color": "#2A2116",
+          "button_text_color": "#FFFFFF",
+          "typography_typography": "custom",
+          "typography_font_size": {
+           "unit": "px",
+           "size": 11
+          },
+          "typography_font_weight": "700",
+          "typography_text_transform": "uppercase",
+          "hide_mobile": "hidden-mobile"
+         },
+         "elements": []
+        },
+        {
+         "id": "w000006",
+         "elType": "widget",
+         "widgetType": "html",
+         "settings": {
+          "html": "<div style=\"display:flex;align-items:center;\"><input type=\"text\" placeholder=\"Search...\" style=\"width:150px;padding:8px 10px;border:1px solid rgba(0,0,0,.15);border-right:none;border-radius:2px 0 0 2px;font-size:12.5px;background:#fffdf9;\"><button style=\"padding:8px 12px;border:1px solid rgba(0,0,0,.15);border-left:none;border-radius:0 2px 2px 0;background:#fffdf9;cursor:pointer;font-size:13px;\">🔍</button></div>",
+          "hide_mobile": "hidden-mobile"
+         },
+         "elements": []
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
