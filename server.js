@@ -6630,7 +6630,16 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
 //
 // Re-running is prevented by the acknowledgement comment rather than by memory,
 // so a redeploy mid-flight cannot cause a second run of the same request.
-const TED_POLL_MS = Number(process.env.TED_SUBTASK_POLL_MS || 180000);
+//
+// OFF by default now (TED_SUBTASK_POLL_MS=0). TED delivers every event the poll
+// was covering for — SUBTASK_CREATED, AI_ASSIGNED (the "Assign to AI" box ticked
+// after the subtask was made) and COMMENT_ADDED / TASK_COMMENT_ADDED (detail added
+// to a started request) — once its "Webhook for Ted Tasks" subscription lists
+// them. Polling cost TED calls around the clock for a board that is mostly quiet,
+// and this tool's one TED token is shared with the Content Agent under TED's
+// 120-calls-a-minute limit. Set TED_SUBTASK_POLL_MS (e.g. 180000) to bring the
+// backstop back if the subscription is ever narrowed again.
+const TED_POLL_MS = Number(process.env.TED_SUBTASK_POLL_MS || 0);
 
 // Whether TED has ever actually called us. The webhook is the fast path and the
 // poll is the backstop, and when the webhook is not registered on TED's side
@@ -6642,6 +6651,9 @@ const TED_POLL_MS = Number(process.env.TED_SUBTASK_POLL_MS || 180000);
 // So the poller says once, the first time it does a job the webhook should have
 // done, that the webhook appears not to be wired up.
 let TED_WEBHOOK_SEEN = false;
+// Which TED event types have arrived this process, for the boot log and /version:
+// with the poll off, an event type TED is not subscribed to is simply never seen.
+const TED_WEBHOOK_EVENTS_SEEN = new Set();
 let TED_WEBHOOK_WARNED = false;
 
 // ---- Who the poller watches -------------------------------------------------
@@ -21669,6 +21681,11 @@ const server = http.createServer(async (req, res) => {
       TED_WEBHOOK_SEEN = true;
       let body = {};
       try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      {
+        const evt = String(body.event || body.eventType || body.type || (body.trigger && (body.trigger.event || body.trigger.eventType)) || "unknown");
+        if (!TED_WEBHOOK_EVENTS_SEEN.has(evt)) console.log(`ted-subtask webhook: first ${evt} event this process`);
+        TED_WEBHOOK_EVENTS_SEEN.add(evt);
+      }
       const { taskId, dat, isPing } = tedSubtaskIdFromPayload(body);
       if (!taskId) {
         // Same as the pre-release hook: TED's "Test Webhook" button sends a
