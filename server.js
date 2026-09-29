@@ -11524,8 +11524,17 @@ async function runJob(job) {
     const useAgent = ENGINE === "agent" && !isCloneBuild;
     if (useAgent) {
       const { generateAgentSite } = require("./lib/sitegen/agent.js");
-      const referenceUrl = (job.payload && (job.payload.referenceWebsite || job.payload.designReference)) || onb.referenceWebsite || onb.existingWebsite;
-      if (!referenceUrl) throw new Error("agent engine: a referenceWebsite (design reference URL) is required");
+      // Live site (HubSpot website) = content + brand. Reference site (onboarding site_love_1_url)
+      // = layout inspiration only. They used to be one URL (reference || existing), so a named
+      // reference quietly replaced the client's own text, photos, colours and fonts.
+      const PL = job.payload || {};
+      const liveUrl = PL.existingWebsite || onb.existingWebsite || "";
+      const layoutFromLive = String(PL.layoutSource || onb.layoutSource || "").toLowerCase() === "existing";
+      const layoutRefUrl = layoutFromLive ? "" : (PL.referenceWebsite || PL.designReference || onb.referenceWebsite || "");
+      const layoutRefUrl2 = layoutFromLive ? "" : (PL.referenceWebsite2 || onb.referenceWebsite2 || "");
+      // Kept for the log line and the services job: the site the content was read from.
+      const referenceUrl = liveUrl || layoutRefUrl;
+      if (!referenceUrl) throw new Error("agent engine: an existingWebsite (live site) or referenceWebsite is required");
       const siteDir = path.join(GEN, "site");
       fs.rmSync(siteDir, { recursive: true, force: true });   // never mix a prior engine's pages
 
@@ -11556,7 +11565,8 @@ async function runJob(job) {
         team: teamFrom(A.team_roster),
       };
 
-      jobStep(job, 2, "running", `Agent: reading ${String(referenceUrl).replace(/^https?:\/\//, "")}…`);
+      jobStep(job, 2, "running", `Agent: reading ${String(referenceUrl).replace(/^https?:\/\//, "")}`
+        + (layoutRefUrl && layoutRefUrl !== liveUrl ? ` (layout from ${String(layoutRefUrl).replace(/^https?:\/\//, "")})` : "") + "…");
       // Reused from the Stitch path (GEN_PROGRESS / genProg / pageRows() in job.js)
       // rather than a second per-page UI: the agent writes all four pages inside
       // ONE call, so there is no true "queued" state to show, but "done" the moment
@@ -11579,10 +11589,11 @@ async function runJob(job) {
       // CONTENT_GUIDELINES=off or this job's payload says contentGuidelines:false.
       const guidelines = { enabled: require("./lib/sitegen/guidelines.js").guidelinesEnabled(job.payload), answers: A };
       // What the writer was given and where each part came from, for the job page.
-      job.contentSources = contentSourcesOf({ guidelines, client: agentClient, pages: ["index", "services", "about", "contact"], services: knownServices, answers: A, referenceUrl });
+      job.contentSources = contentSourcesOf({ guidelines, client: agentClient, pages: ["index", "services", "about", "contact"], services: knownServices, answers: A, referenceUrl, layoutUrl: layoutRefUrl && layoutRefUrl !== liveUrl ? layoutRefUrl : "" });
       saveJobs();
       const ag = await generateAgentSite({
-        referenceUrl, siteDir, client: agentClient, services: knownServices,
+        liveUrl, referenceUrl: layoutRefUrl, referenceUrl2: layoutRefUrl2,
+        siteDir, client: agentClient, services: knownServices,
         guidelines,
         // The brand the client confirmed on the onboarding form, when there is
         // one — the agent used to ignore it and read the reference instead.
@@ -15220,7 +15231,7 @@ function newServicesJob(payload) {
  * client's onboarding answers, and the reference website. Shown on the job page
  * so anyone can see why the copy says what it says.
  */
-function contentSourcesOf({ guidelines, client, pages, services, answers, referenceUrl }) {
+function contentSourcesOf({ guidelines, client, pages, services, answers, referenceUrl, layoutUrl }) {
   const G = require("./lib/sitegen/guidelines.js");
   const A = answers || {};
   const used = Object.keys(A).filter((k) => {
@@ -15235,8 +15246,10 @@ function contentSourcesOf({ guidelines, client, pages, services, answers, refere
       .map(({ id, title, source, from, text }) => ({ id, title, source, from, text })),
     facts: [
       { source: "Onboarding answers", detail: "Business facts, services, team, reviews, tone. The form wins on any conflict.", keys: used },
-      ...(referenceUrl ? [{ source: "Reference website", url: referenceUrl,
+      ...(referenceUrl ? [{ source: layoutUrl ? "Live website" : "Reference website", url: referenceUrl,
         detail: "Its published text fills gaps the form left blank (extra reviews, credentials, hours, pricing). Also the photos, fonts and colours." }] : []),
+      ...(layoutUrl ? [{ source: "Layout reference", url: layoutUrl,
+        detail: "Screenshots only, as layout inspiration (hero, section rhythm, spacing, components). No text, photos, colours or fonts are taken from it." }] : []),
     ],
   };
 }
@@ -21105,6 +21118,14 @@ const server = http.createServer(async (req, res) => {
       // colours and type, which they said yes to. When present it replaces our own derivation: we no
       // longer have to guess a palette from a screenshot for a client who already told us theirs.
       const confirmedBrand = (body.brand && typeof body.brand === "object") ? body.brand : null;
+      // Layout source. product-service sends layoutSource="existing" when the client said on
+      // step 10 that their live site's look is the one to build from — then the reference site
+      // (which still rides along in answers[] as site_love_1_url) must NOT drive the layout.
+      // Absent (older senders) = previous behaviour: explicit field, else the site_love_1_url answer.
+      const layoutSource = String(body.layoutSource || "").toLowerCase();
+      const referenceWebsite = layoutSource === "existing" ? ""
+        : (body.referenceWebsite || mapped.referenceWebsite || "");
+      const referenceWebsite2 = layoutSource === "existing" ? "" : (body.referenceWebsite2 || "");
       const receivedAt = new Date().toISOString();
       // Persist it as the current onboarding response, so "Build a site" shows
       // the client who actually submitted rather than whatever was there before.
@@ -21113,7 +21134,9 @@ const server = http.createServer(async (req, res) => {
           draftId: body.draftId, businessId: body.businessId || null, template: body.template || "WEBSITE",
           receivedAt,
           betaSiteUrl, betaSiteRepo,
-          referenceWebsite: body.referenceWebsite || mapped.referenceWebsite || "",
+          referenceWebsite,
+          referenceWebsite2,
+          layoutSource: layoutSource || null,
           existingWebsite: body.existingWebsite || mapped.existingWebsite || "",
           confirmedBrand,
           // Presigned by product-service: the raw logo_file answer is a private S3 object
@@ -21125,7 +21148,9 @@ const server = http.createServer(async (req, res) => {
       const { job, dedupe } = enqueueJob({
         draftId: body.draftId, businessId: body.businessId, businessName: body.businessName,
         answers: mapped.answers, existingWebsite: body.existingWebsite || mapped.existingWebsite,
-        referenceWebsite: body.referenceWebsite || mapped.referenceWebsite,
+        referenceWebsite: referenceWebsite || undefined,
+        referenceWebsite2: referenceWebsite2 || undefined,
+        layoutSource: layoutSource || undefined,
         // the build target from the deal — without these the job used env defaults
         betaSiteUrl, betaSiteRepo, receivedAt, source: "onboarding form",
         brand: confirmedBrand,
@@ -23764,12 +23789,15 @@ const server = http.createServer(async (req, res) => {
       // and a client who chose "use a different reference site" sends no brand at all, which falls
       // straight through to the original derivation path.
       const confirmed = body.brand || onb.confirmedBrand || null;
-      // Design language comes from the REFERENCE site the client loves
-      // (site_love_1_url); the existing site is only the CRO/what-to-fix source.
-      const refUrl = onb.referenceWebsite || a.site_love_1_url || "";
+      // BRAND (palette, type) comes from the client's LIVE site; the reference site the client
+      // loves (site_love_1_url) only drives layout, in the agent engine. The reference is the
+      // brand source only when there is no live site at all. layoutSource="existing" means the
+      // client chose their live look, so the site_love_1_url answer is not a reference then.
+      const layoutFromLive = String(onb.layoutSource || "").toLowerCase() === "existing";
+      const refUrl = layoutFromLive ? "" : (onb.referenceWebsite || a.site_love_1_url || "");
       const existUrl = onb.existingWebsite || a.existingWebsite || "";
-      const siteUrl = refUrl || existUrl;
-      const isRef = !!refUrl;
+      const siteUrl = existUrl || refUrl;
+      const isRef = !existUrl && !!refUrl;
 
       // 1) Existing-site brand theme — reuse passed analysis, else cache, else scan.
       let analysis = body.analysis || null;
