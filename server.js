@@ -7211,6 +7211,8 @@ async function tedUnderstand({ title, text, refImages, liveUrl, root, businessNa
 // stylesheet for a style or layout change, its structure (::layout) for a
 // section to move, remove, duplicate or copy in from another page, and the
 // header or footer template (plus the menu labels) for anything site-wide.
+// A request that asks for every copy, not the one it points at.
+const TED_WANTS_EVERY = /\b(all|every|everywhere|throughout|each|wherever|anywhere|site-?wide)\b/i;
 function tedItemFiles(root, it, pages) {
   const out = [];
   // Pages the item may copy from, shown inside each page's ::layout view — the
@@ -12193,19 +12195,41 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       if (only && only.length) searchGroups = [only.map((rel) => byRel.get(rel)).filter(Boolean)];
     }
 
+    // Where the old words occur, minus the places that already read the new
+    // words. "Shadow Days" → "Shadow Days with Blake" on a page whose paragraph
+    // already said "Shadow Days with Blake, FNP" turned that paragraph into
+    // "Shadow Days with Blake with Blake" (TED #75633): an occurrence sitting
+    // inside the new wording is not a copy of the old one.
+    const hitsIn = (content, form) => {
+      const at = O.visibleOnly ? visibleHits(content, form, O.wordSafe) : allHits(content, form);
+      const pre = c.literal.indexOf(form);
+      return pre < 0 ? at : at.filter((k) => k < pre || content.slice(k - pre, k - pre + c.literal.length) !== c.literal);
+    };
     let chosen = null;
     for (const group of searchGroups) {
       const found = [];
       for (const f of group) {
         const form = forms.find((s) => s && f.content.includes(s));
         if (!form) continue;
-        const at = O.visibleOnly ? visibleHits(f.content, form, O.wordSafe) : null;
-        const count = O.visibleOnly ? at.length : f.content.split(form).length - 1;
-        if (count) found.push({ f, form, at, count });
+        const at = hitsIn(f.content, form);
+        if (at.length) found.push({ f, form, at, count: at.length });
       }
       if (found.length) { chosen = found; break; }   // first tier that has it wins
     }
     if (!chosen) return;                              // not here: the planner may still try
+
+    // "Change the heading 'Shadow Days' to …" names one element. When the words
+    // are a whole field somewhere (a heading, a button label) and also sit inside
+    // longer text elsewhere (a sentence that mentions them), the whole fields are
+    // what was meant — the sentence was never asked about. Copies that are all
+    // whole fields (the desktop and mobile versions of one heading) all change,
+    // as before; so does a request that asks for every copy.
+    if (O.preferWhole && O.preferWhole(c, i)) {
+      const whole = chosen.map((x) => ({ ...x, at: x.at.filter((k) => wholeField(x.f.content, k, x.form)) }));
+      const nWhole = whole.reduce((n, x) => n + x.at.length, 0);
+      const nAll = chosen.reduce((n, x) => n + x.at.length, 0);
+      if (nWhole && nWhole < nAll) chosen = whole.filter((x) => x.at.length).map((x) => ({ ...x, count: x.at.length }));
+    }
 
     const total = chosen.reduce((n, x) => n + x.count, 0);
     // The ceiling exists to stop a blind replace-everywhere. Someone who picked
@@ -12257,15 +12281,13 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
 
     const touched = [];
     for (const { f, form, at, count } of chosen) {
-      if (O.visibleOnly) {
-        // Right to left, so earlier offsets stay valid as the string changes.
-        let s = f.content;
-        const targets = onlyIndex ? [at[onlyIndex - 1]].filter((x) => x != null) : at;
-        for (let k = targets.length - 1; k >= 0; k--) s = s.slice(0, targets[k]) + c.literal + s.slice(targets[k] + form.length);
-        f.content = s;
-      } else {
-        f.content = f.content.split(form).join(c.literal);
-      }
+      // Right to left, so earlier offsets stay valid as the string changes. By
+      // position on every path now: a blind split/join would also rewrite the
+      // occurrences filtered out above.
+      let s = f.content;
+      const targets = onlyIndex ? [at[onlyIndex - 1]].filter((x) => x != null) : at;
+      for (let k = targets.length - 1; k >= 0; k--) s = s.slice(0, targets[k]) + c.literal + s.slice(targets[k] + form.length);
+      f.content = s;
       // `write` lets a caller decide what "save this file" means. A GitOps site
       // has no file to save: the swap lands inside an Elementor JSON node, and
       // the caller passes a writer that knows how to fold it back in.
@@ -12276,6 +12298,27 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
     if (touched.length) done.push({ n: i + 1, what: c.what, replaces: c.replaces, literal: c.literal, files: touched });
   });
   return done;
+}
+// Every offset of `form` in `content`, left to right, not overlapping — the
+// same occurrences split/join would replace.
+function allHits(content, form) {
+  const out = [];
+  for (let k = content.indexOf(form); k >= 0; k = content.indexOf(form, k + form.length)) out.push(k);
+  return out;
+}
+// Is the occurrence at `k` the whole of one editable field in a GitOps ::doc
+// view — a heading or button label that says exactly this — rather than words
+// inside a longer sentence? Without markers (a theme file) nothing is a field.
+function wholeField(content, k, form) {
+  const open = content.lastIndexOf("<!--G99 ", k);
+  if (open < 0) return false;
+  const start = content.indexOf("-->", open);
+  const end = content.indexOf("<!--/G99 ", k);
+  if (start < 0 || start > k || end < 0) return false;
+  const closeBefore = content.lastIndexOf("<!--/G99 ", k);
+  if (closeBefore > open) return false;              // k sits between two blocks
+  const text = (s) => String(s).replace(/<[^>]+>/g, " ").replace(/&nbsp;|\u00a0/g, " ").replace(/\s+/g, " ").trim();
+  return text(content.slice(start + 3, end)) === text(form);
 }
 function swapsText(swaps) {
   return swaps.map((s) => `"${s.replaces}" → "${s.literal}" in ${s.files.map((f) => `${f.rel.split("/").pop()}${f.count > 1 ? ` ×${f.count}` : ""}`).join(", ")}`).join("; ");
@@ -12445,7 +12488,10 @@ function diffChanges(diff) {
     if (/^(\+\+\+|---|@@|diff |index |new file|deleted file|similarity|rename )/.test(L)) continue;
     // 400, not 200: a Tailwind class list runs long, and the evidence for a
     // style change is often the class that got truncated away.
-    if (/^[+-]/.test(L) && L.trim().length > 1) out.push({ file, sign: L[0], text: L.slice(1).trim().slice(0, 400) });
+    // `full` is for the exact-text search: "closed-toe shoes" sat ~900
+    // characters into a paragraph (TED #75633), past the cut, so a change that
+    // was made read as "not done".
+    if (/^[+-]/.test(L) && L.trim().length > 1) out.push({ file, sign: L[0], text: L.slice(1).trim().slice(0, 400), full: L.slice(1).trim() });
   }
   return out;
 }
@@ -12518,8 +12564,8 @@ async function reviewChanges(items, changes, ai, request) {
 async function verifyWork(workOrder, diff, ai, request) {
   if (!workOrder || !workOrder.changes.length) return null;
   const changes = diffChanges(diff);
-  const added = changes.filter((c) => c.sign === "+").map((c) => c.text).join("\n");
-  const removed = changes.filter((c) => c.sign === "-").map((c) => c.text).join("\n");
+  const added = changes.filter((c) => c.sign === "+").map((c) => c.full || c.text).join("\n");
+  const removed = changes.filter((c) => c.sign === "-").map((c) => c.full || c.text).join("\n");
   const results = workOrder.changes.map((c, i) => ({ n: i + 1, what: c.what, where: c.where, replaces: c.replaces, literal: c.literal, done: null, how: "", evidence: "" }));
 
   for (const r of results) {
@@ -13148,7 +13194,10 @@ async function runEditJob(job) {
       ...swapBase,
       tiers: reviewSwapTiers(P.reviewPath, (source.find((f) => f.rel === P.muPath) || {}).content, P.themePath, gitops),
       maxHits: 5, visibleOnly: true, wordSafe: true, refused: reviewRefused,
-    } : { ...swapBase, maxHits: tedItems ? Math.max(EDIT_SWAP_MAX_HITS, 60) : EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true };
+    } : {
+      ...swapBase, maxHits: tedItems ? Math.max(EDIT_SWAP_MAX_HITS, 60) : EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true,
+      preferWhole: tedItems ? (c, i) => !TED_WANTS_EVERY.test(`${(tedItems[i] || {}).quote || ""} ${(tedItems[i] || {}).instruction || ""}`) : null,
+    };
     const swaps = workOrder ? applyTextSwaps(workOrder, source, tmp, swapOpts) : [];
     // Which checklist items wrote which files, and which ids a structural
     // command meant to remove or add — both read by the commit gate below.
@@ -25015,7 +25064,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall,
   undoByJsonMerge,
