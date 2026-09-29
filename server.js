@@ -15,6 +15,7 @@ const GJ = require("./gitops-json");
 const GATE = require("./gitops-validate");
 const JMERGE = require("./gitops-merge");
 const SHARED = require("./gitops-templates");
+const IMAGES = require("./gitops-images");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -6674,6 +6675,7 @@ function tedItemFiles(root, it, pages) {
           if (!slug.toLowerCase().includes(p)) continue;
           out.push(`resources/templates/${slug}/elementor.json::doc`);
           if (it.kind === "link") out.push(`resources/templates/${slug}/elementor.json::links`);
+          if (it.kind === "image-swap") out.push(`resources/templates/${slug}/elementor.json::images`);
         }
       }
       if (p === "header") out.push("resources/menus.json::doc");
@@ -6685,6 +6687,12 @@ function tedItemFiles(root, it, pages) {
     if (!dir) continue;
     out.push(`${dir}/elementor.json::doc`);
     if (it.kind === "link") out.push(`${dir}/elementor.json::links`);
+    if (it.kind === "image-swap" || (it.publish || []).length) {
+      // The same service at the other location, or a page the request links to,
+      // is where "use the same photos as…" pictures come from.
+      const imgRefs = TED_INV.relatedPages(it, pages).filter((slug) => TED_INV.repoDirFor(root, slug) && !dir.endsWith(`/${slug}`));
+      out.push(`${dir}/elementor.json::images${imgRefs.length ? "@" + imgRefs.join(",") : ""}`);
+    }
     if (/^(style|layout|section)$/.test(it.kind)) out.push(`${dir}/elementor.json::css`);
     // The shared blocks this page shows — a CTA, a logo strip, a form, the
     // provider popups. Their words are not in the page's file, so without
@@ -6694,6 +6702,7 @@ function tedItemFiles(root, it, pages) {
       out.push(`${t.dir}/elementor.json::doc`);
       if (/^(layout|section)$/.test(it.kind)) out.push(`${t.dir}/elementor.json::layout`);
       if (it.kind === "link") out.push(`${t.dir}/elementor.json::links`);
+      if (it.kind === "image-swap") out.push(`${t.dir}/elementor.json::images`);
     }
     if (/^(layout|section)$/.test(it.kind)) {
       const own = refs.filter((slug) => !dir.endsWith(`/${slug}`));
@@ -11194,6 +11203,7 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - Inside a block whose key is "html" you are editing raw page HTML — headers, footers, sections and their inline styles all live there. Any other key is one Elementor field: plain text or light inline HTML only.
 - A path ending "::css" is that page's stylesheet. "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link — its header says how to rename, relink, remove ([[REMOVE]]) or add an item.
 - To ADD a section to a page, insert one new block using the literal id "new" and key "html", positioned after the block it should follow.
+- A path ending "::images" is every picture on a page — image widgets, section backgrounds, image boxes, slider and gallery items — with the file each shows, pictures on related pages it may borrow, and ATTACHED PHOTOS the sender asked to publish. Use it — never ::doc — to swap a picture, reuse one from another page or the media library, exchange two, publish an attached photo (with a lowercase-hyphen name and real alt text), or keep heads in view (POSITION top). Return the view with IMAGE / SWAP commands added at the end, exactly as its header shows. Never place a screenshot or a picture from a link.
 - A path ending "::links" is every link on a page (and every button, image or card that could have one) with where it goes; "resources/site.json::links" is the same for the WHOLE SITE, grouped by target. Use them — never ::doc — to change where something points, make an image or card clickable, open in the same or a new tab, remove a link, turn words in a paragraph into a link, or re-point every link to one target at once ("all Book Now buttons" → the site-wide view, one RELINK command). You do not rewrite the list: return the view with LINK / UNLINK / TAB / RELINK / LINK WORDS commands added at the end, exactly as its header shows. Write this site's own pages as {{SITE_URL}}/<path>/.
 - A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
@@ -12217,6 +12227,19 @@ async function runEditJob(job) {
           if (gitops && !it.files.length) it.result = { status: "not_done", note: "the page for this could not be found in the site's repository" };
         }
         job.tedChecklist = checklist;
+        // Photos the sender asked to publish, made web-ready and offered to the
+        // ::images view as new:<n>. Staged outside resources/, so nothing but
+        // what a command places is ever committed. Screenshot N is the Nth
+        // reference image, the numbering the understanding step saw.
+        const publishNs = [...new Set(checklist.items.filter((i) => i.action === "do").flatMap((i) => i.publish || []))];
+        if (gitops && publishNs.length) {
+          const photos = publishNs.map((n) => {
+            const m = (P.refImages || [])[n - 1];
+            const d = (checklist.photos || []).find((p) => p.n === n);
+            return m && m.path ? { n, path: m.path, mime: m.contentType, what: d && d.what } : null;
+          }).filter(Boolean);
+          job.photosStaged = await IMAGES.stageIncoming(tmp, photos, imageCodec());
+        }
         tedItems = checklist.items.filter((i) => i.action === "do" && !i.result);
         for (const it of tedItems) for (const rel of it.files || []) tedExtra.add(rel);
         if (tedExtra.size) ({ manifest, source } = scanTheme());
@@ -12477,7 +12500,8 @@ async function runEditJob(job) {
           wrote.idsAdded.forEach((x) => d.added.add(x));
         }
         if (owner && wrote && Array.isArray(wrote.removedText) && wrote.removedText.length) owner.removed = (owner.removed || []).concat(wrote.removedText);
-        if (owner && wrote && Array.isArray(wrote.changed) && wrote.changed.length && wrote.changed[0].to !== undefined) owner.linked = (owner.linked || []).concat(wrote.changed);
+        if (owner && wrote && Array.isArray(wrote.published)) owner.imaged = (owner.imaged || []).concat(wrote.changed || []);
+        else if (owner && wrote && Array.isArray(wrote.changed) && wrote.changed.length && wrote.changed[0].to !== undefined) owner.linked = (owner.linked || []).concat(wrote.changed);
         // A site-wide links change writes many pages; each is this item's.
         if (owner && wrote && Array.isArray(wrote.files)) for (const rf of wrote.files) (gateOwners.get(rf) || gateOwners.set(rf, new Set()).get(rf)).add(owner);
         } catch (e) {

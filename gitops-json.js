@@ -25,6 +25,7 @@ const fs = require("fs");
 const path = require("path");
 const LAYOUT = require("./gitops-layout");
 const LINKS = require("./gitops-links");
+const IMAGES = require("./gitops-images");
 
 const SEP = "::";
 
@@ -335,6 +336,7 @@ function readVirtual(root, rel) {
     if (s.sel === "css") return String((j.document_settings || {}).custom_css || "");
     if (LAYOUT.parseSelector(s.sel)) return LAYOUT.renderLayout(root, rel, s.sel);
     if (s.sel === "links") return LINKS.renderLinks(root, s.file);
+    if (IMAGES.parseSelector(s.sel)) return IMAGES.renderImages(root, rel, s.sel);
     if (s.sel === "audit") {
       const blocks = collectBlocks(j).filter((b) => b.entries.length || blockImage(b.settings) || blockLink(b.settings));
       return blocks.length ? renderAudit(blocks) : "";
@@ -381,6 +383,8 @@ function writeVirtual(root, rel, content) {
       report = { updated: 1 };
     } else if (s.sel === "links") {
       report = LINKS.applyLinks(j, content, s.file);
+    } else if (IMAGES.parseSelector(s.sel)) {
+      report = IMAGES.applyImages(j, content, root, s.file);
     } else if (LAYOUT.parseSelector(s.sel)) {
       report = LAYOUT.applyLayout(j, content, root, s.file);
     } else {                                        // ::doc and ::audit both fold back through applyDoc
