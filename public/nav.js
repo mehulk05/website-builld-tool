@@ -478,7 +478,9 @@
   // screen that shows a run derives its pill / bar / caption from these three.
   function jobProgress(j) {
     const st = j.steps || [];
-    if (!st.length) return j.status === "done" ? 100 : 0;
+    // List rows arrive without `steps` (dropped for size) and carry the
+    // server-computed progressPct instead.
+    if (!st.length) return typeof j.progressPct === "number" ? j.progressPct : (j.status === "done" ? 100 : 0);
     return Math.round((st.filter((s) => s.status === "done").length / st.length) * 100);
   }
   function jobState(j) {
@@ -491,7 +493,18 @@
       cancelled: { key: "cancelled", label: "Cancelled", cls: "bad", bar: "var(--bad)" },
     })[j.status] || { key: j.status, label: j.status, cls: "", bar: "var(--muted)" };
   }
-  function jobCost(j) { const c = j.cost || {}; return "$" + ((c.gemini || 0) * 0.001 + (c.stitch || 0) * 0.01).toFixed(2); }
+  // Claude runs on the subscription, so a call has no per-call price to add to
+  // the dollar estimate — but a Claude-only build read "$0.00" as if it did
+  // nothing. Show how many calls it made instead. The count comes from the call
+  // trail (claudeCalls, or claudeCallCount on list rows); cost.claude only ever
+  // counted the site agent's own calls.
+  function jobCost(j) {
+    const c = j.cost || {};
+    const usd = "$" + ((c.gemini || 0) * 0.001 + (c.stitch || 0) * 0.01).toFixed(2);
+    const n = typeof j.claudeCallCount === "number" ? j.claudeCallCount
+      : Array.isArray(j.claudeCalls) ? j.claudeCalls.length : (c.claude || 0);
+    return n ? `${usd} · ${n} Claude call${n === 1 ? "" : "s"}` : usd;
+  }
   function jobStepLabel(j) {
     const st = j.steps || [];
     const running = st.find((s) => s.status === "running");

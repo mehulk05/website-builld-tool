@@ -36,6 +36,7 @@ stub("./lib/sitegen/tokens.js", {
 });
 stub("./lib/sitegen/render.js", {
   render: async () => ({ hiddenText: [], brokenImages: [], overflowPx: 0, height: 100, imageCount: 0, shot: null }),
+  holdBrowser: () => {},
   closeBrowser: async () => {},
 });
 
