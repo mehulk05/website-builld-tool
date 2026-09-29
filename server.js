@@ -6150,6 +6150,7 @@ const TED_PARENTS = new Map();
 async function tedClientParentCandidates(clientName) {
   const out = [];
   for (let page = 1; page <= 20; page++) {
+    await tedDiscoveryPace();
     const d = await tedFetchJson(`/api/tasks/all?pageSize=100&page=${page}&client=${encodeURIComponent(clientName)}`);
     const items = d.items || [];
     out.push(...items.filter((t) => !t.parentId && TED_PARENT_TITLE_RE.test(t.title || "")));
@@ -6166,6 +6167,7 @@ async function tedRevisionParent(businessName) {
   // fetching each candidate. Narrowing by title first keeps that to one or two.
   const candidates = await tedClientParentCandidates(client);
   for (const c of candidates) {
+    await tedDiscoveryPace();
     const full = await tedFetchJson(`/api/tasks/${c.id}`).catch(() => null);
     if (full && full.automation && full.automation.templateKey === TED_PARENT_KEY) {
       TED_PARENTS.set(businessName, { id: String(full.id), at: Date.now() });
@@ -6661,6 +6663,25 @@ let TED_WATCHING = { at: 0, list: [] };
 // Every TED client whose record names a repository. One /info call per client,
 // which is why the result is cached for far longer than the poll interval: the
 // field is written once when the site is provisioned and never again.
+// Discovery's TED calls are paced. TED allows each API token 120 calls a minute
+// (ApiTokenRateLimiter), and this tool's one token also carries the Content
+// Agent's reports and every TED comment the tool posts. The unpaced scan made
+// ~2,400 calls in a burst every 3 minutes and kept the token rate-limited round
+// the clock (prod, 27-28 Sep), which is how Content Agent plans were lost.
+// Only active while a discovery runs, so no other caller is slowed down.
+const TED_DISCOVERY_PACE_MS = Number(process.env.TED_DISCOVERY_PACE_MS || 600);   // ~100/min, under 120
+let TED_DISCOVERING = false;
+let TED_PACE_NEXT = 0;
+async function tedDiscoveryPace() {
+  if (!TED_DISCOVERING) return;
+  // Callers are sequential (one worker), so this is a plain gap between calls. The
+  // next slot is counted from when this call actually goes out, not when it was due:
+  // a timer that fires late must not let the following call come early.
+  const wait = TED_PACE_NEXT - Date.now();
+  if (wait > 0) await sleep(wait);
+  TED_PACE_NEXT = Date.now() + TED_DISCOVERY_PACE_MS;
+}
+
 async function tedClientsWithSites() {
   const list = await tedClients();
   const out = [];
@@ -6668,6 +6689,7 @@ async function tedClientsWithSites() {
   const worker = async () => {
     while (i < list.length) {
       const c = list[i++];
+      await tedDiscoveryPace();
       const info = await tedGetClientInfo(c.id);            // null on any failure, never throws
       if (!info) continue;
       const repo = parseRepoSlug(info.githubRepo || "") || String(info.githubRepo || "").trim();
@@ -6680,7 +6702,8 @@ async function tedClientsWithSites() {
       });
     }
   };
-  await Promise.all(Array.from({ length: 6 }, worker));
+  // One worker while discovering: parallel workers would only queue on the pacer.
+  await Promise.all(Array.from({ length: TED_DISCOVERING ? 1 : 6 }, worker));
   return out;
 }
 
@@ -6700,6 +6723,7 @@ async function tedRevisionParentForClient(client) {
     // The list response strips `automation`, so the key can only be confirmed by
     // fetching the task itself. Narrowing by title and hubspotId first keeps that
     // to one or two fetches per client.
+    await tedDiscoveryPace();
     const full = await tedFetchJson(`/api/tasks/${c.id}`).catch(() => null);
     if (full && full.automation && full.automation.templateKey === TED_PARENT_KEY) return String(full.id);
   }
@@ -6711,7 +6735,51 @@ async function tedRevisionParentForClient(client) {
 // On a failure of both sources the previous list is returned rather than an empty
 // one — "TED did not answer" must not read as "nobody is watched any more".
 async function tedWatchList() {
-  if (TED_WATCHING.list.length && Date.now() - TED_WATCHING.at < TED_DISCOVER_MS) return TED_WATCHING.list;
+  // `at`, not `list.length`: "no revision-cycle tasks anywhere" is an answer too.
+  // Checking length meant an empty result was never cached, so on prod — where
+  // the answer is 0 — the full scan re-ran on every 3-minute poll.
+  if (TED_WATCHING.at && Date.now() - TED_WATCHING.at < TED_DISCOVER_MS) return TED_WATCHING.list;
+  // A paced fallback scan outlasts the poll interval; the next tick must not start a second one.
+  if (TED_DISCOVERING) return TED_WATCHING.list;
+  TED_DISCOVERING = true;
+  try {
+    return await tedDiscoverWatchList();
+  } finally {
+    TED_DISCOVERING = false;
+  }
+}
+
+// TED's GET /api/tasks/by-template lists every task of one template with its
+// client in a single call. null when this TED predates it (the route falls
+// through to the Angular shell, which tedFetchJson reports as an error).
+async function tedWatchListByTemplate() {
+  let rows;
+  try {
+    rows = await tedFetchJson(`/api/tasks/by-template?key=${encodeURIComponent(TED_PARENT_KEY)}`);
+  } catch (e) {
+    console.log(`subtask poll: TED has no /api/tasks/by-template yet (${e.message}) — using the per-client scan`);
+    return null;
+  }
+  if (!Array.isArray(rows)) return null;
+  // Same title filter as the per-client scan, so this finds the same parents, only
+  // cheaper. On prod 186 of 188 revision-cycle tasks are titled "Implement client
+  // beta site revision cycle" and fail it; watching them would start acting on 187
+  // clients' AI subtasks that this tool has never handled — a product decision,
+  // not part of a rate-limit fix.
+  return rows.filter((r) => r && r.taskId && TED_PARENT_TITLE_RE.test(r.title || "")).map((r) => ({
+    parentId: String(r.taskId),
+    label: r.clientName ? `${r.clientName} (TED client ${r.clientId})` : `TED task ${r.taskId}`,
+    clientId: r.clientId ? String(r.clientId) : null,
+  }));
+}
+
+async function tedDiscoverWatchList() {
+  const bulk = await tedWatchListByTemplate();
+  if (bulk) {
+    TED_WATCHING = { at: Date.now(), list: bulk };
+    console.log(`subtask poll: watching ${bulk.length} revision-cycle task(s) — ${bulk.map((w) => w.parentId).join(", ") || "none"} (1 TED call)`);
+    return bulk;
+  }
   const seen = new Set();
   const watch = [];
   let tedOk = false, listOk = false;
