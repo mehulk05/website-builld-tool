@@ -1,0 +1,472 @@
+{
+ "name": "dreams",
+ "businessName": "Dreams at Venus Surgical Center",
+ "liveUrl": "https://dreamsatvenus.gogroth.com",
+ "repo": null,
+ "branch": "beta",
+ "pagesFetchedAt": "2026-09-25",
+ "pages": [
+  {
+   "path": "/facial-fillers/",
+   "title": "Facial Fillers",
+   "type": "page",
+   "slug": "facial-fillers"
+  },
+  {
+   "path": "/lip-fillers/",
+   "title": "Lip Fillers",
+   "type": "page",
+   "slug": "lip-fillers"
+  },
+  {
+   "path": "/injections/",
+   "title": "Injections",
+   "type": "page",
+   "slug": "injections"
+  },
+  {
+   "path": "/iv-wellness-therapy/",
+   "title": "IV Wellness Therapy",
+   "type": "page",
+   "slug": "iv-wellness-therapy"
+  },
+  {
+   "path": "/mommy-makeover/",
+   "title": "Mommy Makeover",
+   "type": "page",
+   "slug": "mommy-makeover"
+  },
+  {
+   "path": "/face-procedures/",
+   "title": "Face Procedures",
+   "type": "page",
+   "slug": "face-procedures"
+  },
+  {
+   "path": "/body-procedures/",
+   "title": "Body Procedures",
+   "type": "page",
+   "slug": "body-procedures"
+  },
+  {
+   "path": "/breast-procedures/",
+   "title": "Breast Procedures",
+   "type": "page",
+   "slug": "breast-procedures"
+  },
+  {
+   "path": "/conditions/",
+   "title": "Conditions",
+   "type": "page",
+   "slug": "conditions"
+  },
+  {
+   "path": "/before-and-after/",
+   "title": "Before And After",
+   "type": "page",
+   "slug": "before-and-after"
+  },
+  {
+   "path": "/financing/",
+   "title": "Financing",
+   "type": "page",
+   "slug": "financing"
+  },
+  {
+   "path": "/blogs/",
+   "title": "Blogs",
+   "type": "page",
+   "slug": "blogs"
+  },
+  {
+   "path": "/terms-and-conditions/",
+   "title": "Terms and Conditions",
+   "type": "page",
+   "slug": "terms-and-conditions"
+  },
+  {
+   "path": "/thank-you/",
+   "title": "Thank You",
+   "type": "page",
+   "slug": "thank-you"
+  },
+  {
+   "path": "/gallery/",
+   "title": "Gallery",
+   "type": "page",
+   "slug": "gallery"
+  },
+  {
+   "path": "/reviews/",
+   "title": "Reviews",
+   "type": "page",
+   "slug": "reviews"
+  },
+  {
+   "path": "/services/",
+   "title": "Services",
+   "type": "page",
+   "slug": "services"
+  },
+  {
+   "path": "/contact/",
+   "title": "Contact",
+   "type": "page",
+   "slug": "contact"
+  },
+  {
+   "path": "/about/",
+   "title": "About",
+   "type": "page",
+   "slug": "about"
+  },
+  {
+   "path": "/",
+   "title": "Home",
+   "type": "home",
+   "slug": "home"
+  },
+  {
+   "path": "/privacy-policy/",
+   "title": "Privacy Policy",
+   "type": "page",
+   "slug": "privacy-policy"
+  },
+  {
+   "path": "/sample-page/",
+   "title": "Sample Page",
+   "type": "page",
+   "slug": "sample-page"
+  },
+  {
+   "path": "/services/vaginoplasty-in-miami-fl/",
+   "title": "Vaginoplasty in Miami, FL",
+   "type": "service",
+   "slug": "services-vaginoplasty-in-miami-fl"
+  },
+  {
+   "path": "/services/upper-blepharoplasty-in-miami-fl/",
+   "title": "Upper Blepharoplasty in Miami, FL",
+   "type": "service",
+   "slug": "services-upper-blepharoplasty-in-miami-fl"
+  },
+  {
+   "path": "/services/upper-lower-eyelid-surgery-in-miami-fl/",
+   "title": "Upper & Lower Eyelid Surgery in Miami, FL",
+   "type": "service",
+   "slug": "services-upper-and-lower-eyelid-surgery-in-miami-fl"
+  },
+  {
+   "path": "/services/rhinoplasty-in-miami-fl/",
+   "title": "Rhinoplasty in Miami, FL",
+   "type": "service",
+   "slug": "services-rhinoplasty-in-miami-fl"
+  },
+  {
+   "path": "/services/otoplasty-in-miami-fl/",
+   "title": "Otoplasty in Miami, FL",
+   "type": "service",
+   "slug": "services-otoplasty-in-miami-fl"
+  },
+  {
+   "path": "/services/neck-lift-in-miami-fl/",
+   "title": "Neck Lift in Miami, FL",
+   "type": "service",
+   "slug": "services-neck-lift-in-miami-fl"
+  },
+  {
+   "path": "/services/nad-therapy-in-miami-fl/",
+   "title": "NAD+ Therapy in Miami, FL",
+   "type": "service",
+   "slug": "services-nad-plus-therapy-in-miami-fl"
+  },
+  {
+   "path": "/services/myers-cocktail-iv-therapy-in-miami-fl/",
+   "title": "Myers Cocktail IV Therapy in Miami, FL",
+   "type": "service",
+   "slug": "services-myers-cocktail-iv-therapy-in-miami-fl"
+  },
+  {
+   "path": "/services/mommy-makeover-in-miami-fl/",
+   "title": "Mommy Makeover in Miami, FL",
+   "type": "service",
+   "slug": "services-mommy-makeover-in-miami-fl"
+  },
+  {
+   "path": "/services/mini-facelift-in-miami-fl/",
+   "title": "Mini Facelift in Miami, FL",
+   "type": "service",
+   "slug": "services-mini-facelift-in-miami-fl"
+  },
+  {
+   "path": "/services/lower-blepharoplasty-in-miami-fl/",
+   "title": "Lower Blepharoplasty in Miami, FL",
+   "type": "service",
+   "slug": "services-lower-blepharoplasty-in-miami-fl"
+  },
+  {
+   "path": "/services/liposuction-single-localized-area-in-miami-fl/",
+   "title": "Liposuction (Single/Localized Area) in Miami, FL",
+   "type": "service",
+   "slug": "services-liposuction-single-localized-area-in-miami-fl"
+  },
+  {
+   "path": "/services/lip-fillers-in-miami-fl/",
+   "title": "Lip Fillers in Miami, FL",
+   "type": "service",
+   "slug": "services-lip-fillers-in-miami-fl"
+  },
+  {
+   "path": "/services/ketamine-therapy-in-miami-fl/",
+   "title": "Ketamine Therapy in Miami, FL",
+   "type": "service",
+   "slug": "services-ketamine-therapy-in-miami-fl"
+  },
+  {
+   "path": "/services/iv-therapy-add-ons-in-miami-fl/",
+   "title": "IV Therapy Add-Ons in Miami, FL",
+   "type": "service",
+   "slug": "services-iv-therapy-add-ons-in-miami-fl"
+  },
+  {
+   "path": "/services/iv-hydration-hangover-drip-in-miami-fl/",
+   "title": "IV Hydration & Hangover Drip in Miami, FL",
+   "type": "service",
+   "slug": "services-iv-hydration-and-hangover-drip-in-miami-fl"
+  },
+  {
+   "path": "/services/glow-anti-aging-iv-therapy-in-miami-fl/",
+   "title": "Glow & Anti-Aging IV Therapy in Miami, FL",
+   "type": "service",
+   "slug": "services-glow-and-anti-aging-iv-therapy-in-miami-fl"
+  },
+  {
+   "path": "/services/buccal-lipectomy-in-miami-fl/",
+   "title": "Buccal Lipectomy in Miami, FL",
+   "type": "service",
+   "slug": "services-buccal-lipectomy-in-miami-fl-2"
+  },
+  {
+   "path": "/services/facial-fillers-in-miami-fl/",
+   "title": "Facial Fillers in Miami, FL",
+   "type": "service",
+   "slug": "services-facial-fillers-in-miami-fl"
+  },
+  {
+   "path": "/services/facelift-in-miami-fl/",
+   "title": "Facelift in Miami, FL",
+   "type": "service",
+   "slug": "services-facelift-in-miami-fl"
+  },
+  {
+   "path": "/services/dysport-in-miami-fl/",
+   "title": "Dysport® in Miami, FL",
+   "type": "service",
+   "slug": "services-dysport-in-miami-fl"
+  },
+  {
+   "path": "/services/breast-reduction-in-miami-fl/",
+   "title": "Breast Reduction in Miami, FL",
+   "type": "service",
+   "slug": "services-breast-reduction-in-miami-fl"
+  },
+  {
+   "path": "/services/breast-lift-with-implants-in-miami-fl/",
+   "title": "Breast Lift with Implants in Miami, FL",
+   "type": "service",
+   "slug": "services-breast-lift-with-implants-in-miami-fl"
+  },
+  {
+   "path": "/services/breast-lift-mastopexy-in-miami-fl/",
+   "title": "Breast Lift (Mastopexy) in Miami, FL",
+   "type": "service",
+   "slug": "services-breast-lift-mastopexy-in-miami-fl"
+  },
+  {
+   "path": "/services/breast-implant-exchange-in-miami-fl/",
+   "title": "Breast Implant Exchange in Miami, FL",
+   "type": "service",
+   "slug": "services-breast-implant-exchange-in-miami-fl"
+  },
+  {
+   "path": "/services/breast-augmentation-in-miami-fl/",
+   "title": "Breast Augmentation in Miami, FL",
+   "type": "service",
+   "slug": "services-breast-augmentation-in-miami-fl"
+  },
+  {
+   "path": "/services/brazilian-butt-lift-bbl-in-miami-fl/",
+   "title": "Brazilian Butt Lift (BBL) in Miami, FL",
+   "type": "service",
+   "slug": "services-brazilian-butt-lift-bbl-in-miami-fl"
+  },
+  {
+   "path": "/services/brachioplasty-arm-lift-in-miami-fl/",
+   "title": "Brachioplasty (Arm Lift) in Miami, FL",
+   "type": "service",
+   "slug": "services-brachioplasty-arm-lift-in-miami-fl"
+  },
+  {
+   "path": "/services/botox-in-miami-fl/",
+   "title": "Botox® in Miami, FL",
+   "type": "service",
+   "slug": "services-botox-in-miami-fl"
+  },
+  {
+   "path": "/services/areola-reconstruction-in-miami-fl/",
+   "title": "Areola Reconstruction in Miami, FL",
+   "type": "service",
+   "slug": "services-areola-reconstruction-in-miami-fl"
+  },
+  {
+   "path": "/services/abdominoplasty-tummy-tuck-in-miami-fl/",
+   "title": "Abdominoplasty (Tummy Tuck) in Miami, FL",
+   "type": "service",
+   "slug": "services-abdominoplasty-tummy-tuck-in-miami-fl"
+  },
+  {
+   "path": "/services/ab-etching-in-miami-fl/",
+   "title": "Ab Etching in Miami, FL",
+   "type": "service",
+   "slug": "services-ab-etching-in-miami-fl"
+  },
+  {
+   "path": "/conditions/vaginal-laxity-treatment-in-miami-fl/",
+   "title": "Vaginal Laxity Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-vaginal-laxity-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/substance-use-disorder-treatment-in-miami-fl/",
+   "title": "Substance Use Disorder Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-substance-use-disorder-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/skin-laxity-treatment-in-miami-fl/",
+   "title": "Skin Laxity Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-skin-laxity-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/sagging-facial-skin-treatment-in-miami-fl/",
+   "title": "Sagging Facial Skin Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-sagging-facial-skin-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/postpartum-depression-anxiety-treatment-in-miami-fl/",
+   "title": "Postpartum Depression & Anxiety Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-postpartum-depression-and-anxiety-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/nasolabial-fold-treatment-in-miami-fl/",
+   "title": "Nasolabial Fold Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-nasolabial-fold-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/muscle-tone-body-composition-treatment-in-miami-fl/",
+   "title": "Muscle Tone & Body Composition Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-muscle-tone-and-body-composition-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/major-depressive-disorder-treatment-in-miami-fl/",
+   "title": "Major Depressive Disorder Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-major-depressive-disorder-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/inflammation-treatment-in-miami-fl/",
+   "title": "Inflammation Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-inflammation-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/immune-support-iv-treatment-in-miami-fl/",
+   "title": "Immune Support IV Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-immune-support-iv-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/generalized-anxiety-disorder-treatment-in-miami-fl/",
+   "title": "Generalized Anxiety Disorder Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-generalized-anxiety-disorder-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/fatigue-and-low-energy-treatment-in-miami-fl/",
+   "title": "Fatigue and Low Energy Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-fatigue-and-low-energy-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/facial-volume-loss-treatment-in-miami-fl/",
+   "title": "Facial Volume Loss Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-facial-volume-loss-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/facial-definition-loss-treatment-in-miami-fl/",
+   "title": "Facial Definition Loss Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-facial-definition-loss-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/excess-body-fat-removal-treatment-in-miami-fl/",
+   "title": "Excess Body Fat Removal Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-excess-body-fat-removal-treatment-in-miami-fl"
+  },
+  {
+   "path": "/services/dysthymia-treatment-in-miami-fl/",
+   "title": "Dysthymia Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-dysthymia-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/dynamic-wrinkle-treatment-in-miami-fl/",
+   "title": "Dynamic Wrinkle Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-dynamic-wrinkle-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/double-chin-treatment-in-miami-fl/",
+   "title": "Double Chin Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-double-chin-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/dehydration-and-nutrient-replenishment-treatment-in-miami-fl/",
+   "title": "Dehydration and Nutrient Replenishment Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-dehydration-and-nutrient-replenishment-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/dark-circle-treatment-in-miami-fl/",
+   "title": "Dark Circle Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-dark-circle-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/chronic-pain-functional-disorder-treatment-in-miami-fl/",
+   "title": "Chronic Pain & Functional Disorder Treatment in Miami, FL",
+   "type": "service",
+   "slug": "services-chronic-pain-and-functional-disorder-treatment-in-miami-fl"
+  },
+  {
+   "path": "/conditions/acne-scar-treatment-in-miami-fl/",
+   "title": "Acne Scar Treatment in Miami, FL",
+   "type": "service",
+   "slug": "acne-scar-treatment-in-miami-fl"
+  },
+  {
+   "path": "/services/liposuction-in-miami-fl/",
+   "title": "Liposuction 360 in Miami, FL",
+   "type": "service",
+   "slug": "liposuction-in-miami-fl"
+  }
+ ]
+}

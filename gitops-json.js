@@ -24,6 +24,8 @@
 const fs = require("fs");
 const path = require("path");
 const LAYOUT = require("./gitops-layout");
+const LINKS = require("./gitops-links");
+const IMAGES = require("./gitops-images");
 
 const SEP = "::";
 
@@ -333,6 +335,8 @@ function readVirtual(root, rel) {
   if (base === "elementor.json") {
     if (s.sel === "css") return String((j.document_settings || {}).custom_css || "");
     if (LAYOUT.parseSelector(s.sel)) return LAYOUT.renderLayout(root, rel, s.sel);
+    if (s.sel === "links") return LINKS.renderLinks(root, s.file);
+    if (IMAGES.parseSelector(s.sel)) return IMAGES.renderImages(root, rel, s.sel);
     if (s.sel === "audit") {
       const blocks = collectBlocks(j).filter((b) => b.entries.length || blockImage(b.settings) || blockLink(b.settings));
       return blocks.length ? renderAudit(blocks) : "";
@@ -348,6 +352,8 @@ function readVirtual(root, rel) {
     return `<!-- G99 EDITABLE VIEW of ${s.file} — SEO fields. Keep every marker; edit only the text inside. -->\n\n`
       + rows.map((kv) => OPEN("seo", kv[0]) + kv[1] + CLOSE("seo")).join("\n\n") + "\n";
   }
+  // The whole site's links hang off site.json, the one file every GitOps tree has.
+  if (base === "site.json" && s.sel === "links") return LINKS.renderSiteLinks(root);
   if (base === "site.json") return String(j[s.sel] || "");
   if (base === "menus.json") return menuView(j, s.file);
   return null;
@@ -375,6 +381,10 @@ function writeVirtual(root, rel, content) {
       j.document_settings = j.document_settings || {};
       j.document_settings.custom_css = content;
       report = { updated: 1 };
+    } else if (s.sel === "links") {
+      report = LINKS.applyLinks(j, content, s.file);
+    } else if (IMAGES.parseSelector(s.sel)) {
+      report = IMAGES.applyImages(j, content, root, s.file);
     } else if (LAYOUT.parseSelector(s.sel)) {
       report = LAYOUT.applyLayout(j, content, root, s.file);
     } else {                                        // ::doc and ::audit both fold back through applyDoc
@@ -393,6 +403,9 @@ function writeVirtual(root, rel, content) {
     while ((m = MARK_RE.exec(content))) { if (m[1] === "seo") { j.fields[m[2]] = m[3].trim(); n++; } }
     if (!n) throw new Error(`${s.file}: no G99 markers came back`);
     report = { updated: n };
+  } else if (base === "site.json" && s.sel === "links") {
+    // Writes every page it changes itself; site.json is untouched.
+    return LINKS.applySiteLinks(root, content, writeJson);
   } else if (base === "site.json") {
     j[s.sel] = content.trim();
     report = { updated: 1 };

@@ -1,0 +1,184 @@
+{
+ "name": "maeve",
+ "businessName": "Maeve Aesthetics",
+ "liveUrl": "https://maeveaesthetics.gogroth.com",
+ "repo": null,
+ "branch": "beta",
+ "pagesFetchedAt": "2026-09-25",
+ "pages": [
+  {
+   "path": "/self-assessment/",
+   "title": "Self Assessment",
+   "type": "page",
+   "slug": "self-assessment"
+  },
+  {
+   "path": "/reviews/",
+   "title": "Reviews",
+   "type": "page",
+   "slug": "reviews"
+  },
+  {
+   "path": "/blog/",
+   "title": "Blog",
+   "type": "page",
+   "slug": "blog"
+  },
+  {
+   "path": "/memberships-promos/",
+   "title": "Memberships & Promos",
+   "type": "page",
+   "slug": "memberships-promos"
+  },
+  {
+   "path": "/result/",
+   "title": "Result",
+   "type": "page",
+   "slug": "result"
+  },
+  {
+   "path": "/maeve-aesthetics-service/",
+   "title": "Maeve Aesthetics Service",
+   "type": "page",
+   "slug": "maeve-aesthetics-service"
+  },
+  {
+   "path": "/skin-tightening/",
+   "title": "Skin Tightening",
+   "type": "page",
+   "slug": "skin-tightening"
+  },
+  {
+   "path": "/services/",
+   "title": "Services",
+   "type": "page",
+   "slug": "services"
+  },
+  {
+   "path": "/terms-and-conditions/",
+   "title": "Terms & Conditions",
+   "type": "page",
+   "slug": "terms-and-conditions"
+  },
+  {
+   "path": "/contact-us/",
+   "title": "Contact Us",
+   "type": "page",
+   "slug": "contact-us"
+  },
+  {
+   "path": "/thank-you/",
+   "title": "Thank You",
+   "type": "page",
+   "slug": "thank-you"
+  },
+  {
+   "path": "/about/",
+   "title": "About",
+   "type": "page",
+   "slug": "about"
+  },
+  {
+   "path": "/",
+   "title": "Home",
+   "type": "home",
+   "slug": "home"
+  },
+  {
+   "path": "/privacy-policy/",
+   "title": "Privacy Policy",
+   "type": "page",
+   "slug": "privacy-policy"
+  },
+  {
+   "path": "/botox/",
+   "title": "Botox® & Daxxify®",
+   "type": "service",
+   "slug": "botox"
+  },
+  {
+   "path": "/maeve-aesthetics-injector-academy/",
+   "title": "Maeve Aesthetics Injector Academy",
+   "type": "service",
+   "slug": "maeve-aesthetics-injector-academy"
+  },
+  {
+   "path": "/services/maeve-wellness-in-buffalo-ny/",
+   "title": "Maeve Wellness",
+   "type": "service",
+   "slug": "wellness-and-weight-loss-peptides-in-buffalo-ny"
+  },
+  {
+   "path": "/facial-filler/",
+   "title": "Facial Filler",
+   "type": "service",
+   "slug": "facial-filler"
+  },
+  {
+   "path": "/signature-facial/",
+   "title": "Signature Facial",
+   "type": "service",
+   "slug": "signature-facial"
+  },
+  {
+   "path": "/services/body-contouring-and-sculpting-in-buffalo-ny/",
+   "title": "Body Contouring and Sculpting: Quantum RF® & Morpheus8® Deep",
+   "type": "service",
+   "slug": "quantum-rf-and-body-contouring-in-buffalo-ny"
+  },
+  {
+   "path": "/morpheus8/",
+   "title": "Morpheus8®",
+   "type": "service",
+   "slug": "morpheus8"
+  },
+  {
+   "path": "/morpheus8-deep/",
+   "title": "Morpheus8® Deep",
+   "type": "service",
+   "slug": "morpheus8-deep"
+  },
+  {
+   "path": "/lumecca-ipl/",
+   "title": "Lumecca IPL",
+   "type": "service",
+   "slug": "lumecca-ipl"
+  },
+  {
+   "path": "/lip-flip/",
+   "title": "Lip Flip",
+   "type": "service",
+   "slug": "lip-flip"
+  },
+  {
+   "path": "/lip-filler/",
+   "title": "Lip Filler",
+   "type": "service",
+   "slug": "lip-filler"
+  },
+  {
+   "path": "/forma/",
+   "title": "Forma® Skin Tightening",
+   "type": "service",
+   "slug": "forma"
+  },
+  {
+   "path": "/dermaplane/",
+   "title": "Dermaplaning",
+   "type": "service",
+   "slug": "dermaplane"
+  },
+  {
+   "path": "/classic-facial/",
+   "title": "Classic Facial",
+   "type": "service",
+   "slug": "classic-facial"
+  },
+  {
+   "path": "/weight-loss-peptides/",
+   "title": "Weight Loss Peptides",
+   "type": "service",
+   "slug": "weight-loss-peptides"
+  }
+ ]
+}

@@ -1,0 +1,80 @@
+
+=== 2026-06-12T03:49:41.156Z Sejal Vernekar
+[attachment] 
+Please check this
+
+=== 2026-06-12T07:07:40.537Z Shruti Kadam/ Naik
+[attachment] 
+change Self assessment to SKIN CONSULTATION
+Done
+https://dermabar-ca.gogroth.com/skin-consultation/
+[attachment]
+fix the header Done
+ [attachment][attachment]
+change image -
+Hydrafacial 599912551 Done
+[attachment]
+subcision 2037570372 Done
+[attachment]
+Also, can we create a nice graphic add as pop up with this info Done
+[attachment]
+
+=== 2026-06-12T12:48:04.802Z Joanna San Miguel
+[attachment] 
+header looks like this on my end 
+[attachment]If needed, change About US to ABOUT and make it clickable
+Add dropdown 
+ABOUT
+About Us
+Reviews
+Blogs
+
+=== 2026-06-15T03:43:06.082Z Sejal Vernekar
+[attachment] 
+Please check 1716
+
+=== 2026-06-15T03:48:30.278Z Pallavi Ghule
+[attachment] [attachment] 
+[attachment]
+
+=== 2026-06-15T11:03:23.885Z Joanna San Miguel
+[attachment] 
+can we add more spacing in between the tabs. They look a little crowded
+[attachment]
+
+=== 2026-06-15T11:52:41.194Z Pallavi Ghule
+[attachment] [attachment] 
+can we add more spacing in between the tabs. They look a little crowded
+[attachment]
+
+=== 2026-06-18T16:35:27.258Z Joanna San Miguel
+[attachment] 
+after filling out the form or self assessment it shows error
+we need to fix the contact form section layout on this page https://dermabar-ca.gogroth.com/skin-consultation/
+we need to fix the logo in the chatbot widget
+
+=== 2026-06-19T08:27:28.767Z Sejal Vernekar
+[attachment] 
+1) It is not an error, it will be fixed once the site goes live, as that is redirecting to the thank you page 
+2) This is fixed now 
+[attachment]
+3) This is done 
+[attachment]
+
+=== 2026-07-13T17:56:39.424Z Joanna San Miguel
+[attachment] 
+use below service photos
+ [attachment][attachment][attachment][attachment][attachment]
+change the image here
+ [attachment][attachment]
+
+=== 2026-07-14T03:45:23.602Z Sejal Vernekar
+[attachment] 
+Please check this
+
+=== 2026-07-14T05:32:43.355Z Pallavi Ghule
+[attachment] [attachment] 
+use below service photos
+ [attachment][attachment][attachment][attachment][attachment]
+change the image here
+[attachment]

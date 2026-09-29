@@ -26,6 +26,7 @@ const fs = require("fs");
 const path = require("path");
 
 const DOC_DIRS = ["pages", "astra-portfolios", "templates", "posts", "products"];
+let SHARED_INDEX = null;   // set per render: template id -> { title, pages }
 const DEVICES = ["desktop", "tablet", "mobile"];
 const VERBS = ["MOVE", "REMOVE", "DUPLICATE", "COPY", "REPLACE", "HIDE", "SHOW"];
 
@@ -54,7 +55,10 @@ function widgetLabel(el) {
   const t = el.widgetType || "widget";
   const text = strip(s.title || s.title_text || s.editor || s.text || s.button_text || s.html || s.description_text || "");
   if (t === "image" && s.image && s.image.url) return `image ${path.basename(String(s.image.url))}`;
-  if (t === "template") return `template ${s.template_id || ""}`.trim();
+  if (t === "template") {
+    const hit = SHARED_INDEX && SHARED_INDEX.byId.get(String(s.template_id));
+    return hit ? `shared block "${hit.title}" (on ${SHARED_INDEX.usage.get(hit.id) || 0} pages — edit its own file, not here)` : `template ${s.template_id || ""}`.trim();
+  }
   const rows = Object.values(s).find((v) => Array.isArray(v) && v.length && typeof v[0] === "object");
   const extra = rows && !text ? ` (${rows.length} items: ${clip(rows.map((r) => strip(r.text || r.title || r.item_title || r.tab_title || "")).filter(Boolean).join(" / "), 60)})` : "";
   return `${t}${text ? ` "${clip(text, 60)}"` : ""}${extra}`;
@@ -108,7 +112,9 @@ function header(rel, refs) {
     "     commands added at the very end, one per line, using ids from the outline:",
     "",
     "       MOVE <id> BEFORE <id>        MOVE <id> AFTER <id>        MOVE <id> INTO <id> FIRST|LAST",
-    "       REMOVE <id>",
+    "       REMOVE <id> CONTAINING \"<words inside it>\" NOT \"<neighbouring heading>; <another>\"",
+    "                                    (both checked: CONTAINING proves it is the right element, NOT that it",
+    "                                    is not one level too high — e.g. a whole team instead of one card)",
     "       DUPLICATE <id>               (the copy goes right after it; or add BEFORE|AFTER <id> / INTO <id> FIRST|LAST)",
     refs.length ? "       COPY <page>:<id> BEFORE|AFTER <id>      COPY <page>:<id> INTO <id> FIRST|LAST" : null,
     refs.length ? "       REPLACE <id> WITH <page>:<id>           (swap a section for the other page's version — ITS WORDS TOO)" : null,
@@ -127,6 +133,7 @@ function renderLayout(root, rel, sel) {
   const s = parseSelector(sel);
   const file = rel.split("::")[0];
   const j = JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
+  try { SHARED_INDEX = require("./gitops-templates").index(root); } catch (e) { SHARED_INDEX = null; }
   const out = [header(file, s.refs), outline(j.elements)];
   for (const slug of s.refs) {
     const f = docFileFor(root, slug);
@@ -151,7 +158,9 @@ function parseCommands(text) {
     let m;
     const pos = (m, i) => (m[i] ? { rel: m[i], target: m[i + 1] } : m[i + 2] ? { rel: m[i + 3] === "FIRST" ? "FIRST" : "LAST", target: m[i + 2], into: true } : null);
     if ((m = line.match(new RegExp(`^MOVE\\s+${id}${where}\\s*$`)))) cmds.push({ op: "MOVE", id: m[1], at: pos(m, 2), line });
-    else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}\\s*$`)))) cmds.push({ op: "REMOVE", id: m[1], line });
+    else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}(?:\\s+CONTAINING\\s+"([^"]+)")?(?:\\s+NOT\\s+"([^"]+)")?\\s*$`)))) {
+      cmds.push({ op: "REMOVE", id: m[1], contains: m[2] || "", absent: (m[3] || "").split(";").map((s) => s.trim()).filter(Boolean), line });
+    }
     else if ((m = line.match(new RegExp(`^DUPLICATE\\s+${id}(?:${where})?\\s*$`)))) cmds.push({ op: "DUPLICATE", id: m[1], at: pos(m, 2), line });
     else if ((m = line.match(new RegExp(`^COPY\\s+${ref}${where}\\s*$`)))) cmds.push({ op: "COPY", from: m[1] || "", id: m[2], at: pos(m, 3), line });
     else if ((m = line.match(new RegExp(`^REPLACE\\s+${id}\\s+WITH\\s+${ref}(\\s+KEEP\\s+TEXT)?\\s*$`)))) cmds.push({ op: "REPLACE", id: m[1], from: m[2] || "", src: m[3], keepText: !!m[4], line });
@@ -164,19 +173,78 @@ function parseCommands(text) {
   return { cmds, bad };
 }
 
-// Where each element sits: its parent's child list and its index there.
+// Where each element sits: its parent's child list, its index there, and the
+// parent itself (null at the top level).
 function locate(elements, id) {
-  const stack = [elements];
+  const stack = [{ list: elements, parent: null }];
   while (stack.length) {
-    const list = stack.pop();
+    const { list, parent } = stack.pop();
     for (let i = 0; i < list.length; i++) {
       const el = list[i];
       if (!el || typeof el !== "object") continue;
-      if (String(el.id) === id) return { list, i, el };
-      if (Array.isArray(el.elements)) stack.push(el.elements);
+      if (String(el.id) === id) return { list, i, el, parent };
+      if (Array.isArray(el.elements)) stack.push({ list: el.elements, parent: el });
     }
   }
   return null;
+}
+
+// Accordions, tabs and carousels keep each item in TWO lists that pair by
+// position: the titles in a settings repeater, the content in the widget's own
+// children. Moving or removing a child without its title leaves every answer
+// below it under the wrong question — the page renders, the JSON is valid, and
+// nobody finds it. So the two move together, and a widget whose lists are
+// already out of step is left alone (34 of Optimize's 523 accordions are).
+const PAIRED = { "nested-accordion": "items", "nested-tabs": "tabs", "nested-carousel": "carousel_items" };
+const pairedKey = (parent) => (parent && parent.elType === "widget" ? PAIRED[parent.widgetType] || null : null);
+function inStep(parent) {
+  const rows = parent.settings && parent.settings[pairedKey(parent)];
+  return Array.isArray(rows) && rows.length === (parent.elements || []).length;
+}
+const PAIRED_NAME = { "nested-accordion": "accordion", "nested-tabs": "tab set", "nested-carousel": "carousel" };
+
+// The words an element shows, for checking a removal takes what it says it does.
+function visibleText(el, out = []) {
+  const s = el.settings || {};
+  for (const k of TEXT_FIELDS) if (typeof s[k] === "string" && s[k].trim()) out.push(strip(s[k]));
+  for (const v of Object.values(s)) {
+    if (Array.isArray(v)) for (const r of v) if (r && typeof r === "object") for (const k of ROW_FIELDS) if (typeof r[k] === "string" && r[k].trim()) out.push(strip(r[k]));
+  }
+  for (const c of el.elements || []) visibleText(c, out);
+  return out.filter(Boolean);
+}
+
+// A legacy row's columns carry explicit widths. Take one out and the rest no
+// longer fill the row: a gap the width of the person who left. The remaining
+// widths are rescaled to 100, whole numbers, leftovers to the widest first.
+function reflowRow(row) {
+  if (!row || row.elType !== "section") return [];
+  const cols = row.elements || [];
+  if (!cols.length || !cols.every((c) => c.elType === "column" && typeof (c.settings || {})._column_size === "number")) return [];
+  const total = cols.reduce((a, c) => a + c.settings._column_size, 0);
+  if (total <= 0 || total >= 99.5) return [];
+  const shares = cols.map((c) => Math.floor((c.settings._column_size * 100) / total));
+  const order = shares.map((_, i) => i).sort((a, b) => shares[b] - shares[a]);
+  for (let given = shares.reduce((a, b) => a + b, 0), k = 0; given < 100; k = (k + 1) % order.length, given++) shares[order[k]]++;
+  const touched = [];
+  cols.forEach((c, i) => { if (c.settings._column_size !== shares[i]) { c.settings._column_size = shares[i]; touched.push(c.id); } });
+  return touched;
+}
+
+// Taking out a container's last child leaves the container: a blank band the
+// height of its padding. So the emptied parent goes too, and its parent if that
+// empties — never the page itself.
+function cascadeEmpty(elements, parent, removedIds) {
+  let p = parent;
+  while (p && isContainer(p) && !(p.elements || []).length) {
+    const at = locate(elements, String(p.id));
+    if (!at) break;
+    if (!at.parent && at.list.length === 1) throw new Error("that would leave the page with nothing on it");
+    at.list.splice(at.i, 1);
+    removedIds.push(String(p.id));
+    p = at.parent;
+  }
+  return p;
 }
 const contains = (el, id) => (el.elements || []).some((c) => String(c.id) === id || contains(c, id));
 const isContainer = (el) => el && el.elType !== "widget";
@@ -347,6 +415,7 @@ function applyLayout(doc, text, root, file) {
   if (bad.length) throw new Error(`${file}: layout command(s) not understood — ${bad.slice(0, 3).join("; ")}`);
   if (!cmds.length) throw new Error(`${file}: no layout commands came back`);
   const elements = doc.elements = Array.isArray(doc.elements) ? doc.elements : [];
+  const idsBefore = allIds(elements);
   const others = new Map();
   const sourceDoc = (slug) => {
     if (!slug) return doc;
@@ -370,11 +439,38 @@ function applyLayout(doc, text, root, file) {
   };
   for (const c of cmds) {
     if (["MOVE", "REMOVE", "DUPLICATE", "REPLACE", "HIDE", "SHOW"].includes(c.op) && !exists(c.id)) { problems.push(`${c.line}: there is no element ${c.id} on this page`); continue; }
+    const here = c.op === "COPY" ? null : locate(elements, c.id);
+    const targetParent = (at) => (at && exists(at.target) ? (at.into ? locate(elements, at.target).el : locate(elements, at.target).parent) : null);
+    const pairedMove = (from, to) => {
+      const key = pairedKey(from) || pairedKey(to);
+      if (!key) return;
+      const w = pairedKey(from) ? from : to;
+      if (!from || !to || String(from.id) !== String(to.id)) problems.push(`${c.line}: an item of a ${PAIRED_NAME[w.widgetType]} (${w.id}) can only be reordered or duplicated inside it — its title and its content are stored apart and move together`);
+      else if (!inStep(w)) problems.push(`${c.line}: the ${PAIRED_NAME[w.widgetType]} ${w.id} already has its titles and contents out of step, so it is left for a person`);
+    };
     if (c.op === "MOVE") {
       checkAt(c, c.at);
-      if (c.at && (c.at.target === c.id || contains(locate(elements, c.id).el, c.at.target))) problems.push(`${c.line}: cannot move an element into or next to itself`);
+      if (c.at && (c.at.target === c.id || contains(here.el, c.at.target))) problems.push(`${c.line}: cannot move an element into or next to itself`);
+      else if (c.at) pairedMove(here.parent, targetParent(c.at));
     }
-    if (c.op === "DUPLICATE") checkAt(c, c.at);
+    if (c.op === "DUPLICATE") {
+      checkAt(c, c.at);
+      if (pairedKey(here.parent) || pairedKey(targetParent(c.at))) pairedMove(here.parent, c.at ? targetParent(c.at) : here.parent);
+    }
+    if (c.op === "REMOVE") {
+      const said = visibleText(here.el).join(" ").toLowerCase().replace(/s+/g, " ");
+      const norm = (t) => t.toLowerCase().replace(/s+/g, " ").trim();
+      if (said && !c.contains) problems.push(`${c.line}: say what it holds, so the right element goes — REMOVE ${c.id} CONTAINING "<words inside it>" NOT "<a neighbouring heading>"`);
+      else if (c.contains && !said.includes(norm(c.contains))) problems.push(`${c.line}: ${c.id} does not contain "${c.contains}" — it holds "${said.slice(0, 80)}"`);
+      for (const a of c.absent) if (said.includes(norm(a))) problems.push(`${c.line}: ${c.id} also holds "${a}", so it is one level too high — remove the element inside it instead`);
+      if (!here.parent && here.list.filter((e) => !removed.has(String(e.id))).length === 1) problems.push(`${c.line}: that would leave the page with nothing on it`);
+      if (pairedKey(here.parent)) {
+        if (!inStep(here.parent)) problems.push(`${c.line}: the ${PAIRED_NAME[here.parent.widgetType]} ${here.parent.id} already has its titles and contents out of step, so it is left for a person`);
+        else if ((here.parent.elements || []).length === 1) problems.push(`${c.line}: that is the ${PAIRED_NAME[here.parent.widgetType]}'s only item — remove the ${PAIRED_NAME[here.parent.widgetType]} (${here.parent.id}) itself`);
+      }
+    }
+    if (c.op === "REPLACE" && pairedKey(here.parent)) problems.push(`${c.line}: an item of a ${PAIRED_NAME[here.parent.widgetType]} cannot be replaced from another page`);
+    if (c.op === "COPY" && c.at && pairedKey(targetParent(c.at))) problems.push(`${c.line}: a copy cannot go inside an accordion, tab set or carousel — DUPLICATE one of its items instead`);
     if (c.op === "COPY" || c.op === "REPLACE") {
       const from = c.from;
       const src = sourceDoc(from);
@@ -401,22 +497,36 @@ function applyLayout(doc, text, root, file) {
   const taken = allIds(elements);
   const css = [];
   const pageCss = () => String((doc.document_settings || {}).custom_css || "");
-  const report = { updated: 0, moved: 0, removed: 0, added: 0, hidden: 0 };
+  const report = { updated: 0, moved: 0, removed: 0, added: 0, hidden: 0, cascaded: [], reflowed: [], removedText: [] };
   for (const c of cmds) {
     if (c.op === "MOVE") {
       const cur = locate(elements, c.id);
+      const key = pairedKey(cur.parent);
       cur.list.splice(cur.i, 1);
+      const row = key ? cur.parent.settings[key].splice(cur.i, 1)[0] : null;
       place(elements, cur.el, c.at, null);
+      if (key) cur.parent.settings[key].splice(cur.parent.elements.indexOf(cur.el), 0, row);
+      else if (cur.parent) report.reflowed.push(...reflowRow(cascadeEmpty(elements, cur.parent, report.cascaded)));
       report.moved++;
     } else if (c.op === "REMOVE") {
       const cur = locate(elements, c.id);
+      const key = pairedKey(cur.parent);
+      report.removedText.push(...visibleText(cur.el).slice(0, 6).map((t) => clip(t, 80)));
       cur.list.splice(cur.i, 1);
+      if (key) cur.parent.settings[key].splice(cur.i, 1);
+      else if (cur.parent) report.reflowed.push(...reflowRow(cascadeEmpty(elements, cur.parent, report.cascaded)));
       report.removed++;
     } else if (c.op === "DUPLICATE") {
       const cur = locate(elements, c.id);
+      const key = pairedKey(cur.parent);
       const map = new Map();
       const copy = cloneFresh(cur.el, taken, map);
       place(elements, copy, c.at, cur);
+      if (key) {
+        const row = JSON.parse(JSON.stringify(cur.parent.settings[key][cur.i]));
+        if (row && typeof row === "object" && "_id" in row) row._id = freshId(taken);
+        cur.parent.settings[key].splice(cur.parent.elements.indexOf(copy), 0, row);
+      }
       css.push(cssFor(pageCss(), map));
       report.added++;
     } else if (c.op === "COPY" || c.op === "REPLACE") {
@@ -445,6 +555,11 @@ function applyLayout(doc, text, root, file) {
     report.updated++;
   }
   if (!report.updated) throw new Error(`${file}: layout not changed — every section named already matches the other page`);
+  // What the commands meant to take out and put in, so the commit gate can tell
+  // a deliberate REPLACE from a page reprinted with new ids.
+  const idsAfter = allIds(elements);
+  report.idsRemoved = [...idsBefore].filter((x) => !idsAfter.has(x));
+  report.idsAdded = [...idsAfter].filter((x) => !idsBefore.has(x));
   const addCss = css.filter(Boolean).join("\n");
   if (addCss) {
     doc.document_settings = doc.document_settings || {};

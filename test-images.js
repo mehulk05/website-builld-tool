@@ -1,0 +1,149 @@
+// The ::images view: pictures swapped, reused and published only through
+// checked commands, with the support team's media rules. Offline, no codec.
+"use strict";
+const assert = require("assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const GJ = require("./gitops-json");
+const IMG = require("./gitops-images");
+const GATE = require("./gitops-validate");
+
+let pass = 0, fail = 0;
+const queue = [];
+function t(name, fn) { queue.push([name, fn]); }
+
+const w = (id, widgetType, settings) => ({ id, elType: "widget", widgetType, settings, elements: [] });
+const c = (id, elements, settings = {}) => ({ id, elType: "container", settings, elements });
+const img = (ref, file = `${ref}.webp`) => ({ url: `{{SITE_URL}}/wp-content/uploads/2026/07/${file}`, id: `media:${ref}` });
+// A 1×1 PNG: a real image file, small enough to publish without re-encoding.
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+
+function site() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "g99-images-"));
+  const put = (rel, obj) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), typeof obj === "string" || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj, null, 4)); };
+  put("resources/site.json", {});
+  for (const r of ["lobby", "model", "hero", "team", "logo-a", "logo-b", "botox-wdm"]) {
+    put(`resources/media/${r}.json`, { ref: r, file: `${r}.webp`, alt: "", caption: "" });
+    put(`resources/media/${r}.webp`, Buffer.from(`fake-${r}`));
+  }
+  put("resources/pages/home/elementor.json", { schema_version: 1, elements: [
+    c("hero1", [w("h1", "heading", { title: "Welcome" })], { background_background: "classic", background_image: img("hero"), min_height: { size: 500 } }),
+    c("aes", [w("i1", "image", { image: img("lobby") }), w("i2", "image", { image: img("model") })]),
+    c("team", [w("t1", "image-box", { image: img("team"), title_text: "Brian" })]),
+    c("brands", [w("car", "image-carousel", { carousel: [img("logo-a"), img("logo-b")] })]),
+  ] });
+  put("resources/astra-portfolios/botox-in-west-des-moines-ia/elementor.json", { schema_version: 1, elements: [c("x", [w("b1", "image", { image: img("botox-wdm") })])] });
+  put("incoming/headshot.png", PNG);
+  return root;
+}
+const H = "resources/pages/home/elementor.json";
+const read = (root, f = H) => JSON.parse(fs.readFileSync(path.join(root, f), "utf8"));
+const byId = (els, id) => { for (const e of els) { if (e.id === id) return e; const h = byId(e.elements || [], id); if (h) return h; } };
+const run = (root, cmds, sel = "images") => GJ.writeVirtual(root, `${H}::${sel}`, GJ.readVirtual(root, `${H}::${sel}`) + "\n" + cmds + "\n");
+
+t("the view lists every picture: widgets, backgrounds, boxes and slider items", () => {
+  const v = GJ.readVirtual(site(), `${H}::images`);
+  assert.match(v, /\[hero1\] background of container → hero\.webp \(media:hero\)/);
+  assert.match(v, /\[i1\] image → lobby\.webp/);
+  assert.match(v, /\[t1\] image-box "Brian" → team\.webp/);
+  assert.match(v, /\[car\.2\] image-carousel item 2 → logo-b\.webp/);
+  assert.ok(!/new:/.test(v.split("-->")[1]), "no attached photos offered when none were staged");
+  assert.deepStrictEqual(IMG.parseCommands(v).cmds, []);
+});
+
+t("SWAP two pictures (\"replace the lobby photo with the model on the right\")", () => {
+  const root = site();
+  run(root, "SWAP i1 i2");
+  const j = read(root);
+  assert.strictEqual(byId(j.elements, "i1").settings.image.id, "media:model");
+  assert.strictEqual(byId(j.elements, "i2").settings.image.id, "media:lobby");
+});
+
+t("USE a picture from this page, another page, or the media library — always {url, id}", () => {
+  const root = site();
+  run(root, "IMAGE i1 USE t1\nIMAGE car.1 USE media:hero");
+  let j = read(root);
+  assert.deepStrictEqual(byId(j.elements, "i1").settings.image, img("team"));
+  assert.deepStrictEqual(byId(j.elements, "car").settings.carousel[0], img("hero"));
+  run(root, "IMAGE i2 USE botox-in-west-des-moines-ia:b1", "images@botox-in-west-des-moines-ia");
+  j = read(root);
+  assert.strictEqual(byId(j.elements, "i2").settings.image.id, "media:botox-wdm");
+});
+
+t("POSITION: a background moves its focus, an <img> gets a crop rule", () => {
+  const root = site();
+  run(root, "IMAGE hero1 POSITION top\nIMAGE t1 POSITION top center");
+  const j = read(root);
+  assert.strictEqual(byId(j.elements, "hero1").settings.background_position, "top center");
+  assert.match(j.document_settings.custom_css, /\.elementor-element-t1 img\{object-position:top center;\}/);
+});
+
+t("publish an attached photo: two files, a clean ref, alt text, and the control points at it", async () => {
+  const root = site();
+  await IMG.stageIncoming(root, [{ n: 3, path: path.join(root, "incoming/headshot.png"), mime: "image/png", what: "headshot of a man" }], null);
+  const v = GJ.readVirtual(root, `${H}::images`);
+  assert.match(v, /new:3 — headshot of a man/);
+  const r = run(root, 'IMAGE t1 USE new:3 AS brian-headshot ALT "Brian, Clinical Director"');
+  assert.deepStrictEqual(r.published, ["resources/media/brian-headshot.png", "resources/media/brian-headshot.json"]);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(root, "resources/media/brian-headshot.json"), "utf8")), { ref: "brian-headshot", file: "brian-headshot.png", alt: "Brian, Clinical Director", caption: "" });
+  assert.deepStrictEqual(byId(read(root).elements, "t1").settings.image, { url: "{{SITE_URL}}/wp-content/uploads/brian-headshot.png", id: "media:brian-headshot", alt: "Brian, Clinical Director" });
+  // The same photo again under another name is the same picture.
+  assert.throws(() => run(root, 'IMAGE i1 USE new:3 AS brian-2 ALT "Brian"'), /already in the media library/);
+});
+
+t("refused: unknown picture, missing media, an attachment not offered, a taken name, no alt", async () => {
+  const root = site();
+  await IMG.stageIncoming(root, [{ n: 3, path: path.join(root, "incoming/headshot.png"), mime: "image/png" }], null);
+  const before = fs.readFileSync(path.join(root, H), "utf8");
+  for (const bad of ["IMAGE zz9 USE i1", "IMAGE i1 USE media:nope", 'IMAGE i1 USE new:5 AS x-photo ALT "x"', 'IMAGE i1 USE new:3 AS lobby ALT "x"',
+    "IMAGE i1 USE new:3 AS brian-headshot", 'IMAGE i1 USE new:3 AS Brian_Photo ALT "x"', "IMAGE i1 USE https://drive.google.com/x", "SWAP i1 nope"]) {
+    assert.throws(() => run(root, bad), /picture|command|media/, bad);
+    assert.strictEqual(fs.readFileSync(path.join(root, H), "utf8"), before, bad);
+  }
+  assert.ok(!fs.existsSync(path.join(root, "resources/media/x-photo.png")));
+});
+
+t("a background gets its on-switch, and every result passes the commit gate", async () => {
+  const root = site();
+  // A background image whose on-switch is missing: setting it turns the switch on.
+  const j = read(root); j.elements.push(c("plain", [w("p1", "heading", { title: "Plain" })], { background_image: img("team") }));
+  fs.writeFileSync(path.join(root, H), JSON.stringify(j, null, 4));
+  run(root, "IMAGE plain USE media:hero");
+  assert.strictEqual(byId(read(root).elements, "plain").settings.background_background, "classic");
+  await IMG.stageIncoming(root, [{ n: 1, path: path.join(root, "incoming/headshot.png"), mime: "image/png" }], null);
+  const before = fs.readFileSync(path.join(root, H), "utf8");
+  run(root, 'SWAP i1 i2\nIMAGE car.2 USE media:lobby\nIMAGE t1 USE new:1 AS team-photo ALT "The team"');
+  const after = fs.readFileSync(path.join(root, H), "utf8");
+  assert.deepStrictEqual(GATE.validateFile(H, before, after, { exists: (rel) => fs.existsSync(path.join(root, rel)) }), []);
+});
+
+t("stageIncoming refuses what it cannot prepare, and leaves nothing to commit", async () => {
+  const root = site();
+  fs.writeFileSync(path.join(root, "incoming/huge.jpg"), Buffer.alloc(3.5e6));
+  const m = await IMG.stageIncoming(root, [{ n: 2, path: path.join(root, "incoming/huge.jpg"), mime: "image/jpeg" }], null);
+  assert.match(m[0].what, /too large/);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(root, IMG.INCOMING, "manifest.json"), "utf8")), []);
+  assert.ok(!IMG.INCOMING.startsWith("resources"));
+});
+
+t("understanding: only attached images an item publishes, within what was attached, are photos", () => {
+  const U = require("./lib/ted/understand");
+  const c = U.normalize({
+    items: [{ quote: "update the headshot with this", kind: "image-swap", action: "do", pages: ["/about/"], publish: [2, 9, "x"] },
+      { quote: "fix this heading", kind: "text", action: "do", pages: ["/about/"] }],
+    photos: [{ n: 2, what: "headshot of a woman" }, { n: 1, what: "a screenshot the model mislabelled" }],
+  }, [{ path: "/about/", slug: "about" }], 3);
+  assert.deepStrictEqual(c.items[0].publish, [2]);
+  assert.deepStrictEqual(c.items[1].publish, []);
+  assert.deepStrictEqual(c.photos, [{ n: 2, what: "headshot of a woman" }]);
+  assert.match(U.buildPrompt({ imageCount: 2, inventory: "", text: "" }), /PHOTO TO PUBLISH only when BOTH hold/);
+});
+
+(async () => {
+  for (const [name, fn] of queue) {
+    try { await fn(); pass++; console.log("  ok  " + name); } catch (e) { fail++; console.log("  FAIL " + name + "\n       " + e.message); }
+  }
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

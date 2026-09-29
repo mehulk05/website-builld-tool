@@ -1,0 +1,410 @@
+
+=== 2026-05-27T03:35:49.719Z Sejal Vernekar
+[attachment] 
+Please check this
+
+=== 2026-05-27T11:25:39.792Z Pallavi Ghule
+[attachment] 
+please add blogs
+Blog layout added
+[attachment]
+herospace - Remove the added nude color texture onn the video. It looks better without it like in the approved mock up
+[attachment]remove this
+[attachment]keep all these logos and add more. They should be continuosly moving please
+[attachment][attachment]
+homepage
+remove the owner's name here
+[attachment]
+the highlighted hyperlinks text are not readable, can we change the font color please
+[attachment]
+remove this
+[attachment]
+change to
+Skin Remodelling - https://www.dermabar.ca/skin
+Body Menu - https://www.dermabar.ca/body
+[attachment]
+show what products they really offer
+remove the placeholder text - not needed
+make sure these are clickable and also the view all products button
+[attachment]when you click on About financing it opens as new tab. keep them on current tab please
+[attachment]remove OUR gallery section
+[attachment]
+remove this text
+[attachment]
+remove text and for the title change to Have a question?
+Fill out the form below, and a member of our team will be in touch shortly.
+we need to have the same questions as the current one https://www.dermabar.ca/contact
+the boxes, make them thicker like how it is on mock up
+[attachment]
+add booking button in header
+[attachment]
+anywhere with hyperlink text change the font color or make it bold so it is easy to read
+[attachment]
+about page - the video here we can add the same video as the herospace
+[attachment]
+contact page -
+add a map that links to their GBP
+move this to second line
+[attachment]
+this form not working
+Waiting for code
+change terms and conditions to terms and policy https://www.dermabar.ca/terms---policy
+[attachment]
+check products, it shows out of stock but in the live site you are able to check out
+checking
+shop page- I think the imageslooks too large in the shop pages
+[attachment]
+I think the payment gateway is not integrated as well. make sure to keep how tax and shipping is being setup as well
+Pending
+remove their tiktok
+[attachment]
+can we arrange these based on category
+https://dermabar-ca.gogroth.com/services/
+[attachment]https://dermabar-ca.gogroth.com/portfolio/injectables/
+missing other services
+[attachment]should be skin remodeling
+[attachment]
+https://dermabar-ca.gogroth.com/portfolio/skin-rejuvenation/
+move below to balance
+[attachment]
+https://dermabar-ca.gogroth.com/portfolio/teeth-whitening/
+align the image to the content length
+[attachment]
+
+=== 2026-05-27T11:40:26.887Z Sejal Vernekar
+[attachment] [attachment] 
+Please add the blogs: 
+https://dermabar-ca.gogroth.com/hello-world/
+
+=== 2026-05-27T11:45:18.497Z Sandip Khawadkar
+[attachment]
+
+=== 2026-05-27T12:24:54.373Z Sejal Vernekar
+[attachment] 
+We are working on the 1st ,10th and 12th point rest is completed , Thank you!
+Can you please confirm which product we are having this issue
+[attachment]
+
+=== 2026-05-27T20:32:36.842Z Joanna San Miguel
+[attachment] loom.com/share/751736ce8c3e48ee9b151107439317b9?focus_title=1&muted=1&from_recorder=1
+
+=== 2026-05-28T03:53:30.969Z Sejal Vernekar
+[attachment] 
+Please check this
+
+=== 2026-05-28T13:49:54.964Z Joanna San Miguel
+[attachment] 
+Feedback 05/28
+Blog page- remove this
+[attachment]
+this should continuosly moving smoothly
+[attachment]Homepage
+please link these highlighted words to correct page same as on the live site. If page is no longer available then change that word to a regular font
+[attachment]
+correct spelling Remodeling 
+[attachment]highlight here the 4 brands they offer instead - Zo, Alumier, Skinceutical and colorscience. Just select 1 product of each
+[attachment]this was not updated in all pages
+[attachment]
+the title header should be Skin remodeling here
+[attachment]
+about page - this highlighted words should be clickable routing to the correct page
+[attachment]the video is not playing 
+[attachment]
+contact page this is not done 
+[attachment]
+change button to subscribe
+[attachment]
+privacy policy page content is wrong. please add the correct info 
+when you click on Terms and Policy it shows on header Privacy Policy please correct that
+https://dermabar-ca.gogroth.com/skinceuticals/ change the top image to this 
+[attachment]this is the contact form on the approved mock up please have the same layout on beta site
+[attachment]change highlighted to NEED AN APPOINTMENT?
+[attachment]
+there should be a separator in the middle like in mock up and please balance the spacing of the top padding and the bottom
+[attachment]
+change the image here 
+ [attachment][attachment]
+all service pages
+the image is too long please align with the content length
+[attachment]
+update service images below
+herbal peel
+[attachment]microneedling
+[attachment]hydrafacial
+[attachment]fusion facial
+[attachment]subcision 1438073592
+dermal filler 1964549558
+morpheus 8 544104997
+sculptra 499160184
+https://dermabar-ca.gogroth.com/portfolio/hydrafacial/
+move below
+[attachment]
+https://dermabar-ca.gogroth.com/portfolio/body-contouring/
+change image here 287013687
+[attachment]https://dermabar-ca.gogroth.com/portfolio/laser-hair-removal/
+change image here 702895743
+[attachment]https://dermabar-ca.gogroth.com/portfolio/waxing/
+change image 144248813
+[attachment]
+
+=== 2026-05-29T04:03:36.706Z Sejal Vernekar
+[attachment] 
+Please check this
+
+=== 2026-05-29T10:01:32.278Z Baba Fakruddin
+[attachment] 
+The blogs for January, February, and March have been published.Remaining blogs will publish once we received content
+[attachment]
+
+=== 2026-05-29T11:01:26.282Z Pallavi Ghule
+[attachment] [attachment] 
+Feedback 05/28
+Blog page- remove this
+[attachment]
+this should continuosly moving smoothly
+[attachment]
+Homepage
+please link these highlighted words to correct page same as on the live site. If page is no longer available then change that word to a regular font
+[attachment]
+correct spelling Remodeling
+[attachment]
+highlight here the 4 brands they offer instead - Zo, Alumier, Skinceutical and colorscience. Just select 1 product of each
+[attachment]
+this was not updated in all pages
+[attachment]
+The title header should be Skin remodeling here
+pending
+about page - this highlighted words should be clickable routing to the correct page
+[attachment]the video is not playing
+[attachment]
+contact page this is not done
+[attachment]
+change button to subscribe
+Pending
+privacy policy page content is wrong. please add the correct info
+Content is migrated from live site
+[attachment]when you click on Terms and Policy it shows on header Privacy Policy please correct that
+Content is migrated from live site
+[attachment]
+https://dermabar-ca.gogroth.com/skinceuticals/ change the top image to this
+[attachment]
+this is the contact form on the approved mock up please have the same layout on beta site
+Pending
+change highlighted to NEED AN APPOINTMENT?
+[attachment]
+there should be a separator in the middle like in mock up and please balance the spacing of the top padding and the bottom
+[attachment]
+change the image here
+[attachment]
+all service pages
+the image is too long please align with the content length
+[attachment]
+update service images below
+herbal peel
+[attachment]
+microneedling
+[attachment]
+hydrafacial
+[attachment]
+fusion facial
+[attachment]
+subcision 1438073592
+[attachment]
+dermal filler 1964549558
+[attachment]
+morpheus 8 544104997
+[attachment]
+sculptra 499160184
+[attachment]
+https://dermabar-ca.gogroth.com/portfolio/hydrafacial/
+move below
+[attachment]
+https://dermabar-ca.gogroth.com/portfolio/body-contouring/
+change image here 287013687
+[attachment]
+https://dermabar-ca.gogroth.com/portfolio/laser-hair-removal/
+change image here 702895743
+[attachment]
+https://dermabar-ca.gogroth.com/portfolio/waxing/
+change image 144248813
+[attachment]
+
+=== 2026-05-29T12:09:46.743Z Sejal Vernekar
+[attachment] 
+[attachment]1) We have added the privacy policy content from the live site , we have updated the title.
+[attachment]2) Are we keeping the same name on the menu? And will be having the 2 pages with same name? please confirm .
+[attachment]3) Checking with contact us form
+The today's rest of the changes are completed
+
+=== 2026-05-29T14:51:22.658Z Joanna San Miguel
+[attachment] 
+Please update the Privacy Policy page. We need to create one for them then
+When you click on homapage - service - skin remodeling it links to glowing skin page. please correct
+link this to glowing skin page
+[attachment]
+then this to body contouring
+[attachment]
+Homepage shop section - highlight here 
+Zo - https://dermabar-ca.gogroth.com/zo-skin-health/
+Alumier - https://dermabar-ca.gogroth.com/shop-alumiermd/
+Skinceutical - https://dermabar-ca.gogroth.com/skinceuticals/
+colorscience - https://dermabar-ca.gogroth.com/colorescience/
+change the buttons to SHOP NOW that links to their individual pages
+[attachment]
+6. https://dermabar-ca.gogroth.com/shop-alumiermd/ all shop now buttons it's link to wrong page it should be here https://ca.alumiermd.com/?code=FJ6TVGJZ
+remove the word shop here 
+[attachment]
+https://dermabar-ca.gogroth.com/body-contouring-in-toronto-on/
+we need to adjust the image show the full arms on the side
+[attachment]https://dermabar-ca.gogroth.com/waxing-in-toronto-on/
+maybe adjust this
+have the paragraph to occupy the entire section 
+then align the image to the waxing benefits part only
+[attachment]10.work on adding the cliffhanger
+11.work on mobile responsiveness
+all service pages this notice is mentioned please change to doctors
+[attachment]https://dermabar-ca.gogroth.com/platelet-rich-plasma-in-toronto-on/
+change to 
+regimens
+post-treatment
+[attachment]
+https://dermabar-ca.gogroth.com/subcision-in-toronto-on/
+change to Doctor
+[attachment]https://dermabar-ca.gogroth.com/derma-herbal-peel-in-toronto-on/
+remove a
+[attachment]https://dermabar-ca.gogroth.com/dermaplaning-in-toronto-on/
+remove a
+dermaplaning should be in 1 word
+[attachment]
+https://dermabar-ca.gogroth.com/lumecca-in-toronto-on/
+remove the word review(crossed out)
+change the word to subside (remove s)
+fix spelling to dissipates (boxed)
+fix spelling to regimens (boxed)
+[attachment]
+https://dermabar-ca.gogroth.com/aerolase-in-toronto-on/
+remove review
+correct to subside (remove s)
+[attachment]
+https://dermabar-ca.gogroth.com/morpheus8-in-toronto-on/ fix 
+[attachment]add space
+https://dermabar-ca.gogroth.com/forma-facial-in-toronto-on/
+[attachment]
+https://dermabar-ca.gogroth.com/body-contouring-in-toronto-on/
+add space
+[attachment]
+
+=== 2026-06-01T03:38:55.065Z Sejal Vernekar
+[attachment] 
+Please check this
+
+=== 2026-06-01T12:58:17.975Z Sejal Vernekar
+Hi [attachment] 
+Please confirm if we have to G99 privacy policy and terms and condition?
+[attachment]
+
+=== 2026-06-01T18:00:23.519Z Joanna San Miguel
+[attachment] 
+yes correct.
+Additional changes :
+can we remove all the (in toronto,on) on the service names here 
+https://dermabar-ca.gogroth.com/services/
+
+=== 2026-06-02T03:33:58.207Z Sejal Vernekar
+[attachment] 
+Please check this
+
+=== 2026-06-02T13:39:53.532Z Adarsh Kumar Gupta
+Link added
+Link added
+[attachment]Change the button to "SHOP NOW" and added the correct link
+[attachment]
+Link updated
+Shop word removed
+Fixed model
+[attachment]Move the description as per reqquest
+[attachment]
+, 14. Change "Doctor's" to "doctors" in all service pages
+Fixed
+[attachment]Removed "a"
+[attachment]Fixed
+17, 18, 19, 20, 21 Changes done
+ [attachment][attachment][attachment][attachment][attachment]
+[attachment] [attachment] [attachment] FYI
+
+=== 2026-06-02T15:22:56.784Z Joanna San Miguel
+[attachment] 
+feedback 6/2
+still incorrect - skin remodeling should be linked to skinremodeling page https://dermabar-ca.gogroth.com/skin-rejuvenation-in-toronto-on/
+[attachment]homepage - correct this to AlumierMD. remove the word shop to it
+[attachment]
+pending changes
+ [attachment][attachment][attachment]
+
+=== 2026-06-02T15:25:33.571Z Joanna San Miguel
+any update here? 
+[attachment]
+
+=== 2026-06-03T10:35:35.302Z Pallavi Ghule
+[attachment] [attachment] 
+still incorrect - skin remodeling should be linked to skinremodeling page https://dermabar-ca.gogroth.com/skin-rejuvenation-in-toronto-on/
+https://dermabar-ca.gogroth.com/skin-remodeling-in-toronto-on/
+homepage - correct this to AlumierMD. remove the word shop to it
+[attachment]
+pending changes
+[attachment]
+https://dermabar-ca.gogroth.com/privacy-policy/
+[attachment]
+Working on responsive
+Regarding the payment gateway we need clarification
+Regarding taxes, there is no mention of taxes. It redirects to a 3rd party link when we try to edit
+https://identity.avalara.com/Account/Login?ReturnUrl=%2Fconnect%2Fauthorize%2Fcallback%3Fresponse_type%3Dcode%26client_id%3Dcustomer-portal-prod%26redirect_uri%3Dhttps%253A%252F%252Fadmin.avalara.com%252Fauth%252Fcallback%26scope%3Dopenid%2520avatax%2520openid%2520profile%2520offline_access%2520avatax_api%2520iam-ds%26state%3Dhttps%253A%252F%252Fadmin.avalara.com%252Fnexus%253F
+[attachment]
+Regarding shipping zone - all of the below needs to be added?
+[attachment]
+
+=== 2026-06-03T10:43:41.297Z Sejal Vernekar
+[attachment] 
+Chat bot is not loading please fix the issue 
+https://dermabar-ca.gogroth.com/
+[attachment]
+
+=== 2026-06-03T11:53:34.118Z Sejal Vernekar
+Hi [attachment] 
+We are currently working on the website's responsiveness and conducting our internal QA review. This particular task will be completed as part of the internal QA process.
+The responsiveness updates will require a little more time. We will keep you updated on the progress. also g99 is working on the cliffhanger issue
+
+=== 2026-06-03T12:10:44.113Z Arpit Gupta
+Chatbot and self assessment will enable once the setup is done [attachment]
+
+=== 2026-06-03T15:11:47.713Z Joanna San Miguel
+[attachment] 
+this still linked to glowing skin page. Please have this corrected 
+[attachment]
+
+=== 2026-06-04T03:41:11.080Z Sejal Vernekar
+[attachment] 
+Please check this
+
+=== 2026-06-04T06:57:00.209Z Pallavi Ghule
+[attachment] [attachment] 
+this still linked to glowing skin page. Please have this corrected
+[attachment]
+
+=== 2026-06-04T08:19:06.677Z Sejal Vernekar
+[attachment] 
+This is now corrected. Thanks!
+
+=== 2026-06-04T08:42:30.961Z Pallavi Ghule
+[attachment] [attachment] 
+I compared the lists and found that the following locations are not available under the United States state list in WooCommerce. These locations are listed separately in WooCommerce under Oceania/Pacific regions rather than as U.S. states:
+United States - American Samoa
+United States - Federated States Of Micronesia
+United States - Guam
+United States - Marshall Islands
+United States - Northern Mariana Islands
+United States - Puerto Rico
+ [attachment][attachment]
+Additionally, Palau is not available as a state/region option under the United States in WooCommerce's default location list.
+United States - Palau
+[attachment]

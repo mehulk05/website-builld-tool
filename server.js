@@ -12,6 +12,10 @@ const zlib = require("zlib");
 // GitOps JSON sites (resources/**.json) presented to the edit pipeline as text
 // files. See gitops-json.js for why the pipeline is adapted rather than forked.
 const GJ = require("./gitops-json");
+const GATE = require("./gitops-validate");
+const JMERGE = require("./gitops-merge");
+const SHARED = require("./gitops-templates");
+const IMAGES = require("./gitops-images");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -7217,7 +7221,12 @@ function tedItemFiles(root, it, pages) {
     if (p === "header" || p === "footer") {
       const tdir = path.join(root, "resources", "templates");
       if (fs.existsSync(tdir)) {
-        for (const slug of fs.readdirSync(tdir)) if (slug.toLowerCase().includes(p)) out.push(`resources/templates/${slug}/elementor.json::doc`);
+        for (const slug of fs.readdirSync(tdir)) {
+          if (!slug.toLowerCase().includes(p)) continue;
+          out.push(`resources/templates/${slug}/elementor.json::doc`);
+          if (it.kind === "link") out.push(`resources/templates/${slug}/elementor.json::links`);
+          if (it.kind === "image-swap") out.push(`resources/templates/${slug}/elementor.json::images`);
+        }
       }
       if (p === "header") out.push("resources/menus.json::doc");
       continue;
@@ -7227,13 +7236,46 @@ function tedItemFiles(root, it, pages) {
     const dir = TED_INV.repoDirFor(root, slug) || (p === "/" ? TED_INV.repoDirFor(root, "home") : null);
     if (!dir) continue;
     out.push(`${dir}/elementor.json::doc`);
+    if (it.kind === "link") out.push(`${dir}/elementor.json::links`);
+    if (it.kind === "image-swap" || (it.publish || []).length) {
+      // The same service at the other location, or a page the request links to,
+      // is where "use the same photos as…" pictures come from.
+      const imgRefs = TED_INV.relatedPages(it, pages).filter((slug) => TED_INV.repoDirFor(root, slug) && !dir.endsWith(`/${slug}`));
+      out.push(`${dir}/elementor.json::images${imgRefs.length ? "@" + imgRefs.join(",") : ""}`);
+    }
     if (/^(style|layout|section)$/.test(it.kind)) out.push(`${dir}/elementor.json::css`);
+    // The shared blocks this page shows — a CTA, a logo strip, a form, the
+    // provider popups. Their words are not in the page's file, so without
+    // them "the CTA at the bottom of the pages" had nothing to change.
+    for (const t of SHARED.embedded(root, dir)) {
+      if (!(it.shared || (it.shared = [])).some((x) => x.dir === t.dir)) it.shared.push(t);
+      out.push(`${t.dir}/elementor.json::doc`);
+      if (/^(layout|section)$/.test(it.kind)) out.push(`${t.dir}/elementor.json::layout`);
+      if (it.kind === "link") out.push(`${t.dir}/elementor.json::links`);
+      if (it.kind === "image-swap") out.push(`${t.dir}/elementor.json::images`);
+    }
     if (/^(layout|section)$/.test(it.kind)) {
       const own = refs.filter((slug) => !dir.endsWith(`/${slug}`));
       out.push(`${dir}/elementor.json::layout${own.length ? "@" + own.join(",") : ""}`);
     }
   }
+  // "Route every Book Now button to…", "all links to the old site": one command
+  // over the whole site instead of one model call per page against a file cap.
+  if (it.kind === "link" && ((it.pages || []).length >= 4 || /\b(all|every|throughout|site-?wide|across|anywhere)\b/i.test(`${it.quote} ${it.instruction}`))) {
+    out.unshift("resources/site.json::links");
+  }
   return [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
+}
+
+// Which of an item's files are shared blocks, and the rule for touching one:
+// a block on 254 pages is a site-wide edit, a popup on one page is not.
+function sharedNote(it) {
+  const list = (it.shared || []).filter((t) => (it.files || []).some((f) => f.startsWith(t.dir + "/")));
+  if (!list.length) return "";
+  return "\n\nSHARED BLOCKS these pages show (their text is NOT in the page's own file; changing one changes it on every page that uses it):\n"
+    + list.map((t) => `- ${t.dir}/elementor.json — ${t.type === "popup" ? "popup" : "block"} "${t.title}", on ${t.pages} page${t.pages === 1 ? "" : "s"}`).join("\n")
+    + "\nEdit a shared block when the text you need is in it and the request means it everywhere it appears (a phone number, \"the CTA at the bottom of the pages\", a provider's bio in their popup). "
+    + "If the request is about this page only and the block is on other pages too, leave it and say it is shared.";
 }
 
 // After the deploy: photograph the pages each item changed and ask the model
@@ -11957,6 +11999,8 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - Inside a block whose key is "html" you are editing raw page HTML — headers, footers, sections and their inline styles all live there. Any other key is one Elementor field: plain text or light inline HTML only.
 - A path ending "::css" is that page's stylesheet. "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link — its header says how to rename, relink, remove ([[REMOVE]]) or add an item.
 - To ADD a section to a page, insert one new block using the literal id "new" and key "html", positioned after the block it should follow.
+- A path ending "::images" is every picture on a page — image widgets, section backgrounds, image boxes, slider and gallery items — with the file each shows, pictures on related pages it may borrow, and ATTACHED PHOTOS the sender asked to publish. Use it — never ::doc — to swap a picture, reuse one from another page or the media library, exchange two, publish an attached photo (with a lowercase-hyphen name and real alt text), or keep heads in view (POSITION top). Return the view with IMAGE / SWAP commands added at the end, exactly as its header shows. Never place a screenshot or a picture from a link.
+- A path ending "::links" is every link on a page (and every button, image or card that could have one) with where it goes; "resources/site.json::links" is the same for the WHOLE SITE, grouped by target. Use them — never ::doc — to change where something points, make an image or card clickable, open in the same or a new tab, remove a link, turn words in a paragraph into a link, or re-point every link to one target at once ("all Book Now buttons" → the site-wide view, one RELINK command). You do not rewrite the list: return the view with LINK / UNLINK / TAB / RELINK / LINK WORDS commands added at the end, exactly as its header shows. Write this site's own pages as {{SITE_URL}}/<path>/.
 - A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
 - Do not touch image URLs, element ids, class names or the site's palette unless the request is explicitly about them.`;
@@ -12348,6 +12392,15 @@ async function editPlan(manifest, req, ai) {
   // Kimi copied the byte count from the file list into the path
   // ("resources/menus.json::doc (3000)"), which then matched no file.
   for (const f of plan.files || []) if (f && typeof f.path === "string") f.path = f.path.replace(/\s*\(\d+\)\s*$/, "").trim();
+  // Kimi also prefixed a GitOps path with the theme example from the format
+  // line ("web/app/resources/site.json::links"), which then matched nothing.
+  // A path that ends with exactly one listed path is that path.
+  const listed = manifest.map((m) => m.path);
+  for (const f of plan.files || []) {
+    if (!f || typeof f.path !== "string" || listed.includes(f.path)) continue;
+    const hits = listed.filter((p) => f.path.endsWith("/" + p) || f.path.endsWith(p) && f.path.length > p.length && /[/]$/.test(f.path.slice(0, -p.length)));
+    if (hits.length === 1) f.path = hits[0];
+  }
   return plan;
 }
 async function editFileContent(op, path_, instruction, currentContent, planContext, ai, req) {
@@ -12941,7 +12994,7 @@ async function runEditJob(job) {
       return fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : "";
     };
     const srcWrite = (rel, content) => {
-      if (gitops) { GJ.writeVirtual(tmp, rel, content); return; }
+      if (gitops) return GJ.writeVirtual(tmp, rel, content);
       const abs = path.join(tmp, rel);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, content);
@@ -12979,6 +13032,19 @@ async function runEditJob(job) {
           if (gitops && !it.files.length) it.result = { status: "not_done", note: "the page for this could not be found in the site's repository" };
         }
         job.tedChecklist = checklist;
+        // Photos the sender asked to publish, made web-ready and offered to the
+        // ::images view as new:<n>. Staged outside resources/, so nothing but
+        // what a command places is ever committed. Screenshot N is the Nth
+        // reference image, the numbering the understanding step saw.
+        const publishNs = [...new Set(checklist.items.filter((i) => i.action === "do").flatMap((i) => i.publish || []))];
+        if (gitops && publishNs.length) {
+          const photos = publishNs.map((n) => {
+            const m = (P.refImages || [])[n - 1];
+            const d = (checklist.photos || []).find((p) => p.n === n);
+            return m && m.path ? { n, path: m.path, mime: m.contentType, what: d && d.what } : null;
+          }).filter(Boolean);
+          job.photosStaged = await IMAGES.stageIncoming(tmp, photos, imageCodec());
+        }
         tedItems = checklist.items.filter((i) => i.action === "do" && !i.result);
         for (const it of tedItems) for (const rel of it.files || []) tedExtra.add(rel);
         if (tedExtra.size) ({ manifest, source } = scanTheme());
@@ -13084,6 +13150,17 @@ async function runEditJob(job) {
       maxHits: 5, visibleOnly: true, wordSafe: true, refused: reviewRefused,
     } : { ...swapBase, maxHits: tedItems ? Math.max(EDIT_SWAP_MAX_HITS, 60) : EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true };
     const swaps = workOrder ? applyTextSwaps(workOrder, source, tmp, swapOpts) : [];
+    // Which checklist items wrote which files, and which ids a structural
+    // command meant to remove or add — both read by the commit gate below.
+    const gateOwners = new Map(), gateDeclared = new Map();
+    for (const s of swaps) {
+      const it = tedItems && tedItems[s.n - 1];
+      if (!it) continue;
+      for (const f of s.files || []) {
+        const real = GJ.realPath(typeof f === "string" ? f : (f.rel || f.path || ""));
+        (gateOwners.get(real) || gateOwners.set(real, new Set()).get(real)).add(it);
+      }
+    }
     job.textSwaps = swaps;
     // Recorded on the job so the outcome can say a blind swap was declined.
     // Silence here would be the same failure in a quieter form: the change still
@@ -13155,7 +13232,7 @@ async function runEditJob(job) {
         const itemManifest = only ? manifest.filter((f) => only.has(f.path)) : manifest;
         const itemSource = only ? source.filter((f) => only.has(f.rel)) : source;
         const one = { changes: [ch], constraints: [], unclear: [] };
-        const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}`;
+        const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}${sharedNote(it)}`;
         const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one) };
         try {
           const p = await editPlan(itemManifest, { ...itemBrief,
@@ -13216,7 +13293,22 @@ async function runEditJob(job) {
         // output doesn't reliably include one, which fails CI on a style issue unrelated to the
         // actual edit.
         if (/\.php$/i.test(f.path)) content = content.replace(/\s*$/, "\n");
-        srcWrite(f.path, content);
+        const wrote = srcWrite(f.path, content);
+        // A removal names what it took out, so the outcome can say it in words
+        // and a person can see at a glance it was the right block.
+        const owner = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+        const real = GJ.realPath(f.path);
+        if (owner) (gateOwners.get(real) || gateOwners.set(real, new Set()).get(real)).add(owner);
+        if (wrote && Array.isArray(wrote.idsRemoved)) {
+          const d = gateDeclared.get(real) || gateDeclared.set(real, { removed: new Set(), added: new Set() }).get(real);
+          wrote.idsRemoved.forEach((x) => d.removed.add(x));
+          wrote.idsAdded.forEach((x) => d.added.add(x));
+        }
+        if (owner && wrote && Array.isArray(wrote.removedText) && wrote.removedText.length) owner.removed = (owner.removed || []).concat(wrote.removedText);
+        if (owner && wrote && Array.isArray(wrote.published)) owner.imaged = (owner.imaged || []).concat(wrote.changed || []);
+        else if (owner && wrote && Array.isArray(wrote.changed) && wrote.changed.length && wrote.changed[0].to !== undefined) owner.linked = (owner.linked || []).concat(wrote.changed);
+        // A site-wide links change writes many pages; each is this item's.
+        if (owner && wrote && Array.isArray(wrote.files)) for (const rf of wrote.files) (gateOwners.get(rf) || gateOwners.set(rf, new Set()).get(rf)).add(owner);
         } catch (e) {
           // On a checklist run one item's failure is that item's answer, not
           // the whole run's. Anything else fails the run as it always did.
@@ -13237,7 +13329,40 @@ async function runEditJob(job) {
         if (!fs.existsSync(path.join(themeAbs, req))) throw new Error(`edit would remove required ${req} — aborted`);
       }
     };
+    // The commit gate (ported from the support agent's ResourceValidator): every
+    // changed resource file, before against after, for the breakages that pass
+    // every other check — a reprinted page, an emptied section, a short row, a
+    // link written into the words, a changed git_id, an image that does not
+    // exist. A file that fails goes back to how it was, and the items that
+    // touched it say why, instead of a broken beta page someone has to notice.
+    const runGate = async () => {
+      if (!gitops) return;
+      const st = (await run("git status --porcelain -- resources", tmp)).stdout || "";
+      const files = st.split(/\r?\n/).map((l) => l.slice(3).trim().replace(/^"|"$/g, "")).filter((f) => /\.json$/.test(f));
+      for (const file of files) {
+        const abs = path.join(tmp, file);
+        let before = null;
+        // sh() never throws: a file new in this change has no HEAD version, and
+        // reading its failed `git show` as "" would restore it as an empty file.
+        const shown = await run(`git show "HEAD:${file}"`, tmp);
+        if (shown.code === 0) before = shown.stdout;
+        const after = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : null;
+        const problems = GATE.validateFile(file, before, after, {
+          declared: gateDeclared.get(file), exists: (rel) => fs.existsSync(path.join(tmp, rel)) });
+        if (!problems.length) continue;
+        // Back through git, so the file keeps the line endings this checkout uses.
+        if (before === null) fs.rmSync(abs, { force: true });
+        else await run(`git checkout HEAD -- "${file}"`, tmp);
+        job.gateRefused = (job.gateRefused || []).concat({ file, problems });
+        console.warn(`edit job ${job.draftId}: the safety check undid ${file} —`, problems[0]);
+        for (const it of gateOwners.get(file) || []) {
+          it.result = { status: "not_done", note: `stopped by the safety check, nothing was changed for it: ${problems[0]}` };
+        }
+      }
+      ({ manifest, source } = scanTheme());
+    };
     if (plan.files.length) await applyPlan(plan);
+    await runGate();
     jobStep(job, 2, "done", plan.files.length
       ? `${plan.files.length} file(s) written`
       : `${swaps.length} exact swap(s) applied — no model rewrite needed`);
@@ -13289,6 +13414,7 @@ async function runEditJob(job) {
         plan2.files = (plan2.files || []).filter(f => f && f.path && allowed(f.path)).slice(0, 6);
         if (plan2.files.length) {
           await applyPlan(plan2, retryBrief);
+          await runGate();
           job.retried = true;
           job.editPlan = [...job.editPlan, ...plan2.files.map(f => ({ path: f.path, op: f.op }))]
             .filter((f, i, a) => a.findIndex((x) => x.path === f.path) === i);
@@ -13515,6 +13641,38 @@ function undoConflictMessage({ files = [], later = [], src = "edit" } = {}) {
   ].join(" ");
 }
 
+// Resolves a conflicted revert by merging each clashing JSON file as a tree:
+// base = the file right after the change, ours = right before it (what the
+// undo restores), theirs = the file now. Every clashing file must be JSON and
+// merge cleanly, or nothing is resolved and the caller refuses as before.
+async function undoByJsonMerge(tmp, full, run) {
+  const clashed = (await run("git diff --name-only --diff-filter=U", tmp)).stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (!clashed.length || !clashed.every((file) => /\.json$/i.test(file))) return { ok: false, conflicts: [] };
+  const show = async (rev, file) => {
+    const x = await run(`git show "${rev}:${file}"`, tmp);
+    if (x.code) return undefined;
+    try { return JSON.parse(x.stdout); } catch (e) { return null; }
+  };
+  const results = [];
+  const conflicts = [];
+  for (const file of clashed) {
+    const base = await show(full, file), ours = await show(`${full}^1`, file), now = await show("HEAD", file);
+    if (base === null || ours === null || now === null) return { ok: false, conflicts: [`${file} is not valid JSON on one side`] };
+    const m = JMERGE.merge(base, ours, now);
+    if (m.merged === undefined) { conflicts.push(...m.conflicts.map((c) => `${file}: ${c}`)); continue; }
+    results.push({ file, merged: m.merged });
+  }
+  if (conflicts.length) return { ok: false, conflicts };
+  for (const { file, merged } of results) {
+    // Written in the file's own format (indent, escaping, line endings), read
+    // off the current version, so the undo's diff is only the undo.
+    await run(`git checkout HEAD -- "${file}"`, tmp);
+    GJ.writeJson(path.join(tmp, file), merged);
+    await run(`git add -- "${file}"`, tmp);
+  }
+  return { ok: true, files: results.map((x) => x.file), conflicts: [] };
+}
+
 async function runRestoreJob(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
@@ -13561,6 +13719,20 @@ async function runRestoreJob(job) {
       // was the mainline. Left alone, that refusal read as "edited again since".
       const parents = (await run(`git rev-list --parents -n 1 ${full}`, tmp)).stdout.trim().split(/\s+/).length - 1;
       r = await run(`git revert --no-commit ${parents > 1 ? "-m 1 " : ""}${full}`, tmp);
+      // A line-based revert collides with the WordPress admin syncs that keep
+      // rewriting the same JSON files. Merge the trees instead: take the change
+      // out, keep everything that landed since, and stop only where both
+      // changed the same value.
+      if (r.code) {
+        const resolved = await undoByJsonMerge(tmp, full, run);
+        if (resolved.ok) {
+          r = { code: 0 };
+          job.undoMerged = resolved.files;
+          jobStep(job, 1, "running", `Undone by merging ${resolved.files.length} file(s) that were edited again since`);
+        } else if (resolved.conflicts.length) {
+          job.undoConflicts = resolved.conflicts.slice(0, 10);
+        }
+      }
       if (r.code) {
         // Which files clashed, and what changed them after the edit — read
         // before the revert is abandoned, so the refusal can say what actually
@@ -24846,6 +25018,7 @@ module.exports = {
   applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall,
+  undoByJsonMerge,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
   tedClients, tedClientIdFor, tedSiteFields, tedRepoUsable, withTedFields, resolveClientSite,
   tedResolveSubtaskRequest, tedTaskComments, isEmailSubtask, TED_EMAIL_SUFFIX, TED_AUTOMATION_MARK,

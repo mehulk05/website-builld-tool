@@ -1,0 +1,196 @@
+Maeve Aesthetics (bucket 47316069, OL3 9900727406). Requests as written by the PMs (Astha Pandey, Jobby Cristan Simeon, US PM);
+team replies (Billkis Begam, Chandresh Viras) marked DONE/WORKING. Images omitted; [screenshot] where one was pasted.
+
+=== Feedback on betasite (30/06/26) — todo 10048556803, posted 2026-07-02 by Astha Pandey
+- Remove pricing and add effects on the pictures (while hovering on the pictures we need to add effect too) [screenshot]
+- Change self assessment to: My Treatment Quiz, then route it here: https://uq0kizaj2kg.typeform.com/to/LtIOEu5z?typeform-source=maeveaesthetics.com [screenshot]
+- Add this link for all book now buttons throughout the betasite https://www.joinblvd.com/b/maeveaesthetics/widget#/visit-type
+- Change button to: Show More. Then migrate this: https://maeveaesthetics.com/memberships-and-promos (migrate this page from live site to beta site and then add the link to the show more button) [screenshot]
+- Add shop section on homepage and create layout like this: https://framework11.gogroth.com/ (move the wishlist icon here and move the text a little up) [screenshot]
+- Change to Show More and route it to about page [screenshot]
+- Also, switch the it [screenshot]
+- Add their video here: [screenshot]
+- Remove [screenshot]
+- Make sure the Shop on menu tab is clickable; and membership [screenshot]
+- Add their Map and GBP on homepage [screenshot]
+- Please start adding service page contents and make sure to apply the correct pictures (content doc in Docs & Files)
+
+=== Client additional for betasite (09/07/26) — todo 10078923497 (cleaned text in bc-maeve-0709 below)
+- Payment plans: pay.withcherry.com/maeveaesthetics
+- Change the picture here: with this: make sure it is on better quality [screenshots]
+- Change and add the following pictures on this section: with these: [screenshots]
+- about-us: change picture here; then change the bio on the left side with this: [screenshots]
+- On homepage: change content with this: [screenshot]
+- The client wanted to incorporate these logos throughout the betasite: (Google Drive folder — no access)
+- Add these pictures on Results page [screenshots]
+- Cliffhanger and chatbot still not added
+- Remove sitemap button [screenshot]
+- Route to G99 page [screenshot]
+- Change the pictures of the following service pages: Herospace picture / Main picture File #: 624581225 (15 service pages listed, "Herospace: same as above")
+- Add View All services button here and route it to services landing page [screenshot]
+- Picture on about page is too zoomed in. please make the picture in full size instead
+- /result/: Please adjust the spacing for each categories; make sure all pictures are on the same sizes
+- Link not working please fix [screenshot]
+- Logos are not yet added on the site. you may add them whenever it look nice.
+- Please route all book now button all over the betasite to this link: https://www.joinblvd.com/b/maeveaesthetics/widget#/visit-type
+- The logo as background here doesn't seem to look good, because the logo is also not showing.
+
+=== Feedback and changes from QA (15/07/26) — todo 10097875616, posted 2026-07-16
+- Font: [screenshot]
+- Make the images clickable as well just like the title and route them correctly: Natural Injectable Results: /maeve-aesthetics-injector-academy/ ; Skin Health: /maeve-aesthetics-service/
+- on homepage - pictures with overlapping txt - make the picture a bit darker so the overlapping txt can be readable
+- Change the following to: [screenshot]
+- This is routing to incorrect page please fix [screenshot]
+- Add 6 more reviews here from their GBP [screenshot]
+- Growth99 link not working please fix
+- About page and Membership page: remove the rest of lead capture form on this page and other pages except the contact form section
+- /services/facial-filler-in-buffalo-ny/ Change picture to: File #: 1932956990
+- /maeve-aesthetics-injector-academy/ Remove the hyperlink [screenshot]
+- Route this to book now link [screenshot]
+- Herospace video - Please fix the quality; overlapping txt from the video (team: cannot improve, needs a better video from client)
+
+=== Changes (13/08/26) — todo 10199418463, posted by Chandresh Viras / Jobby Cristan Simeon
+- Remove these: [screenshot] and replace it with this page: /services/wellness-and-weight-loss-peptides-in-buffalo-ny/ However, the name should be: Maeve Wellness (content in Maeve Wellness (1).docx)
+- Change the title to: Body Contouring and Sculpting: Quantum RF® and Morpheus8® Deep [screenshot]
+- Please update the name here as well: [screenshot]
+
+=== Feedback from client (14/08/26) — todo 10203759996
+- Designer to create three genuinely different service-page layout concepts (Figma) using https://maeveaesthetics.com/wellness-and-weight as reference
+- Client approved Service Test Page 1: apply the exact approved layout across all service pages; images visually relevant to each page's featured image
+- The txts here are not visible. please fix [screenshot] (after the new layout was applied to 17 service pages)
+
+=== Final changes from client (09/09/26) — todo 10285857571
+- For all service pages: it says "What can treatment Treats" - please remove the letter "s" from "Treats"
+- /services/maeve-wellness-in-buffalo-ny/ Remove this [screenshot]
+
+=== 2026-07-10T12:24:36.396Z Billkis Begam
+[attachment] FYI
+Payment plans: pay.withcherry.com/maeveaesthetics -DONE
+Change the picture here:
+with this:
+make sure it is on better quality -DONE
+[attachment]Change this picture: -DONE
+[attachment]Change and add the following pictures on this section:
+with these: -DONE
+[attachment]Change thispicture: -DONE
+[attachment]and this one: -DONE
+[attachment]
+https://maeveaesthetics.gogroth.com/about-us/
+Change picture here: -DONE
+[attachment]Then change the bio on the left side with this: -DONE
+[attachment]On homepage: change content with this: -DONE
+[attachment]
+The client wanted to incorporate these logos througout the betasite:
+https://drive.google.com/drive/folders/1HGpL3sO5fyDlYsUGDYrkLLZBq0CTMpTX?usp=drive_link- We don't have access.
+Add these pictures on Results page: -DONE
+[attachment]Cliffhanger and chatbot still not added -DONE
+[attachment]Remove sitemap button -DONE
+[attachment]Route to G99 page -DONE
+[attachment]Change the pictures of the following service pages:
+https://maeveaesthetics.gogroth.com/services/forma-skin-tightening-in-buffalo-ny/
+Herospace picture: -DONE
+[attachment]Main picture: File #:  624581225 -DONE
+[attachment]https://maeveaesthetics.gogroth.com/services/morpheus8-in-buffalo-ny/
+Herospace: same as above -DONE
+https://maeveaesthetics.gogroth.com/services/quantum-rf-body-contouring-in-buffalo-ny/
+Herospace: same as above -DONE
+ [attachment][attachment]
+https://maeveaesthetics.gogroth.com/services/botox-and-daxxify-in-buffalo-ny/
+Herospace: same as above
+Main picture: File #:  436199810 -DONE
+ [attachment][attachment]
+https://maeveaesthetics.gogroth.com/services/classic-facial-in-buffalo-ny/
+Herospace: same as above -DONE
+[attachment]
+https://maeveaesthetics.gogroth.com/services/dermaplaning-in-buffalo-ny/
+Herospace: same as above -DONE
+[attachment]
+https://maeveaesthetics.gogroth.com/services/facial-filler-in-buffalo-ny/
+Herospace: same as above -DONE
+[attachment]
+https://maeveaesthetics.gogroth.com/services/lip-filler-in-buffalo-ny/
+Herospace: same as above -DONE
+[attachment]https://maeveaesthetics.gogroth.com/services/lip-flip-in-buffalo-ny/
+Herospace: same as above -DONE
+[attachment]
+https://maeveaesthetics.gogroth.com/services/lumecca-ipl-in-buffalo-ny/
+Herospace: same as above -DONE
+[attachment]
+https://maeveaesthetics.gogroth.com/services/morpheus8-deep-in-buffalo-ny/
+Herospace: same as above -DONE
+[attachment]
+https://maeveaesthetics.gogroth.com/services/signature-facial-in-buffalo-ny/
+Herospace: same as above -DONE
+[attachment]
+https://maeveaesthetics.gogroth.com/services/weight-loss-peptides-in-buffalo-ny/
+Herospace: same as above -DONE
+[attachment]
+https://maeveaesthetics.gogroth.com/maeve-aesthetics-injector-academy/
+Herospace: same as above -DONE
+[attachment]Add View All services button here and route it to services landing page -DONE
+[attachment]
+
+=== 2026-07-10T12:54:41.757Z Jobby Cristan Simeon
+Hi [attachment] [attachment] ,
+Here are the logos
+ [attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment][attachment]
+Also, picture here on about page is too zoomed in. please make the picture in full size instead
+[attachment]
+https://maeveaesthetics.gogroth.com/result/
+Please adjust the spacing for each categories:
+Please check everything
+[attachment]
+[attachment]
+Also, make sure all pictures are on the same sizes. Adjust them if needed
+[attachment]
+Link not working please fix
+[attachment]
+[attachment]
+Thanks!
+
+=== 2026-07-13T11:32:28.290Z Billkis Begam
+[attachment] FYI
+Also, picture here on about page is too zoomed in. please make the picture in full size instead
+DONE
+[attachment]https://maeveaesthetics.gogroth.com/result/
+Please adjust the spacing for each categories:
+Please check everything
+DONE
+Note: We added black bg to make the size same as other images but if we directly stretch the images to resize them then it then It will impact the quality of the images.
+[attachment]Also, make sure all pictures are on the same sizes. Adjust them if needed
+DONE
+[attachment]Link not working please fix
+DONE
+ [attachment][attachment]
+
+=== 2026-07-13T12:01:16.904Z Jobby Cristan Simeon
+Hi [attachment] [attachment] ,
+See feedback on changes made below:
+Logos are not yet added on the site. you may add them whenever it look nice.
+Thanks!
+
+=== 2026-07-13T12:02:57.044Z Astha Pandey
+Hi [attachment],
+Please route all book now button all over the betasite to this link: https://www.joinblvd.com/b/maeveaesthetics/widget#/visit-type : DONE
+
+=== 2026-07-14T10:39:53.883Z Billkis Begam
+[attachment] FYI
+See feedback on changes made below:
+Logos are not yet added on the site. you may add them whenever it look nice -DONE
+ [attachment][attachment][attachment]
+
+=== 2026-07-14T14:10:51.988Z Jobby Cristan Simeon
+Hi [attachment] ,
+The logo as background here doesn't seems looks good. Because the logo is also not showing.
+[attachment]
+Same here logo background is too dark 
+[attachment]
+thanks!
+
+=== 2026-07-15T03:33:38.731Z Billkis Begam
+[attachment] FYI
+The logo as background here doesn't seems looks good. Because the logo is also not showing. 
+DONE
+[attachment]Same here logo background is too dark
+Logo Removed
+[attachment]
