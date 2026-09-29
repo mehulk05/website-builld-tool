@@ -17454,8 +17454,8 @@ async function runPreReleaseJob(job) {
     const base = await resolveDeployBranch(repo);
     job.baseBranch = base;
     await cloneDeployBranch(repo, tmp, base, { retry: (c) => runRetry(c) });
+    // cloneDeployBranch already points origin at the token URL.
     let r = { code: 0, stdout: "", stderr: "" };
-    if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
     const themeAbs = path.join(tmp, P.themePath);
     const muAbs = P.muPath ? path.join(tmp, P.muPath) : "";
     if (!fs.existsSync(themeAbs)) throw new Error("theme not found: " + P.themePath);
@@ -20286,8 +20286,8 @@ async function runPerformPrJob(job) {
     const base = await resolveDeployBranch(repo);
     job.baseBranch = base;
     await cloneDeployBranch(repo, tmp, base, { retry: (c) => runRetry(c) });
+    // cloneDeployBranch already points origin at the token URL.
     let r = { code: 0, stdout: "", stderr: "" };
-    if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
     // Which model this repository is, read off the checkout rather than off the
     // payload: resolveEditTarget already answered the same question over the
     // GitHub API, and the tree in hand cannot be out of date with itself.
