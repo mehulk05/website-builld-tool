@@ -21650,9 +21650,19 @@ const server = http.createServer(async (req, res) => {
       // of the same wrongness — Contour read three against four.
       try {
         const counts = await HISTORY_DB.runCountsByClient();
-        if (counts.size) {
+        if (counts.byRepo.size || counts.bySite.size) {
           for (const r of bySite.values()) {
-            const n = counts.get(HISTORY_DB.clientKey(r.betaSite || ""));
+            // By repository first: that is what a pool row is. Two rows can share a
+            // beta site — a clone and its original — and counting by site alone
+            // handed both the same runs: both NUVO rows read 66 when all 66 name
+            // one repo.
+            const repo = normalizeRepo(r.repo || r.siteKey || "");
+            const n = (repo ? counts.byRepo.get(String(repo).toLowerCase()) : undefined)
+              ?? counts.bySite.get(HISTORY_DB.clientKey(r.betaSite || ""));
+            // Only when the database knows about this client. Four rows carry a
+            // tally larger than anything job_runs holds — Lumiere reads 46 with no
+            // stored runs at all — because they ran before their runs were being
+            // recorded. Replacing those with a zero would delete real history.
             if (typeof n === "number") r.builds = n;
           }
         }
