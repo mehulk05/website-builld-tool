@@ -21634,6 +21634,33 @@ const server = http.createServer(async (req, res) => {
         for (const [k, v] of Object.entries(mapped)) if (v != null) merged[k] = v;
         bySite.set(key, merged);
       }
+      // A row is only ever written by a job live in this process. A job that dies
+      // with the process, or whose final write does not land, leaves its client
+      // reading "Building" with nothing left that would ever correct it: on
+      // 30 September all six rows claiming it belonged to runs that had finished
+      // hours earlier, and the screen's "Building now" figure was six when the
+      // tool was idle. So any row still claiming to be in flight, and not backed
+      // by a job in memory, is checked against what the run actually ended as.
+      const live = new Set([...newest.values()].map((j) => String(j.draftId)));
+      const claiming = [...bySite.values()]
+        .filter((r) => ["running", "queued"].includes(r.status) && !live.has(String(r.draftId)));
+      if (claiming.length) {
+        let ended = new Map();
+        try { ended = await HISTORY_DB.jobRunStatuses(claiming.map((r) => r.draftId)); }
+        catch (e) { console.warn("pool: could not reconcile in-flight rows:", e.message); }
+        for (const r of claiming) {
+          const real = ended.get(String(r.draftId));
+          if (real && real.status && !['running', 'queued'].includes(real.status)) {
+            r.status = real.status;
+            if (real.finishedAt && !r.finishedAt) r.finishedAt = real.finishedAt;
+          } else if (!real) {
+            // No stored run at all: the process died before it could record one.
+            // "interrupted" is already a status the clients screen knows how to
+            // draw, and it is the truth — unlike "still building".
+            r.status = "interrupted";
+          }
+        }
+      }
       const all = [...bySite.values()].sort((a, b) =>
         String(b.receivedAt || "").localeCompare(String(a.receivedAt || "")));
       // Totals are over EVERY client, never the page. A summary strip that
