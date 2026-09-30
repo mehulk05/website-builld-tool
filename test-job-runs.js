@@ -240,10 +240,13 @@ t("the boot path does not race the flush", () => {
 // slow page exactly when somebody is watching a build.
 
 t("slimJob drops the listed fields and keeps the rest", () => {
-  const out = REC.slimJob({ draftId: "d1", status: "done", mockups: [1, 2], steps: [{ key: "a" }] },
+  const out = REC.slimJob({ draftId: "d1", status: "done", type: "build", mockups: [1, 2], steps: [{ key: "a" }] },
     ["mockups", "steps"]);
-  assert.deepStrictEqual(Object.keys(out).sort(), ["draftId", "status"]);
+  // `category` is added on the way out, not carried on the job: every listed run
+  // names its kind of work so no screen has to derive it. See categoryOf().
+  assert.deepStrictEqual(Object.keys(out).sort(), ["category", "draftId", "status", "type"]);
   assert.strictEqual(out.draftId, "d1");
+  assert.strictEqual(out.category, "beta");
 });
 
 t("slimJob strips payload sub-keys without touching the job it was given", () => {

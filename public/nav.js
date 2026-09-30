@@ -527,20 +527,20 @@
   if (document.body.dataset.shell === "none") { injectPalette(); return; }
 
   const path = location.pathname;
+  // Sites is gone from the rail: it lists the NocoDB websites table, three rows
+  // against the client pool's forty-four, and people opened it expecting their
+  // clients. The page and its API are untouched — Overview and Review links still
+  // read them — it is only off the menu.
   const NAV = [
-    { href: "/", label: "Overview", icon: "home", exact: true },
-    { href: "/clients", label: "Clients", icon: "sites" },
-    { href: "/sites", label: "Sites", icon: "sites" },
+    { href: "/", label: "Clients", icon: "sites", exact: true },
     { href: "/dashboard", label: "Build a site", icon: "plus" },
     { href: "/jobs", label: "Activity", icon: "activity" },
     { href: "/revisions", label: "Revisions", icon: "edit" },
-    { href: "/history", label: "Generation history", icon: "activity" },
-    { href: "/coverage", label: "Page coverage", icon: "panel" },
-    { href: "/review-links", label: "Review links", icon: "panel" },
     { href: "/guidelines", label: "Content guidelines", icon: "panel" },
   ];
-  // /site?id=… is a child of Sites; /job?id=… is a child of Activity.
-  const CHILD = { "/site": "/sites", "/job": "/jobs" };
+  // Pages with no rail entry of their own: a client and a run both belong under
+  // Clients and Activity respectively, so the rail still shows where you are.
+  const CHILD = { "/site": "/", "/client": "/", "/job": "/jobs", "/overview": "/" };
   const active = CHILD[path] || (NAV.find((n) => (n.exact ? path === n.href || path === "/index.html" : path.startsWith(n.href))) || {}).href;
 
   const css = `

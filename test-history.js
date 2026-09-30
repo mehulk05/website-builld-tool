@@ -186,5 +186,60 @@ t("an upload that could not be recorded is not reported as accepted", () => {
   assert.match(guard[0], /fs\.rmSync\(dir/, "the orphaned unpack directory is not cleaned up");
 });
 
+console.log("\nthe beta site a build is filed under");
+
+// Pulled out of server.js rather than imported: requiring server.js starts a
+// server, and this function is pure.
+const SERVER_SRC = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+const betaUrlFromExistingSite = new Function(
+  "return " + /function betaUrlFromExistingSite[\s\S]*?\r?\n\}\r?\n/.exec(SERVER_SRC)[0])();
+
+t("a client's own domain becomes their beta site", () => {
+  assert.strictEqual(betaUrlFromExistingSite("ruma.com"), "https://ruma.gogroth.com/");
+  assert.strictEqual(betaUrlFromExistingSite("https://www.ruma.com/"), "https://ruma.gogroth.com/");
+  assert.strictEqual(betaUrlFromExistingSite("https://www.contourmedicalaesthetics.com/"),
+    "https://contourmedicalaesthetics.gogroth.com/");
+});
+
+t("a beta URL that already arrived is not re-derived", () => {
+  assert.strictEqual(betaUrlFromExistingSite("https://contourmedicalaesthetics.gogroth.com/"),
+    "https://contourmedicalaesthetics.gogroth.com/");
+});
+
+t("nothing to derive from invents nothing", () => {
+  for (const empty of ["", "   ", null, undefined, "not a url at all"]) {
+    assert.strictEqual(betaUrlFromExistingSite(empty), "");
+  }
+});
+
+t("no build is ever filed under the shared default site", () => {
+  // The regression this change exists for: thirty versions of five different
+  // businesses sat under prodteam.gogroth.com, because an absent betaSiteUrl
+  // fell back to one real, shared site.
+  const newJob = /function newJob\(payload\) \{[\s\S]*?\r?\n\}/.exec(SERVER_SRC)[0];
+  const liveUrlLine = /liveUrl: payload\.betaSiteUrl[^\r\n]*/.exec(newJob)[0];
+  assert.doesNotMatch(liveUrlLine, /LIVE_URL/,
+    "newJob fell back to the shared LIVE_URL again - that merges unrelated clients into one history");
+  assert.match(liveUrlLine, /betaUrlFromExistingSite/);
+});
+
+t("history opens only after the build target is resolved", () => {
+  // onJobStart keys the client on job.liveUrl. Before resolveBuildTarget that is
+  // only the webhook's guess, so opening the row first filed the version against
+  // the wrong client whenever TED knew better.
+  const runJob = /async function runJob\(job\) \{[\s\S]*?\r?\n  try \{/.exec(SERVER_SRC)[0];
+  assert.ok(runJob.indexOf("resolveBuildTarget(job)") < runJob.indexOf("HISTORY.onJobStart"),
+    "HISTORY.onJobStart runs before resolveBuildTarget again");
+});
+
+t("both history writers key on the same field, in the same order", () => {
+  // record.js (versions) and db.js (job runs) disagreeing splits one client
+  // across two keys: its runs under one, its versions under another.
+  const rec = fs.readFileSync(path.join(__dirname, "lib/history/record.js"), "utf8");
+  const db = fs.readFileSync(path.join(__dirname, "lib/history/db.js"), "utf8");
+  assert.match(rec, /betaSiteUrl: job\.liveUrl \|\| P\.betaSiteUrl/);
+  assert.match(db, /clientKey\(job\.liveUrl \|\|/);
+});
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);

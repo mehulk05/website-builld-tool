@@ -4893,6 +4893,37 @@ function siteFolderName(job) {
   return (job.businessName || "beta-site").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "beta-site";
 }
 
+// The beta site this client's build belongs to, when the webhook did not name one.
+//
+// Never fall back to a shared default here. That default (WP_LIVE_URL, historically
+// prodteam.gogroth.com) is one real site, and everything keyed off job.liveUrl then
+// treats unrelated clients as the same client: the generation history filed thirty
+// versions of five different businesses under prodteam.gogroth.com, and served one
+// client's preview out of another's folder.
+//
+// A beta site is <label>.gogroth.com, so the client's own domain gives a key that is
+// theirs alone: ruma.com -> ruma.gogroth.com. The derived site usually does NOT exist,
+// and the build is MEANT to fail on it - a failed build filed against the right client
+// beats a build that looks fine and corrupts another client's history. When there is no
+// domain to derive from we return "" so no site is invented at all.
+function betaUrlFromExistingSite(existingWebsite) {
+  const raw = String(existingWebsite || "").trim();
+  if (!raw) return "";
+  let host;
+  try {
+    host = new URL(/^https?:\/\//i.test(raw) ? raw : "https://" + raw).hostname.toLowerCase();
+  } catch (e) {
+    return "";
+  }
+  host = host.replace(/^www\./, "");
+  if (!host) return "";
+  // Already a beta site (however it reached us) - keep it rather than re-deriving.
+  if (host.endsWith(".gogroth.com")) return "https://" + host + "/";
+  const label = host.split(".")[0].replace(/[^a-z0-9-]/g, "");
+  if (!label) return "";
+  return "https://" + label + ".gogroth.com/";
+}
+
 function newJob(payload) {
   return {
     type: "build",
@@ -4901,9 +4932,12 @@ function newJob(payload) {
     receivedAt: payload.receivedAt || new Date().toISOString(),
     source: payload.source || "manual",
     // Per-client build target, sent by G99 from the HubSpot deal (beta_site_repo / beta_site_url).
-    // Absent => fall back to this deployment's own defaults, so existing clients are unaffected.
+    // An absent repo falls back to this deployment's own default; an absent URL must NOT,
+    // because job.liveUrl is what the generation history keys the client on.
     repo: payload.betaSiteRepo || payload.githubRepo || WP_REPO,
-    liveUrl: payload.betaSiteUrl || LIVE_URL,
+    // No shared default: see betaUrlFromExistingSite above. resolveBuildTarget()
+    // may still replace this with TED's URL once the build starts.
+    liveUrl: payload.betaSiteUrl || betaUrlFromExistingSite(payload.existingWebsite) || "",
     businessName: payload.businessName || (payload.answers || {}).business_name || "Client",
     status: "queued", currentStep: 0,
     steps: JOB_STEPS.map((label, i) => ({ key: JOB_STEP_KEYS[i], label, status: "pending", detail: "" })),
@@ -4927,27 +4961,6 @@ function newEditJob(payload) {
     steps: EDIT_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
     payload, prUrl: null, branch: null, siteUrl: null,
     editPlan: null, editSummary: null, workOrder: null, textSwaps: null, verification: null, retried: false, error: null,
-    cost: { gemini: 0, stitch: 0 }, cancelRequested: false, awaitingApproval: false,
-    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
-  };
-}
-// Design feedback: an element id and a sentence, resolved against the page's
-// Elementor JSON and patched one section at a time. Distinct from an edit job
-// because nothing here plans across files — the target is already known, and
-// the only question is whether the rewrite of that one fragment is safe.
-const FEEDBACK_STEPS = [
-  "Pull latest content", "Resolve what was clicked", "Rewrite those sections",
-  "Check it still renders", "Push + open PR", "CI checks → auto-merge", "Confirm on the live site",
-];
-function newFeedbackJob(payload) {
-  return {
-    type: "feedback",
-    draftId: String(payload.jobId), businessId: null,
-    businessName: payload.businessName || payload.siteId || "Site",
-    status: "queued", currentStep: 0,
-    steps: FEEDBACK_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
-    payload, prUrl: null, branch: null, siteUrl: null,
-    batchId: null, feedbackItems: null, error: null,
     cost: { gemini: 0, stitch: 0 }, cancelRequested: false, awaitingApproval: false,
     createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
   };
@@ -6004,10 +6017,7 @@ async function tedSiteFields(clientName, hubspotId) {
 // no name matching — an id from a webhook payload is exact, where a name has to
 // be fuzzily matched and can land on a clone ("... v2 (clone)") or on nothing.
 //
-// siteId is synthesised as ted-<id> so per-site state still has a key, and
-// resolveReviewSite() knows how to read that form back — which is what lets a
-// review link minted for a TED-only client still be redeemable when the writer
-// clicks it days later.
+// siteId is synthesised as ted-<id> so per-site state still has a key.
 async function tedClientSite(clientId, fallbackName) {
   const info = await tedGetClientInfo(clientId);
   if (!info) throw new Error(`TED has no client ${clientId} (or the token cannot see it)`);
@@ -7536,48 +7546,11 @@ function pushSubtaskStep(job, stepKey, status, extra = {}) {
   }).then(r => console.log(`[ted-push-step] ${parentTemplateKey}/${stepKey} ${status} -> ${JSON.stringify(r).slice(0, 200)}`));
 }
 
-// ---- Content review sessions -------------------------------------------------
-// A content editor reviews the beta site itself and corrects the copy in place;
-// the widget that lets them do it lives in review-plugin.js and renders only
-// inside a session minted here.
-//
-// The token is the whole security model, so it is worth being explicit about
-// what it is: an HMAC over {siteId, themeSlug, reviewer, expiry}. It is minted
-// by an authenticated caller, spent once in a URL, and thereafter held only on
-// the WordPress side. Nothing about the reviewer is trusted from the browser —
-// the name shown in the widget comes back out of the token, not off the page.
-const { reviewPluginSource } = require("./review-plugin.js");
-// Whether a reviewer's Submit may actually publish.
-//
-// This used to default OFF, so that deploying the tool did not by itself grant
-// permission to open and auto-merge pull requests into client repositories —
-// posting a review link and publishing what it collects were two separate
-// consents. That is now inverted at the owner's request: a deployment reviews
-// for real unless someone says otherwise.
-//
-// The switch still exists, and it is the one to reach for when a deployment
-// should be able to collect feedback without writing to anyone's repository.
-const REVIEW_OFF = new Set(["off", "0", "false", "no"]);
-function reviewPublishAllowed() {
-  return !REVIEW_OFF.has(String(process.env.REVIEW_LIVE || "").trim().toLowerCase());
-}
-
+// ---- Signed links -------------------------------------------------------------
+// The undo link posted to a TED task after an edit: a signed payload the tool
+// verifies when somebody clicks it. Named REVIEW_SECRET because it once signed
+// content-review sessions too; those are gone and this is the only user left.
 const REVIEW_SECRET = process.env.REVIEW_SECRET || process.env.WEBHOOK_SECRET || process.env.ADMIN_PASSWORD || "";
-const REVIEW_TTL_MIN = Number(process.env.REVIEW_TTL_MIN || 120);
-const REVIEW_PLUGIN_PATH = "web/app/mu-plugins/g99-content-review.php";
-
-// A link minted by hand is spent within the hour — someone asked for it and is
-// waiting. One posted into a TED task is read whenever that task comes up the
-// queue, which is days, so it gets its own budget rather than the 2h default
-// that would leave a dead link in the thread by the next morning.
-const TED_REVIEW_TRIGGER_KEY = (process.env.TED_REVIEW_TRIGGER_KEY || "content.create").trim();
-const TED_REVIEW_TARGET_KEY = (process.env.TED_REVIEW_TARGET_KEY || "content.approval").trim();
-const TED_REVIEW_TTL_MIN = Number(process.env.TED_REVIEW_TTL_MIN || 10080);   // 7 days
-// Stamped in the comment so a re-delivery can be recognised by reading the task
-// back, rather than by remembering — Render restarts, and TED's "all events"
-// scope means the same completion can arrive more than once.
-const TED_REVIEW_MARK = "[content-review link]";
-
 const reviewSign = (body) => crypto.createHmac("sha256", REVIEW_SECRET).update(body).digest("base64url");
 
 // Verifies a TED SSO ticket: base64url(JSON {email,name,photo,exp}) + "." + HMAC-SHA256 of that JSON
@@ -7598,94 +7571,9 @@ function verifyTedSsoTicket(token) {
   return claims;
 }
 
-// taskId is the TED task this link was posted on, when it came from one. It
-// rides in the token because that is the only thing that survives the trip: the
-// link sits in a comment for days, and the correction that comes back has no
-// other way to say which thread it is answering. A link minted by hand has no
-// task and simply carries none.
-// A token that will be held in a browser cannot be long-lived. The classic path
-// keeps the token server-side and swaps it for an HttpOnly cookie, so a long
-// expiry there costs little; on a GitOps site the widget itself holds it, and a
-// week-long credential sitting in sessionStorage on a client site is not a trade
-// worth making. TED links default to seven days, which is exactly the case this
-// cap exists to catch.
-const REVIEW_BROWSER_TTL_MAX_MIN = Number(process.env.REVIEW_BROWSER_TTL_MAX_MIN || 120);
-
-// Where the widget should send its work.
-//
-// Normally nowhere — the snippet on the site names the deployed tool and that is
-// that. This exists for one case: running a real review against a build tool on
-// someone's laptop, reached through a tunnel, without redeploying and without
-// touching the client site every time the tunnel hands out a new address.
-//
-// It rides INSIDE the signature rather than in the URL or the snippet, so only a
-// holder of REVIEW_SECRET can point a widget anywhere, and a token minted for a
-// tunnel stops working when it expires like any other. Anyone who could forge
-// this could already mint tokens outright, so it adds no new authority — but
-// it is still a redirect, so it is refused unless it is an https origin with
-// nothing but a host.
-function reviewToolOverride(url) {
-  const raw = String(url || "").trim();
-  if (!raw) return "";
-  let u;
-  try { u = new URL(raw); } catch (e) { throw new Error(`tool must be a URL, got "${raw}"`); }
-  if (u.protocol !== "https:") throw new Error("tool must be https — the widget runs on an https page and the browser would block it");
-  if (u.pathname !== "/" || u.search || u.hash) throw new Error("tool must be a bare origin, with no path or query");
-  return u.origin;
-}
-
-function mintReviewToken({ siteId, themeSlug, reviewer, email, dept, minutes, taskId, kind, origin, tool }) {
-  if (!REVIEW_SECRET) throw new Error("REVIEW_SECRET not set (falls back to WEBHOOK_SECRET or ADMIN_PASSWORD) — cannot mint review links");
-  let mins = Math.max(5, Number(minutes) || REVIEW_TTL_MIN);
-  // `origin` is only set for the direct-to-browser transport, so it doubles as
-  // the signal for "this token will live in JavaScript".
-  if (origin) mins = Math.min(mins, REVIEW_BROWSER_TTL_MAX_MIN);
-  const exp = Date.now() + mins * 60000;
-  const body = Buffer.from(JSON.stringify({
-    v: 1, siteId, themeSlug, reviewer, email: email || "", dept: dept || "", exp,
-    // The one origin this token may be used from. Carried in the signature so
-    // the CORS decision is a signature check rather than a database lookup, and
-    // so a token stolen from one site is useless when replayed from anywhere
-    // else — including a page the thief controls.
-    ...(origin ? { origin } : {}),
-    // Only present on links minted for a tunnelled build tool; see above.
-    ...(tool ? { tool } : {}),
-    // Which site model this link is for. A token minted before this existed has
-    // no kind and is treated as a classic theme, which is what it was.
-    ...(kind ? { kind } : {}),
-    ...(taskId ? { taskId: String(taskId) } : {}),
-  })).toString("base64url");
-  return { token: `${body}.${reviewSign(body)}`, exp };
-}
-
-// The undo capability, handed out inside a TED comment. Signed the same way as a
-// review token and deliberately WITHOUT an expiry: the comment it lives in is
-// permanent, and a link that silently rots is worse than one that still answers
-// honestly. Its safety is not the clock — it is that the run behind it refuses
-// when the commit was already reverted, and refuses again when the wording has
-// moved on. Both of those read from git history, which outlives this process.
-//
-// It carries the pull request number, not the commit: the squash sha is only
-// known after the merge, and GitHub can always turn one into the other.
-//
-// The site's shape (gitops or theme, and the path the change lives under) rides
-// in the token too. Without it the undo guessed web/app/themes/<slug>, and on a
-// GitOps site — whose change is under resources/ — refused every revert as
-// "outside the theme". src says which kind of comment the link came from, so
-// the answer can be worded for it: a content-review pair, or a Studio edit.
-// What an undo needs from GitHub about a pull request: the commit it merged,
-// whether it is merged, and its title. gh names the commit "mergeCommit"
-// ({ oid }); the undo asked for "mergeCommitSha", which gh rejects outright
-// ("Unknown JSON field"), so every undo link answered "could not be read on
-// GitHub" from the day it was written.
-function prMergeInfo(stdout) {
-  let d = null;
-  try { d = JSON.parse(String(stdout || "")); } catch (e) { return null; }
-  if (!d || typeof d !== "object") return null;
-  const sha = (d.mergeCommit && d.mergeCommit.oid) || d.mergeCommitSha || "";
-  return { mergeCommitSha: sha ? String(sha) : "", state: String(d.state || ""), title: String(d.title || "") };
-}
-
+// Verifies a TED SSO ticket: base64url(JSON {email,name,photo,exp}) + "." + HMAC-SHA256 of that JSON
+// string, signed with TED_SSO_SECRET (must equal TED backend's build.tool.sso.secret). Returns the
+// claims on success, or null on any failure — expired, bad signature, malformed, or secret unset.
 function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pagePath, src, siteKind, themePath, muPath, summary, jobId }) {
   if (!REVIEW_SECRET) throw new Error("REVIEW_SECRET not set — cannot mint undo links");
   const body = Buffer.from(JSON.stringify({
@@ -7714,394 +7602,6 @@ function verifyUndoToken(token) {
   return d;
 }
 
-// Returns the payload or null. Never throws and never explains which half
-// failed: a caller holding a bad token learns only that it is not usable.
-function verifyReviewToken(token) {
-  const [body, sig] = String(token || "").split(".");
-  if (!body || !sig || !REVIEW_SECRET) return null;
-  const want = reviewSign(body);
-  if (sig.length !== want.length) return null;
-  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return null;
-  let d = null;
-  try { d = JSON.parse(Buffer.from(body, "base64url").toString("utf8")); } catch (e) { return null; }
-  if (!d || !d.exp || Date.now() > d.exp) return null;
-  // Checked here rather than at each caller so a route added later cannot
-  // forget it: every path that trusts a token comes through this function.
-  if (REVIEW_REVOKED.has(reviewSig(token))) return null;
-  return d;
-}
-
-// Which job belongs to which session, without keeping the token itself around.
-const reviewSig = (token) => crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 16);
-
-// Sessions that must stop working before they expire.
-//
-// Until now there was no way to end a review session early: a link was valid
-// until its own clock ran out and nothing could shorten that. That was tolerable
-// while the token never left the server. Once the widget holds it in a browser,
-// "we think that link leaked" has to have an answer, so this is that answer.
-//
-// Keyed by signature, never by the token, so the process holds nothing that
-// could be replayed if a heap dump or a log ever escaped. In memory only: the
-// entries outlive the tokens they revoke only if the process outlives them, and
-// a restart drops both the ledger of revocations and every short-lived token it
-// was covering.
-const REVIEW_REVOKED = new Map();          // sig -> { at, by, reason }
-
-function revokeReviewSession(token, by, reason) {
-  const sig = reviewSig(token);
-  REVIEW_REVOKED.set(sig, { at: Date.now(), by: by || "unknown", reason: reason || "" });
-  // Whatever that session had in flight should not land either.
-  for (const [, j] of JOBS) {
-    if (j && j.payload && j.payload.reviewSig === sig && (j.status === "queued" || j.status === "running")) {
-      j.status = "error";
-      j.error = "this review session was revoked";
-    }
-  }
-  return sig;
-}
-
-// How many batches one session may ever submit.
-//
-// The existing limit only counts batches still being applied, which stops a
-// reviewer double-submitting but does nothing about a session used over and over
-// — finish three, start three more, indefinitely. A real reviewer does not
-// need hundreds; a stolen token used to grind changes into a client's site
-// would.
-const REVIEW_MAX_BATCHES = Number(process.env.REVIEW_MAX_BATCHES || 60);
-const REVIEW_BATCH_COUNT = new Map();      // sig -> number
-
-function reviewBatchAllowed(sig) {
-  const n = (REVIEW_BATCH_COUNT.get(sig) || 0) + 1;
-  REVIEW_BATCH_COUNT.set(sig, n);
-  return n <= REVIEW_MAX_BATCHES;
-}
-
-// The CORS answer for a browser calling the tool directly.
-//
-// Deliberately not "*", and deliberately not "whatever Origin you sent me". The
-// only origin allowed is the one inside the token's own signature, so a token
-// lifted off one site cannot be replayed from another page — the browser
-// refuses to hand the response back. A token with no origin belongs to the
-// classic proxied path, which no browser should be calling cross-origin at all,
-// so it gets nothing.
-function reviewCors(req, res, d) {
-  const want = d && d.origin ? String(d.origin).replace(/\/+$/, "") : "";
-  if (!want) return false;
-  const got = String(req.headers.origin || "").replace(/\/+$/, "");
-  if (got && got !== want) return false;
-  res.setHeader("Access-Control-Allow-Origin", want);
-  res.setHeader("Vary", "Origin");
-  return true;
-}
-
-// WordPress texturises quotes and dashes on the way out, so the sentence a
-// reviewer selected on screen ("don't") is often not the sentence in the
-// template ("don't"). Without these the swap silently matches nothing and the
-// change is reported as done-but-not-found. Ordered most to least likely.
-// Both directions, because the source can be either. wptexturize() turns a
-// straight quote in the template into a curly one on screen, so the text a
-// reviewer copies is usually the curly form of a straight source — but the copy
-// is AI-written and Gemini emits curly punctuation into the template often
-// enough that the reverse happens too. Entity spellings are included because a
-// template may hold &#039; where the page shows an apostrophe.
-function reviewTextVariants(s) {
-  const src = String(s);
-  const out = new Set();
-  const straight = src
-    .replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
-    .replace(/—/g, "--").replace(/–/g, "-").replace(/…/g, "...");
-  const curly = straight
-    .replace(/'/g, "’").replace(/--/g, "—").replace(/\.\.\./g, "…")
-    .replace(/"([^"]*)"/g, "“$1”");
-  for (const form of [straight, curly]) {
-    out.add(form);
-    out.add(form.replace(/&/g, "&amp;"));
-    out.add(form.replace(/'/g, "&#039;"));
-    out.add(form.replace(/'/g, "&#39;"));
-    out.add(form.replace(/’/g, "&#8217;"));
-  }
-  out.delete(src);
-  return [...out].filter(Boolean);
-}
-
-// Everything a review run needs, taken from the token alone. The token is signed
-// and already carries the siteId and the theme it was minted against, and the
-// paths below are the same formula resolveEditTarget() uses — so a correction can
-// still be applied when NocoDB or GitHub cannot be reached, which on a laptop
-// (or a dropped VPN) is often. No repository, so it is only enough for a local
-// run; a live one still needs the real row.
-function reviewTargetFromToken(d) {
-  const slug = String(d.themeSlug || "");
-  const bare = slug.replace(/^g99-/, "");
-  const site = { siteId: d.siteId, businessName: d.siteId, githubRepo: "", liveUrl: "" };
-  if (d.kind === "gitops") {
-    return { site, target: { kind: "gitops", themeSlug: slug, themePath: "resources", muPath: "" } };
-  }
-  return {
-    site,
-    target: {
-      kind: "theme",
-      themeSlug: slug,
-      themePath: `web/app/themes/${slug}`,
-      muPath: slug.startsWith("g99-") ? `web/app/mu-plugins/g99-activate-${bare}.php` : "",
-    },
-  };
-}
-
-// One site row + its theme paths, by siteId or by business name. Reads the cache
-// first: a reviewer submitting six corrections should not force six full NocoDB
-// refreshes, and the list changes far more slowly than batches arrive.
-async function resolveReviewSite(idOrName) {
-  const want = String(idOrName || "").trim();
-  if (!want) throw new Error("siteId or businessName required");
-  // ted-<id> is a client TED knows and NocoDB does not. This is the redemption
-  // half of tedClientSite(): without it a link minted for such a client would
-  // mint cleanly and then fail when the writer finally clicked Apply — the worst
-  // possible place to discover it, days later and in front of the reviewer.
-  const tedId = (want.match(/^ted-(\d+)$/i) || [])[1];
-  if (tedId) {
-    const site = await tedClientSite(tedId);
-    return { site, target: await resolveEditTarget(site) };
-  }
-  let sites = await getWebsites(false).catch(() => []);
-  if (!sites.some((s) => s.siteId === want || tedNorm(s.businessName) === tedNorm(want))) sites = await getWebsites(true);
-  const hits = sites.filter((s) => s.siteId === want)
-    .concat(sites.filter((s) => tedNorm(s.businessName) === tedNorm(want)));
-  const site = hits[0];
-  if (!site) throw new Error(`no site matches "${want}"`);
-  if (!site.githubRepo) throw new Error(`${site.businessName} has no repository set`);
-  const target = await resolveEditTarget(site);
-  return { site, target };
-}
-
-// ============================================================ Content Review link -> TED task
-// When the upstream content task closes, the content team's next move is to read
-// the copy on the beta site. This puts the door to it in the task they will open
-// to do that, so nobody has to ask an engineer to mint a link by hand.
-//
-// Posts onto the task itself, never a subtask: per the 2026-08-10 standup the
-// content flow does not get subtasks. Returns a reason string when it declines,
-// so the caller can say why in a log rather than failing silently.
-async function tedPostReviewLink({ clientId, clientName, hubspotId, taskId, reviewer }) {
-  // TED sends the client id on the event, and TED can hold the repository and
-  // beta URL against that id — an exact key, where a name has to be fuzzily
-  // matched and can land on a clone of the right client. So the id is tried
-  // first.
-  //
-  // But those two fields are filled in for almost no client today (2 of 148 as
-  // of 2026-08-12), so TED failing to answer is the ordinary case, not the
-  // exception. It falls through to the name lookup rather than refusing, and
-  // every client that already worked keeps working. Each one starts resolving
-  // from TED the day someone fills its record in, with no deploy either side.
-  let site = null;
-  if (clientId) {
-    site = await tedClientSite(clientId, clientName).catch((e) => {
-      console.log(`ted-content-review: TED client ${clientId} not usable (${e.message}) — falling back to the site list`);
-      return null;
-    });
-  }
-  if (!site) {
-    if (!clientName) throw new Error(`TED client ${clientId} has no beta site or repository, and the event carried no client name to fall back to`);
-    site = await resolveClientSite(clientName, hubspotId);
-  }
-  if (!/^https?:\/\//i.test(site.liveUrl || "")) throw new Error(`${site.businessName} has no beta site URL — there is nowhere to send the reviewer`);
-  const target = await resolveEditTarget(site);
-
-  // The widget only renders where the plugin is installed. A link into a site
-  // without it looks identical to a working one until someone clicks it and
-  // finds nothing, so say so in the comment rather than letting them discover it.
-  const installed = await repoFileExists(site.githubRepo, REVIEW_PLUGIN_PATH).catch(() => null);
-
-  const { token, exp } = mintReviewToken({
-    siteId: site.siteId, themeSlug: target.themeSlug,
-    reviewer: reviewer || "Content Team", dept: "Content", minutes: TED_REVIEW_TTL_MIN,
-    // So the correction reports back onto this same task rather than vanishing.
-    taskId,
-  });
-  const link = new URL(site.liveUrl);
-  link.searchParams.set("g99r", token);
-
-  const text = [
-    `Content Review is open for ${site.businessName}.`,
-    "",
-    link.toString(),
-    "",
-    "Open that link on the beta site, select any sentence you want changed, type the",
-    "replacement and click Apply. The correction goes live on the site by itself —",
-    "there is nothing to hand back to engineering.",
-    "",
-    `Link expires ${new Date(exp).toISOString().slice(0, 10)}. Ask for a fresh one after that.`,
-    installed === false ? "\nHeads up: the review plugin is not in this site's repository yet, so the box may not appear. Tell engineering and it takes one PR." : "",
-    "",
-    TED_REVIEW_MARK,
-  ].filter((l, i) => l !== "" || i > 0).join("\n");
-
-  // As the AI agent. Nobody wrote this invitation by hand — the webhook fired,
-  // the link was minted and posted — and under a person's name it reads like a
-  // colleague vouching for a URL, which is exactly the wrong impression to give
-  // about a link that carries a signed token.
-  //
-  // TED_REVIEW_MARK survives the trip: tedHtml only escapes & < >, so the
-  // duplicate-link guard that greps existing comments for it still matches.
-  //
-  // Keyed on the expiry, so re-issuing a link after the old one lapses posts a
-  // new comment rather than colliding with the previous invitation and being
-  // silently dropped.
-  await tedSayAsAi(String(taskId), text, `content-review:${taskId}:link:${exp}`);
-  return { site, link: link.toString(), exp, pluginInstalled: installed };
-}
-
-// A batch from the widget becomes a work order with the exact pairs already in
-// it, so buildWorkOrder() — and the model behind it — is never asked to infer
-// what "change X to Y" meant. applyTextSwaps() settles every item in code.
-function reviewWorkOrder(changes, { reviewer, pagePath }) {
-  const items = changes.slice(0, 40).map((c) => ({
-    what: `Replace "${String(c.original).slice(0, 70)}" with "${String(c.replacement).slice(0, 70)}"`,
-    where: c.page || pagePath,
-    replaces: String(c.original),
-    literal: String(c.replacement),
-    variants: reviewTextVariants(c.original),
-    // Which copies to change. A phrase that appears five times is a decision
-    // only the person reading the page can make — "all" is the old behaviour
-    // and stays the default; "one" carries the index they highlighted.
-    scope: c.scope === "one" ? "one" : "all",
-    nth: c.scope === "one" ? Math.max(1, Number(c.nth) || 0) : 0,
-    sawOccurrences: Math.max(0, Number(c.occurrences) || 0),
-  }));
-  return {
-    summary: `${items.length} content correction${items.length > 1 ? "s" : ""} from ${reviewer} on ${pagePath}`,
-    changes: items, constraints: [], unclear: [],
-  };
-}
-
-// Where a correction made on one page is allowed to land, most specific first.
-// A reviewer looking at the homepage means the homepage: the fact that the same
-// sentence also sits in five other templates is not permission to rewrite them.
-// Shared chrome is a second tier rather than a peer, so a footer edit still
-// works while a body edit can never reach the footer by accident.
-function reviewSwapTiers(pagePath, muSrc, themePath, gitops) {
-  // Last segment, not the first. GitOps stores pages flat (resources/pages/<slug>/)
-  // and a WordPress child page's slug is the last part of its URL, so
-  // /services/botox/ is the page `botox`. Taking the first segment sent every
-  // correction made under /services/ into the services listing page instead.
-  const parts = String(pagePath || "/").split("?")[0].split("#")[0].split("/").filter(Boolean);
-  const slug = (parts.length ? parts[parts.length - 1] : "").toLowerCase();
-  // On a GitOps site the page IS the tier. Header and footer are inlined into
-  // each page's own HTML blocks rather than living in shared templates, so
-  // there is no second tier to fall through to — and no way for a correction
-  // typed on one page to reach another.
-  if (gitops) return [[`resources/pages/${slug || "home"}/elementor.json${GJ.SEP}doc`]];
-  let template = "front-page.php";
-  if (slug) {
-    const hit = readMuPages(muSrc).find((p) => String(p.slug).toLowerCase() === slug);
-    template = (hit && hit.template) || `page-${slug}.php`;
-  }
-  return [
-    [`${themePath}/${template}`],
-    [`${themePath}/header.php`, `${themePath}/footer.php`],
-  ];
-}
-
-// Apply a review batch straight into a local working tree, with no git at all.
-// This is what makes a laptop dry run mean something: the corrections land in
-// the same checkout a local WordPress is serving, so the reviewer types a change,
-// refreshes, and sees it — while nothing is cloned, pushed, merged or deployed.
-//
-// It deliberately runs the SAME applyTextSwaps options a live job runs, so a
-// change that is refused here is refused in production for the same reason. A
-// rehearsal that is more permissive than the real thing teaches nothing.
-function applyReviewLocally(root, target, pagePath, workOrder) {
-  const gitops = target.kind === "gitops" || GJ.isGitopsRoot(root);
-  // A locally rehearsed review builds its target from the token, which carries a
-  // theme slug and nothing about the site model. The checkout itself is the
-  // authority: on a GitOps tree the theme path in that target names a directory
-  // that has never existed, and "resources" is what everything below means.
-  const themePath = gitops ? "resources" : target.themePath;
-  const themeAbs = path.join(root, themePath);
-  if (!fs.existsSync(themeAbs)) throw new Error(`REVIEW_LOCAL_REPO has no ${themePath}`);
-  let files, muSrc = "";
-  if (gitops) {
-    // The page the correction was typed on is the only thing worth loading:
-    // reviewSwapTiers below will refuse everything else anyway.
-    files = GJ.expandResources(root, { prompt: "" }).source;
-  } else {
-    files = fs.readdirSync(themeAbs).filter((f) => /\.php$/i.test(f))
-      .map((f) => ({ rel: `${themePath}/${f}`, content: fs.readFileSync(path.join(themeAbs, f), "utf8") }));
-    if (target.muPath && fs.existsSync(path.join(root, target.muPath))) {
-      muSrc = fs.readFileSync(path.join(root, target.muPath), "utf8");
-      files.push({ rel: target.muPath, content: muSrc });
-    }
-  }
-  const refused = [];
-  const applied = applyTextSwaps(workOrder, files, root, {
-    tiers: reviewSwapTiers(pagePath, muSrc, themePath, gitops),
-    maxHits: 5, visibleOnly: true, wordSafe: true, refused,
-    ...(gitops ? { write: (rel, content) => GJ.writeVirtual(root, rel, content) } : {}),
-  });
-  // Same rule as a live run: anything the swap could not place is reported, never
-  // guessed at by a model.
-  workOrder.changes.forEach((c, i) => {
-    if (applied.some((a) => a.n === i + 1) || refused.some((r) => r.n === i + 1)) return;
-    refused.push({
-      n: i + 1, what: c.what, hits: 0,
-      reason: `"${String(c.replaces).slice(0, 60)}" could not be matched exactly on ${pagePath} — if it runs across a line break, change one line at a time.`,
-    });
-  });
-  return { applied, refused };
-}
-
-// Install the review plugin into a site's repository. One-time per repo, and
-// deliberately PR-only: this adds a file that runs on every request of a client
-// site, which is a thing a person should look at once before it ships.
-async function installReviewPlugin(site, toolUrl) {
-  const repo = site.githubRepo;
-  // A GitOps site cannot take a per-repo plugin. Its deployer promotes exactly
-  // two paths as executable code — web/app/mu-plugins/g99-control/ and its
-  // loader — and copies nothing else out of the repository
-  // (MuPluginUpdater::managesRepoPath). A file written beside them merges into
-  // git and never reaches the site, so this used to open a pull request that
-  // looked successful, merged, and changed nothing. Refuse and say where the
-  // widget actually belongs.
-  if (await repoFileExists(repo, "resources/site.json")) {
-    throw new Error(`${site.businessName} is a GitOps site, and its deployer only promotes the g99-control package — a plugin installed beside it would merge but never run. The content-review widget has to ship inside g99-control instead.`);
-  }
-  const tmp = path.join(os.tmpdir(), "g99review-" + Date.now());
-  try {
-    let r = await sh(`gh repo clone ${repo} "${tmp}" -- --depth 1`);
-    const cloneUrl = await ghCloneUrl(repo);
-    if (r.code) r = await sh(`git clone --depth 1 "${cloneUrl}" "${tmp}"`);
-    if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
-    if (/x-access-token:/.test(cloneUrl)) await sh(`git remote set-url origin "${cloneUrl}"`, tmp);
-
-    const abs = path.join(tmp, REVIEW_PLUGIN_PATH);
-    const existed = fs.existsSync(abs);
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, reviewPluginSource(toolUrl));
-
-    const branch = `g99/content-review-${Date.now()}`;
-    await sh(`git checkout -b "${branch}"`, tmp);
-    await sh(`git add -A "${REVIEW_PLUGIN_PATH}"`, tmp);
-    r = await sh(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${existed ? "Update" : "Add"} the content-review plugin"`, tmp);
-    if (r.code) return { ok: true, upToDate: true, prUrl: null };   // identical file already in main
-    r = await sh(`git push -u origin "${branch}"`, tmp);
-    if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
-    const body = `Adds the in-page content-review widget for content editors.\\n\\n`
-      + `Renders nothing unless the visitor arrived through a signed review link, holds no secret, `
-      + `and posts only to this site (which forwards to the build tool server-side).\\n\\n`
-      + `Delete ${REVIEW_PLUGIN_PATH} to switch it off.`;
-    r = await sh(`gh pr create --repo ${repo} --base main --head "${branch}" --title "${existed ? "Update" : "Add"} content-review plugin" --body "${body}"`, tmp);
-    const prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
-    if (!prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
-    return { ok: true, prUrl, branch };
-  } finally {
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* temp dir */ }
-  }
-}
-
-// Pick ONE service page to audit when the caller didn't name one. Real service pages usually live
-// under /services/ (the home nav often only links the listing), so scan that first, then the home
-// page as a fallback. Skips structural / non-service paths.
 async function wqDiscoverService(baseUrl) {
   const NON_SERVICE = new Set(["about", "contact", "services", "team", "brand-guide", "blog", "privacy",
     "terms", "home", "sitemap", "wp-content", "wp-admin", "wp-json", "wp-includes", "feed", "gallery",
@@ -9193,7 +8693,10 @@ function postStatus(job, attempt = 0) {
 // and readable outside this tool, so it is the pool. One row per client site, keyed by draft id,
 // upserted as the job progresses. Fail-soft: the pool is a record of work, never a gate on it.
 const NOCODB_BUILDS_TABLE = process.env.NOCODB_BUILDS_TABLE || "meeshvyt8q9x412";
-const POOL_TYPES = new Set(["build", "enrich", "pages"]);   // edit/restore jobs aren't a client site
+const POOL_TYPES = new Set(["build", "enrich", "services"]);   // edit/restore jobs aren't a client site
+// "pages" sat here for months and matched nothing: no job is ever created with that
+// type, so every service-pages run was dropped from the client pool and a client's
+// row could never show its service pages building.
 // The words the clients screen prints for each status. Kept here as well as in
 // clients.js because search moved server-side, and someone typing "failed" —
 // which is what the screen says — must find the rows whose status is "error".
@@ -9659,7 +9162,7 @@ async function processJobQueue() {
   JOB_RUNNING = true;
   const job = JOBS.get(id);
   CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, feedback: runFeedbackJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j) };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j) };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
@@ -9753,14 +9256,6 @@ function enqueueRestoreJob(payload) {
   processJobQueue();
   return job;
 }
-function enqueueFeedbackJob(payload) {
-  const job = newFeedbackJob(payload);
-  JOBS.set(job.draftId, job);
-  JOB_QUEUE.push(job.draftId); saveJobs();
-  processJobQueue();
-  return job;
-}
-
 // ---- enhancement jobs: a designer's upload, taken all the way to live -------
 //
 // A designer hands back a zip; this is the run that puts it on the beta site.
@@ -11068,9 +10563,6 @@ function readAgentDocs(siteDir, list) {
 async function runJob(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
-  // Open this build's history row (V<n> for its client). Fire-and-caught: a
-  // database problem is a log line, never a failed build.
-  HISTORY.onJobStart(job, GEN).catch(() => {});
   postStatus(job);   // "running"
   mirrorPool(job);
   const P = job.payload;
@@ -11078,6 +10570,15 @@ async function runJob(job) {
   // falls back to product-service's webhook values on any failure (see the
   // function's own comment). Never blocks the build: failures here only log/notify.
   await resolveBuildTarget(job);
+  // Open this build's history row (V<n> for its client). Fire-and-caught: a
+  // database problem is a log line, never a failed build.
+  //
+  // AFTER resolveBuildTarget, not before. The history client is keyed on
+  // job.liveUrl, and until the line above runs that is only what the webhook
+  // guessed - so opening the row first filed the version against the wrong
+  // client whenever TED knew better, which is every client whose webhook
+  // carried no betaSiteUrl.
+  HISTORY.onJobStart(job, GEN).catch(() => {});
   try {
     // Fresh start: clear the previous client's cached scan/CRO so this job never
     // reuses another business's design analysis or before-audit.
@@ -11660,7 +11161,9 @@ async function runJob(job) {
       // failure here must never fail the build that already succeeded.
       try {
         if (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered) {
-          const svcJob = enqueueServicesJob({ parentDraftId: job.draftId, businessName: job.businessName, answers: A, referenceUrl, testRun: (job.payload || {}).testRun === true });
+          const svcJob = enqueueServicesJob({ parentDraftId: job.draftId, businessName: job.businessName, answers: A, referenceUrl,
+            businessId: job.businessId || null, betaSiteRepo: job.repo || null, betaSiteUrl: job.liveUrl || null,
+            testRun: (job.payload || {}).testRun === true });
           job.servicesJobId = svcJob.draftId;   // so the build's own page can link to it
           saveJobs();
         }
@@ -12429,51 +11932,52 @@ async function editFileContent(op, path_, instruction, currentContent, planConte
   return stripFence(await aiCall([{ text: p }, ...((req && req.images) || [])], { ...(ai || {}), temperature: 0.2, maxOutputTokens: 16000, timeoutMs: 90000 }));
 }
 
-// ---- 4. Did it actually do what was asked? ----------------------------------
-// Checked against the diff, not the request and not the live site: the only
-// evidence that a change happened is a line that changed. Everything below
-// works on the added/removed lines alone.
-
-// Whole-file rewrites are the norm here, so an unabridged diff is mostly
-// unchanged context. Only the +/- lines carry any evidence.
-function diffChanges(diff) {
-  const out = [];
-  let file = "";
-  for (const L of String(diff || "").split("\n")) {
-    const m = L.match(/^\+\+\+ b\/(.+)$/);
-    if (m) { file = m[1]; continue; }
-    if (/^(\+\+\+|---|@@|diff |index |new file|deleted file|similarity|rename )/.test(L)) continue;
-    // 400, not 200: a Tailwind class list runs long, and the evidence for a
-    // style change is often the class that got truncated away.
-    if (/^[+-]/.test(L) && L.trim().length > 1) out.push({ file, sign: L[0], text: L.slice(1).trim().slice(0, 400) });
+// Apply a review batch straight into a local working tree, with no git at all.
+// This is what makes a laptop dry run mean something: the corrections land in
+// the same checkout a local WordPress is serving, so the reviewer types a change,
+// refreshes, and sees it — while nothing is cloned, pushed, merged or deployed.
+//
+// It deliberately runs the SAME applyTextSwaps options a live job runs, so a
+// change that is refused here is refused in production for the same reason. A
+// rehearsal that is more permissive than the real thing teaches nothing.
+function applyReviewLocally(root, target, pagePath, workOrder) {
+  const gitops = target.kind === "gitops" || GJ.isGitopsRoot(root);
+  // A locally rehearsed review builds its target from the token, which carries a
+  // theme slug and nothing about the site model. The checkout itself is the
+  // authority: on a GitOps tree the theme path in that target names a directory
+  // that has never existed, and "resources" is what everything below means.
+  const themePath = gitops ? "resources" : target.themePath;
+  const themeAbs = path.join(root, themePath);
+  if (!fs.existsSync(themeAbs)) throw new Error(`REVIEW_LOCAL_REPO has no ${themePath}`);
+  let files, muSrc = "";
+  if (gitops) {
+    // The page the correction was typed on is the only thing worth loading:
+    // reviewSwapTiers below will refuse everything else anyway.
+    files = GJ.expandResources(root, { prompt: "" }).source;
+  } else {
+    files = fs.readdirSync(themeAbs).filter((f) => /\.php$/i.test(f))
+      .map((f) => ({ rel: `${themePath}/${f}`, content: fs.readFileSync(path.join(themeAbs, f), "utf8") }));
+    if (target.muPath && fs.existsSync(path.join(root, target.muPath))) {
+      muSrc = fs.readFileSync(path.join(root, target.muPath), "utf8");
+      files.push({ rel: target.muPath, content: muSrc });
+    }
   }
-  return out;
-}
-const CHANGE_CAP = 500;
-// Every line carries an id, and the reviewer cites ids rather than quoting
-// text. Quoting could not be checked reliably: the lines are shown with a
-// filename on them, so a model that quoted "exactly as it appears" produced a
-// string that was never going to be found in the diff itself — which silently
-// failed every judgement-call item regardless of whether it had been done.
-function changesText(changes, cap = CHANGE_CAP) {
-  const shown = changes.slice(0, cap);
-  return shown.map((c, i) => `${String(i + 1).padStart(4)}  ${c.sign} ${c.file.split("/").pop()} │ ${c.text}`).join("\n")
-    + (changes.length > cap ? `\n… and ${changes.length - cap} more changed line(s), not shown` : "");
-}
-
-// The check that cannot be wrong. Three passes, loosest last: as written, then
-// on digits (a phone number is punctuated differently in markup than in an
-// email), then on letters-and-digits only (so &#039; and curly quotes in the
-// rendered markup don't read as a miss).
-function literalPresent(literal, haystack) {
-  const norm = (s) => String(s).toLowerCase().replace(/\s+/g, " ").trim();
-  const hay = norm(haystack), lit = norm(literal);
-  if (!lit) return false;
-  if (hay.includes(lit)) return true;
-  const digits = (lit.match(/\d/g) || []).join("");
-  if (digits.length >= 7 && (hay.match(/\d/g) || []).join("").includes(digits)) return true;
-  const alnum = (s) => s.replace(/[^a-z0-9]/g, "");
-  return alnum(lit).length >= 6 && alnum(hay).includes(alnum(lit));
+  const refused = [];
+  const applied = applyTextSwaps(workOrder, files, root, {
+    tiers: reviewSwapTiers(pagePath, muSrc, themePath, gitops),
+    maxHits: 5, visibleOnly: true, wordSafe: true, refused,
+    ...(gitops ? { write: (rel, content) => GJ.writeVirtual(root, rel, content) } : {}),
+  });
+  // Same rule as a live run: anything the swap could not place is reported, never
+  // guessed at by a model.
+  workOrder.changes.forEach((c, i) => {
+    if (applied.some((a) => a.n === i + 1) || refused.some((r) => r.n === i + 1)) return;
+    refused.push({
+      n: i + 1, what: c.what, hits: 0,
+      reason: `"${String(c.replaces).slice(0, 60)}" could not be matched exactly on ${pagePath} — if it runs across a line break, change one line at a time.`,
+    });
+  });
+  return { applied, refused };
 }
 
 // Only for items with no exact text to search for — "remove the second
@@ -12510,6 +12014,52 @@ async function reviewChanges(items, changes, ai, request) {
   const raw = await aiCall([{ text: p }], { ...(ai || {}), temperature: 0.1, maxOutputTokens: 1500, timeoutMs: 60000, json: true });
   const d = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
   return Array.isArray(d.results) ? d.results : [];
+}
+
+// Shared by the edit pipeline. Named for content review because that is where
+// they were written, but runEditJob is their only caller and they stayed when
+// the review feature was removed.
+// The undo capability, handed out inside a TED comment. Signed the same way as a
+// review token and deliberately WITHOUT an expiry: the comment it lives in is
+// permanent, and a link that silently rots is worse than one that still answers
+// honestly. Its safety is not the clock — it is that the run behind it refuses
+// when the commit was already reverted, and refuses again when the wording has
+// moved on. Both of those read from git history, which outlives this process.
+//
+// It carries the pull request number, not the commit: the squash sha is only
+// known after the merge, and GitHub can always turn one into the other.
+//
+// The site's shape (gitops or theme, and the path the change lives under) rides
+// in the token too. Without it the undo guessed web/app/themes/<slug>, and on a
+// GitOps site — whose change is under resources/ — refused every revert as
+// "outside the theme". src says which kind of comment the link came from, so
+// the answer can be worded for it: a content-review pair, or a Studio edit.
+// What an undo needs from GitHub about a pull request: the commit it merged,
+// whether it is merged, and its title. gh names the commit "mergeCommit"
+// ({ oid }); the undo asked for "mergeCommitSha", which gh rejects outright
+// ("Unknown JSON field"), so every undo link answered "could not be read on
+// GitHub" from the day it was written.
+function prMergeInfo(stdout) {
+  let d = null;
+  try { d = JSON.parse(String(stdout || "")); } catch (e) { return null; }
+  if (!d || typeof d !== "object") return null;
+  const sha = (d.mergeCommit && d.mergeCommit.oid) || d.mergeCommitSha || "";
+  return { mergeCommitSha: sha ? String(sha) : "", state: String(d.state || ""), title: String(d.title || "") };
+}
+
+// The check that cannot be wrong. Three passes, loosest last: as written, then
+// on digits (a phone number is punctuated differently in markup than in an
+// email), then on letters-and-digits only (so &#039; and curly quotes in the
+// rendered markup don't read as a miss).
+function literalPresent(literal, haystack) {
+  const norm = (s) => String(s).toLowerCase().replace(/\s+/g, " ").trim();
+  const hay = norm(haystack), lit = norm(literal);
+  if (!lit) return false;
+  if (hay.includes(lit)) return true;
+  const digits = (lit.match(/\d/g) || []).join("");
+  if (digits.length >= 7 && (hay.match(/\d/g) || []).join("").includes(digits)) return true;
+  const alnum = (s) => s.replace(/[^a-z0-9]/g, "");
+  return alnum(lit).length >= 6 && alnum(hay).includes(alnum(lit));
 }
 
 // One verdict per work-order item. Exact-text items are settled by search; the
@@ -12568,6 +12118,63 @@ async function verifyWork(workOrder, diff, ai, request) {
   return { results, missed: missed.length, total: results.length, done: results.filter((r) => r.done === true).length };
 }
 
+const CHANGE_CAP = 500;
+
+// Every line carries an id, and the reviewer cites ids rather than quoting
+// text. Quoting could not be checked reliably: the lines are shown with a
+// filename on them, so a model that quoted "exactly as it appears" produced a
+// string that was never going to be found in the diff itself — which silently
+// failed every judgement-call item regardless of whether it had been done.
+function changesText(changes, cap = CHANGE_CAP) {
+  const shown = changes.slice(0, cap);
+  return shown.map((c, i) => `${String(i + 1).padStart(4)}  ${c.sign} ${c.file.split("/").pop()} │ ${c.text}`).join("\n")
+    + (changes.length > cap ? `\n… and ${changes.length - cap} more changed line(s), not shown` : "");
+}
+
+// Whole-file rewrites are the norm here, so an unabridged diff is mostly
+// unchanged context. Only the +/- lines carry any evidence.
+function diffChanges(diff) {
+  const out = [];
+  let file = "";
+  for (const L of String(diff || "").split("\n")) {
+    const m = L.match(/^\+\+\+ b\/(.+)$/);
+    if (m) { file = m[1]; continue; }
+    if (/^(\+\+\+|---|@@|diff |index |new file|deleted file|similarity|rename )/.test(L)) continue;
+    // 400, not 200: a Tailwind class list runs long, and the evidence for a
+    // style change is often the class that got truncated away.
+    if (/^[+-]/.test(L) && L.trim().length > 1) out.push({ file, sign: L[0], text: L.slice(1).trim().slice(0, 400) });
+  }
+  return out;
+}
+
+// Where a correction made on one page is allowed to land, most specific first.
+// A reviewer looking at the homepage means the homepage: the fact that the same
+// sentence also sits in five other templates is not permission to rewrite them.
+// Shared chrome is a second tier rather than a peer, so a footer edit still
+// works while a body edit can never reach the footer by accident.
+function reviewSwapTiers(pagePath, muSrc, themePath, gitops) {
+  // Last segment, not the first. GitOps stores pages flat (resources/pages/<slug>/)
+  // and a WordPress child page's slug is the last part of its URL, so
+  // /services/botox/ is the page `botox`. Taking the first segment sent every
+  // correction made under /services/ into the services listing page instead.
+  const parts = String(pagePath || "/").split("?")[0].split("#")[0].split("/").filter(Boolean);
+  const slug = (parts.length ? parts[parts.length - 1] : "").toLowerCase();
+  // On a GitOps site the page IS the tier. Header and footer are inlined into
+  // each page's own HTML blocks rather than living in shared templates, so
+  // there is no second tier to fall through to — and no way for a correction
+  // typed on one page to reach another.
+  if (gitops) return [[`resources/pages/${slug || "home"}/elementor.json${GJ.SEP}doc`]];
+  let template = "front-page.php";
+  if (slug) {
+    const hit = readMuPages(muSrc).find((p) => String(p.slug).toLowerCase() === slug);
+    template = (hit && hit.template) || `page-${slug}.php`;
+  }
+  return [
+    [`${themePath}/${template}`],
+    [`${themePath}/header.php`, `${themePath}/footer.php`],
+  ];
+}
+
 // A content-review run against a local checkout. Deliberately its own function
 // rather than a flag inside runEditJob: that one clones into a temp directory and
 // deletes it on the way out, and pointing `tmp` at a real working tree would have
@@ -12612,276 +12219,6 @@ async function runLocalReviewEdit(job) {
     console.error(`local review job ${job.draftId} failed:`, e.message);
   } finally {
     job.finishedAt = new Date().toISOString(); saveJobs(); COST_SINK = null;
-  }
-}
-
-// Design feedback, end to end.
-//
-// The safety argument is the order: the repository is locked for the whole run,
-// every target is resolved against the tree we just cloned (never against what
-// the browser sent), each rewrite passes the validate.js gates before it is
-// written, and the patched pages are rendered before the branch is pushed. Only
-// then does it merge itself — which is the whole point, and only defensible
-// because of everything above it.
-async function runFeedbackJob(job) {
-  job.status = "running";
-  job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
-  const P = job.payload;
-  const FB = {
-    store: require("./lib/feedback/store"),
-    run: require("./lib/feedback/run"),
-    resolve: require("./lib/feedback/resolve"),
-    vis: require("./lib/feedback/visualCheck"),
-  };
-  const localRepo = (P.localApply || "").trim();
-  // A local rehearsal writes into a checkout and never names a repository, so
-  // it must not inherit the tool's default one — recording WP_REPO against a run
-  // that could not possibly touch it makes the ledger lie about what happened.
-  const repo = localRepo ? `(local) ${localRepo}` : (P.githubRepo || WP_REPO);
-  const tmp = localRepo || path.join(os.tmpdir(), "g99fb-" + Date.now());
-  let base = "main";                     // the deploy branch, resolved at clone time
-  const run = async (cmd, cwd) => sh(cmd, cwd);
-  const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
-
-  // The ledger row exists before any work does, so a crash between "accepted"
-  // and "queued" still leaves a record of what was owed.
-  const { batch, duplicate } = FB.store.createBatch({
-    siteId: P.siteId, repo, reviewer: P.reviewer, sessionSig: P.reviewSig,
-    items: P.notes, idempotencyKey: P.idempotencyKey,
-  });
-  job.batchId = batch.id;
-  if (duplicate && batch.jobId && batch.jobId !== job.draftId) {
-    // The widget resent a batch already in flight — the WordPress proxy times
-    // out long before this pipeline finishes, so that is routine rather than a
-    // mistake. Nothing to do twice.
-    job.status = "done";
-    for (const i of [0, 1, 2, 3, 4, 5, 6]) jobStep(job, i, "done", "Already applied by an earlier submission");
-    saveJobs();
-    return;
-  }
-  FB.store.updateBatch(batch.id, { jobId: job.draftId, status: "running", attempts: (batch.attempts || 0) + 1 });
-
-  // One run per repository. Two batches patching the same page at once is the
-  // one race where both would report success and one would silently lose.
-  if (!FB.store.acquireRepoLock(repo, batch.id)) {
-    job.status = "error";
-    job.error = "another batch is being applied to this site right now — try again in a few minutes";
-    jobStep(job, 0, "error", job.error);
-    FB.store.updateBatch(batch.id, { status: "error" });
-    saveJobs();
-    return;
-  }
-  const keepLock = setInterval(() => FB.store.touchRepoLock(repo, batch.id), 60e3);
-
-  try {
-    // 1 — the tree as it is now
-    if (localRepo) {
-      if (!fs.existsSync(localRepo)) throw new Error(`REVIEW_LOCAL_REPO points at ${localRepo}, which does not exist`);
-      jobStep(job, 0, "running", "Using local checkout");
-    } else {
-      base = await resolveDeployBranch(repo);
-      job.baseBranch = base;
-      jobStep(job, 0, "running", `Cloning ${repo} (${base})`);
-      await cloneDeployBranch(repo, tmp, base, { retry: (c) => runRetry(c) });
-    }
-    if (!GJ.isGitopsRoot(tmp)) throw new Error("this site is not a GitOps content site, so an element note has nothing to resolve against");
-    jobStep(job, 0, "done", localRepo ? "Local checkout" : `Latest content pulled from ${base}`);
-
-    // A copy of the pages as they are, so the render check has a baseline to
-    // compare against rather than only an absolute judgement.
-    const pristine = path.join(os.tmpdir(), "g99fb-base-" + Date.now());
-    fs.cpSync(path.join(tmp, "resources"), path.join(pristine, "resources"), { recursive: true });
-
-    // 2 + 3 — resolve and rewrite
-    jobStep(job, 1, "running", `Resolving ${P.notes.length} note(s)…`);
-    const out = await FB.run.applyNotes({
-      root: tmp,
-      items: batch.items,
-      liveUrl: P.liveUrl || "",
-      log: (m) => console.log(`[feedback ${job.draftId}] ${m}`),
-      // One model call per section. The screenshot rides along when there is
-      // one — a note like "this looks cramped" is hard to act on from markup.
-      ai: async (prompt, imagePart) => aiCall(
-        imagePart ? [{ text: prompt }, imagePart] : [{ text: prompt }],
-        { temperature: 0.25, maxOutputTokens: 12000, timeoutMs: 60000 }),
-    });
-    jobStep(job, 1, "done", `${out.applied.length} resolved · ${out.refused.length} could not be`);
-    jobStep(job, 2, out.applied.length ? "done" : "done",
-      out.applied.length ? `${out.filesTouched.length} page(s) rewritten` : "Nothing to rewrite");
-
-    // Every item's outcome, recorded before anything is pushed.
-    const byId = {};
-    for (const a of out.applied) byId[a.item.id] = { status: "running", detail: a.what, screenshotRef: a.screenshot || "" };
-    for (const r of out.refused) byId[r.item.id] = { status: "conflict", detail: r.reason };
-    FB.store.updateItems(batch.id, byId);
-    // What the run detail page shows. The note, the page it was left on, and
-    // what became of it are kept as separate fields rather than one joined
-    // string: the two questions someone opens this page to answer are "which of
-    // my notes landed" and "why not", and a sentence that concatenates all three
-    // answers neither.
-    //
-    // `outcome` for an applied note is describeChange's reading of the before and
-    // after, not the model's account of itself — so "styling added" means the
-    // stylesheet really grew, and a note that changed nothing cannot describe
-    // itself as though it had.
-    // A picture change is the one outcome a sentence cannot report.
-    //
-    // "markup adjusted" is true and useless when the note was "replace this
-    // image": the only question the reviewer has is which picture is there now,
-    // and whether it is the one they chose. So an item that carried a file also
-    // carries the pictures — the one they attached, and, where they were
-    // replacing rather than adding, the one it went over.
-    //
-    // `was` is the src the widget recorded under the click, so it is present for
-    // a replacement and absent for an addition. The page uses that difference to
-    // decide between showing a before/after pair and showing one new picture.
-    const pics = (item) => {
-      if (!item.imageUrl) return {};
-      const was = String(((item.target || {}).attrs || {}).src || "");
-      return { imageNow: item.imageUrl, imageWas: was || "", imageName: item.imageName || "" };
-    };
-    job.feedbackItems = [
-      ...out.applied.map((a) => ({
-        ok: true, id: a.item.localId || "", page: a.item.page || "/",
-        // The section's own name, taken from its markup. An element id answers
-        // "which node"; this answers "which part of my page", which is the
-        // question someone reading this actually has.
-        section: a.section || "", element: a.item.elementId || "",
-        note: a.item.note || "", outcome: a.what || "applied",
-        ...pics(a.item),
-      })),
-      ...out.refused.map((r) => ({
-        ok: false, id: r.item.localId || "", page: r.item.page || "/",
-        section: r.section || "", element: r.item.elementId || "",
-        note: r.item.note || "", outcome: r.reason || "not applied",
-        ...pics(r.item),
-      })),
-    ].sort((x, y) => (x.id > y.id ? 1 : x.id < y.id ? -1 : 0));
-    saveJobs();
-
-    if (!out.filesTouched.length) {
-      for (const i of [3, 4, 5, 6]) jobStep(job, i, "done", "Nothing to publish");
-      job.status = "done";
-      job.error = null;
-      FB.store.updateBatch(batch.id, { status: "done" });
-      const reasons = out.refused.map((r) => r.reason);
-      job.reviewRefused = out.refused.map((r) => ({ reason: r.reason }));
-      saveJobs();
-      console.log(`feedback job ${job.draftId}: nothing applied — ${reasons.join("; ") || "no usable notes"}`);
-      return;
-    }
-
-    // 4 — does it still render? This is what stands in for a human looking at
-    // the pull request, so a failure here stops the run rather than warning.
-    jobStep(job, 3, "running", "Rendering the patched pages…");
-    const smoke = await FB.run.smokeTouchedPages(pristine, tmp, out.filesTouched,
-      (m) => console.log(`[feedback ${job.draftId}] ${m}`));
-    fs.rmSync(pristine, { recursive: true, force: true });
-    if (!smoke.ok) {
-      jobStep(job, 3, "error", smoke.problems.slice(0, 2).join(" · "));
-      throw new Error("the rewritten pages did not render correctly, so nothing was published: " + smoke.problems.join("; "));
-    }
-    jobStep(job, 3, "done", "Renders on desktop and mobile");
-
-    // A local rehearsal stops here: everything above is real, only git is absent.
-    if (localRepo) {
-      for (const i of [4, 5, 6]) jobStep(job, i, "done", "Skipped — local rehearsal");
-      job.status = "done";
-      job.localRehearsal = localRepo;
-      FB.store.updateBatch(batch.id, { status: "done" });
-      FB.store.updateItems(batch.id, Object.fromEntries(out.applied.map((a) => [a.item.id, { status: "live", detail: "local rehearsal" }])));
-      saveJobs();
-      return;
-    }
-
-    // 5 — one branch, one PR, for the whole submission
-    jobStep(job, 4, "running", "Pushing + opening PR…");
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
-    const branch = `g99/feedback-${String(P.siteId || "site").replace(/[^A-Za-z0-9_-]/g, "")}-${stamp}`;
-    await run(`git checkout -b "${branch}"`, tmp);
-    await run(`git add -A resources`, tmp);
-    let r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "Design feedback: ${out.applied.length} change(s) from ${(P.reviewer || "review").replace(/"/g, "")}"`, tmp);
-    if (r.code) throw new Error("commit failed (nothing changed?): " + (r.stderr || r.stdout).slice(-160));
-    r = await runRetry(`git push -u origin "${branch}"`, tmp);
-    if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
-
-    const bodyFile = path.join(tmp, ".g99-pr-body.md");
-    fs.writeFileSync(bodyFile, FB.run.prBody({
-      reviewer: P.reviewer, applied: out.applied, refused: out.refused,
-      batchId: batch.id, siteName: P.businessName,
-    }));
-    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" `
-      + `--title "Design feedback: ${out.applied.length} change(s) on ${P.businessName || P.siteId}" `
-      + `--body-file "${bodyFile}"`, tmp);
-    job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
-    job.branch = branch;
-    if (!job.prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
-    FB.store.updateBatch(batch.id, { prUrl: job.prUrl });
-    jobStep(job, 4, "done", job.prUrl);
-
-    // 6 — merge on green. A red check on a GitOps site means the deployment
-    // validated the resource tree and rejected it; that is a content problem an
-    // auto-fixer cannot reason about, so it stops rather than guessing.
-    jobStep(job, 5, "running", "Watching CI…");
-    let merged = false;
-    for (let i = 0; i < 240 && !merged; i++) {
-      let st; try { st = await localApi("/api/pr-status", { prUrl: job.prUrl }); } catch (e) { await sleep(10000); continue; }
-      jobStep(job, 5, "running", (st.checks || []).map((c) => `${c.name}:${c.status}`).join(" ") || "CI starting…");
-      if (st.allPass) {
-        if (!job.mergedExternally) await localApi("/api/pr-merge", { prUrl: job.prUrl });
-        merged = true;
-        jobStep(job, 5, "done", job.mergedExternally ? "Merged on GitHub" : "Merged");
-        break;
-      }
-      if (st.anyFail) throw new Error("the deployment check failed on this change — it needs a look rather than an automatic retry: " + job.prUrl);
-      await sleep(10000);
-    }
-    if (!merged) throw new Error("CI watch timed out after ~40 min — " + job.prUrl);
-    // Merged is not deployed: the site can still reject the tree. Fatal when it
-    // does, so no item is marked live that WordPress never applied.
-    await awaitRevisionDeploy(job, 5, P.liveUrl, base);
-
-    // 7 — and is it actually out there? Reported, never fatal: the change is
-    // merged by now, and a flaky check must not make a landed edit read as lost.
-    jobStep(job, 6, "running", "Checking the live page…");
-    let liveNote = job.deployUnconfirmed ? "Merged — deploy not confirmed" : "Deployed";
-    if (P.liveUrl) {
-      const firstPage = (out.applied[0] && out.applied[0].item.page) || "/";
-      const url = P.liveUrl.replace(/\/$/, "") + (firstPage === "/" ? "/" : firstPage + "/");
-      const live = await FB.vis.liveCheck(url).catch(() => null);
-      if (live && live.inconclusive) liveNote = "Merged — the live page could not be checked from here";
-      else if (live && !live.ok) liveNote = "Merged, but the live page looks wrong: " + live.problems.slice(0, 2).join(" · ");
-      else if (live) liveNote = "Live and rendering";
-    }
-    jobStep(job, 6, "done", liveNote);
-
-    FB.store.updateItems(batch.id, Object.fromEntries(out.applied.map((a) => [a.item.id, { status: "live", detail: a.what }])));
-    FB.store.updateBatch(batch.id, { status: "done" });
-    job.reviewRefused = out.refused.map((r2) => ({ reason: r2.reason }));
-    job.status = "done";
-    saveJobs();
-    notify(`🎨 Design feedback live — *${P.businessName}* · ${out.applied.length} applied`
-      + (out.refused.length ? `, ${out.refused.length} refused` : ""));
-  } catch (e) {
-    job.status = "error";
-    job.error = String(e.message || e).slice(0, 400);
-    const at = (job.steps || []).findIndex((s) => s.status === "running");
-    if (at > -1) jobStep(job, at, "error", job.error);
-    FB.store.updateBatch(batch.id, { status: "error" });
-    // An item that was never reported as live is not live. Say so rather than
-    // leaving it reading "running" forever in the ledger.
-    FB.store.updateItems(batch.id, Object.fromEntries(
-      (FB.store.getBatch(batch.id) || { items: [] }).items
-        .filter((i) => i.status === "running" || i.status === "queued")
-        .map((i) => [i.id, { status: "failed", detail: job.error }])));
-    saveJobs();
-    console.error(`feedback job ${job.draftId} failed:`, e.message);
-  } finally {
-    clearInterval(keepLock);
-    FB.store.releaseRepoLock(repo, batch.id);
-    if (!localRepo) { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e2) { /* temp dir */ } }
-    job.finishedAt = new Date().toISOString();
-    saveJobs();
   }
 }
 
@@ -15207,6 +14544,11 @@ function newServicesJob(payload) {
     draftId: "svc-" + payload.parentDraftId + "-" + Date.now(),
     businessId: payload.businessId || null,
     businessName: payload.businessName || "Site",
+    // The parent build's target, carried onto this job. Without it poolSiteKey()
+    // finds neither repo nor URL, falls back to `draft:<id>`, and the run shows up
+    // as a client of its own instead of under the client it belongs to.
+    repo: payload.betaSiteRepo || null,
+    liveUrl: payload.betaSiteUrl || null,
     status: "queued", currentStep: 0,
     steps: SERVICES_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
     payload,
@@ -20810,7 +20152,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     // "/" is the Studio overview; the original 6-step build wizard lives on at /wizard.
-    if (p === "/" || p === "/overview" || p === "/overview.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "overview.html")));
+    // Clients is the landing screen. Overview duplicated Activity and Clients and
+    // owned nothing of its own — two of its four tiles could never fill, and work
+    // starts from a client every time. It stays reachable at /overview.
+    if (p === "/") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "clients.html")));
+    if (p === "/overview" || p === "/overview.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "overview.html")));
     if (p === "/overview.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "overview.js")));
     if (p === "/wizard" || p === "/index.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "index.html")));
     // Studio's site-detail screen. Gated on ?id= so bare /site still falls
@@ -20841,15 +20187,6 @@ const server = http.createServer(async (req, res) => {
     if (p === "/dashboard.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "dashboard.js")));
     if (p === "/nav.js") return sendNoCache(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "nav.js")));
     if (p === "/rules-view.js") return sendNoCache(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "rules-view.js")));
-    if (p === "/review-links.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "review-links.js")));
-    // The widget script for GitOps sites, which pull it straight from here.
-    // Public on purpose: it is the same file every classic site already ships
-    // and it holds no secret — it does nothing at all until a page hands it a
-    // token that this server has already verified.
-    if (p === "/review-widget.js") {
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "review-widget.js")));
-    }
     if (p === "/theme.css") return send(res, 200, "text/css", fs.readFileSync(path.join(DIR, "public", "theme.css")));
     if (p === "/job" || p === "/job.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "job.html")));
     if (p === "/login" || p === "/login.html") return sendNoCache(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "login.html")));
@@ -20988,99 +20325,6 @@ const server = http.createServer(async (req, res) => {
     //
     // Deliberately its own key pair in env — the content chain has been renamed
     // once already, and a rename should be a config change, not a deploy.
-    if (p === "/api/webhook/ted-content-review" && req.method === "POST") {
-      // This route mints a credential: the ?g99r= link is the entire authority to
-      // change a live client site. Unlike the read-only mockup webhook above, it
-      // refuses outright when no secret is configured rather than running open.
-      // Optional, like every other TED webhook here. It was briefly required, on
-      // the grounds that this route mints a link that can edit a live client
-      // site — but the link is never in the response, only in the TED comment, so
-      // an unauthenticated caller cannot come away holding one. What it could do
-      // is put one junk comment on a task, and the duplicate guard below stops
-      // even a second. That is not worth being the one route in this file that
-      // refuses to run out of the box, especially next to /api/webhook/pre-release,
-      // which opens and merges pull requests with its secret unset.
-      const secret = (process.env.TED_REVIEW_WEBHOOK_SECRET || "").trim();
-      if (secret) {
-        // TED's "Secret Auth" tab sends X-TED-Webhook-Secret; a header added by
-        // hand on the Parameter/Headers tab is whatever was typed there, and the
-        // rest of this tool's webhooks use X-Webhook-Secret. Accept all of them:
-        // which tab someone filled in is not worth a silent 401 on every delivery.
-        const sent = String(req.headers["x-ted-webhook-secret"] || req.headers["x-webhook-secret"]
-          || req.headers["x-ted-secret"]
-          || String(req.headers["authorization"] || "").replace(/^Bearer\s+/i, "")).trim();
-        if (sent !== secret) {
-          // Which header arrived is the one thing that makes a 401 here
-          // debuggable; the value never goes near the log.
-          console.warn(`ted-content-review: bad secret (headers seen: ${Object.keys(req.headers).filter((h) => /secret|auth/i.test(h)).join(", ") || "none"})`);
-          return json(res, 401, { error: "bad webhook secret" });
-        }
-      }
-
-      let body = {};
-      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
-      const trig = body.trigger || {}, tgt = body.target || {};
-
-      // The webhook may be left on "all events", which fires on every comment and
-      // edit too. Everything below is a normal refusal answered 200, so TED stops
-      // resending what was never ours to act on.
-      if (body.event && body.event !== "TASK_STATUS_CHANGED") return json(res, 200, { ok: true, ignored: `event ${body.event}` });
-      if (trig.templateKey && trig.templateKey !== TED_REVIEW_TRIGGER_KEY) {
-        return json(res, 200, { ok: true, ignored: `trigger ${trig.templateKey} is not ${TED_REVIEW_TRIGGER_KEY}` });
-      }
-      if (String(trig.status || "").toLowerCase() !== "completed") {
-        return json(res, 200, { ok: true, ignored: `status ${trig.status} is not Completed` });
-      }
-      const targetTaskId = tgt.id || tgt.taskId || null;
-      if (!targetTaskId || (tgt.templateKey && tgt.templateKey !== TED_REVIEW_TARGET_KEY)) {
-        return json(res, 200, { ok: true, ignored: `no ${TED_REVIEW_TARGET_KEY} target (target=${targetTaskId}, key=${tgt.templateKey})` });
-      }
-      // The id is what this actually runs on; the name is a label for the log and
-      // a fallback for an event that carries no id. Either one is enough.
-      const clientId = String(trig.clientId || trig.client_id || body.clientId || "").trim();
-      const clientName = String(trig.clientName || trig.client || body.clientName || "").trim();
-      if (!clientId && !clientName) {
-        console.warn("ted-content-review: no client on the event. payload:", JSON.stringify(body).slice(0, 1200));
-        return json(res, 422, { error: "no client id or name in payload", hint: "expected trigger.clientId" });
-      }
-
-      // Re-delivery guard. Read back rather than remembered: this deployment
-      // restarts, and a link posted twice sends two people to edit the same page
-      // under two sessions. Only a read that succeeded can prove absence — a TED
-      // failure here must not be mistaken for "no link yet".
-      let existing;
-      try { existing = await tedTaskComments(targetTaskId); }
-      catch (e) { return json(res, 502, { error: `could not read task ${targetTaskId}: ${e.message}` }); }
-      if (existing.some((c) => c.text.includes(TED_REVIEW_MARK))) {
-        return json(res, 200, { ok: true, ignored: "a review link is already on this task", targetTaskId });
-      }
-
-      try {
-        const out = await tedPostReviewLink({
-          clientId, clientName, hubspotId: trig.hubspotCompanyId || trig.companyId || "",
-          taskId: targetTaskId,
-          // Nobody is on the other end of a webhook. The name rides in the token
-          // and is stamped on every correction, so it says what is true: the
-          // content team, whoever from it opens the link.
-          reviewer: "Content Team",
-        });
-        notify(`🔗 Content Review link posted for *${out.site.businessName}* on ${TED_REVIEW_TARGET_KEY} task ${targetTaskId}`
-          + (out.pluginInstalled === false ? " — but the review plugin is not in that repo yet" : ""));
-        return json(res, 200, { ok: true, targetTaskId, businessName: out.site.businessName, expiresAt: new Date(out.exp).toISOString() });
-      } catch (e) {
-        // An ambiguous client or a site with no beta URL is a refusal, not an
-        // outage: 200 so TED stops retrying, loud in Slack so a person fixes it.
-        // Nothing is posted to the task — a comment saying we could not make a
-        // link is worse than the task simply not having one.
-        // An event may carry only an id, and a warning that names nothing is not
-        // worth reading — say whichever of the two actually arrived.
-        const who = clientName || `TED client ${clientId}`;
-        console.warn(`ted-content-review: no link for "${who}" —`, e.message);
-        notify(`⚠️ Content Review link not posted for *${who}* (${TED_REVIEW_TARGET_KEY} task ${targetTaskId}): ${e.message}`);
-        return json(res, 200, { ok: false, ignored: e.message, targetTaskId });
-      }
-    }
-
     if (p === "/api/webhook/onboarding-submitted" && req.method === "POST") {
       const secret = process.env.WEBHOOK_SECRET || "";
       if (!secret || (req.headers["x-webhook-secret"] || "") !== secret) return json(res, 401, { error: "bad webhook secret" });
@@ -21434,7 +20678,9 @@ const server = http.createServer(async (req, res) => {
 
       let site, target = null;
       try {
-        if (d.siteId && /^ted-\d+$/i.test(d.siteId)) ({ site, target } = await resolveReviewSite(d.siteId));
+        // ted-<id> is a client TED knows and NocoDB does not.
+        const tedId = (String(d.siteId || "").match(/^ted-(\d+)$/i) || [])[1];
+        if (tedId) { site = await tedClientSite(tedId); target = await resolveEditTarget(site); }
         else site = await findWebsite(d.siteId);
       } catch (e) { site = null; }
       const themeSlug = d.themeSlug || (site && site.themeSlug) || "";
@@ -21470,333 +20716,6 @@ const server = http.createServer(async (req, res) => {
         + (d.taskId ? " The TED task will say when it is done." : ""));
     }
 
-    // ---- content review -----------------------------------------------------
-    // Mint a review link for one person on one site. Under /api/ rather than
-    // /api/webhook/, so it sits behind the admin key: creating a session is the
-    // one privileged act in this whole feature, and everything downstream — who
-    // the reviewer is, which site they may touch — is decided here and then
-    // carried in the token's signature.
-    if (p === "/api/review/mint" && req.method === "POST") {
-      let body = {};
-      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
-      const reviewer = String(body.reviewer || "").trim();
-      if (!reviewer) return json(res, 400, { error: "reviewer name required — it is shown in the widget and recorded on the change" });
-      try {
-        const { site, target } = await resolveReviewSite(body.site || body.siteId || body.businessName);
-        if (!/^https?:\/\//i.test(site.liveUrl || "")) throw new Error(`${site.businessName} has no beta site URL in NocoDB — there is nowhere to send the reviewer`);
-        // A GitOps site has no plugin to redeem the token server-side, so the
-        // widget holds it and calls the tool directly. Binding the token to the
-        // site's origin is what makes that safe to allow through CORS, and it is
-        // also what shortens the expiry — see mintReviewToken.
-        const siteOrigin = new URL(site.liveUrl).origin;
-        const { token, exp } = mintReviewToken({
-          siteId: site.siteId, themeSlug: target.themeSlug, kind: target.kind, reviewer,
-          email: body.email, dept: body.dept || "Content", minutes: body.minutes,
-          ...(target.kind === "gitops" ? { origin: siteOrigin } : {}),
-          ...(body.tool ? { tool: reviewToolOverride(body.tool) } : {}),
-        });
-        const link = new URL(site.liveUrl);
-        link.searchParams.set("g99r", token);
-        return json(res, 200, {
-          ok: true, url: link.toString(), expiresAt: new Date(exp).toISOString(),
-          siteId: site.siteId, businessName: site.businessName, themeSlug: target.themeSlug, reviewer,
-        });
-      } catch (e) { return json(res, 400, { error: String(e.message || e) }); }
-    }
-
-    // End a review session early. Behind the admin key, because the person who
-    // needs it is whoever just learned a link leaked, not the reviewer holding
-    // it. Takes the link or the raw token, so it can be used by pasting exactly
-    // what was shared.
-    if (p === "/api/review/revoke" && req.method === "POST") {
-      let body = {};
-      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
-      let token = String(body.token || body.url || "").trim();
-      if (/^https?:\/\//i.test(token)) {
-        try { token = new URL(token).searchParams.get("g99r") || ""; } catch (e) { token = ""; }
-      }
-      if (!token) return json(res, 400, { error: "pass the review link or the token itself" });
-      // Report what the token WAS before revoking, so the caller can see they
-      // killed the session they meant to. Read first: after the revoke, the
-      // verifier deliberately refuses to tell anyone anything about it.
-      const was = verifyReviewToken(token);
-      const sig = revokeReviewSession(token, "admin", String(body.reason || ""));
-      return json(res, 200, {
-        ok: true, sig,
-        revoked: was ? { siteId: was.siteId, reviewer: was.reviewer, expiresAt: new Date(was.exp).toISOString() } : null,
-        note: was ? "this link no longer works" : "that token was already expired or invalid — recorded anyway",
-      });
-    }
-
-    // Put the review plugin into a site's repository (PR only — a file that runs
-    // on every request of a client site gets looked at once by a person).
-    if (p === "/api/review/install" && req.method === "POST") {
-      let body = {};
-      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
-      try {
-        const { site } = await resolveReviewSite(body.site || body.siteId || body.businessName);
-        const out = await installReviewPlugin(site, G99_TOOL_PUBLIC_URL);
-        return json(res, 200, { ...out, businessName: site.businessName, repo: site.githubRepo, path: REVIEW_PLUGIN_PATH });
-      } catch (e) { return json(res, 400, { error: String(e.message || e) }); }
-    }
-
-    // Called by the beta site, server-side, to redeem a link. Outside the admin
-    // gate because the token IS the credential. Answers only what the widget has
-    // to render — never the email, the site's repository or anything else.
-    // A GitOps site's widget calls these three routes from the browser, so they
-    // have to answer a preflight. The token is in the query or the body, not a
-    // header, so nothing here needs Allow-Headers beyond Content-Type.
-    if (p.startsWith("/api/webhook/review/") && req.method === "OPTIONS") {
-      const d = verifyReviewToken(u.searchParams.get("t"));
-      // Cannot see the token on a preflight for a POST — the body is not sent —
-      // so allow the preflight itself and let the real request be judged on its
-      // own token. Nothing is disclosed by permitting the preflight: the POST
-      // still fails without a valid, origin-matching token.
-      const origin = String(req.headers.origin || "");
-      if (d && !reviewCors(req, res, d)) return json(res, 403, { ok: false });
-      if (!d && origin) { res.setHeader("Access-Control-Allow-Origin", origin); res.setHeader("Vary", "Origin"); }
-      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      // ngrok-skip-browser-warning is what stops a free tunnel answering the
-      // widget's fetch with its own HTML interstitial instead of JSON. Harmless
-      // everywhere else; the widget sends it unconditionally.
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, ngrok-skip-browser-warning");
-      res.setHeader("Access-Control-Max-Age", "600");
-      return send(res, 204, "text/plain", "");
-    }
-
-    if (p === "/api/webhook/review/verify") {
-      const d = verifyReviewToken(u.searchParams.get("t"));
-      if (!d) return json(res, 200, { ok: false });
-      if (d.origin && !reviewCors(req, res, d)) return json(res, 403, { ok: false });
-      return json(res, 200, { ok: true, reviewer: d.reviewer, siteId: d.siteId, themeSlug: d.themeSlug, exp: d.exp });
-    }
-
-    // A batch of exact text corrections from the widget, forwarded by the site.
-    if (p === "/api/webhook/review/feedback" && req.method === "POST") {
-      let body = {};
-      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
-      const d = verifyReviewToken(body.token);
-      if (!d) return json(res, 401, { ok: false, error: "this review session has expired — ask for a fresh link" });
-      if (d.origin && !reviewCors(req, res, d)) return json(res, 403, { ok: false, error: "this review link does not belong to this site" });
-      if (!reviewBatchAllowed(reviewSig(body.token))) {
-        return json(res, 429, { ok: false, error: "this review link has submitted as many batches as it is allowed — ask for a fresh one" });
-      }
-
-      // Several beta sites share one WordPress install and differ only by which
-      // theme is active. Without this check a session minted for one client
-      // could write corrections into another client's theme — silently, because
-      // the text would match there too.
-      const active = String(body.activeTheme || "").trim();
-      // The check exists because several beta sites share one WordPress install
-      // and differ only by which theme is active — without it, a session minted
-      // for one client could write into another's theme, silently, because the
-      // text matches there too. A GitOps site is its own install with its own
-      // repository, and the theme it serves is a stock one (hello-elementor)
-      // that no session could ever name, so the comparison would reject every
-      // legitimate batch. The binding there is the site itself, not the theme.
-      if (d.kind !== "gitops" && (!active || active !== d.themeSlug)) {
-        console.warn(`review: refused a batch for ${d.siteId} — session theme ${d.themeSlug}, site is serving ${active || "nothing"}`);
-        return json(res, 409, { ok: false, error: "this site is not serving the theme this review link was made for" });
-      }
-
-      // Exact text pairs. `page` is new and optional: the widget now keeps its
-      // queue across navigation, so one submission can carry corrections made on
-      // several pages. An older widget sends none, and the batch's own path is
-      // then right for every item in it.
-      const changes = (Array.isArray(body.changes) ? body.changes : [])
-        .map((c) => ({
-          original: String((c && c.original) || ""),
-          replacement: String((c && c.replacement) || ""),
-          page: String((c && c.page) || body.path || "/"),
-        }))
-        .filter((c) => c.original && c.replacement && c.original !== c.replacement)
-        .slice(0, 40);
-
-      // Design notes — an element id and a sentence about it. Normalised by the
-      // annotation contract rather than here, so the shape lives in one place.
-      const FBS = require("./lib/feedback/schema");
-      const notes = FBS.normaliseBatch(Array.isArray(body.notes) ? body.notes : []).items;
-
-      if (!changes.length && !notes.length) return json(res, 400, { ok: false, error: "no usable changes in this batch" });
-
-      const sig = reviewSig(body.token);
-      const inFlight = [...JOBS.values()].filter((j) => (j.type === "edit" || j.type === "feedback") && j.payload
-        && j.payload.reviewSig === sig && (j.status === "queued" || j.status === "running"));
-      if (inFlight.length >= 3) return json(res, 429, { ok: false, error: "three of your batches are still being applied — give them a moment" });
-
-      try {
-        const localRoot0 = (process.env.REVIEW_LOCAL_REPO || "").trim();
-        let site, target;
-        if (localRoot0) {
-          // A local run touches no repository, so it asks the network for
-          // nothing: the token already names the site and the theme, and that
-          // theme was just checked against the stylesheet the site is actually
-          // serving. Anything else here would make a laptop rehearsal wait out a
-          // 15s NocoDB timeout on every submission — which is exactly what made
-          // WordPress give up at 20s and report "could not reach the build tool".
-          ({ site, target } = reviewTargetFromToken(d));
-          const cached = await getWebsites(false).catch(() => []);
-          const known = cached.find((s) => s.siteId === d.siteId);
-          if (known) site = { ...site, businessName: known.businessName, liveUrl: known.liveUrl || "" };
-        } else if (!reviewPublishAllowed()) {
-          // Publishing to a client repository is opt-in, explicitly. It used to be
-          // the fallback whenever REVIEW_LOCAL_REPO was absent, which meant a
-          // restart that forgot one variable silently turned a local rehearsal
-          // into a pull request that auto-merged to a real site. It did exactly
-          // that once. A missing setting must refuse, not ship.
-          // body.path, not pagePath: this line runs before pagePath is declared
-          // below, so naming it here threw a ReferenceError that the outer catch
-          // turned into an opaque 500 — the reviewer was told "could not be
-          // queued" when the real answer was "this tool is not set up to publish".
-          console.warn(`review: refused — REVIEW_LIVE is switched off and no REVIEW_LOCAL_REPO is set (${changes.length} correction(s), ${notes.length} note(s) from ${d.reviewer} on ${String(body.path || "/").slice(0, 200)})`);
-          return json(res, 409, {
-            ok: false,
-            error: "this build tool is not set up to publish changes — nothing was applied. Ask an engineer to start it in local or live mode.",
-          });
-        } else {
-          try {
-            ({ site, target } = await resolveReviewSite(d.siteId));
-          } catch (e) {
-            console.warn("review: site lookup failed —", e.message);
-            return json(res, 503, { ok: false, error: "could not reach the site directory just now — try again in a moment" });
-          }
-        }
-        const pagePath = String(body.path || "/").slice(0, 200);
-        const workOrder = reviewWorkOrder(changes, { reviewer: d.reviewer, pagePath });
-
-        // Three modes, most cautious first:
-        //   REVIEW_DRY_RUN=on with no local checkout — log the work order, do
-        //     nothing, create no job. For proving the plumbing.
-        //   REVIEW_LOCAL_REPO=<path> — a REAL job, visible in Activity, that
-        //     writes into that checkout and touches no repository. This is the
-        //     rehearsal worth doing: the job system, the guardrails and the
-        //     result on the page are all genuine, only git is absent.
-        //   neither — the live run: clone, PR, CI, auto-merge, deploy.
-        const localRoot = (process.env.REVIEW_LOCAL_REPO || "").trim();
-        if (!localRoot && String(process.env.REVIEW_DRY_RUN || "").toLowerCase() === "on") {
-          console.log(`[review dry-run] ${site.businessName} ${pagePath} — ${changes.length} change(s), ${notes.length} note(s) by ${d.reviewer}:\n`
-            + workOrder.changes.map((c, i) => `  ${i + 1}. "${c.replaces}" -> "${c.literal}" (${c.variants.length} variant spellings)`).join("\n")
-            + notes.map((n, i) => `\n  note ${i + 1}. ${n.page} ${n.elementId}: ${n.note}`).join(""));
-          return json(res, 200, { ok: true, jobId: "dry-run-" + Date.now(), changes: changes.length, notes: notes.length, dryRun: true });
-        }
-
-        // Design notes go to their own runner: resolving an element id in
-        // Elementor JSON and patching that one fragment is a different job from
-        // an exact text swap, and folding it into the edit planner would put a
-        // model in charge of files nobody asked it to touch. A batch that
-        // carries both kinds runs the notes here and the text pairs as an edit
-        // job, so each is applied by the machinery built for it.
-        if (notes.length) {
-          // Write any attached pictures to disk now and carry only the URL into
-          // the job. A multi-megabyte data URL has no business travelling
-          // through the job record, the ledger, or a Gemini prompt.
-          const UP = require("./lib/feedback/upload");
-          for (const n of notes) {
-            if (!n.image) continue;
-            const stored = UP.store(n.image, G99_TOOL_PUBLIC_URL);
-            n.imageUrl = stored ? stored.url : null;
-            n.imageName = stored ? stored.name : null;
-            if (!stored) console.warn(`review: dropped an unreadable attachment on ${n.page} ${n.elementId}`);
-            delete n.image;
-          }
-          const fb = enqueueFeedbackJob({
-            jobId: "fb-" + Date.now(),
-            siteId: site.siteId, businessName: site.businessName, githubRepo: site.githubRepo,
-            kind: target.kind, themeSlug: target.themeSlug, themePath: target.themePath,
-            notes, changes,
-            reviewer: d.reviewer, reviewSig: sig, reviewPath: pagePath,
-            liveUrl: site.liveUrl || "",
-            idempotencyKey: String(body.key || "").slice(0, 64) || null,
-            localApply: localRoot || null,
-            tedTaskId: d.taskId || null,
-          });
-          notify(`🎨 Design review — *${site.businessName}* · ${notes.length} note(s)`
-            + (changes.length ? ` + ${changes.length} text change(s)` : "") + ` from ${d.reviewer}`);
-          return json(res, 200, { ok: true, jobId: fb.draftId, changes: changes.length, notes: notes.length });
-        }
-
-        const job = enqueueEditJob({
-          localApply: localRoot || null,
-          jobId: "edit-" + Date.now(),
-          siteId: site.siteId, businessName: site.businessName, githubRepo: site.githubRepo,
-          kind: target.kind, themeSlug: target.themeSlug, themePath: target.themePath, muPath: target.muPath,
-          // The prompt is only ever read by humans here — the PR body, Slack, the
-          // job page. The work order is what the run actually acts on.
-          prompt: `Content review by ${d.reviewer} on ${pagePath}:\n`
-            + changes.map((c, i) => `${i + 1}. "${c.original}" → "${c.replacement}"`).join("\n"),
-          workOrder,
-          // Exact pairs on a beta site, applied in code with no model involved.
-          // Holding these for approval would make the loop slower than the email
-          // it replaces, for a change that cannot surprise us.
-          forceApproval: false,
-          source: "content-review", requestedBy: d.reviewer, reviewSig: sig,
-          reviewPath: pagePath, liveUrl: site.liveUrl || "",
-          // The task the link was posted on, carried out of the token. Present
-          // only for a link that came from TED, so a hand-minted one still
-          // reports nowhere rather than onto somebody else's thread.
-          tedTaskId: d.taskId || null,
-        });
-        notify(`✍️ Content review — *${site.businessName}* · ${changes.length} correction(s) from ${d.reviewer} on ${pagePath}`);
-        return json(res, 200, { ok: true, jobId: job.draftId, changes: changes.length });
-      } catch (e) {
-        console.warn("review feedback failed:", e.message);
-        return json(res, 500, { ok: false, error: "the change could not be queued" });
-      }
-    }
-
-    // Progress for the widget, scoped to the session that created the job.
-    if (p === "/api/webhook/review/status") {
-      const d = verifyReviewToken(u.searchParams.get("t"));
-      if (!d) return json(res, 401, { ok: false, error: "expired" });
-      if (d.origin && !reviewCors(req, res, d)) return json(res, 403, { ok: false, error: "wrong site" });
-      // A dry run has no job to report on, and leaving the widget spinning on
-      // "Applying…" for a change that will never be applied is a lie the person
-      // reviewing has no way to see through.
-      const wanted = String(u.searchParams.get("job") || "");
-      if (/^dry-run-/.test(wanted)) return json(res, 200, { ok: true, status: "done", dryRun: true });
-      const job = JOBS.get(wanted);
-      if (!job || !job.payload || job.payload.reviewSig !== reviewSig(u.searchParams.get("t"))) {
-        return json(res, 404, { ok: false, error: "unknown job" });
-      }
-      // Step progress, so the widget can count instead of showing one frozen
-      // "Applying..." for the two or three minutes this takes. A run that says
-      // nothing for that long is indistinguishable from one that has died.
-      const steps = Array.isArray(job.steps) ? job.steps : [];
-      const doneCount = steps.filter((s) => s && s.status === "done").length;
-      const running = steps.find((s) => s && s.status === "running");
-      return json(res, 200, {
-        ok: true, status: job.status,
-        error: job.status === "error" ? String(job.error || "").slice(0, 200) : "",
-        steps: steps.length ? {
-          done: doneCount, total: steps.length,
-          // The step being worked on, or the last one finished — never blank
-          // while there is still something to report.
-          label: (running && running.label) || (steps[doneCount - 1] && steps[doneCount - 1].label) || "",
-        } : null,
-        // What the run declined to do and why. Without this the reviewer is told
-        // "live" while one of their corrections was quietly dropped.
-        refused: (job.reviewRefused || []).map((r) => r.reason),
-        // Per-item outcomes, so a design batch can show a tick or a cross against
-        // each note rather than one verdict for the lot. Present only on a
-        // feedback run; a text batch has no per-item state to report.
-        items: Array.isArray(job.feedbackItems) ? job.feedbackItems.slice(0, 40) : null,
-      });
-    }
-
-    // A subtask created by hand in TED, under a client's revision-cycle task,
-    // with a comment on it → the same edit job an email would have started.
-    // Sits outside the admin-key gate and carries its own optional secret, like
-    // the other TED webhooks.
-    //
-    // Deliberately tolerant about where the task id sits in the payload: TED's
-    // comment and task events do not share a shape, and the id is the only
-    // field this needs. Everything that decides whether to run — the parent's
-    // template key, the client, whether it is one of ours — is read back from
-    // TED rather than trusted from the payload.
-    // @TED Content Agent: TED says a request has work (a plan, or an approved
-    // apply). The body carries only the request id; the work is read back from
-    // TED with this tool's own API token, so this route needs no secret of its
-    // own to be safe — a forged call can only start work TED already queued.
     if (p === "/api/webhook/ted-content" && req.method === "POST") {
       let body;
       try { body = JSON.parse((await readBody(req)) || "{}"); }
@@ -22705,10 +21624,14 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, await runPrSmoke(mode, body.repo, body.base));
     }
 
+    // One client and every run of theirs, grouped by the kind of work. Keyed on
+    // the client pool's own site key (the repo), not on NocoDB's websites table.
+    if (p === "/client" || p === "/client.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "client.html")));
+    if (p === "/client.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "client.js")));
     if (p === "/clients" || p === "/clients.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "clients.html")));
     if (p === "/clients.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "clients.js")));
     if (p === "/coverage" || p === "/coverage.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "coverage.html")));
-    if (p === "/review-links" || p === "/review-links.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "review-links.html")));
+
     if (p === "/coverage.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "coverage.js")));
 
     // The durable client pool: every onboarding that reached this tool, with its page
@@ -23454,14 +22377,6 @@ const server = http.createServer(async (req, res) => {
       fs.writeFileSync(path.join(UPLOADS_DIR, name), buf);
       return json(res, 200, { url: "/uploads/" + name, filename: name, kind: kind.kind, bytes: buf.length });
     }
-    // Pictures a reviewer attached, served back so the patched page can point at
-    // them. Same arrangement the generated sites already use for every photo
-    // taken from the reference site — an absolute URL this tool serves.
-    if (p.startsWith("/feedback-uploads/")) {
-      const got = require("./lib/feedback/upload").read(p.slice("/feedback-uploads/".length));
-      if (!got) return send(res, 404, "text/plain", "not found");
-      return send(res, 200, got.mime, got.buf);
-    }
     if (p.startsWith("/uploads/")) {
       const name = p.slice("/uploads/".length);
       if (!/^[a-zA-Z0-9_-]+\.(png|jpe?g|gif|webp|pdf|json|docx)$/.test(name)) return send(res, 404, "text/plain", "not found");
@@ -23582,6 +22497,8 @@ const server = http.createServer(async (req, res) => {
       const A2 = (parent.payload && parent.payload.answers) || body0.answers || {};
       const job = enqueueServicesJob({
         parentDraftId: parent.draftId, businessName: parent.businessName,
+        businessId: parent.businessId || null,
+        betaSiteRepo: parent.repo || null, betaSiteUrl: parent.liveUrl || null,
         answers: A2, referenceUrl: body0.referenceUrl || (parent.payload && parent.payload.referenceWebsite) || "",
       });
       return json(res, 202, { jobId: job.draftId, monitor: "/jobs" });
@@ -24840,32 +23757,6 @@ const server = http.createServer(async (req, res) => {
     //
     // A rehearsal surface, not a product: it exists so the delivery path can be
     // proven before a thousand client sites are asked to run it.
-    if (p === "/preview/gitops-review") {
-      const site = u.searchParams.get("site") || "https://nuvoaestheticsclinic.gogroth.com";
-      const page = u.searchParams.get("page") || "/";
-      let html;
-      try {
-        const r = await fetch(new URL(page, site).toString());
-        html = await r.text();
-      } catch (e) { return json(res, 502, { error: "could not fetch " + site + ": " + e.message }); }
-      // Strip the site's own copy of the widget first. This preview exists to
-      // exercise the CURRENT code, and now that the widget ships to real sites
-      // the fetched page brings its own — an older one, which loads first,
-      // claims the DOM and quietly makes every test here a test of what is
-      // already deployed.
-      html = html.replace(/<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?Growth99 review loader[\s\S]*?<\/script>/gi, "");
-      const { reviewSnippetSource } = require("./lib/feedback/loader");
-      // The FULL snippet, widget included — the same bytes the site gets, so
-      // what is proven here is what ships.
-      const snippet = reviewSnippetSource({ toolUrl: `http://localhost:${PORT}`, siteId: "preview" });
-      // <base> so the page's own relative assets still resolve to the real site,
-      // and the loader last so it sees the finished DOM.
-      const head = `<base href="${new URL(page, site).toString()}">`;
-      html = html.replace(/<head([^>]*)>/i, `<head$1>${head}`);
-      html = html.replace(/<\/body>/i, `<script>${snippet}</script></body>`);
-      return send(res, 200, "text/html", html);
-    }
-
     if (p.startsWith("/preview/")) {
       const f = path.join(GEN, p.slice(9).replace(/[^a-z0-9_-]/gi, "") + ".html");
       if (fs.existsSync(f)) return send(res, 200, "text/html", fs.readFileSync(f));
@@ -24905,23 +23796,6 @@ if (require.main === module) {
   // applied", and leaving the reviewer's panel polling a job nobody is working
   // on. The lock does time out after fifteen minutes, but the batch never does.
   //
-  // Nothing that was running can have survived this process starting, so on boot
-  // every such batch is dead by definition and is closed out here.
-  (function reapOrphanedFeedbackBatches() {
-    try {
-      const store = require("./lib/feedback/store");
-      const orphans = store.unfinishedBatches();
-      for (const b of orphans) {
-        store.updateBatch(b.id, { status: "error", error: "the build tool restarted while this batch was being applied" });
-        if (b.repo) store.releaseRepoLock(b.repo, b.id);
-      }
-      if (orphans.length) {
-        console.log(`feedback: closed ${orphans.length} batch(es) left running by a previous process`);
-      }
-    } catch (e) {
-      console.warn("feedback: could not check for interrupted batches — " + e.message);
-    }
-  })();
 
   // Say at boot whether the GitHub CLI is here. Every repository write in this
   // file goes through it — clone, pull request, merge, Actions — and when it is
@@ -24950,18 +23824,6 @@ if (require.main === module) {
     console.log(webhookSecret("TED_SUBTASK_WEBHOOK_SECRET")
       ? `TED subtask webhook: armed at ${G99_TOOL_PUBLIC_URL || "(G99_TOOL_PUBLIC_URL unset)"}/api/webhook/ted-subtask — TED must send x-webhook-secret`
       : "TED subtask webhook: DISABLED — neither TED_SUBTASK_WEBHOOK_SECRET nor WEBHOOK_SECRET is set, so the endpoint refuses every caller and requests arrive only via the poll");
-  }
-  // Say which mode content review is in, at boot, every time. The one thing that
-  // must never be ambiguous is whether a reviewer's correction ends up in a local
-  // checkout or in a pull request against a client's repository.
-  {
-    const localRepo = (process.env.REVIEW_LOCAL_REPO || "").trim();
-    const live = reviewPublishAllowed();
-    console.log(localRepo
-      ? `content review: LOCAL — corrections written to ${localRepo}; nothing is cloned, pushed or merged`
-      : live
-        ? "content review: LIVE — corrections open a pull request and auto-merge to the client repository"
-        : "content review: OFF — REVIEW_LIVE is switched off, so submissions are refused (unset it to publish, or set REVIEW_LOCAL_REPO for a local run)");
   }
   // The same must never be ambiguous for a typed request. Printed loudly because
   // this mode makes every edit stop short of the repository — useful for a

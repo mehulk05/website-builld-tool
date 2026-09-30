@@ -37,11 +37,17 @@ function clientMeta(j) {
   ].filter(Boolean).join("");
   return bits ? `<div class="cmeta">${bits}</div>` : "";
 }
+// The chips name the four kinds of work people talk about. Which category a run
+// belongs to is decided once on the server (lib/history/record.js categoryOf) and
+// carried on the run itself, so this screen and the client page cannot drift —
+// which is how two chips ended up matching nothing that is ever run.
 function match(j) {
   if (QUERY && !((j.businessName || "") + " " + title(j)).toLowerCase().includes(QUERY)) return false;
   if (FILTER === "all") return true;
   if (FILTER === "attention") return needsYou(j) || j.status === "error";
-  return j.type === FILTER;
+  // The run's own category, with the raw type as a fallback so an older bookmark
+  // or a hand-typed ?f=build keeps working.
+  return j.category === FILTER || j.type === FILTER;
 }
 
 

@@ -28,6 +28,12 @@
     border-radius: 6px; padding: 2px 8px; white-space: nowrap;
     max-width: 260px; overflow: hidden; text-overflow: ellipsis;
   }
+  /* The filter row is wider than a phone screen. Scroll it on its own rather
+     than letting it widen the page: a sideways-scrolling Activity list made the
+     run rows impossible to read on mobile. */
+  #filters { overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  #filters::-webkit-scrollbar { display: none; }
+  #filters button { flex: none; }
 </style>
 </head>
 <body data-title="Activity">
@@ -42,11 +48,10 @@
   <div class="bar-row">
     <div class="seg" id="filters" role="group" aria-label="Filter runs">
       <button data-f="all" class="on" aria-pressed="true">All</button>
-      <button data-f="edit" aria-pressed="false">Edits</button>
-      <button data-f="build" aria-pressed="false">Builds</button>
-      <button data-f="enrich" aria-pressed="false">Enrichments</button>
-      <button data-f="enhancement" aria-pressed="false">Designer</button>
-      <button data-f="pre-release" aria-pressed="false">Pre-release</button>
+      <button data-f="beta" aria-pressed="false">Beta site</button>
+      <button data-f="service-pages" aria-pressed="false">Service pages</button>
+      <button data-f="content" aria-pressed="false">Content</button>
+      <button data-f="revision" aria-pressed="false">Revisions</button>
       <button data-f="attention" aria-pressed="false">Needs you</button>
     </div>
     <label for="search" class="vh">Search runs by site</label>

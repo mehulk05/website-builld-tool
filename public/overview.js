@@ -55,9 +55,15 @@ function renderKpis(sites, jobs, audits, summary) {
     kpiCard("Running now", runningCount, approvals.length
       ? `<span class="dot attention"></span>${approvals.length} need${approvals.length === 1 ? "s" : ""} approval`
       : `<span>${queuedCount} queued</span>`, runningCount ? "var(--accent)" : ""),
-    kpiCard("Avg CRO score", avg == null ? "—" : avg, scored.length
-      ? `<span>${scored.length} of ${sites.length} audited</span>`
-      : `<span>Run an audit from a site page</span>`, avg == null ? "" : croColor(avg)),   // 28px bold — display size
+    // Avg CRO only while something has actually been audited. /api/site-audits
+    // has been returning {} in production, so this tile showed a permanent "—"
+    // and took a quarter of the strip with it. With no scores, spend the slot on
+    // the run counts, which are already loaded and always true.
+    scored.length
+      ? kpiCard("Avg CRO score", avg, `<span>${scored.length} of ${sites.length} audited</span>`, croColor(avg))   // 28px bold — display size
+      : kpiCard("Runs recorded", summary ? summary.total : jobs.length, failed.length
+        ? `<span>${failed.length} failed</span>`
+        : `<span>None failed</span>`),
     kpiCard("Needs attention", attention, attention
       ? `<span>${approvals.length} approval · ${failed.length} failed</span>`
       : `<span>Everything looks healthy</span>`, attention ? "var(--warn)" : "var(--good)"),
@@ -143,6 +149,12 @@ function renderAttention(sites, jobs, summary) {
 
 function renderHealth(sites, audits) {
   if (!sites.length) { $("health").innerHTML = `<p class="empty">No websites in NocoDB yet.</p>`; return; }
+  // A list of dashes is worse than saying so. When nothing has been audited the
+  // rows carried no score, no delta and no reason — six lines that looked broken.
+  if (!sites.some((s) => typeof (audits[s.siteId] || {}).overall === "number")) {
+    $("health").innerHTML = `<p class="empty">No CRO audits yet. Open a site and run one to see scores here.</p>`;
+    return;
+  }
   $("health").innerHTML = sites.slice(0, 6).map((s) => {
     const a = audits[s.siteId] || {};
     const cro = typeof a.overall === "number" ? a.overall : null;
