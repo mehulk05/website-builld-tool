@@ -17899,7 +17899,13 @@ function fixBusinessNameEverywhere(root, businessName, wrongNames) {
     const abs = path.join(res, rel);
     return [abs, fs.existsSync(abs) ? fs.readFileSync(abs) : null];
   }));
-  const siteName = GP.fixSiteName(root, correct, wrongs);        // writes only on a match
+  // The site title is NOT changed here. A deploy applies site.json with nobody
+  // logged in, and Elementor copies a new title into its Kit only for a user who
+  // may edit it — so the whole release is refused ("Access denied.", prodteam
+  // d2191f80, 30 Sep). The build push already leaves blogname alone for the same
+  // reason. It is reported for a person to change in WordPress instead.
+  const title = String(GP.siteJson(root).blogname || "").trim();
+  const siteName = { changed: [], manual: title && title !== correct && wrongs.some((w) => GP.sameName(title, w)) ? title : "" };
   const settings = GP.fixNamedSettings(root, correct, wrongs);
   if (!plan.length && !siteName.changed.length && !settings.changed.length) {
     return { changed: [], note: `"${wrongs.join('" / "')}" appears only in code or URLs — left alone` };
@@ -17920,8 +17926,9 @@ function fixBusinessNameEverywhere(root, businessName, wrongNames) {
       note: `the old name could not be changed in ${failed.length} place(s) (${failed.slice(0, 3).join(", ")}), so it was changed nowhere` };
   }
   const where = [plan.length ? `${total} place(s) across ${plan.length} page(s), templates and posts` : "",
-    siteName.changed.length ? "the site title" : "", settings.changed.length ? "the SEO site name" : ""].filter(Boolean).join(", ");
-  return { changed: [...new Set(changed)], note: `"${wrongs.join('" / "')}" → "${correct}" in ${where}` };
+    settings.changed.length ? "the SEO site name" : ""].filter(Boolean).join(", ");
+  return { changed: [...new Set(changed)], siteTitle: siteName.manual,
+    note: `"${wrongs.join('" / "')}" → "${correct}" in ${where}` };
 }
 // ---- redirects ---------------------------------------------------------------
 // Renaming a URL without a redirect throws away every inbound link and every
@@ -19516,7 +19523,7 @@ function imgName(p) { return String(p || "").split("?")[0].split("/").pop() || S
 // this order: what was checked, what was found, and what happens next. No file
 // names, settings or internal wording; the technical detail stays in the full
 // report linked from the job page.
-const VERDICT_WORDS = { "Pass": "Passed", "Fixed": "Fixed", "Fix ready": "Fix ready (test run)", "Needs attention": "Needs attention", "Skipped": "Not applicable", "Not run": "Not checked" };
+const VERDICT_WORDS = { "Pass": "Passed", "Fixed": "Fixed", "Fix ready": "Fix ready (test run)", "Needs attention": "Needs attention", "Skipped": "Not applicable", "Not run": "Not checked", "Not live": "Fixed in the code, not live yet" };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
 const sentence = (s) => { const t = String(s || "").trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1).replace(/\.?$/, ".") : ""; };
 function psiLine(r) {
@@ -19636,6 +19643,7 @@ function plainWords(s) {
     .replace(/\b(elementor|resource|seo)\.json\b/gi, "page file");
 }
 function whatNext(verdict, dry, decisions) {
+  if (verdict === "Not live") return "The fix is made, but the website refused the update, so visitors do not see it yet. A developer needs to look at the failed deploy.";
   if (dry) return verdict === "Fix ready" ? "These fixes are ready, but this was a test run, so nothing on the site was changed." : "This was a test run, so nothing on the site was changed.";
   if (verdict === "Pass" || verdict === "Skipped") return "Nothing to do.";
   if (verdict === "Fixed") return "Nothing to do — already fixed on the beta site.";
@@ -19685,8 +19693,16 @@ const CHECK_FINDING_TASKS = {
 function checklistItemReport(job, item) {
   const dry = !!(job.payload && job.payload.dryRun);
   const tasks = (job.prTasks || []).filter((t) => item.labels.includes(t.label));
-  const findings = (job.prFindings || []).filter((f) => item.slugs.includes(f.task));
-  const verdict = checklistVerdict(tasks, dry, findings);
+  // Once the name has been rewritten everywhere, the audit's earlier "this page
+  // names the brand as …" lines describe a state that no longer exists (and read
+  // as nonsense: 'names the brand as "Test Home The"'). Only what is still left
+  // for a person — the site title — stays.
+  const nameFixed = tasks.some((t) => t.label === "Business name" && t.status === "fixed");
+  const findings = (job.prFindings || []).filter((f) => item.slugs.includes(f.task)
+    && !(nameFixed && f.task === "business-name" && !f.siteTitle));
+  let verdict = checklistVerdict(tasks, dry, findings);
+  // Merged but refused by the site: a fix nobody can see is not "Fixed".
+  if (job.deployRejected && verdict === "Fixed") verdict = "Not live";
   if (item.key === "images" && (job.imageRows || []).length) {
     return { verdict, text: imageItemReport(job, item, verdict) };
   }
@@ -19774,7 +19790,9 @@ async function postChecklistToTed(job) {
     // run dies at step 4 the checks after it never happened, and closing those
     // would claim a check was performed that was not. They stay open, which also
     // stops the release task closing over a half-finished run.
-    if (!dry && report.verdict !== "Not run") {
+    // Left open when the site refused the release: the check ran, but its fix
+    // is not live, and a closed subtask would say the work is done.
+    if (!dry && report.verdict !== "Not run" && !job.deployRejected) {
       const r = await tedUpdateTask(taskId, { aiAssigned: true, status: "Completed" });
       if (r.ok) job.checklistClosed = (job.checklistClosed || 0) + 1;
       else console.warn(`pre-release: could not close subtask ${taskId}: ${r.reason}`);
@@ -19811,7 +19829,7 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   const indexed = scoped ? PRE_RELEASE_CHECKLIST.filter((i) => scoped.has(i.key)) : PRE_RELEASE_CHECKLIST;
   if (phase !== "interim" && Object.keys(results).length) {
     const tally = (v) => indexed.filter((i) => results[i.key] === v).length;
-    const counts = [["Passed", tally("Pass")], [dry ? "Fix ready" : "Fixed", tally(dry ? "Fix ready" : "Fixed")],
+    const counts = [["Passed", tally("Pass")], [dry ? "Fix ready" : "Fixed", tally(dry ? "Fix ready" : "Fixed")], ["Fixed, not live yet", tally("Not live")],
       ["Needs attention", tally("Needs attention")], ["Not applicable", tally("Skipped")], ["Not checked", indexed.filter((i) => !results[i.key] || results[i.key] === "Not run").length]]
       .filter(([, n]) => n).map(([w, n]) => `${w}: ${n}`).join(" · ");
     lines.push("", counts, "");
@@ -19829,7 +19847,7 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   if (extra) lines.push("", extra);
   // Say what the run is about to do to the ticket, in the comment that does it.
   // Nobody should have to infer a status change from the sidebar.
-  if (phase === "final" && !dry && !scoped) {
+  if (phase === "final" && !dry && !scoped && !job.deployRejected) {
     lines.push("", job.prUrl
       ? "The fixes are published to the beta site, so this task is now marked Completed."
       : "Nothing was published, so this task stays open.");
@@ -19884,6 +19902,10 @@ async function closeTedTaskIfFinal(job, taskId, phase) {
   //
   // An errored run with a PR still closes, for the same reason: the branch is in.
   // What went wrong is in the comment posted immediately above this call.
+  if (job.deployRejected) {
+    console.log(`TED task ${taskId} left open - merged, but the site refused the release (${job.deployRejected})`);
+    return;
+  }
   if (!job.prUrl) {
     console.log(`TED task ${taskId} left open - no pull request was opened (${job.error || "unknown"})`);
     return;
@@ -20127,6 +20149,12 @@ async function runPerformPrJob(job) {
         ? fixBusinessNameEverywhere(tmp, contentName, [facts.name, ...GP.siteNames(tmp)])
         : fixBusinessName(themeAbs, contentPages, contentName, facts.name, P.themePath);
       record("Business name", nameFix, "business-name");
+      // What the deploy cannot do, written down for the person who can.
+      if (nameFix.siteTitle) {
+        job.prFindings.push(prFinding("business-name", "medium", "(site title)",
+          `The site title still reads "${nameFix.siteTitle}". Change it to "${contentName}" in WordPress → Settings → General → Site Title`,
+          { found: nameFix.siteTitle, expected: contentName, fix: "proposed", outcome: OUTCOME.DECISION, siteTitle: true }));
+      }
     }
     // Redirect map first, then the rename that depends on it.
     if (wantsLabel("Location + URL structure")) {
@@ -20353,6 +20381,9 @@ async function runPerformPrJob(job) {
       await sleep(10000);
     }
     fs.rmSync(tmp, { recursive: true, force: true });
+    // Remembered so a failure after this point can be told apart: the code is
+    // in the branch, but whether the site took it is still open.
+    job.merged = merged;
     // Not merged, but the audit is still the point of the run. Publish what we
     // found and stop before the live-verification phase, which needs the deploy.
     if (!merged) {
@@ -20430,6 +20461,10 @@ async function runPerformPrJob(job) {
       }
       console.error(`perform-pr job ${job.draftId} failed:`, e.message);
       notify(`Perform PR failed for *${job.businessName}*: ${e.message}`);
+      // Merged, then the site refused the release (prodteam, 30 Sep: "the control
+      // plugin rejected d2191f80: Access denied."). Nothing is live, and every
+      // comment must say so instead of "Fixed — already fixed on the beta site".
+      if (job.merged) job.deployRejected = String(e.message || "the site did not accept the update");
     }
     // A run that died at step 7 still learned something at steps 3–5. Publishing
     // the partial report is strictly better than losing the findings.
@@ -20441,7 +20476,9 @@ async function runPerformPrJob(job) {
     try {
       if ((job.prTasks || []).length && Object.keys(job.checklistSubtasks || {}).length) {
         await postChecklistToTed(job);
-        await postPerformPrToTed(job, `The run stopped before finishing: ${job.error || "unknown error"}`);
+        await postPerformPrToTed(job, job.deployRejected
+          ? `The website refused the update (${job.deployRejected.replace(/^the control plugin rejected [0-9a-f]+: /i, "")}), so none of the fixes are live yet. A developer needs to look at the failed deploy; this task stays open until then.`
+          : `The run stopped before finishing: ${job.error || "unknown error"}`);
       }
     } catch (e2) { console.warn("pre-release: could not post the checklist after a failed run:", e2.message); }
   } finally {
