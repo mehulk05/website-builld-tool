@@ -111,13 +111,25 @@ function runRow(j, client) {
     j.type === "build" && j.status === "done"
       ? `<a class="btn sm" href="/artifact?draftId=${encodeURIComponent(j.draftId)}">Upload design</a>` : "",
     j.prUrl ? `<a class="btn sm" href="${esc(j.prUrl)}" target="_blank" rel="noopener">PR ↗</a>` : "",
+    // Only when the file is still there: reports live on the container disk.
+    j.reportUrl && j.reportReady ? `<a class="btn sm" href="${esc(j.reportUrl)}" target="_blank" rel="noopener">Report</a>` : "",
   ].filter(Boolean).join("");
+  const warns = [...(j.agentWarnings || []), ...(j.serviceWarnings || [])].map(String);
+  // A service-pages run said only "Done". Which pages it made is the answer
+  // to "what did that run do", and each links to the page on the beta site.
+  const made = j.type === "services" || j.type === "enrich" ? (j.newPageSlugs || []) : [];
+  const base = String(client.betaSite || "").replace(/\/+$/, "");
   return `<div class="run">
     <span class="bar" style="background:${st.bar}"></span>
     <span class="mid">
       <a class="t" href="/job?id=${encodeURIComponent(j.draftId)}">${esc(runTitle(j))}${ver ? ` · V${esc(ver)}` : ""}</a>
       <span class="s">${esc(meta || jobStepLabel(j))}</span>
       ${j.error ? `<span class="s err">${esc(String(j.error).slice(0, 140))}</span>` : ""}
+      ${made.length ? `<span class="made">${made.map((pg) => base
+    ? `<a href="${esc(base + "/" + encodeURIComponent(pg.slug) + "/")}" target="_blank" rel="noopener">${esc(pg.label || pg.slug)}</a>`
+    : `<span>${esc(pg.label || pg.slug)}</span>`).join("")}</span>` : ""}
+      ${warns.length ? `<details class="warns"><summary>⚠ ${warns.length} warning${warns.length === 1 ? "" : "s"}</summary>
+        <ul>${warns.slice(0, 20).map((w) => `<li>${esc(w)}</li>`).join("")}${warns.length > 20 ? `<li>…and ${warns.length - 20} more on the run page</li>` : ""}</ul></details>` : ""}
       ${acts ? `<span class="rowacts">${acts}</span>` : ""}
     </span>
     <span class="pill ${st.cls}">${esc(st.label)}</span>
@@ -232,6 +244,13 @@ function render(client, runs, strayed, arts) {
     ? `${client.pagesBuilt} of ${client.pagesPlanned} pages`
     : "no page plan recorded";
 
+  // Of six "Done" builds, which one is the beta site now? The newest finished
+  // build with a stored version. Called "latest build", not "live": a later
+  // edit or designer upload can change the site without a new build.
+  const newestFirst = [...runs].sort((a, b) => String(b.finishedAt || b.createdAt || "").localeCompare(String(a.finishedAt || a.createdAt || "")));
+  const latest = newestFirst.find((j) => j.type === "build" && j.status === "done" && j._histVersion);
+  const latestSite = latest ? urlKey(runKeys(latest).url || client.betaSite) : "";
+  const oldSite = (newestFirst.map((j) => j.existingWebsite || (j.payload || {}).existingWebsite).find(Boolean)) || "";
   const histHref = client.betaSite ? `/history?client=${encodeURIComponent(urlKey(client.betaSite))}` : "";
   const covHref = client.betaSite ? `/coverage?url=${encodeURIComponent(client.betaSite)}` : "";
 
@@ -243,7 +262,10 @@ function render(client, runs, strayed, arts) {
         <span class="links">
           ${client.betaSite ? `<a href="${esc(client.betaSite)}" target="_blank" rel="noopener">${esc(host(client.betaSite))}</a>` : `<span>No beta site recorded</span>`}
           ${client.repo ? `<a href="https://github.com/${esc(client.repo)}" target="_blank" rel="noopener">${esc(client.repo)}</a>` : ""}
+          ${oldSite ? `<a href="${esc(oldSite)}" target="_blank" rel="noopener" title="The client's own website, which the beta site was built from">Current site: ${esc(host(oldSite))}</a>` : ""}
         </span>
+        ${latest ? `<span class="latest">Latest build <b>V${esc(latest._histVersion)}</b> · ${esc(stamp(latest.finishedAt || latest.startedAt || latest.createdAt))}
+          ${latestSite ? `<a href="/preview/${encodeURIComponent(latestSite)}/v${encodeURIComponent(latest._histVersion)}/" target="_blank" rel="noopener">preview</a>` : ""}</span>` : ""}
       </span>
     </div>
 

@@ -21012,6 +21012,15 @@ const server = http.createServer(async (req, res) => {
         ? [...JOBS.values()].filter(mine).map((j) => HISTORY.slimJob(j, HISTORY_DB.LIST_OMIT, HISTORY_DB.PAYLOAD_OMIT))
         : [];
       const list = HISTORY.mergeJobRuns(stored, live);
+      // Reports are written to this container's disk and do not survive a
+      // redeploy, unlike the zip (rebuilt from Postgres). Say which still exist
+      // so a screen offers only the links that open.
+      for (const j of list) {
+        if (j && j.reportUrl) {
+          const f = path.join(GEN, "reports", String(j.reportUrl).split("/").pop().replace(/[^a-zA-Z0-9._-]/g, ""));
+          j.reportReady = fs.existsSync(f);
+        }
+      }
       // "0 runs recorded" on a tool that has run sixty is the exact bug job_runs
       // was built to fix, and a dropped connection reintroduces it. Checked only
       // when memory is empty too — a live job is worth showing regardless.
