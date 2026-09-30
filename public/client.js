@@ -242,7 +242,7 @@ function render(client, runs, strayed, arts) {
     : (client.pagesBuilt != null ? String(client.pagesBuilt) : "—");
   const covSub = client.pagesBuilt != null && client.pagesPlanned != null
     ? `${client.pagesBuilt} of ${client.pagesPlanned} pages`
-    : "no page plan recorded";
+    : "not scanned yet";
 
   // Of six "Done" builds, which one is the beta site now? The newest finished
   // build with a stored version. Called "latest build", not "live": a later
@@ -252,7 +252,11 @@ function render(client, runs, strayed, arts) {
   const latestSite = latest ? urlKey(runKeys(latest).url || client.betaSite) : "";
   const oldSite = (newestFirst.map((j) => j.existingWebsite || (j.payload || {}).existingWebsite).find(Boolean)) || "";
   const histHref = client.betaSite ? `/history?client=${encodeURIComponent(urlKey(client.betaSite))}` : "";
-  const covHref = client.betaSite ? `/coverage?url=${encodeURIComponent(client.betaSite)}` : "";
+  // The stored scan, not the old live crawl: that one took the beta URL as the
+  // client's own site and read the beta as if it were the live one.
+  const covHref = client.betaSite
+    ? "/scan?" + new URLSearchParams({ client: client.betaSite, live: oldSite, name: client.client || "", repo: client.repo || "" })
+    : "";
 
   $("wrap").innerHTML = `
     <div class="head">
