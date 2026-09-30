@@ -168,7 +168,7 @@ function serve(routes) {
       const hits = text.match(re) || [];
       assert.deepStrictEqual(hits, ["BeautyCo", "Beauty Co", "beauty-co"]);
     });
-    await t("the rename reaches pages, templates, posts, the site title and the SEO names", () => {
+    await t("the rename reaches pages, templates, posts and the SEO names — the site title is left for a person", () => {
       const r = S.fixBusinessNameEverywhere(root, "QA Test Clinic", ["Beauty Co", ...GP.siteNames(root)]);
       assert.ok(r.changed.length, r.note);
       const read = (rel) => fs.readFileSync(path.join(root, "resources", rel), "utf8");
@@ -176,7 +176,10 @@ function serve(routes) {
         assert.ok(!/BeautyCo|Beauty Co/.test(read(rel).replace(/beautyco(raleigh)?\.|@beautyco/gi, "")), rel + " still has the old name");
         assert.match(read(rel), /QA Test Clinic/);
       }
-      assert.strictEqual(JSON.parse(read("site.json")).blogname, "QA Test Clinic");
+      // prodteam d2191f80: changing blogname in a deploy makes Elementor refuse
+      // the whole release ("Access denied."). It stays, and is handed to a person.
+      assert.strictEqual(JSON.parse(read("site.json")).blogname, "BeautyCo");
+      assert.strictEqual(r.siteTitle, "BeautyCo");
       const rm = JSON.parse(read("rank-math-settings.json")).titles;
       assert.strictEqual(rm.knowledgegraph_name, "QA Test Clinic");
       assert.strictEqual(rm.website_name, "QA Test Clinic");
@@ -291,6 +294,44 @@ function serve(routes) {
     const drop = new Set(["beautyco", "raleigh", "nc"]);
     assert.strictEqual(S.fileSubject("Meet-The-Team-At-BeautyCo-In-Raleigh-NC-Updated.webp", drop), "meet-team");
     assert.strictEqual(S.fileSubject("home-qa-test-in-raleigh-nc-alt-alt-alt-alt.svg", new Set(["home"])), "qa-test");
+  });
+  console.log("\nmerged, but the site refused the release");
+  {
+    const social = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "social");
+    const base = () => ({ prTasks: [{ label: "Social sharing image", status: "fixed", detail: "" }], prFindings: [], payload: {}, draftId: "perform-pr-1", prUrl: "https://github.com/x/y/pull/1" });
+    await t("a fix that never went live is not called Fixed", () => {
+      const job = { ...base(), deployRejected: "the control plugin rejected d2191f80: Access denied." };
+      const r = S.checklistItemReport(job, social);
+      assert.strictEqual(r.verdict, "Not live");
+      assert.match(r.text, /^Social Sharing Image: Fixed in the code, not live yet/);
+      assert.match(r.text, /the website refused the update/);
+      assert.ok(!/already fixed on the beta site/.test(r.text), r.text);
+    });
+    await t("the same fix after a good deploy is still Fixed", () => {
+      const r = S.checklistItemReport(base(), social);
+      assert.strictEqual(r.verdict, "Fixed");
+      assert.match(r.text, /already fixed on the beta site/);
+    });
+    await t("the release task is not closed when the site refused the release", async () => {
+      let closed = false;
+      const real = global.fetch;
+      global.fetch = async () => { closed = true; return { ok: true, headers: { get: () => "application/json" }, text: async () => "{}" }; };
+      try { await S.closeTedTaskIfFinal({ ...base(), deployRejected: "Access denied." }, "62716", "final"); }
+      finally { global.fetch = real; }
+      assert.strictEqual(closed, false);
+    });
+  }
+  await t("the site-title to-do is the only name line left once the rename is done", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "identity");
+    const job = { payload: {}, draftId: "x",
+      prTasks: [{ label: "Business name", status: "fixed", detail: "x" }, { label: "Contact details", status: "pass", detail: "" }],
+      prFindings: [
+        { task: "business-name", page: "about", message: 'Page names the brand as "Test Home The" but never as "QA"', outcome: "decision" },
+        { task: "business-name", page: "(site title)", message: 'The site title still reads "BeautyCo". Change it to "QA" in WordPress → Settings → General → Site Title', outcome: "decision", siteTitle: true },
+      ] };
+    const { text } = S.checklistItemReport(job, item);
+    assert.ok(!/Test Home The/.test(text), text);
+    assert.match(text, /Settings → General → Site Title/);
   });
   await t("a PageSpeed test that did not finish says so plainly", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "pagespeed");
