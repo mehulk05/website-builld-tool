@@ -71,18 +71,120 @@ function runTitle(j) {
   return byType[j.type] || ("Run · " + j.type);
 }
 
-function runRow(j) {
+// "28 Sep, 2:09 pm" — six identical "Beta site build · Done" rows told nobody
+// which one they were looking at, and a relative "2d ago" does not either.
+const stamp = (t) => {
+  const d = new Date(t);
+  if (isNaN(d)) return "";
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + ", "
+    + d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+};
+
+function took(j) {
+  const a = Date.parse(j.startedAt || j.createdAt || ""), b = Date.parse(j.finishedAt || "");
+  if (!a || !b || b < a) return "";
+  const m = Math.round((b - a) / 60000);
+  return m < 1 ? "under a minute" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+// A row is a div, not a link, because it now carries its own buttons and a
+// button inside an <a> is invalid and clicks through to the wrong place.
+function runRow(j, client) {
   const st = jobState(j);
   const when = j.finishedAt || j.startedAt || j.receivedAt || j.createdAt;
-  return `<a class="run" href="/job?id=${encodeURIComponent(j.draftId)}">
+  const ver = j._histVersion;
+  const pages = Array.isArray(j.pages) ? j.pages.length : 0;
+  const meta = [
+    when ? stamp(when) : "",
+    took(j),
+    pages ? `${pages} page${pages === 1 ? "" : "s"}` : "",
+    j.engine || "",
+  ].filter(Boolean).join(" · ");
+  // The version lives under the beta site the run went to, which is this
+  // client's for every run shown here (strays are drawn by strayRow instead).
+  const site = urlKey(runKeys(j).url || client.betaSite);
+  const acts = [
+    ver && site ? `<a class="btn sm" href="/preview/${encodeURIComponent(site)}/v${encodeURIComponent(ver)}/" target="_blank" rel="noopener">Preview V${esc(ver)}</a>` : "",
+    // Served from Postgres when the container's copy is gone, so this still
+    // works for a run from before the last deploy.
+    j.zipUrl ? `<a class="btn sm" href="${esc(j.zipUrl)}">Download zip</a>` : "",
+    j.type === "build" && j.status === "done"
+      ? `<a class="btn sm" href="/artifact?draftId=${encodeURIComponent(j.draftId)}">Upload design</a>` : "",
+    j.prUrl ? `<a class="btn sm" href="${esc(j.prUrl)}" target="_blank" rel="noopener">PR ↗</a>` : "",
+  ].filter(Boolean).join("");
+  return `<div class="run">
     <span class="bar" style="background:${st.bar}"></span>
     <span class="mid">
-      <span class="t">${esc(runTitle(j))}</span>
-      <span class="s">${esc(jobStepLabel(j))}${j.error ? " · " + esc(String(j.error).slice(0, 90)) : ""}</span>
+      <a class="t" href="/job?id=${encodeURIComponent(j.draftId)}">${esc(runTitle(j))}${ver ? ` · V${esc(ver)}` : ""}</a>
+      <span class="s">${esc(meta || jobStepLabel(j))}</span>
+      ${j.error ? `<span class="s err">${esc(String(j.error).slice(0, 140))}</span>` : ""}
+      ${acts ? `<span class="rowacts">${acts}</span>` : ""}
     </span>
-    <span class="when">${esc(when ? relTime(when) : "")}</span>
     <span class="pill ${st.cls}">${esc(st.label)}</span>
-  </a>`;
+  </div>`;
+}
+
+// Designer uploads for this client, newest first. Approving ships to the beta
+// site, so it stays on the artifact screen that already does it — this lists
+// what exists and where it stands, and links there.
+const ART_STATUS = {
+  validated: ["accent", "To approve"],
+  shipped: ["good", "Shipped"],
+  rejected: ["bad", "Rejected"],
+  replaced: ["", "Replaced"],
+};
+
+// The same rule the clients-list badge uses (clientsAwaitingDesigner): an
+// upload is only waiting if it is the newest for its run and newer than the
+// last thing shipped for this client. Otherwise this section said "2 waiting"
+// beside a badge saying 1.
+function markReplaced(arts) {
+  const lastShip = arts.filter((a) => a.status === "shipped" && a.shippedAt).map((a) => a.shippedAt).sort().pop() || "";
+  const newest = new Map();
+  for (const a of arts) {
+    const cur = newest.get(a.draftId);
+    if (!cur || String(a.createdAt) > String(cur.createdAt)) newest.set(a.draftId, a);
+  }
+  return arts.map((a) => (a.status === "validated" && (newest.get(a.draftId) !== a || (lastShip && String(a.createdAt) < lastShip))
+    ? { ...a, status: "replaced" } : a));
+}
+function artifactRow(a) {
+  const [cls, label] = ART_STATUS[a.status] || ["", a.status || "unknown"];
+  const firstPage = (a.pages || [])[0];
+  const errs = ((a.report || {}).errors || []).join("; ");
+  const meta = [
+    a.createdAt ? stamp(a.createdAt) : "",
+    a.uploadedBy || "",
+    (a.pages || []).length ? `${a.pages.length} page(s)` : "",
+    a.status === "validated" && !a.onDisk ? "files gone after a redeploy — upload the zip again" : "",
+    a.shippedAt ? `shipped ${stamp(a.shippedAt)}${a.version ? " as V" + a.version : ""}` : "",
+  ].filter(Boolean).join(" · ");
+  const acts = [
+    firstPage && a.status !== "rejected" && a.onDisk ? `<a class="btn sm" href="${esc(firstPage.previewUrl)}" target="_blank" rel="noopener">Preview</a>` : "",
+    `<a class="btn sm${a.status === "validated" && a.onDisk ? " primary" : ""}" href="/artifact?draftId=${encodeURIComponent(a.draftId)}">${a.status === "validated" && a.onDisk ? "Review & approve" : "Open"}</a>`,
+  ].join("");
+  return `<div class="run">
+    <span class="bar" style="background:var(--${a.status === "shipped" ? "good" : a.status === "rejected" ? "bad" : "accent"})"></span>
+    <span class="mid">
+      <span class="t">${esc(a.fileName || "Designer upload #" + a.id)}</span>
+      <span class="s">${esc(meta)}</span>
+      ${a.status === "rejected" && errs ? `<span class="s err">${esc(errs.slice(0, 140))}</span>` : ""}
+      <span class="rowacts">${acts}</span>
+    </span>
+    <span class="pill ${cls}">${esc(label)}</span>
+  </div>`;
+}
+
+function uploadsSection(arts) {
+  if (!arts || !arts.length) return "";
+  arts = markReplaced(arts);
+  const waiting = arts.filter((a) => a.status === "validated").length;
+  return `<section class="cat">
+    <h2>Designer uploads<span class="n">${arts.length}</span><span class="what">${waiting ? `${waiting} waiting to be approved` : "zips a designer handed back"}</span></h2>
+    ${arts.slice(0, SHOWN).map(artifactRow).join("")}
+    ${arts.length > SHOWN ? `<div class="more" hidden>${arts.slice(SHOWN).map(artifactRow).join("")}</div>
+      <button class="reveal" type="button">Show ${arts.length - SHOWN} older</button>` : ""}
+  </section>`;
 }
 
 function strayRow(j) {
@@ -104,7 +206,7 @@ function strayRow(j) {
 // at the newest few and keeps the rest one click away.
 const SHOWN = 8;
 
-function categorySection(cat, runs) {
+function categorySection(cat, runs, client) {
   const mine = runs.filter((j) => inCategory(j, cat))
     .sort((a, b) => String(b.receivedAt || b.createdAt || "").localeCompare(String(a.receivedAt || a.createdAt || "")));
   const head = mine.slice(0, SHOWN);
@@ -112,13 +214,13 @@ function categorySection(cat, runs) {
   if (cat.id === "other" && !mine.length) return "";   // only worth a section when something lands in it
   return `<section class="cat">
     <h2>${esc(cat.label)}<span class="n">${mine.length}</span><span class="what">${esc(cat.what)}</span></h2>
-    ${mine.length ? head.map(runRow).join("") : `<p class="none">No ${cat.label.toLowerCase()} runs for this client yet.</p>`}
-    ${rest.length ? `<div class="more" hidden>${rest.map(runRow).join("")}</div>
+    ${mine.length ? head.map((j) => runRow(j, client)).join("") : `<p class="none">No ${cat.label.toLowerCase()} runs for this client yet.</p>`}
+    ${rest.length ? `<div class="more" hidden>${rest.map((j) => runRow(j, client)).join("")}</div>
       <button class="reveal" type="button" data-cat="${cat.id}">Show ${rest.length} older ${rest.length === 1 ? "run" : "runs"}</button>` : ""}
   </section>`;
 }
 
-function render(client, runs, strayed) {
+function render(client, runs, strayed, arts) {
   const color = avatarColor(client.client || KEY);
   const failed = runs.filter((j) => j.status === "error").length;
   const active = runs.filter(isActiveJob).length;
@@ -164,7 +266,8 @@ function render(client, runs, strayed) {
     </div>
 
     <div id="tab-runs">
-    ${CATEGORIES.map((c) => categorySection(c, runs)).join("")}
+    ${uploadsSection(arts)}
+    ${CATEGORIES.map((c) => categorySection(c, runs, client)).join("")}
     ${strayed.length ? `<section class="cat">
       <h2>Filed elsewhere<span class="n">${strayed.length}</span><span class="what">ran under this client's name, against another target</span></h2>
       ${strayed.slice(0, SHOWN).map(strayRow).join("")}
@@ -298,6 +401,12 @@ async function load() {
     const scope = new URLSearchParams({ per: "all" });
     if (client.betaSite) scope.set("client", client.betaSite);
     if (client.client) scope.set("name", client.client);
+    // Asked for alongside the runs, not after them. A failure here costs the
+    // uploads section and nothing else.
+    const arts = client.betaSite
+      ? getJSON("/api/artifact/list?client=" + encodeURIComponent(urlKey(client.betaSite)))
+        .then((d) => d.artifacts || []).catch(() => [])
+      : Promise.resolve([]);
     const jobsRes = await getJSON("/api/jobs?" + scope).catch(() => ({ jobs: [] }));
     const runs = (jobsRes.jobs || []).filter((j) => belongsTo(j, client));
     // Runs carrying this client's name but pointing somewhere else. Two real causes,
@@ -306,7 +415,7 @@ async function load() {
     // beats a page that quietly omits work somebody remembers starting.
     const strayed = (jobsRes.jobs || []).filter((j) =>
       !runs.includes(j) && j.businessName && client.client && j.businessName === client.client);
-    render(client, runs, strayed);
+    render(client, runs, strayed, await arts);
   } catch (e) {
     $("wrap").innerHTML = `<p class="empty">Could not load this client: ${esc(e.message)}</p>`;
   }

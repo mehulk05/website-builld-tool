@@ -22083,15 +22083,21 @@ const server = http.createServer(async (req, res) => {
 
     // Every artifact for a run, for the screen and for the job page's status.
     if (p === "/api/artifact/list") {
+      // By run (the artifact screen) or by client (the client page, which lists
+      // every upload for the beta site whichever run it was attached to).
       const draftId = String(u.searchParams.get("draftId") || "").trim();
-      if (!draftId) return json(res, 400, { error: "draftId is required" });
-      const rows = await HISTORY_DB.listArtifacts(draftId);
+      const clientKey = String(u.searchParams.get("client") || "").trim();
+      if (!draftId && !clientKey) return json(res, 400, { error: "draftId or client is required" });
+      const rows = draftId ? await HISTORY_DB.listArtifacts(draftId) : await HISTORY_DB.listArtifactsByClient(clientKey);
       return json(res, 200, {
         draftId,
         artifacts: rows.map((r) => ({
-          id: r.id, status: r.status, fileName: r.file_name, size: Number(r.size_bytes),
+          id: r.id, draftId: r.draft_id, status: r.status, fileName: r.file_name, size: Number(r.size_bytes),
           uploadedBy: r.uploaded_by, createdAt: r.created_at, shippedAt: r.shipped_at,
           version: r.version, report: r.report,
+          // Previewing and approving both read this folder, which is on this
+          // container only and gone after a redeploy.
+          onDisk: Boolean(r.unpack_dir && fs.existsSync(r.unpack_dir)),
           pages: ((r.report || {}).pages || []).map((pg) => ({ ...pg, previewUrl: `/preview/artifact/${r.id}/${pg.slug}` })),
         })),
       });
