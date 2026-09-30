@@ -393,7 +393,24 @@ let gkIdx = 0;
 // Cost/usage meter: the running job sets COST_SINK to its cost object; each
 // Gemini/Stitch call bumps a counter (single-concurrency, so no cross-talk).
 let COST_SINK = null;
-function bumpUsage(kind) { if (COST_SINK) COST_SINK[kind] = (COST_SINK[kind] || 0) + 1; }
+// onboarding.json is "whichever client submitted last". Inside a running build
+// that is not necessarily this build's client any more — another build or a new
+// webhook may have rewritten it — so a read from inside a job gets that job's
+// own snapshot (job._onb, taken when runJob wrote the file). Outside a job (the
+// dashboard, /api/onboarding) it is still the file.
+function readOnboarding() {
+  const job = JOB_CTX.getStore();
+  if (job && job._onb) return job._onb;
+  return JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8"));
+}
+// Two queue lanes can run at once now (processJobQueue), so the one global sink
+// would charge a services job's calls to the build beside it. The job whose
+// JOB_CTX the call runs in wins; COST_SINK stays the fallback for work started
+// outside a job.
+function bumpUsage(kind) {
+  const sink = (JOB_CTX.getStore() || {}).cost || COST_SINK;
+  if (sink) sink[kind] = (sink[kind] || 0) + 1;
+}
 // Rotating Gemini caller: cycles across all keys, skipping 429/503 (load-balance
 // + free-tier quota multiplied by key count). parts = Gemini content parts array.
 // Every model×key combination, in order, until one answers. Rotating keys alone
@@ -1441,7 +1458,7 @@ const BIND_ENGINE = process.env.BIND_ENGINE || "gemini";
 // Ask the bind LLM for a polished, self-contained (inline-styled) shared header
 // + footer. Small output → safe on flash-lite. Renders identically on any page.
 async function aiChrome(theme) {
-  const a = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8")).answers;
+  const a = readOnboarding().answers;
   const primary = theme.primary || "#E8DCC4", secondary = theme.secondary || "#2C2C2C";
   const prompt = [
     `You are a senior web designer. Output ONLY a JSON object {"header":"<nav ...>...</nav>","footer":"<footer ...>...</footer>"} for a luxury medical-aesthetics website. No markdown, no commentary.`,
@@ -2054,7 +2071,7 @@ async function bindSiteSmart(engineSuffix, theme) {
     written.push(out);
   }
   // Ship the two client review pages inside the bundle (branding.html + seo.html)
-  const a = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8")).answers;
+  const a = readOnboarding().answers;
   const brandFull = { primary: theme.primary || "#E8DCC4", secondary: theme.secondary || "#2C2C2C", accent: theme.accent || "#B49A6A", headingFont: theme.headingFont || "Playfair Display", bodyFont: theme.bodyFont || "Inter" };
   const withBanner = (h) => h.replace(/<body[^>]*>/i, (m) => m + banner);
   try { fs.writeFileSync(path.join(siteDir, "branding.html"), withBanner(await brandGuideHtml(brandFull, a))); written.push("branding.html"); } catch (e) { console.warn("brand guide in bundle failed:", e.message.slice(0, 100)); }
@@ -2714,7 +2731,7 @@ function enforceFooterFacts(html) {
   if (!m) return html;
   let footer = m[0];
   let A = {};
-  try { A = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8")).answers || {}; } catch (e) { return html; }
+  try { A = readOnboarding().answers || {}; } catch (e) { return html; }
 
   // The footer's own "brand" line is almost always the first heading/strong/bold
   // text node right after <footer> opens — replace its TEXT only, same markup,
@@ -3036,7 +3053,7 @@ function lum(hex) {
 }
 function canonicalNav(theme) {
   let biz = theme.displayName || "Brand", cta = "Book a consultation";
-  try { const a = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8")).answers; biz = a.business_name || biz; cta = a.primary_cta || cta; } catch (e) {}
+  try { const a = readOnboarding().answers; biz = a.business_name || biz; cta = a.primary_cta || cta; } catch (e) {}
   const primary = theme.primary || "#E8DCC4", secondary = theme.secondary || "#2C2C2C";
   // contrast-safe bar: pick a genuinely dark background so the logo/links are visible
   const darker = lum(secondary) <= lum(primary) ? secondary : primary;
@@ -3080,7 +3097,7 @@ function retargetNav(html, theme) {
   const block = m[0];
   let biz = theme.displayName || "Brand", cta = "Book a consultation";
   try {
-    const a = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8")).answers;
+    const a = readOnboarding().answers;
     biz = a.business_name || biz; cta = a.primary_cta || cta;
   } catch (e) { /* fall back to the theme's name */ }
 
@@ -3161,7 +3178,7 @@ function injectCanonicalNav(html, theme) {
 // in prompts. Apply the technical SEO deterministically after generation
 // (mirrors the real pipeline, where the SEO stage optimizes the built site).
 function seoEnhance(html, pageKey) {
-  const ob = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8"));
+  const ob = readOnboarding();
   const a = ob.answers;
   const kws = a.seo_keywords || [];
   const city = (a.location || "").split(",").slice(-2).join(",").trim();
@@ -9155,19 +9172,78 @@ function enqueueJob(payload) {
   processJobQueue();
   return { job, dedupe: false };
 }
-async function processJobQueue() {
-  if (JOB_RUNNING) return;
-  const id = JOB_QUEUE.shift();
-  if (!id) return;
-  JOB_RUNNING = true;
+// The queue feeds two lanes.
+//
+// "build" runs up to MAX_PARALLEL_BUILDS client builds at once. That is safe
+// because an agent-engine build works in its own folder (job.buildDir) and reads
+// its own onboarding snapshot (readOnboarding), and any other engine still takes
+// the shared GEN/site in turn (lockSharedSite, in runJob). Job types other than
+// "build" (edit, restore, seo, ...) were written for single concurrency and
+// still get the build lane to themselves.
+//
+// "side" runs services jobs, which write into exports/<parent>/site and carry
+// their own answers, so the next client's build never waits behind them.
+//
+// Across both lanes: never two jobs on the same repo at once — two PRs on one
+// branch base would conflict.
+const MAX_PARALLEL_BUILDS = Math.max(1, Number(process.env.MAX_PARALLEL_BUILDS) || 2);
+const SIDE_LANE_TYPES = new Set(["services"]);
+const laneOf = (job) => (job && SIDE_LANE_TYPES.has(job.type) ? "side" : "build");
+const RUNNING_JOBS = new Map();   // draftId -> { lane, job }
+const repoOf = (job) => {
+  if (!job) return "";
+  if (job.type === "services") { const parent = JOBS.get(String((job.payload || {}).parentDraftId || "")); return String((parent && parent.repo) || "").toLowerCase(); }
+  return String(job.repo || "").toLowerCase();
+};
+function canStart(job, lane) {
+  if (!job) return true;   // a dangling queue entry — let the runner clear it
+  const here = [...RUNNING_JOBS.values()].filter((r) => r.lane === lane);
+  if (lane === "side") { if (here.length) return false; }
+  else {
+    if (here.length >= MAX_PARALLEL_BUILDS) return false;
+    const plain = (j) => j && j.type === "build";
+    if (here.length && (!plain(job) || here.some((r) => !plain(r.job)))) return false;
+  }
+  // A services job also waits for its own parent build to finish pushing.
+  if (job.type === "services") {
+    const parent = JOBS.get(String((job.payload || {}).parentDraftId || ""));
+    if (parent && ["running", "queued"].includes(parent.status)) return false;
+  }
+  const repo = repoOf(job);
+  if (repo && [...RUNNING_JOBS.values()].some((r) => repoOf(r.job) === repo)) return false;
+  return true;
+}
+// A simple FIFO mutex over GEN/site for the engines that still assemble there.
+let SHARED_SITE_TAIL = Promise.resolve();
+let SHARED_SITE_BUSY = 0;
+function lockSharedSite() {
+  let release;
+  const mine = new Promise((r) => { release = r; });
+  const turn = SHARED_SITE_TAIL.then(() => { SHARED_SITE_BUSY++; return () => { SHARED_SITE_BUSY--; release(); }; });
+  SHARED_SITE_TAIL = turn.then(() => mine);
+  return turn;
+}
+function processJobQueue() { fillLane("build"); fillLane("side"); }
+function fillLane(lane) {
+  for (;;) {
+    const k = JOB_QUEUE.findIndex((qid) => { const j = JOBS.get(qid); return laneOf(j) === lane && canStart(j, lane); });
+    if (k < 0) return;
+    const [id] = JOB_QUEUE.splice(k, 1);
+    runQueued(id, lane);   // not awaited: the lane keeps filling up to its limit
+  }
+}
+async function runQueued(id, lane) {
   const job = JOBS.get(id);
-  CURRENT_JOB = job || null;
+  RUNNING_JOBS.set(id, { lane, job });
+  JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
+  if (lane === "build") CURRENT_JOB = job || null;
   const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j) };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
-    JOB_RUNNING = false;
-    CURRENT_JOB = null;
+    RUNNING_JOBS.delete(id);
+    JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
+    if (CURRENT_JOB === job) CURRENT_JOB = null;
     // Every job type ends up here regardless of runner. If its own runner didn't
     // already write a type-specific report (build/edit/perform-pr do), this is the
     // one place guaranteed to catch it, so no job type can finish silently.
@@ -10596,6 +10672,10 @@ async function runJob(job) {
     if (P.businessId) onb.businessId = P.businessId;
     if (P.draftId) onb.draftId = P.draftId;
     fs.writeFileSync(file, JSON.stringify(onb, null, 2));
+    // This job's own copy, for readOnboarding(). The file above is shared, and
+    // with two builds running the other one rewrites it mid-run. Non-enumerable
+    // so it never lands in jobs.json.
+    Object.defineProperty(job, "_onb", { value: onb, enumerable: false, configurable: true, writable: true });
     const A = onb.answers;
     // Persisted so a failed run's tail (theme activation watch onward) can be
     // retried later via retryThemeActivationTail() without re-reading onboarding.json,
@@ -10675,7 +10755,18 @@ async function runJob(job) {
       : String((job.payload && job.payload.engine) || process.env.BUILD_ENGINE
           || (hasDesignRef ? "agent" : "webgen")).toLowerCase();
 
+    // Only the agent engine builds in its own folder (job.buildDir). Every other
+    // engine still assembles in the shared GEN/site, so while two builds may run
+    // at once, two NON-agent builds take turns on it here. Released in the
+    // finally below, after the history record has read the pages.
     try {
+      if (ENGINE !== "agent") {
+        if (SHARED_SITE_BUSY) jobStep(job, 1, "running", "Waiting for the shared build folder (another build is using it)…");
+        const release = await lockSharedSite();
+        // Kept on the job (non-enumerable, never saved) so the finally below can
+        // release it without depending on which block declared it.
+        Object.defineProperty(job, "_releaseShared", { value: release, enumerable: false, configurable: true, writable: true });
+      }
       // The agent engine IS the Claude CLI, so it is Claude whatever else is
       // configured. Every other engine goes through aiCall, which prefers Claude
       // when a credential is present and falls back to Gemini when it is not.
@@ -11025,9 +11116,24 @@ async function runJob(job) {
     const useAgent = ENGINE === "agent" && !isCloneBuild;
     if (useAgent) {
       const { generateAgentSite } = require("./lib/sitegen/agent.js");
-      const referenceUrl = (job.payload && (job.payload.referenceWebsite || job.payload.designReference)) || onb.referenceWebsite || onb.existingWebsite;
-      if (!referenceUrl) throw new Error("agent engine: a referenceWebsite (design reference URL) is required");
-      const siteDir = path.join(GEN, "site");
+      // Live site (HubSpot website) = content + brand. Reference site (onboarding site_love_1_url)
+      // = layout inspiration only. They used to be one URL (reference || existing), so a named
+      // reference quietly replaced the client's own text, photos, colours and fonts.
+      const PL = job.payload || {};
+      const liveUrl = PL.existingWebsite || onb.existingWebsite || "";
+      const layoutFromLive = String(PL.layoutSource || onb.layoutSource || "").toLowerCase() === "existing";
+      const layoutRefUrl = layoutFromLive ? "" : (PL.referenceWebsite || PL.designReference || onb.referenceWebsite || "");
+      const layoutRefUrl2 = layoutFromLive ? "" : (PL.referenceWebsite2 || onb.referenceWebsite2 || "");
+      // Kept for the log line and the services job: the site the content was read from.
+      const referenceUrl = liveUrl || layoutRefUrl;
+      if (!referenceUrl) throw new Error("agent engine: an existingWebsite (live site) or referenceWebsite is required");
+      // This job's own folder, not the shared GEN/site: two agent builds can run
+      // at once now (see fillLane), and a shared folder would mix their pages.
+      // Under exports/ because push-wordpress only accepts a siteDir there.
+      // Everything downstream — Elementor conversion, the push, the history
+      // record — reads job.buildDir.
+      const siteDir = path.join(GEN, "exports", job.draftId, "build");
+      job.buildDir = siteDir;
       fs.rmSync(siteDir, { recursive: true, force: true });   // never mix a prior engine's pages
 
       // team_roster arrives as onboarding stored it — an array of {name, role} (or
@@ -11057,7 +11163,8 @@ async function runJob(job) {
         team: teamFrom(A.team_roster),
       };
 
-      jobStep(job, 2, "running", `Agent: reading ${String(referenceUrl).replace(/^https?:\/\//, "")}…`);
+      jobStep(job, 2, "running", `Agent: reading ${String(referenceUrl).replace(/^https?:\/\//, "")}`
+        + (layoutRefUrl && layoutRefUrl !== liveUrl ? ` (layout from ${String(layoutRefUrl).replace(/^https?:\/\//, "")})` : "") + "…");
       // Reused from the Stitch path (GEN_PROGRESS / genProg / pageRows() in job.js)
       // rather than a second per-page UI: the agent writes all four pages inside
       // ONE call, so there is no true "queued" state to show, but "done" the moment
@@ -11080,10 +11187,11 @@ async function runJob(job) {
       // CONTENT_GUIDELINES=off or this job's payload says contentGuidelines:false.
       const guidelines = { enabled: require("./lib/sitegen/guidelines.js").guidelinesEnabled(job.payload), answers: A };
       // What the writer was given and where each part came from, for the job page.
-      job.contentSources = contentSourcesOf({ guidelines, client: agentClient, pages: ["index", "services", "about", "contact"], services: knownServices, answers: A, referenceUrl });
+      job.contentSources = contentSourcesOf({ guidelines, client: agentClient, pages: ["index", "services", "about", "contact"], services: knownServices, answers: A, referenceUrl, layoutUrl: layoutRefUrl && layoutRefUrl !== liveUrl ? layoutRefUrl : "" });
       saveJobs();
       const ag = await generateAgentSite({
-        referenceUrl, siteDir, client: agentClient, services: knownServices,
+        liveUrl, referenceUrl: layoutRefUrl, referenceUrl2: layoutRefUrl2,
+        siteDir, client: agentClient, services: knownServices,
         guidelines,
         // The brand the client confirmed on the onboarding form, when there is
         // one — the agent used to ignore it and read the reference instead.
@@ -11096,7 +11204,7 @@ async function runJob(job) {
           bumpUsage("claude");
           return txt;
         },
-        shotDir: path.join(GEN, "shots"),
+        shotDir: path.join(path.dirname(siteDir), "shots"),   // per job, like siteDir
         cacheDir: path.join(GEN, "_agent-cache"),
         log: (m) => {
           console.log(`[agent ${job.draftId}] ${m}`);
@@ -11297,11 +11405,24 @@ async function runJob(job) {
     // onboarding.json's betaSiteUrl — one shared file that the job never updates —
     // so the zip ends up named after whichever client submitted the form last.
     if (outputFormat === "gitops" && GITOPS_AGENT_WIDGETS) {
-      try { await convertSiteToElementor(job); }
+      try { await convertSiteToElementor(job, job.buildDir ? { siteDir: job.buildDir } : {}); }
       catch (e) { console.warn(`[elementor-agent ${job.draftId}] conversion failed, pushing html widgets:`, e.message); }
       jobStep(job, 4, "running", "Building theme, pushing, opening PR…");
     }
-    const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, format: outputFormat === "gitops" ? "gitops" : undefined }, 15 * 60 * 1000);
+    // STOP_BEFORE_PR=on: a test mode one step later than SKIP_PUSH. Generation
+    // AND the Elementor conversion run in full; only the push/PR is withheld.
+    // Local testing only — the conversion's output stays on disk
+    // (exports/<id>/elementor-docs.json) for review.
+    if (/^(1|on|true|yes)$/i.test(process.env.STOP_BEFORE_PR || "")) {
+      jobStep(job, 4, "done", "Stopped before the PR (STOP_BEFORE_PR=on) — pages generated and converted, nothing pushed");
+      job.status = "done";
+      for (let i = 5; i < job.steps.length; i++) {
+        if (job.steps[i].status === "pending") { job.steps[i].status = "skipped"; job.steps[i].detail = "STOP_BEFORE_PR=on — not run"; }
+      }
+      console.log(`  STOP_BEFORE_PR=on: ${job.draftId} stopped before the push. Review at ${job.siteUrl}`);
+      return;
+    }
+    const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, answers: A, siteDir: job.buildDir || undefined, format: outputFormat === "gitops" ? "gitops" : undefined }, 15 * 60 * 1000);
     job.prUrl = push.prUrl; job.branch = push.branch;
     // What reached the remote, for the "Pushed to git" panel on the job card. Kept
     // on the job (not derived at render time) so it survives a reload and still
@@ -11421,6 +11542,7 @@ async function runJob(job) {
     // is deliberate here: the queue is single-file, and the next job will
     // overwrite GEN/site — the read has to happen before that.
     try { await HISTORY.onJobFinish(job, GEN); } catch (e) { /* logged inside */ }
+    if (job._releaseShared) { job._releaseShared(); job._releaseShared = null; }
     postStatus(job);   // terminal: done | error | cancelled (+ siteUrl/prUrl/scores)
     mirrorPool(job);   // flushed immediately — this is the row that must survive a redeploy
   }
@@ -14499,12 +14621,21 @@ async function pushServicePages(job, P, services, siteDir) {
   const STEP = 5;
   const skip = (why) => jobStep(job, STEP, "skipped", why);
   if ((process.env.SKIP_PUSH || "off").toLowerCase() === "on") return skip("SKIP_PUSH=on — not pushed");
-  const parent = JOBS.get(P.parentDraftId);
-  if (!parent || !parent.pushed || !parent.repo) return skip("the core build did not push, so there is no site to add these pages to");
   const pages = [
     ...services.map((s) => ({ file: `${s.slug}.html`, slug: s.slug, title: s.name })),
     { file: "services.html", slug: "services", title: "Services" },
   ].filter((p) => fs.existsSync(path.join(siteDir, p.file)));
+  // STOP_BEFORE_PR=on (local testing): convert the service pages too, then stop
+  // before the push — same point as the core build stops.
+  if (/^(1|on|true|yes)$/i.test(process.env.STOP_BEFORE_PR || "")) {
+    if (GITOPS_AGENT_WIDGETS) {
+      try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
+      catch (e) { console.warn(`[services ${job.draftId}] Elementor conversion failed:`, e.message); }
+    }
+    return jobStep(job, STEP, "done", `Stopped before the PR (STOP_BEFORE_PR=on) — ${pages.length} page(s) converted, nothing pushed`);
+  }
+  const parent = JOBS.get(P.parentDraftId);
+  if (!parent || !parent.pushed || !parent.repo) return skip("the core build did not push, so there is no site to add these pages to");
   if (GITOPS_AGENT_WIDGETS) {
     try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
     catch (e) { console.warn(`[services ${job.draftId}] Elementor conversion failed, pushing html widgets:`, e.message); }
@@ -14562,7 +14693,7 @@ function newServicesJob(payload) {
  * client's onboarding answers, and the reference website. Shown on the job page
  * so anyone can see why the copy says what it says.
  */
-function contentSourcesOf({ guidelines, client, pages, services, answers, referenceUrl }) {
+function contentSourcesOf({ guidelines, client, pages, services, answers, referenceUrl, layoutUrl }) {
   const G = require("./lib/sitegen/guidelines.js");
   const A = answers || {};
   const used = Object.keys(A).filter((k) => {
@@ -14577,8 +14708,10 @@ function contentSourcesOf({ guidelines, client, pages, services, answers, refere
       .map(({ id, title, source, from, text }) => ({ id, title, source, from, text })),
     facts: [
       { source: "Onboarding answers", detail: "Business facts, services, team, reviews, tone. The form wins on any conflict.", keys: used },
-      ...(referenceUrl ? [{ source: "Reference website", url: referenceUrl,
+      ...(referenceUrl ? [{ source: layoutUrl ? "Live website" : "Reference website", url: referenceUrl,
         detail: "Its published text fills gaps the form left blank (extra reviews, credentials, hours, pricing). Also the photos, fonts and colours." }] : []),
+      ...(layoutUrl ? [{ source: "Layout reference", url: layoutUrl,
+        detail: "Screenshots only, as layout inspiration (hero, section rhythm, spacing, components). No text, photos, colours or fonts are taken from it." }] : []),
     ],
   };
 }
@@ -20349,6 +20482,14 @@ const server = http.createServer(async (req, res) => {
       // colours and type, which they said yes to. When present it replaces our own derivation: we no
       // longer have to guess a palette from a screenshot for a client who already told us theirs.
       const confirmedBrand = (body.brand && typeof body.brand === "object") ? body.brand : null;
+      // Layout source. product-service sends layoutSource="existing" when the client said on
+      // step 10 that their live site's look is the one to build from — then the reference site
+      // (which still rides along in answers[] as site_love_1_url) must NOT drive the layout.
+      // Absent (older senders) = previous behaviour: explicit field, else the site_love_1_url answer.
+      const layoutSource = String(body.layoutSource || "").toLowerCase();
+      const referenceWebsite = layoutSource === "existing" ? ""
+        : (body.referenceWebsite || mapped.referenceWebsite || "");
+      const referenceWebsite2 = layoutSource === "existing" ? "" : (body.referenceWebsite2 || "");
       const receivedAt = new Date().toISOString();
       // Persist it as the current onboarding response, so "Build a site" shows
       // the client who actually submitted rather than whatever was there before.
@@ -20357,7 +20498,9 @@ const server = http.createServer(async (req, res) => {
           draftId: body.draftId, businessId: body.businessId || null, template: body.template || "WEBSITE",
           receivedAt,
           betaSiteUrl, betaSiteRepo,
-          referenceWebsite: body.referenceWebsite || mapped.referenceWebsite || "",
+          referenceWebsite,
+          referenceWebsite2,
+          layoutSource: layoutSource || null,
           existingWebsite: body.existingWebsite || mapped.existingWebsite || "",
           confirmedBrand,
           // Presigned by product-service: the raw logo_file answer is a private S3 object
@@ -20369,7 +20512,9 @@ const server = http.createServer(async (req, res) => {
       const { job, dedupe } = enqueueJob({
         draftId: body.draftId, businessId: body.businessId, businessName: body.businessName,
         answers: mapped.answers, existingWebsite: body.existingWebsite || mapped.existingWebsite,
-        referenceWebsite: body.referenceWebsite || mapped.referenceWebsite,
+        referenceWebsite: referenceWebsite || undefined,
+        referenceWebsite2: referenceWebsite2 || undefined,
+        layoutSource: layoutSource || undefined,
         // the build target from the deal — without these the job used env defaults
         betaSiteUrl, betaSiteRepo, receivedAt, source: "onboarding form",
         brand: confirmedBrand,
@@ -22511,7 +22656,7 @@ const server = http.createServer(async (req, res) => {
       if (body0.dryRun || (body0.answers && body0.themeSlug)) {
         const isDry = !!body0.dryRun;
         let answers = body0.answers, composed = body0.composed || {};
-        if (!answers) { try { answers = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8")).answers; } catch (e) { answers = {}; } }
+        if (!answers) { try { answers = readOnboarding().answers; } catch (e) { answers = {}; } }
         const themeSlug = body0.themeSlug || "g99-preview";
         const job = enqueueEnrichJob({
           jobId: (isDry ? "enrich-dry-" : "enrich-") + Date.now(), dryRun: isDry,
@@ -22673,7 +22818,7 @@ const server = http.createServer(async (req, res) => {
     // + CRO findings + existing-site colors (refined). Drives the Stitch prompt.
     if (p === "/api/compose-brand" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
-      const onb = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8"));
+      const onb = readOnboarding();
       const a = onb.answers;
       // A brand the client explicitly CONFIRMED beats anything we can infer. G99 detects their existing
       // site's palette and type, shows it on step 10, and the client says yes — so there is nothing left
@@ -22681,12 +22826,15 @@ const server = http.createServer(async (req, res) => {
       // and a client who chose "use a different reference site" sends no brand at all, which falls
       // straight through to the original derivation path.
       const confirmed = body.brand || onb.confirmedBrand || null;
-      // Design language comes from the REFERENCE site the client loves
-      // (site_love_1_url); the existing site is only the CRO/what-to-fix source.
-      const refUrl = onb.referenceWebsite || a.site_love_1_url || "";
+      // BRAND (palette, type) comes from the client's LIVE site; the reference site the client
+      // loves (site_love_1_url) only drives layout, in the agent engine. The reference is the
+      // brand source only when there is no live site at all. layoutSource="existing" means the
+      // client chose their live look, so the site_love_1_url answer is not a reference then.
+      const layoutFromLive = String(onb.layoutSource || "").toLowerCase() === "existing";
+      const refUrl = layoutFromLive ? "" : (onb.referenceWebsite || a.site_love_1_url || "");
       const existUrl = onb.existingWebsite || a.existingWebsite || "";
-      const siteUrl = refUrl || existUrl;
-      const isRef = !!refUrl;
+      const siteUrl = existUrl || refUrl;
+      const isRef = !existUrl && !!refUrl;
 
       // 1) Existing-site brand theme — reuse passed analysis, else cache, else scan.
       let analysis = body.analysis || null;
@@ -22820,7 +22968,7 @@ const server = http.createServer(async (req, res) => {
     // Client deliverable: Brand Guidelines page
     if (p === "/api/brand-guide" && req.method === "POST") {
       const { theme } = JSON.parse(await readBody(req) || "{}");
-      const a = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8")).answers;
+      const a = readOnboarding().answers;
       const brand = { primary: (theme && theme.primary) || "#E8DCC4", secondary: (theme && theme.secondary) || "#2C2C2C", accent: (theme && theme.accent) || "#B49A6A", headingFont: (theme && theme.headingFont) || "Playfair Display", bodyFont: (theme && theme.bodyFont) || "Inter" };
       const html = await brandGuideHtml(brand, a);
       fs.writeFileSync(path.join(GEN, "brand-guide.html"), html);
@@ -22829,7 +22977,7 @@ const server = http.createServer(async (req, res) => {
     // Client deliverable: SEO Report page
     if (p === "/api/seo-report" && req.method === "POST") {
       const { theme } = JSON.parse(await readBody(req) || "{}");
-      const a = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8")).answers;
+      const a = readOnboarding().answers;
       if (!seoReportData().length) return json(res, 400, { error: "No generated pages — build & bind the site first." });
       const brand = { primary: (theme && theme.primary) || "#E8DCC4", secondary: (theme && theme.secondary) || "#2C2C2C", accent: (theme && theme.accent) || "#B49A6A", headingFont: (theme && theme.headingFont) || "Playfair Display", bodyFont: (theme && theme.bodyFont) || "Inter" };
       const html = await seoReportHtml(brand, a);
@@ -23091,7 +23239,7 @@ const server = http.createServer(async (req, res) => {
 
     if (p === "/api/export-wordpress" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
-      const onb = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8"));
+      const onb = readOnboarding();
       const a = onb.answers;
       const slug = (a.business_name || "client").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
       await ensureFreshSite(body.theme); // rebind /site/ from newest generation — never ship stale
@@ -23108,8 +23256,11 @@ const server = http.createServer(async (req, res) => {
       const body = JSON.parse(await readBody(req) || "{}");
       // Per-client target repo (from the job); falls back to this deployment's default.
       const repo = body.githubRepo || WP_REPO;
-      const onb = JSON.parse(fs.readFileSync(path.join(DIR, "onboarding.json"), "utf8"));
-      const a = onb.answers;
+      const onb = readOnboarding();
+      // The caller's answers when it sent them. onboarding.json is whichever client
+      // submitted LAST — with a services push running beside the next build, that
+      // is a different client, and its name would end up in this push's branch.
+      const a = body.answers && typeof body.answers === "object" && body.answers.business_name ? body.answers : onb.answers;
       const slug = (a.business_name || "client").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
       if (!body.skipRebind) await ensureFreshSite(body.theme); // rebind /site/ from newest generation — never ship stale (dashboard binds itself and passes skipRebind)
 
