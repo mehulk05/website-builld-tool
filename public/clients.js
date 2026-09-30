@@ -77,7 +77,7 @@ function row(r) {
   return `<tr class="rowlink" data-href="${esc(clientHref)}" tabindex="0" role="link" aria-label="Open ${esc(r.client || "this client")}">
     <td class="client">
       <b class="trunc" title="${esc(r.client || "Client")}">${esc(r.client || "Client")}</b>
-      ${waiting ? `<small class="pill accent" style="margin-top:4px;display:inline-block">designer: ${waiting} pending</small>` : ""}
+      ${waiting ? `<small class="pill accent" style="margin-top:4px;display:inline-block" title="A designer's upload passed checks and has not been approved to ship">designer upload: ${waiting} to approve</small>` : ""}
       <small class="trunc">${esc(r.draftId)}${r.builds > 1 ? ` \u00b7 ${r.builds} runs` : ""}</small></td>
     <td class="site">${site}${repo}</td>
     <td><span class="pill ${cls}">${esc(label)}</span>
