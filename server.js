@@ -17336,7 +17336,9 @@ function splitLocationSlug(slug) {
 // gallery, 404 page and refund policies were all told to end in -in-raleigh-nc.
 function findingsUrlStructure(pages, facts, serviceList) {
   const out = [];
-  const services = serviceList ? serviceList : pages.filter((p) => {
+  // The deny-list still applies to the site's own list: a services hub page
+  // links to About and Contact too, and neither is a service.
+  const services = (serviceList || pages).filter((p) => {
     const slug = String(p.slug || "").toLowerCase();
     return slug !== "home" && !NON_SERVICE_SLUGS.has(slug) && !NON_SERVICE_SLUGS.has(bareSlug(slug))
       && !/^(blog|post|category|tag)-/.test(slug);
@@ -18255,9 +18257,15 @@ function imageSubject(tag, pageSlug, businessName) {
 // prodteam's images ended up as about-us-…-alt-alt-alt.webp.
 function fileSubject(fileOrRef, dropWords) {
   const drop = dropWords || new Set();
-  const words = String(fileOrRef || "").replace(/\.[a-z0-9]+$/i, "").toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ").split(/\s+/)
-    .filter((w) => w.length > 1 && !/^\d+$/.test(w) && !/^\d+x\d+$/.test(w) && !IMG_STOPWORDS.has(w) && !drop.has(w));
+  let words = String(fileOrRef || "").replace(/\.[a-z0-9]+$/i, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ").split(/\s+/).filter(Boolean);
+  // The fleet's names read "<subject>-At-<Business>-In-<City>-<State>": what
+  // follows the first "at"/"in" is the business and the place, whatever the
+  // business happened to be called then. Cut there when a subject is left.
+  const cut = words.findIndex((w, i) => i > 0 && (w === "at" || w === "in"));
+  if (cut > 0) words = words.slice(0, cut);
+  words = words.filter((w) => w.length > 1 && !/^\d+$/.test(w) && !/^\d+x\d+$/.test(w) && !/^v\d+$/.test(w)
+    && w !== "alt" && !IMG_ORDINALS.includes(w) && !IMG_STOPWORDS.has(w) && !drop.has(w));
   return words.slice(0, 5).join("-");
 }
 // Numbers and single letters are what the naming rules exist to forbid, so a
@@ -19583,8 +19591,11 @@ function plainResult(job, t, findings) {
       if (t.status === "fail") return sentence(note);
       return "No phone number was found on the site, so no Call Now button was added.";
     }
-    case "BLVD button ID":
-      return t.status === "fixed" ? "Booking buttons now carry their tracking ID." : "There are no Boulevard booking buttons on this site — nothing to do.";
+    case "BLVD button ID": {
+      const added = (note.match(/added to (\d+)/) || [])[1];
+      if (t.status === "fixed" || added) return `${added ? plural(Number(added), "Boulevard booking button") : "Boulevard booking buttons"} now carry their tracking ID.`;
+      return "There are no Boulevard booking buttons on this site — nothing to do.";
+    }
     case "Blog sidebar widget":
       return t.status === "fixed" ? "The blog sidebar was added." : "The blog layout has no sidebar area — nothing to do.";
     case "Blog link colour": {
@@ -19608,8 +19619,21 @@ function plainFinding(f) {
     case "internal-links": return `${f.found} does not exist${page ? ` (linked from ${page})` : " (linked from the menu)"}`;
     case "contact-details": return `${f.message}${f.found ? `: ${f.found}` : ""}`;
     case "pagespeed": return /did not complete|score is/i.test(f.message) ? "" : `To speed it up: ${f.message}`;
-    default: return `${page ? page + ": " : ""}${f.message}`;
+    case "cta": return `${page || "a page"}: no booking or contact button`;
+    case "clickable-contact": {
+      const what = (f.message.match(/"([^"]+)"/) || [])[1] || "";
+      return `${page || "a page"}: ${/mail/i.test(f.message) ? "email" : "phone number"}${what ? ` ${what}` : ""} is not tappable`;
+    }
+    default: return plainWords(`${page ? page + ": " : ""}${f.message}`);
   }
+}
+// The few developer phrases the audits write, said the way the team would say them.
+function plainWords(s) {
+  return String(s || "")
+    .replace(/Published page with no content in the repository.*$/i, "the page is published but empty")
+    .replace(/\btel: link\b/gi, "tappable phone link").replace(/\bmailto: link\b/gi, "tappable email link")
+    .replace(/\bslug\b/gi, "page address").replace(/\bog:image\b/gi, "sharing picture")
+    .replace(/\b(elementor|resource|seo)\.json\b/gi, "page file");
 }
 function whatNext(verdict, dry, decisions) {
   if (dry) return verdict === "Fix ready" ? "These fixes are ready, but this was a test run, so nothing on the site was changed." : "This was a test run, so nothing on the site was changed.";
@@ -19676,7 +19700,8 @@ function checklistItemReport(job, item) {
   if (missing.length && tasks.length) L.push(`- Not checked this time: ${missing.join(", ")}.`);
   if (!tasks.length) L.push("- This check did not run.");
 
-  const shown = collapseFindings(findings, 8).map((x) => x.rollup ? x.message : plainFinding(x)).filter(Boolean);
+  const shown = collapseFindings(findings, 8)
+    .map((x) => x.rollup ? `…and ${(String(x.message).match(/(\d+) more/) || [])[1] || "more"} more` : plainFinding(x)).filter(Boolean);
   if (shown.length) {
     L.push("", "Details:");
     for (const s of shown.slice(0, 10)) L.push(`- ${s}`);

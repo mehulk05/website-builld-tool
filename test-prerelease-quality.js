@@ -129,6 +129,11 @@ function serve(routes) {
       assert.ok(flagged.includes("deka-consultation"), "a real service without the location is still flagged");
       assert.ok(!flagged.includes("botox-in-raleigh-nc"), "one with the location passes");
     });
+    await t("a services hub that links to About and Contact does not make them services", () => {
+      const list = [{ slug: "about", path: "about" }, { slug: "contact", path: "contact" }, { slug: "morpheus8", path: "morpheus8" }];
+      const r = S.findingsUrlStructure(pages, { city: "Georgetown", region: "TX" }, list);
+      assert.deepStrictEqual(r.findings.map((f) => f.page), ["morpheus8"]);
+    });
     await t("a site with no identifiable service pages says so instead of checking everything", () => {
       const r = S.findingsUrlStructure(pages, { city: "Raleigh" }, []);
       assert.strictEqual(r.findings.length, 0);
@@ -276,6 +281,16 @@ function serve(routes) {
     assert.match(text, /\/deka-consultation → should be \/deka-consultation-in-raleigh-nc/);
     assert.match(text, /What happens next: /);
     assert.ok(!JARGON.test(text), text);
+  });
+  await t("detail lines use the team's words, not the audit's", () => {
+    assert.strictEqual(S.plainFinding({ task: "cta", page: "blogs", message: "No call-to-action found — page has no booking link, tel: link or CTA copy" }), "blogs: no booking or contact button");
+    assert.strictEqual(S.plainFinding({ task: "clickable-contact", page: "contact", message: 'Phone "424-363-4141" is plain text — not a tel: link' }), "contact: phone number 424-363-4141 is not tappable");
+    assert.strictEqual(S.plainFinding({ task: "page-audit", page: "skin", message: "Published page with no content in the repository — elementor.json has no elements and resource.json no body" }), "skin: the page is published but empty");
+  });
+  await t("old fleet file names keep only what the photo shows", () => {
+    const drop = new Set(["beautyco", "raleigh", "nc"]);
+    assert.strictEqual(S.fileSubject("Meet-The-Team-At-BeautyCo-In-Raleigh-NC-Updated.webp", drop), "meet-team");
+    assert.strictEqual(S.fileSubject("home-qa-test-in-raleigh-nc-alt-alt-alt-alt.svg", new Set(["home"])), "qa-test");
   });
   await t("a PageSpeed test that did not finish says so plainly", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "pagespeed");
