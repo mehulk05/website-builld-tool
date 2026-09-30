@@ -21186,12 +21186,31 @@ const server = http.createServer(async (req, res) => {
       // ?per=all keeps the old unpaged behaviour for anything that needs the
       // whole list (the export route, and a caller written before paging).
       const all = u.searchParams.get("per") === "all";
+      // One client's runs, when the caller says which. The client screen used to
+      // ask for every run in the tool and sift them in the browser: 1.9MB and
+      // about three seconds before anything appeared, growing with every client.
+      // `client` is the beta site (the key job runs are stored under) and `name`
+      // the business, so runs that carried the name but went elsewhere still come
+      // back — the screen lists those separately rather than hiding them.
+      const clientKey = String(u.searchParams.get("client") || "").trim();
+      const clientName = String(u.searchParams.get("name") || "").trim();
       const [stored, total] = await Promise.all([
-        HISTORY_DB.listJobRuns({ limit: all ? 500 : per, offset: all ? 0 : (page - 1) * per, slim: true }),
-        HISTORY_DB.countJobRuns(),
+        HISTORY_DB.listJobRuns({ limit: all ? 500 : per, offset: all ? 0 : (page - 1) * per, slim: true,
+          clientKey, businessName: clientName }),
+        HISTORY_DB.countJobRuns(clientKey, clientName),
       ]);
+      // The same scope has to be applied to jobs still in memory, or a filtered
+      // request would hand back every running job in the tool alongside the few
+      // stored ones it asked for.
+      const mine = (j) => {
+        if (!clientKey && !clientName) return true;
+        const P = j.payload || {};
+        const host = (x) => String(x || "").replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
+        if (clientKey && host(j.liveUrl || P.betaSiteUrl) === host(clientKey)) return true;
+        return Boolean(clientName && j.businessName === clientName);
+      };
       const live = page === 1 || all
-        ? [...JOBS.values()].map((j) => HISTORY.slimJob(j, HISTORY_DB.LIST_OMIT, HISTORY_DB.PAYLOAD_OMIT))
+        ? [...JOBS.values()].filter(mine).map((j) => HISTORY.slimJob(j, HISTORY_DB.LIST_OMIT, HISTORY_DB.PAYLOAD_OMIT))
         : [];
       const list = HISTORY.mergeJobRuns(stored, live);
       // "0 runs recorded" on a tool that has run sixty is the exact bug job_runs

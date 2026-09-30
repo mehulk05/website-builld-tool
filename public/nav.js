@@ -548,12 +548,11 @@
     { href: "/", label: "Clients", icon: "sites", exact: true },
     { href: "/dashboard", label: "Build a site", icon: "plus" },
     { href: "/jobs", label: "Activity", icon: "activity" },
-    { href: "/revisions", label: "Revisions", icon: "edit" },
     { href: "/guidelines", label: "Content guidelines", icon: "panel" },
   ];
   // Pages with no rail entry of their own: a client and a run both belong under
   // Clients and Activity respectively, so the rail still shows where you are.
-  const CHILD = { "/site": "/", "/client": "/", "/job": "/jobs", "/overview": "/" };
+  const CHILD = { "/site": "/", "/client": "/", "/job": "/jobs", "/overview": "/", "/revisions": "/jobs" };
   const active = CHILD[path] || (NAV.find((n) => (n.exact ? path === n.href || path === "/index.html" : path.startsWith(n.href))) || {}).href;
 
   const css = `

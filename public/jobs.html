@@ -32,6 +32,9 @@
      than letting it widen the page: a sideways-scrolling Activity list made the
      run rows impossible to read on mobile. */
   #filters { overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  #sources { overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  #sources::-webkit-scrollbar { display: none; }
+  #sources button { flex: none; }
   #filters::-webkit-scrollbar { display: none; }
   #filters button { flex: none; }
 </style>
@@ -53,6 +56,16 @@
       <button data-f="content" aria-pressed="false">Content</button>
       <button data-f="revision" aria-pressed="false">Revisions</button>
       <button data-f="attention" aria-pressed="false">Needs you</button>
+    </div>
+    <!-- The channel a revision arrived through. Only meaningful once Revisions is
+         selected, so it is hidden until then; this is the whole of what used to be
+         its own Revisions screen. -->
+    <div class="seg" id="sources" role="group" aria-label="Filter revisions by source" hidden>
+      <button data-s="all" class="on" aria-pressed="true">Any source</button>
+      <button data-s="ted" aria-pressed="false">TED</button>
+      <button data-s="email" aria-pressed="false">Email</button>
+      <button data-s="studio" aria-pressed="false">Edit with AI</button>
+      <button data-s="undo" aria-pressed="false">Undo</button>
     </div>
     <label for="search" class="vh">Search runs by site</label>
     <div class="search">

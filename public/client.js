@@ -193,13 +193,8 @@ async function load() {
     return;
   }
   try {
-    // per=all on purpose: this screen cross-references every run against one
-    // client, and a page of 25 would quietly report "no runs" for anyone whose
-    // work is older than the last two dozen across the whole tool.
-    const [poolRes, jobsRes] = await Promise.all([
-      getJSON("/api/pool?per=200"),
-      getJSON("/api/jobs?per=all").catch(() => ({ jobs: [] })),
-    ]);
+    // The client first, because its beta site and name are what scope the runs.
+    const poolRes = await getJSON("/api/pool?per=200");
     const rows = poolRes.rows || [];
     const client = rows.find((r) => String(r.siteKey) === KEY)
       || rows.find((r) => normRepo(r.repo) === normRepo(KEY))
@@ -208,6 +203,15 @@ async function load() {
       $("wrap").innerHTML = `<p class="empty">No client in the pool for <b>${esc(KEY)}</b>.<br><a href="/clients">← all clients</a></p>`;
       return;
     }
+    // Scoped in the database, not here. Asking for every run and sifting in the
+    // browser meant 1.9MB and about three seconds before this screen drew
+    // anything, and it grew with every client the tool took on. `name` is sent
+    // as well as the site so runs that carried this client's name but went
+    // somewhere else still arrive — they are listed under "Filed elsewhere".
+    const scope = new URLSearchParams({ per: "all" });
+    if (client.betaSite) scope.set("client", client.betaSite);
+    if (client.client) scope.set("name", client.client);
+    const jobsRes = await getJSON("/api/jobs?" + scope).catch(() => ({ jobs: [] }));
     const runs = (jobsRes.jobs || []).filter((j) => belongsTo(j, client));
     // Runs carrying this client's name but pointing somewhere else. Two real causes,
     // both fixed for new runs: a build with no betaSiteUrl used to inherit a shared
