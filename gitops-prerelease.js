@@ -443,7 +443,12 @@ function fix404(root, brand, businessName) {
     elementor_template_type: "error-404",
     status: "publish",
     publication_approved: true,
-    conditions: ["include/general"],
+    // The 404 condition, NOT "include/general". An error-404 template is a
+    // single-location document, and "entire site" makes Elementor Pro render it
+    // in place of every page and post: on prodteam (template 13399, 30 Sep) the
+    // about, contact, treatment, service and blog pages all showed "We couldn't
+    // find that page" once Elementor rebuilt its conditions cache.
+    conditions: ["include/singular/not_found404"],
     is_active_kit: false,
   });
   const html = [
@@ -468,7 +473,7 @@ function fix404(root, brand, businessName) {
   });
   return {
     changed: [`${RES}/templates/404/resource.json`, `${RES}/templates/404/elementor.json`],
-    note: "branded 404 Theme Builder template created (condition: entire site)",
+    note: "branded 404 Theme Builder template created (shown only on missing pages)",
   };
 }
 
