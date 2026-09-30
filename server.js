@@ -6171,7 +6171,6 @@ const TED_PARENTS = new Map();
 async function tedClientParentCandidates(clientName) {
   const out = [];
   for (let page = 1; page <= 20; page++) {
-    await tedDiscoveryPace();
     const d = await tedFetchJson(`/api/tasks/all?pageSize=100&page=${page}&client=${encodeURIComponent(clientName)}`);
     const items = d.items || [];
     out.push(...items.filter((t) => !t.parentId && TED_PARENT_TITLE_RE.test(t.title || "")));
@@ -6188,7 +6187,6 @@ async function tedRevisionParent(businessName) {
   // fetching each candidate. Narrowing by title first keeps that to one or two.
   const candidates = await tedClientParentCandidates(client);
   for (const c of candidates) {
-    await tedDiscoveryPace();
     const full = await tedFetchJson(`/api/tasks/${c.id}`).catch(() => null);
     if (full && full.automation && full.automation.templateKey === TED_PARENT_KEY) {
       TED_PARENTS.set(businessName, { id: String(full.id), at: Date.now() });
@@ -6547,27 +6545,6 @@ async function tedListSubtasks(parentId) {
 }
 
 // Everything between "here is a subtask id" and "a job is running for it".
-// Shared by the webhook and the poller below so the two cannot drift: whichever
-// notices the subtask first, the decision to run it is made in exactly one place.
-// Which subtasks this tool has already taken responsibility for. Persisted: a
-// redeploy that forgot would re-run every open request at once, and on the first
-// dry run of the poller that meant five builds off stale test fixtures.
-const TED_SEEN_FILE = path.join(DIR, "ted-subtasks.json");
-const TED_STARTED = new Set();
-const TED_LOGGED = new Set();   // refusals already reported, so the log says each thing once
-let TED_SEEN_LOADED = false;
-function loadTedSeen() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(TED_SEEN_FILE, "utf8"));
-    (raw.seen || []).forEach((id) => TED_STARTED.add(String(id)));
-    TED_SEEN_LOADED = true;
-  } catch (e) { TED_SEEN_LOADED = false; }   // absent on a first boot; seeded by the first poll
-  return TED_SEEN_LOADED;
-}
-function saveTedSeen() {
-  try { fs.writeFileSync(TED_SEEN_FILE, JSON.stringify({ seen: [...TED_STARTED] }, null, 2)); }
-  catch (e) { console.warn("could not persist ted-subtasks.json:", e.message); }
-}
 // Which sub-task a TED webhook is about. TED's Subtask Activity subscription
 // sends { event, trigger: { subtaskId, parentTaskId, parentTemplateKey, ... },
 // target: {...} } — no `data` at all — so trigger.subtaskId comes first. It was
@@ -6622,11 +6599,10 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
     // and are read back only at the moment a model call is made.
     refImages: (r.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
   });
-  TED_STARTED.add(String(taskId));
-  saveTedSeen();
   // Says the request was picked up, and — because every comment this tool writes
-  // carries the automation mark — it is also what stops the poller starting the
-  // same subtask again on its next pass. The acknowledgement and the guard are
+  // carries the automation mark — it is also what stops a later event on the same
+  // subtask (this comment's own TASK_COMMENT_ADDED, an edit) starting it again.
+  // The acknowledgement and the guard are
   // deliberately the same act: one cannot be forgotten without the other.
   tedComment([
     `Picked up by Growth99 Studio - ${r.site.businessName}`,
@@ -6642,267 +6618,26 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   return { jobId: job.draftId, taskId, businessName: r.site.businessName };
 }
 
-// A webhook that never arrives is indistinguishable from one that was never
-// sent, and TED's subtask trigger is new enough that neither of us can promise
-// it fires for every kind of subtask. So the tool also looks for itself: every
-// few minutes it reads each client's revision-cycle task and starts anything it
-// has not started yet. The webhook stays the fast path — this is what makes the
-// feature work without depending on it.
-//
-// Re-running is prevented by the acknowledgement comment rather than by memory,
-// so a redeploy mid-flight cannot cause a second run of the same request.
-//
-// OFF by default now (TED_SUBTASK_POLL_MS=0). TED delivers every event the poll
-// was covering for — SUBTASK_CREATED, AI_ASSIGNED (the "Assign to AI" box ticked
-// after the subtask was made) and COMMENT_ADDED / TASK_COMMENT_ADDED (detail added
-// to a started request) — once its "Webhook for Ted Tasks" subscription lists
-// them. Polling cost TED calls around the clock for a board that is mostly quiet,
-// and this tool's one TED token is shared with the Content Agent under TED's
-// 120-calls-a-minute limit. Set TED_SUBTASK_POLL_MS (e.g. 180000) to bring the
-// backstop back if the subscription is ever narrowed again.
-const TED_POLL_MS = Number(process.env.TED_SUBTASK_POLL_MS || 0);
-
-// Whether TED has ever actually called us. The webhook is the fast path and the
-// poll is the backstop, and when the webhook is not registered on TED's side
-// nothing says so: requests still get picked up, just minutes later, and the
-// only visible symptom is a delay nobody is measuring. Worse, the poll cannot
-// substitute for it completely — it skips any subtask it has already started, so
-// detail added to an existing request reaches the webhook or reaches nothing.
-//
-// So the poller says once, the first time it does a job the webhook should have
-// done, that the webhook appears not to be wired up.
-let TED_WEBHOOK_SEEN = false;
-// Which TED event types have arrived this process, for the boot log and /version:
-// with the poll off, an event type TED is not subscribed to is simply never seen.
+// Which TED event types have arrived this process, for the log: an event type
+// TED is not subscribed to is simply never seen.
 const TED_WEBHOOK_EVENTS_SEEN = new Set();
-let TED_WEBHOOK_WARNED = false;
 
-// ---- Who the poller watches -------------------------------------------------
-// Discovery used to start from the site list, which meant a client could only be
-// watched if somebody had first named it in sites.manual.json by hand. But the
-// beta site's repository and URL are written onto the TED client record by the
-// workflow that provisions the site, so TED already knows both — asking TED
-// removes the manual step entirely. A client becomes watchable the moment those
-// two fields appear, and a client that never gets them is simply skipped, which
-// is the correct outcome rather than an error.
-//
-// The site list is still read alongside it, NOT replaced. Neither mcptest2 nor
-// prodteam carries a repository on a TED client record — prodteam has no TED
-// client at all — so TED-only discovery would quietly stop watching two sites
-// that are watched today.
-const TED_DISCOVER_MS = Number(process.env.TED_DISCOVER_MS || 900000);   // 15 min
-let TED_WATCHING = { at: 0, list: [] };
-
-// Every TED client whose record names a repository. One /info call per client,
-// which is why the result is cached for far longer than the poll interval: the
-// field is written once when the site is provisioned and never again.
-// Discovery's TED calls are paced. TED allows each API token 120 calls a minute
-// (ApiTokenRateLimiter), and this tool's one token also carries the Content
-// Agent's reports and every TED comment the tool posts. The unpaced scan made
-// ~2,400 calls in a burst every 3 minutes and kept the token rate-limited round
-// the clock (prod, 27-28 Sep), which is how Content Agent plans were lost.
-// Only active while a discovery runs, so no other caller is slowed down.
-const TED_DISCOVERY_PACE_MS = Number(process.env.TED_DISCOVERY_PACE_MS || 600);   // ~100/min, under 120
-let TED_DISCOVERING = false;
-let TED_PACE_NEXT = 0;
-async function tedDiscoveryPace() {
-  if (!TED_DISCOVERING) return;
-  // Callers are sequential (one worker), so this is a plain gap between calls. The
-  // next slot is counted from when this call actually goes out, not when it was due:
-  // a timer that fires late must not let the following call come early.
-  const wait = TED_PACE_NEXT - Date.now();
-  if (wait > 0) await sleep(wait);
-  TED_PACE_NEXT = Date.now() + TED_DISCOVERY_PACE_MS;
-}
-
-async function tedClientsWithSites() {
-  const list = await tedClients();
-  const out = [];
-  let i = 0;
-  const worker = async () => {
-    while (i < list.length) {
-      const c = list[i++];
-      await tedDiscoveryPace();
-      const info = await tedGetClientInfo(c.id);            // null on any failure, never throws
-      if (!info) continue;
-      const repo = parseRepoSlug(info.githubRepo || "") || String(info.githubRepo || "").trim();
-      if (!repo) continue;                                  // not provisioned yet — fine, skip it
-      out.push({
-        clientId: String(c.id),
-        clientName: String(info.name || c.name || "").trim(),
-        hubspotId: c.hubspotId ? String(c.hubspotId) : "",
-        repo, betaUrl: String(info.betaSiteUrl || "").trim(),
-      });
-    }
-  };
-  // One worker while discovering: parallel workers would only queue on the pacer.
-  await Promise.all(Array.from({ length: TED_DISCOVERING ? 1 : 6 }, worker));
-  return out;
-}
-
-// The revision-cycle task belonging to ONE client record, identified by id.
-//
-// Deliberately not tedRevisionParent(), which matches on the client's name: TED
-// holds several records under one name ("AgeRejuvenation" is three of them) and
-// the name-scoped task query returns all of their tasks together. Matching on
-// the name alone therefore hands back whichever record's task happens to come
-// first — which is how a client whose repository is filled in on one record ends
-// up watched through a duplicate record that has none. hubspotId is unique
-// across the client list, so it is what confirms the task belongs to this record.
-async function tedRevisionParentForClient(client) {
-  const candidates = await tedClientParentCandidates(client.clientName);
-  for (const c of candidates) {
-    if (client.hubspotId && c.hubspotId && String(c.hubspotId) !== client.hubspotId) continue;
-    // The list response strips `automation`, so the key can only be confirmed by
-    // fetching the task itself. Narrowing by title and hubspotId first keeps that
-    // to one or two fetches per client.
-    await tedDiscoveryPace();
-    const full = await tedFetchJson(`/api/tasks/${c.id}`).catch(() => null);
-    if (full && full.automation && full.automation.templateKey === TED_PARENT_KEY) return String(full.id);
+// TED sends TASK_UPDATED for every field edit on a subtask. Only two of them can
+// start a run — "Assign to AI" ticked, or the request itself written or changed —
+// so the rest are answered without a single TED call (each looked-at event costs
+// several, on a token shared with the Content Agent under a 120/min limit).
+// Returns why the event is not worth looking at, or "" when it is.
+function tedWebhookSkip(body) {
+  const b = body && typeof body === "object" ? body : {};
+  const evt = String(b.event || b.eventType || b.type || "").toUpperCase();
+  const d = b.data && typeof b.data === "object" ? b.data : {};
+  if (evt !== "TASK_UPDATED") return "";
+  if (d.aiAssigned === false) return "not assigned to AI";
+  const changed = Array.isArray(d.changedFields) ? d.changedFields.map(String) : null;
+  if (changed && !changed.some((f) => /^(aiAssigned|description)$/i.test(f))) {
+    return `only ${changed.join(", ") || "nothing"} changed`;
   }
-  return null;
-}
-
-// The parent tasks to poll: TED's own clients first, the site list behind them,
-// de-duplicated by parent id so a client reachable both ways is watched once.
-// On a failure of both sources the previous list is returned rather than an empty
-// one — "TED did not answer" must not read as "nobody is watched any more".
-async function tedWatchList() {
-  // `at`, not `list.length`: "no revision-cycle tasks anywhere" is an answer too.
-  // Checking length meant an empty result was never cached, so on prod — where
-  // the answer is 0 — the full scan re-ran on every 3-minute poll.
-  if (TED_WATCHING.at && Date.now() - TED_WATCHING.at < TED_DISCOVER_MS) return TED_WATCHING.list;
-  // A paced fallback scan outlasts the poll interval; the next tick must not start a second one.
-  if (TED_DISCOVERING) return TED_WATCHING.list;
-  TED_DISCOVERING = true;
-  try {
-    return await tedDiscoverWatchList();
-  } finally {
-    TED_DISCOVERING = false;
-  }
-}
-
-// TED's GET /api/tasks/by-template lists every task of one template with its
-// client in a single call. null when this TED predates it (the route falls
-// through to the Angular shell, which tedFetchJson reports as an error).
-async function tedWatchListByTemplate() {
-  let rows;
-  try {
-    rows = await tedFetchJson(`/api/tasks/by-template?key=${encodeURIComponent(TED_PARENT_KEY)}`);
-  } catch (e) {
-    console.log(`subtask poll: TED has no /api/tasks/by-template yet (${e.message}) — using the per-client scan`);
-    return null;
-  }
-  if (!Array.isArray(rows)) return null;
-  // Same title filter as the per-client scan, so this finds the same parents, only
-  // cheaper. On prod 186 of 188 revision-cycle tasks are titled "Implement client
-  // beta site revision cycle" and fail it; watching them would start acting on 187
-  // clients' AI subtasks that this tool has never handled — a product decision,
-  // not part of a rate-limit fix.
-  return rows.filter((r) => r && r.taskId && TED_PARENT_TITLE_RE.test(r.title || "")).map((r) => ({
-    parentId: String(r.taskId),
-    label: r.clientName ? `${r.clientName} (TED client ${r.clientId})` : `TED task ${r.taskId}`,
-    clientId: r.clientId ? String(r.clientId) : null,
-  }));
-}
-
-async function tedDiscoverWatchList() {
-  const bulk = await tedWatchListByTemplate();
-  if (bulk) {
-    TED_WATCHING = { at: Date.now(), list: bulk };
-    console.log(`subtask poll: watching ${bulk.length} revision-cycle task(s) — ${bulk.map((w) => w.parentId).join(", ") || "none"} (1 TED call)`);
-    return bulk;
-  }
-  const seen = new Set();
-  const watch = [];
-  let tedOk = false, listOk = false;
-
-  try {
-    const clients = await tedClientsWithSites();
-    tedOk = true;
-    for (const c of clients) {
-      let parentId = null;
-      try { parentId = await tedRevisionParentForClient(c); }
-      catch (e) { continue; }                               // no revision task for this record
-      if (!parentId || seen.has(parentId)) continue;
-      seen.add(parentId);
-      watch.push({ parentId, label: `${c.clientName} (TED client ${c.clientId})`, clientId: c.clientId });
-    }
-  } catch (e) { console.warn("subtask poll: TED client discovery failed:", e.message); }
-
-  try {
-    const sites = await getWebsites(false);
-    listOk = true;
-    for (const site of sites) {
-      let parentId = null;
-      try { parentId = await tedRevisionParent(site.businessName); }
-      catch (e) { continue; }
-      if (!parentId || seen.has(parentId)) continue;
-      seen.add(parentId);
-      watch.push({ parentId, label: site.businessName, clientId: null });
-    }
-  } catch (e) { console.warn("subtask poll: site list unavailable:", e.message); }
-
-  if (!tedOk && !listOk) return TED_WATCHING.list;
-  TED_WATCHING = { at: Date.now(), list: watch };
-  console.log(`subtask poll: watching ${watch.length} revision-cycle task(s) — ${watch.map((w) => w.parentId).join(", ") || "none"}`);
-  return watch;
-}
-
-async function pollTedSubtasks() {
-  if (!TED_API_TOKEN || !TED_SUBTASKS) return;
-  // First boot on a deployment: adopt whatever is already there without acting on
-  // it. Those subtasks predate this feature — some are answered, some are old test
-  // rows — and starting a build for each one because the tool had just learned to
-  // look would be indefensible. Only what appears afterwards is acted on.
-  const seeding = !TED_SEEN_LOADED && !loadTedSeen();
-  const watching = await tedWatchList();
-  if (seeding) {
-    for (const w of watching) {
-      try {
-        (await tedListSubtasks(w.parentId)).forEach((s) => s && s.id && TED_STARTED.add(String(s.id)));
-      } catch (e) { /* a task that cannot be listed contributes nothing to seed */ }
-    }
-    TED_SEEN_LOADED = true;
-    saveTedSeen();
-    console.log(`subtask poll: adopted ${TED_STARTED.size} existing subtask(s) without running them; new ones from here on`);
-    return;
-  }
-  for (const w of watching) {
-    const parentId = w.parentId;
-    let subs;
-    try { subs = await tedListSubtasks(parentId); } catch (e) { console.warn(`subtask poll: could not list ${parentId}:`, e.message); continue; }
-    for (const s of subs) {
-      const id = String((s && s.id) || "");
-      // Checklist rows cannot hold a request; skip without a round trip.
-      if (!id || /^sub_/i.test(id) || TED_STARTED.has(id)) continue;
-      try {
-        const out = await startTedSubtaskRun(id);
-        if (out && out.jobId && !out.dedupe) {
-          console.log(`subtask poll: started ${out.jobId} for TED subtask ${id} (${out.businessName})`);
-          // The webhook should have delivered this one within seconds of it
-          // being created. If it never has, say so — once — because the symptom
-          // otherwise is only that everything is a few minutes late.
-          if (!TED_WEBHOOK_SEEN && !TED_WEBHOOK_WARNED) {
-            TED_WEBHOOK_WARNED = true;
-            console.warn(`subtask poll: TED has not called /api/webhook/ted-subtask once this process — the webhook looks unregistered on TED's side, so requests arrive up to ${Math.round(TED_POLL_MS / 1000)}s late and a comment added to an already-started subtask will not be seen at all`);
-          }
-        }
-      } catch (e) {
-        // Logged either way — silence here is indistinguishable from a poller
-        // that never looked, which is the doubt this feature exists to remove.
-        // A refusal is NOT remembered: "no description yet" and "the tool spoke
-        // last" both stop being true the moment someone types something, and a
-        // subtask filled in after it was first seen must still get its run.
-        // Logged once per id per process so a permanent refusal does not repeat
-        // every few minutes forever.
-        const first = !TED_LOGGED.has(id);
-        TED_LOGGED.add(id);
-        if (e && e.ignore) { if (first) console.log(`subtask poll: ${id} skipped — ${e.message}`); }
-        else console.warn(`subtask poll: ${id} failed:`, (e && e.message) || e);
-      }
-    }
-  }
+  return "";
 }
 
 // The other half of the loop: the request comment says what was asked for, this
@@ -22044,7 +21779,6 @@ const server = http.createServer(async (req, res) => {
           return json(res, 401, { error: "bad webhook secret" });
         }
       }
-      TED_WEBHOOK_SEEN = true;
       let body = {};
       try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
       {
@@ -22076,6 +21810,17 @@ const server = http.createServer(async (req, res) => {
           dataKeys: dat && typeof dat === "object" ? Object.keys(dat) : null,
           hint: "expected the sub-task id at trigger.subtaskId, data.id or data.taskId",
         });
+      }
+      {
+        const why = tedWebhookSkip(body);
+        if (why) return json(res, 200, { ignored: true, taskId, reason: why });
+      }
+      // A run already under way for this subtask: its own comments come back here
+      // as TASK_COMMENT_ADDED while it works. Answered from memory, not from TED.
+      {
+        const busy = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
+          && String(j.payload.tedSubtaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
+        if (busy) return json(res, 202, { jobId: busy.draftId, dedupe: true, taskId });
       }
       let r;
       // Most events on a TED board are not a revision request, so a refusal is a
@@ -25180,14 +24925,6 @@ if (require.main === module) {
     setInterval(() => { reauditActiveSite().catch((e) => console.warn("re-audit failed:", e.message)); }, reauditHours * 3600 * 1000);
     console.log(`re-audit scheduled every ${reauditHours}h`);
   }
-  // Picks up subtasks TED's webhook did not tell us about. Set
-  // TED_SUBTASK_POLL_MS=0 to rely on the webhook alone.
-  if (TED_API_TOKEN && TED_SUBTASKS && TED_POLL_MS > 0) {
-    const tick = () => pollTedSubtasks().catch((e) => console.warn("subtask poll failed:", e.message));
-    setInterval(tick, TED_POLL_MS);
-    setTimeout(tick, 15000);   // after boot, once NocoDB and TED are reachable
-    console.log(`TED subtask poll every ${Math.round(TED_POLL_MS / 1000)}s (parent ${TED_PARENT_KEY})`);
-  }
 }
 // One export object, deliberately: a second `module.exports = {...}` further up silently replaces
 // this one, which is a 20-minute debugging session waiting to happen.
@@ -25222,8 +24959,7 @@ module.exports = {
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
   tedClients, tedClientIdFor, tedSiteFields, tedRepoUsable, withTedFields, resolveClientSite,
   tedResolveSubtaskRequest, tedTaskComments, isEmailSubtask, TED_EMAIL_SUFFIX, TED_AUTOMATION_MARK,
-  tedListSubtasks, startTedSubtaskRun, pollTedSubtasks,
-  tedClientsWithSites, tedRevisionParentForClient, tedWatchList,
+  tedListSubtasks, startTedSubtaskRun, tedWebhookSkip,
   tedTaskMedia, refImageParts, commentsFromPeople,
   OUTCOME, OUTCOME_LABEL, resolveFindingOutcomes, replaceInTextNodes, fixBusinessName,
   imageSources, findingsImages, readSeoPages, synthMuSource, pageText,
