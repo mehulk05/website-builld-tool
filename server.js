@@ -21642,6 +21642,21 @@ const server = http.createServer(async (req, res) => {
       // tool was idle. So any row still claiming to be in flight, and not backed
       // by a job in memory, is checked against what the run actually ended as.
       const live = new Set([...newest.values()].map((j) => String(j.draftId)));
+      // The run count comes from the runs, not from a tally the pool keeps itself.
+      // That tally incremented whenever a flush wrote a different draft id than the
+      // one before, so a build and its services job writing alternately both counted
+      // as new every time they swapped: Elevate read 254 against eight stored runs.
+      // It also missed anything that never reached a flush, which is the other half
+      // of the same wrongness — Contour read three against four.
+      try {
+        const counts = await HISTORY_DB.runCountsByClient();
+        if (counts.size) {
+          for (const r of bySite.values()) {
+            const n = counts.get(HISTORY_DB.clientKey(r.betaSite || ""));
+            if (typeof n === "number") r.builds = n;
+          }
+        }
+      } catch (e) { console.warn("pool: could not count runs per client:", e.message); }
       const claiming = [...bySite.values()]
         .filter((r) => ["running", "queued"].includes(r.status) && !live.has(String(r.draftId)));
       if (claiming.length) {
