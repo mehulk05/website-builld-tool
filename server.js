@@ -16997,47 +16997,77 @@ const PERFORM_PR_STEPS = [
 // crawl) and `live-verify` (post-deploy favicon/og:image fetch). Both need a
 // merged, deployed build, so neither can report in a dry run — they go to the
 // parent task's index comment instead of owning a subtask that would sit empty.
+// Every field below is read by the people the subtask lands on — account
+// managers and QA, not developers — so it is written for them: what the check
+// is, what "good" looks like, and what gets done when it is not. No file names,
+// settings or jargon. `what` is the one-line summary used in the full report.
 const PRE_RELEASE_CHECKLIST = [
   { key: "sitemap", title: "Sitemap & Page Check",
-    what: "Every page on the client's current live site has a match on the new one, read from their sitemap.",
+    task: "Make sure no page from the client's current website is lost.",
+    verify: "Every page on the client's current website has a matching page on the new site.",
+    fix: "If a page is missing, add it to the new site, or send its old address to the closest new page.",
     labels: ["Pages from the live site"], slugs: ["missing-pages"] },
   { key: "urls", title: "URL Structure",
-    what: "Page slugs follow the agreed structure, with redirects written for anything renamed.",
+    task: "Check that every service page's web address includes the location.",
+    verify: "Service page addresses read service-name-in-city-state, for example /botox-in-raleigh-nc. Only service pages are checked — not About, Contact, Blog or other pages.",
+    fix: "If a service page's address has no location, add it, and send the old address to the new one.",
     labels: ["Location + URL structure"], slugs: ["url-structure"] },
   { key: "links", title: "Internal Links",
-    what: "Every internal link in the page templates, header and footer resolves to a page that exists.",
+    task: "Check that no link on the site leads to a missing page.",
+    verify: "Every link in the menu, header, footer and pages opens a real page.",
+    fix: "If a link is broken, send it to the right page.",
     labels: ["Internal links"], slugs: ["internal-links"] },
   { key: "identity", title: "Business Name & Contact Details",
-    what: "The business name is spelled consistently, and phone, email and address agree across every page.",
+    task: "Check the business name and contact details are right everywhere.",
+    verify: "The business name is written the same way on every page, and the phone number, email and address match on every page.",
+    fix: "Correct the business name wherever it is wrong. Different phone numbers, emails or addresses are listed for a person to decide which is right.",
     labels: ["Business name", "Contact details"], slugs: ["business-name", "contact-details"] },
   { key: "cta", title: "CTA on Every Page",
-    what: "No page is a dead end - each one offers a way to book or get in touch.",
+    task: "Make sure every page gives visitors a way to book or get in touch.",
+    verify: "Each page has a booking or contact button or section.",
+    fix: "Add a booking or contact section to any page that has none.",
     labels: ["CTA on every page"], slugs: ["cta"] },
   { key: "clickable", title: "Clickable Contact",
-    what: "Phone numbers and email addresses are tel:/mailto: links, not plain text.",
+    task: "Make phone numbers and email addresses tappable.",
+    verify: "Tapping a phone number starts a call, and tapping an email address opens a new email.",
+    fix: "Turn any phone number or email address that is plain text into a link.",
     labels: ["Clickable contact"], slugs: ["clickable-contact"] },
   { key: "content", title: "Spelling & Content Review",
-    what: "Spelling across the site, plus a page-by-page read for content problems.",
+    task: "Check the spelling and the content of every page.",
+    verify: "No spelling mistakes, and each page reads correctly for this business.",
+    fix: "Correct spelling mistakes. Content suggestions are listed for the content team.",
     labels: ["Spelling", "Page audit"], slugs: ["spelling", "page-audit"] },
   { key: "images", title: "Image Optimization",
-    what: "Images are named for what they show and served at a sensible format and weight.",
+    task: "Check that images are named well and load quickly.",
+    verify: "Each image's file name says what it shows (with the business name and location), and no image is too large.",
+    fix: "Rename unclear image files and shrink images that are too large.",
     labels: ["Image naming", "Image format + weight"], slugs: ["image-naming", "image-format", "image-weight"] },
   { key: "favicon", title: "Favicon",
-    what: "The theme emits a favicon and it actually loads.",
+    task: "Check the small icon shown in the browser tab.",
+    verify: "The site's icon appears in the browser tab.",
+    fix: "If there is no icon, use the site's logo or icon.",
     labels: ["Favicon"], slugs: ["favicon"] },
   { key: "social", title: "Social Sharing Image",
-    what: "An og:image is set, so a shared link renders as a card rather than a bare URL.",
+    task: "Check the picture shown when the website is shared.",
+    verify: "Sharing the home page on Facebook or LinkedIn shows a photo, not a blank card.",
+    fix: "If there is no picture, set a photo from the site as the sharing picture.",
     labels: ["Social sharing image"], slugs: [] },
   { key: "notfound", title: "Custom 404 Page",
-    what: "A branded 404 page exists instead of the theme default.",
+    task: "Check the 'page not found' page.",
+    verify: "Opening an address that does not exist shows a branded page with a way back to the home page.",
+    fix: "If the site has no branded 'page not found' page, create one.",
     labels: ["Custom 404"], slugs: [] },
   { key: "theme", title: "Growth99 Theme Conventions",
-    what: "Call Now button, BLVD booking button IDs, blog sidebar widget and blog link colour.",
+    task: "Check the standard Growth99 website features.",
+    verify: "Phones show a Call Now button, booking buttons carry their tracking ID, and the blog has its sidebar and brand-coloured links.",
+    fix: "Add whichever of these is missing.",
     labels: ["Call Now", "BLVD button ID", "Blog sidebar widget", "Blog link colour"], slugs: [] },
   { key: "pagespeed", title: "PageSpeed (Mobile & Desktop)",
-    what: "Lighthouse performance, accessibility, best-practices and SEO scores on both form factors.",
+    task: "Check how fast the website loads.",
+    verify: "Google PageSpeed scores for phones and computers: speed, accessibility, best practices and SEO (90 or more is good).",
+    fix: "List the speed problems a developer can fix.",
     labels: ["PageSpeed"], slugs: ["pagespeed"] },
-];
+].map((it) => ({ ...it, what: it.verify }));
 
 // ---- phase 0: the client's current live site ---------------------------------
 // Their real site is the beta domain with the Growth99 staging label taken out:
@@ -17300,14 +17330,18 @@ function splitLocationSlug(slug) {
   const m = String(slug || "").match(/^(.+?)-in-(.+)$/);
   return m ? { base: m[1], location: m[2] } : { base: String(slug || ""), location: "" };
 }
-function findingsUrlStructure(pages, facts) {
+// `serviceList`, when given, is the site's own answer to "which pages are
+// services" (see GP.serviceEntries) and replaces the deny-list guess. The rule
+// is about service URLs only: without it, prodteam's membership page, glossary,
+// gallery, 404 page and refund policies were all told to end in -in-raleigh-nc.
+function findingsUrlStructure(pages, facts, serviceList) {
   const out = [];
-  const services = pages.filter((p) => {
+  const services = serviceList ? serviceList : pages.filter((p) => {
     const slug = String(p.slug || "").toLowerCase();
     return slug !== "home" && !NON_SERVICE_SLUGS.has(slug) && !NON_SERVICE_SLUGS.has(bareSlug(slug))
       && !/^(blog|post|category|tag)-/.test(slug);
   });
-  if (!services.length) return { findings: out, renames: [], mode: "none", detail: "no service pages to check" };
+  if (!services.length) return { findings: out, renames: [], mode: "none", detail: "no service pages found on this site" };
 
   const parsed = services.map((p) => ({ ...splitLocationSlug(p.slug), slug: p.slug, title: p.title }));
   const locations = [...new Set(parsed.map((p) => p.location).filter(Boolean))];
@@ -17368,7 +17402,23 @@ const PSI_DEV_FIXABLE = new Set(["uses-optimized-images", "uses-webp-images", "m
 function psiReportUrl(url, strategy) {
   return `https://pagespeed.web.dev/report?url=${encodeURIComponent(url)}&form_factor=${strategy === "desktop" ? "desktop" : "mobile"}`;
 }
-async function pageSpeedRun(url, strategy) {
+// Google's test of a slow page, straight after a deploy, routinely takes more
+// than two minutes — prodteam's mobile and desktop runs were both cut off by our
+// own 120 s limit ("This operation was aborted") while Google was still working.
+// So: a longer limit, and one more try when the first did not finish or Google
+// answered with a server error. A 429 is not retried; waiting will not refill a quota.
+const PSI_TIMEOUT_MS = Math.max(60000, Number(process.env.PSI_TIMEOUT_MS || 240000) || 240000);
+async function pageSpeedRun(url, strategy, attempts = 2) {
+  let last;
+  for (let i = 1; i <= attempts; i++) {
+    last = await pageSpeedOnce(url, strategy);
+    if (last.ok || !last.retryable) break;
+    if (i < attempts) await sleep(Number(process.env.PSI_RETRY_WAIT_MS ?? 15000) || 0);
+  }
+  if (!last.ok && last.retryable) last.reason = `Google's PageSpeed test did not finish after ${attempts} tries (${last.reason})`;
+  return last;
+}
+async function pageSpeedOnce(url, strategy) {
   // Same PSI_API_KEY the screenshot flow already uses. The API also answers
   // without a key, just harder rate-limited — worth running either way rather
   // than skipping the check because a key is missing.
@@ -17376,14 +17426,14 @@ async function pageSpeedRun(url, strategy) {
   const api = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=" + encodeURIComponent(url)
     + "&strategy=" + strategy + PSI_CATEGORIES.map((c) => "&category=" + c).join("") + (key ? "&key=" + encodeURIComponent(key) : "");
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 120000);
+  const timer = setTimeout(() => ctrl.abort(), PSI_TIMEOUT_MS);
   try {
     const r = await fetch(api, { signal: ctrl.signal, headers: { "User-Agent": "G99PerformPR/1.0" } });
     if (!r.ok) {
       const why = r.status === 429
         ? (key ? "rate limited by Google — the PSI_API_KEY quota is spent" : "rate limited — set PSI_API_KEY in .env to raise the quota")
         : `PageSpeed API returned ${r.status}`;
-      return { ok: false, strategy, reason: why, reportUrl: psiReportUrl(url, strategy) };
+      return { ok: false, strategy, reason: why, retryable: r.status >= 500, reportUrl: psiReportUrl(url, strategy) };
     }
     const d = await r.json();
     const cats = (d.lighthouseResult || {}).categories || {};
@@ -17398,7 +17448,13 @@ async function pageSpeedRun(url, strategy) {
       scores: { performance: pct("performance"), accessibility: pct("accessibility"), bestPractices: pct("best-practices"), seo: pct("seo") },
       opportunities,
     };
-  } catch (e) { return { ok: false, strategy, reason: String(e && e.message || e).slice(0, 120), reportUrl: psiReportUrl(url, strategy) }; }
+  } catch (e) {
+    const aborted = e && (e.name === "AbortError" || /aborted/i.test(String(e.message)));
+    return {
+      ok: false, strategy, retryable: true, reportUrl: psiReportUrl(url, strategy),
+      reason: aborted ? `stopped after ${Math.round(PSI_TIMEOUT_MS / 60000)} min without an answer` : String(e && e.message || e).slice(0, 120),
+    };
+  }
   finally { clearTimeout(timer); }
 }
 function findingsPageSpeed(runs) {
@@ -17790,6 +17846,81 @@ function fixBusinessName(themeAbs, pages, businessName, siteName, themePath) {
   if (!total) return { changed: [], note: `"${wrong}" appears only in code or URLs — left alone` };
   return { changed: [...new Set(changed)], note: `"${wrong}" → "${correct}" in ${total} place(s)` };
 }
+
+// Every spelling of a name, as one pattern: "Beauty Co", "BeautyCo" and
+// "beauty-co" are the same business. Never inside an email address, a domain or
+// a longer word — "beautycoraleigh.myaestheticrecord.com" and "@beautyco" stay.
+function nameVariantRe(name) {
+  const tokens = String(name || "").split(/[^A-Za-z0-9]+/).filter(Boolean);
+  if (!tokens.length) return null;
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\w@./-])${tokens.map(esc).join("[\\s-]?")}(?![\\w@/-]|\\.[a-z])`, "gi");
+}
+function replaceNameInTextNodes(src, re, to) {
+  const parts = String(src || "").split(/(<[^>]+>)/);
+  let hits = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part.startsWith("<") || part.includes("<?") || !part.trim()) continue;
+    parts[i] = part.replace(re, () => { hits++; return to; });
+  }
+  return { out: parts.join(""), hits };
+}
+// The Model B rename, all or nothing. prodteam's run renamed four pages and left
+// the header, footer, contact page, twelve posts and the site title on the old
+// name, so the site introduced itself two different ways — worse than no change.
+// Here every document is rewritten from one plan, the site title and Rank Math's
+// names go with it, and if any document the plan needs cannot be written the
+// whole rename is withheld and reported instead.
+function fixBusinessNameEverywhere(root, businessName, wrongNames) {
+  const correct = String(businessName || "").trim();
+  const wrongs = [...new Set((wrongNames || []).map((w) => String(w || "").trim()).filter(Boolean))]
+    .filter((w) => !GP.sameName(w, correct) && !prSlugify(correct).replace(/-/g, "").includes(prSlugify(w).replace(/-/g, "")));
+  if (!correct || !wrongs.length) return { changed: [], note: `"${correct}" is already the name the site uses` };
+  const res = path.join(root, GP.RES);
+  const plan = [];
+  let total = 0;
+  for (const doc of GP.nameDocs(root)) {
+    let text = doc.php, hits = 0;
+    for (const w of wrongs) {
+      const re = nameVariantRe(w);
+      if (!re) continue;
+      const r = replaceNameInTextNodes(text, re, correct);
+      text = r.out; hits += r.hits;
+    }
+    if (hits) { plan.push({ abs: path.join(res, doc.file), file: doc.file, text }); total += hits; }
+  }
+  // Snapshot every real file this can touch, so a failure part-way can put the
+  // tree back exactly — the commit takes whatever is on disk.
+  const touch = [...new Set([...plan.map((p) => GJ.realPath(p.file)), "site.json", "rank-math-settings.json"])];
+  const before = new Map(touch.map((rel) => {
+    const abs = path.join(res, rel);
+    return [abs, fs.existsSync(abs) ? fs.readFileSync(abs) : null];
+  }));
+  const siteName = GP.fixSiteName(root, correct, wrongs);        // writes only on a match
+  const settings = GP.fixNamedSettings(root, correct, wrongs);
+  if (!plan.length && !siteName.changed.length && !settings.changed.length) {
+    return { changed: [], note: `"${wrongs.join('" / "')}" appears only in code or URLs — left alone` };
+  }
+  const changed = [...siteName.changed, ...settings.changed];
+  const failed = [];
+  for (const p of plan) {
+    if (srcWrite(p.abs, p.text)) changed.push(`${GP.RES}/${GJ.realPath(p.file)}`);
+    else failed.push(GJ.realPath(p.file));
+  }
+  if (failed.length) {
+    // Half a rename is the thing this exists to prevent: put every file back.
+    for (const [abs, buf] of before) {
+      if (buf === null) fs.rmSync(abs, { force: true });
+      else fs.writeFileSync(abs, buf);
+    }
+    return { changed: [], skipped: true, failed,
+      note: `the old name could not be changed in ${failed.length} place(s) (${failed.slice(0, 3).join(", ")}), so it was changed nowhere` };
+  }
+  const where = [plan.length ? `${total} place(s) across ${plan.length} page(s), templates and posts` : "",
+    siteName.changed.length ? "the site title" : "", settings.changed.length ? "the SEO site name" : ""].filter(Boolean).join(", ");
+  return { changed: [...new Set(changed)], note: `"${wrongs.join('" / "')}" → "${correct}" in ${where}` };
+}
 // ---- redirects ---------------------------------------------------------------
 // Renaming a URL without a redirect throws away every inbound link and every
 // ranking that page had — which is the whole reason the location rule exists.
@@ -17924,8 +18055,8 @@ function themeChromePages(themeAbs) {
   }
   return out;
 }
-function findingsInternalLinks(pages, muPages) {
-  const known = new Set(["", "home", ...muPages.map((p) => String(p.slug || "").toLowerCase())]);
+function findingsInternalLinks(pages, muPages, knownPaths) {
+  const known = new Set(["", "home", ...muPages.map((p) => String(p.slug || "").toLowerCase()), ...(knownPaths || [])]);
   const out = [];
   const seen = new Set();
   for (const pg of pages) {
@@ -17940,6 +18071,34 @@ function findingsInternalLinks(pages, muPages) {
       out.push(prFinding("internal-links", "high", pg.slug, `Links to /${target}/, which is not a page on this site`,
         { found: "/" + target + "/", expected: "an existing page, or a redirect", fix: "auto" }));
     }
+  }
+  return out;
+}
+// The repository is not the whole site. A link it cannot account for is only
+// dead if the site says so: prodteam's menu linked /services/deka-consultation/,
+// a page WordPress serves perfectly well, and the run "fixed" it with a redirect
+// that — had it taken effect — would have sent visitors away from a real page.
+// So each suspect is requested from the site before it is reported, and only a
+// 404 or 410 keeps it. A site that cannot be reached keeps the finding but loses
+// the automatic redirect: nothing is rewritten on a guess.
+async function confirmDeadLinks(findings, siteUrl) {
+  const origin = String(siteUrl || "").replace(/\/+$/, "");
+  if (!origin || !findings.length) return findings;
+  const status = new Map();
+  for (const f of findings) {
+    const p = String(f.found || "");
+    if (!p || status.has(p)) continue;
+    try {
+      const r = await fetch(origin + p, { method: "GET", redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      status.set(p, r.status);
+    } catch (_) { status.set(p, 0); }
+  }
+  const out = [];
+  for (const f of findings) {
+    const s = status.get(String(f.found || ""));
+    if (s === 404 || s === 410) { out.push(f); continue; }
+    if (s && s < 400) continue;                           // the site serves it: not dead
+    out.push({ ...f, fix: "proposed", message: `${f.message} (the site could not be asked to confirm, so no redirect was added)` });
   }
   return out;
 }
@@ -17969,7 +18128,7 @@ function bestRedirectTarget(target, muPages) {
 // link is closest to which of them, and whether a link is worth redirecting at
 // all are the same questions on both.
 function fixInternalLinks(themeAbs, themePath, findings, muPages, writeMap) {
-  const dead = findings.filter((f) => f.task === "internal-links" && f.found);
+  const dead = findings.filter((f) => f.task === "internal-links" && f.found && f.fix !== "proposed");
   if (!dead.length) return { changed: [], note: "every internal link resolves", skipped: true, redirects: [] };
   const pairs = [], redirects = [];
   for (const f of dead) {
@@ -18088,13 +18247,31 @@ function imageSubject(tag, pageSlug, businessName) {
   const subject = words.slice(0, 4).join("-");
   return subject || prSlugify(pageSlug) || "image";
 }
+// What the photo is, read from its current file name when there is no alt text.
+// "Kelly-At-BeautyCo-In-Raleigh-NC.webp" is a photo of Kelly: the business and
+// the location are about to be written back on anyway, so they are dropped here,
+// and what is left is the part of the old name that was worth keeping. Without
+// this, every photo on a page with no alt text got the page's name, and 101 of
+// prodteam's images ended up as about-us-…-alt-alt-alt.webp.
+function fileSubject(fileOrRef, dropWords) {
+  const drop = dropWords || new Set();
+  const words = String(fileOrRef || "").replace(/\.[a-z0-9]+$/i, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ").split(/\s+/)
+    .filter((w) => w.length > 1 && !/^\d+$/.test(w) && !/^\d+x\d+$/.test(w) && !IMG_STOPWORDS.has(w) && !drop.has(w));
+  return words.slice(0, 5).join("-");
+}
 // Numbers and single letters are what the naming rules exist to forbid, so a
-// collision is resolved with more of the alt text rather than a counter.
+// collision is resolved with more words first. Past that, an ordinal word — once,
+// never stacked: "-alt-alt-alt" (23 deep on prodteam) told nobody anything.
+const IMG_ORDINALS = ["second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
 function uniqueImageName(base, taken, extraWords) {
   let name = base;
   let i = 0;
-  while (taken.has(name) && i < extraWords.length) name = base + "-" + extraWords[i++];
-  while (taken.has(name)) name = name + "-alt";
+  const words = (extraWords || []).filter(Boolean);
+  while (taken.has(name) && i < words.length) name = name + "-" + words[i++];
+  const stem = name;
+  for (let k = 0; taken.has(name) && k < IMG_ORDINALS.length; k++) name = `${stem}-${IMG_ORDINALS[k]}`;
+  for (let k = 11; taken.has(name); k++) name = `${stem}-v${k}`;
   taken.add(name);
   return name;
 }
@@ -18388,6 +18565,18 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
 
   const bizSlug = prSlugify(businessName).split("-").slice(0, 3).join("-");
   const loc = facts.city ? `in-${prSlugify(facts.city)}${facts.region ? "-" + prSlugify(facts.region) : ""}` : "";
+  // Words that are about to be written back on (business, location) or that
+  // name the business the site used to be called: none of them say what is in
+  // the photo, so they are dropped when an old file name becomes the subject.
+  const nameDrop = new Set();
+  let blogname = "";
+  try { blogname = String(JSON.parse(fs.readFileSync(path.join(resAbs, "site.json"), "utf8")).blogname || ""); } catch (_) { /* none */ }
+  for (const n of [businessName, facts.name, blogname]) {
+    const parts = prSlugify(n || "").split("-").filter(Boolean);
+    parts.forEach((w) => nameDrop.add(w));
+    if (parts.length > 1) nameDrop.add(parts.join(""));
+  }
+  for (const w of [...prSlugify(facts.city || "").split("-"), ...prSlugify(facts.region || "").split("-")]) if (w) nameDrop.add(w);
   const taken = new Set(fs.readdirSync(mediaDir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)));
   const changed = [], swaps = [], renames = [], fileMoves = [], rows = [], altSeen = [];
   let bytesBefore = 0, bytesAfter = 0, tooBig = 0, converted = 0;
@@ -18440,15 +18629,20 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
       // picture is FOR, which is the half a filename actually needs. So the slug
       // leads and the alt-derived subject follows — dropped when it only repeats
       // the page, so a botox photo is not botox-botox-….
-      const subject = imageSubject(`<img alt="${alt.replace(/"/g, "")}">`, ctx.pageSlug, businessName);
       const service = prSlugify(ctx.pageSlug || "");
       const words = new Set(service.split("-").filter(Boolean));
+      // No alt text: the old file name says what the photo is ("Kelly-At-…"),
+      // once the business, location and page words are taken out of it.
+      const fromAlt = alt.trim()
+        ? imageSubject(`<img alt="${alt.replace(/"/g, "")}">`, ctx.pageSlug, businessName) : "";
+      const subject = fromAlt || fileSubject(sidecar.file || ref, new Set([...nameDrop, ...words]));
       const tail = subject.split("-").filter((w) => w && !words.has(w)).join("-");
       const base = [service, tail, bizSlug, loc].filter(Boolean).join("-").slice(0, 90);
       if (base !== ref) {
         taken.delete(ref);                            // it must not collide with itself
-        const extra = alt.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/)
-          .filter((w) => w.length > 2 && !IMG_STOPWORDS.has(w)).slice(4, 9);
+        const extra = (alt.trim() ? alt : fileSubject(sidecar.file || ref, nameDrop).replace(/-/g, " "))
+          .toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/)
+          .filter((w) => w.length > 2 && !IMG_STOPWORDS.has(w) && !words.has(w) && !base.split("-").includes(w)).slice(0, 5);
         desired = uniqueImageName(base, taken, extra);
       }
     }
@@ -18904,6 +19098,66 @@ async function verifyHeadAssets(origin) {
   return out;
 }
 
+// "Fixed" means the visitor can see it, not that a file changed. On prodteam four
+// checks reported "Fixed" for changes that never reached the page: an SVG
+// sharing image Rank Math would not print, a 404 template Elementor never served,
+// a call bar the site never rendered, and redirects that were never active. So
+// once the release is deployed each fix is looked for on the site itself, and a
+// fix that is not there is downgraded to "fail" with a plain reason.
+async function verifyFixesLive(job, siteUrl) {
+  const origin = String(siteUrl || "").replace(/\/+$/, "");
+  const results = [];
+  if (!origin) return results;
+  const get = async (p, opts = {}) => {
+    try {
+      const r = await fetch(origin + p, { redirect: opts.redirect || "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(30000) });
+      return { status: r.status, location: r.headers.get("location") || "", html: opts.body === false ? "" : await r.text() };
+    } catch (e) { return { status: 0, location: "", html: "", error: String(e.message || e) }; }
+  };
+  const taskOf = (label) => job.prTasks.find((t) => t.label === label);
+  const downgrade = (label, why) => {
+    const t = taskOf(label);
+    if (!t) return;
+    t.status = "fail";
+    t.detail = why;
+    results.push({ label, ok: false, why });
+  };
+  const home = await get("/");
+
+  const social = taskOf("Social sharing image");
+  if (social && social.status !== "skipped") {
+    const tag = (home.html.match(/<meta[^>]+property\s*=\s*["']og:image["'][^>]*>/i) || [])[0] || "";
+    const url = (tag.match(/content\s*=\s*["']([^"']+)["']/i) || [])[1] || "";
+    if (!url) downgrade("Social sharing image", "the home page has no sharing image — links shared on Facebook or LinkedIn show no picture");
+    else if (/\.(svg|gif)(\?|$)/i.test(url)) downgrade("Social sharing image", "the sharing image is an SVG or GIF, which Facebook and LinkedIn do not show");
+    else results.push({ label: "Social sharing image", ok: true });
+  }
+  const nf = taskOf("Custom 404");
+  if (nf && nf.status === "fixed") {
+    const miss = await get(`/g99-check-${Date.now().toString(36)}/`);
+    if (miss.status !== 404 || !/We couldn(?:&#39;|'|’)t find that page/i.test(miss.html)) {
+      downgrade("Custom 404", "the new 404 page was added to the site files, but the site does not show it yet — a missing page still shows the old one");
+    } else results.push({ label: "Custom 404", ok: true });
+  }
+  const call = taskOf("Call Now");
+  if (call && call.status === "fixed") {
+    if (!/g99-call-now/.test(home.html)) downgrade("Call Now", "the call button was added to the site files, but it does not appear on the site");
+    else results.push({ label: "Call Now", ok: true });
+  }
+  const links = taskOf("Internal links");
+  if (links && links.status === "fixed" && (job.linkRedirects || []).length) {
+    const dead = [];
+    for (const r of job.linkRedirects) {
+      const hit = await get(r.from, { redirect: "manual", body: false });
+      if (!(hit.status >= 300 && hit.status < 400)) dead.push(r.from);
+    }
+    if (dead.length) downgrade("Internal links", `${dead.length} of the redirects that were added do not work on the site yet (${dead.slice(0, 3).join(", ")})`);
+    else results.push({ label: "Internal links", ok: true });
+  }
+  saveJobs();
+  return results;
+}
+
 // One line per distinct problem, not per occurrence. A 17-page run produced 95
 // findings, most of them the same image-naming message with a different filename,
 // which buried the two that actually needed a decision.
@@ -19127,6 +19381,17 @@ async function closeSupersededPerformPrs(repo, themeSlug, keepPrUrl) {
 // Fail-soft per item, not per batch: TED refusing one create must not cost the
 // other twelve their reports. An item whose subtask is null simply has nowhere to
 // post, and the parent's index comment still carries its verdict.
+// The subtask's description: three plain lines anyone on the team can act on.
+function checklistDescription(item) {
+  const esc = (s) => String(s || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  return [
+    `<p><strong>Task:</strong> ${esc(item.task)}</p>`,
+    `<p><strong>What to verify:</strong> ${esc(item.verify)}</p>`,
+    `<p><strong>Fix:</strong> ${esc(item.fix)}</p>`,
+    `<p><em>Checked automatically during the pre-release run. The result is posted below as a comment.</em></p>`,
+  ].join("");
+}
+
 // The subtasks a re-run may adopt, by title. Only real sub-tasks count: TED lists
 // its template checklist rows ("sub_19206") beside them under the same parent,
 // and the release_pre_dev template now ships rows titled exactly "Pre-Release:
@@ -19171,15 +19436,16 @@ async function createPreReleaseSubtasks(job, parentTaskId) {
     const reuse = existing.get(title);
     if (reuse) {
       made[item.key] = reuse;
+      // A subtask made by an earlier run carries that run's wording. Bring it up
+      // to date so every subtask on the board explains itself the same way.
+      const r = await tedUpdateTask(reuse, { description: tedAscii(checklistDescription(item)) });
+      if (!r.ok) console.warn(`pre-release: description of ${reuse} not refreshed (${r.reason})`);
       continue;
     }
     const id = await tedCreateSubtask({
       businessName: job.businessName, parent: String(parentTaskId), clientName, dueDate,
       title: `Pre-Release: ${item.title}`,
-      description: [item.what, "",
-        `Checked automatically as part of the pre-release run for ${job.businessName}.`,
-        "The result is posted as a comment on this task when the run reaches it.",
-      ].join("\n"),
+      description: checklistDescription(item),
     });
     made[item.key] = id;
     if (!id) console.warn(`pre-release: subtask for "${item.title}" was not created`);
@@ -19234,90 +19500,191 @@ function checklistVerdict(tasks, dry, findings = []) {
 // findings that produced them, which is what the generic report printed and
 // which nobody read. The findings stay in the full report, one line from here.
 const IMG_ROWS_SHOWN = 8;
-function imgKb(n) { return Math.round((n || 0) / 1024) + "KB"; }
+function imgKb(n) { return Math.round((n || 0) / 1024) + " KB"; }
 function imgName(p) { return String(p || "").split("?")[0].split("/").pop() || String(p || ""); }
+
+// Everything a subtask comment says is written for the person who opens the
+// subtask — an account manager or QA, not a developer. Three parts, always in
+// this order: what was checked, what was found, and what happens next. No file
+// names, settings or internal wording; the technical detail stays in the full
+// report linked from the job page.
+const VERDICT_WORDS = { "Pass": "Passed", "Fixed": "Fixed", "Fix ready": "Fix ready (test run)", "Needs attention": "Needs attention", "Skipped": "Not applicable", "Not run": "Not checked" };
+const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
+const sentence = (s) => { const t = String(s || "").trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1).replace(/\.?$/, ".") : ""; };
+function psiLine(r) {
+  if (!r || !r.ok) return "";
+  const s = r.scores || {};
+  return `${r.strategy === "mobile" ? "Phone" : "Computer"}: speed ${s.performance ?? "-"}, accessibility ${s.accessibility ?? "-"}, best practices ${s.bestPractices ?? "-"}, SEO ${s.seo ?? "-"}`;
+}
+// One plain sentence per check, from its status and what it found. Returns ""
+// when there is nothing better to say than the check's own note.
+function plainResult(job, t, findings) {
+  const n = findings.length;
+  const note = String(t.detail || "");
+  const paren = (note.match(/\(([^)]+)\)/) || [])[1] || "";
+  switch (t.label) {
+    case "Pages from the live site":
+      if (t.status === "pass") return "Every page on the client's current website has a matching page on the new site.";
+      if (t.status === "skipped") return "Not checked: the client's current website could not be found or read, so there was nothing to compare against.";
+      return `${plural(n, "page")} on the client's current website ${n === 1 ? "has" : "have"} no matching page on the new site.`;
+    case "Location + URL structure":
+      if (/no service pages/i.test(note)) return "No service pages were found on this site, so there was nothing to check.";
+      if (t.status === "pass") return "Every service page's address includes the location.";
+      if (t.status === "fixed") {
+        const k = (job.urlRenames || []).length || n;
+        return `${plural(k, "service page address", "service page addresses")} now include the location, and the old addresses send visitors to the new ones.`;
+      }
+      return `${plural(n, "service page address", "service page addresses")} ${n === 1 ? "is" : "are"} missing the location.`
+        + (/PERFORM_PR_RENAME_SLUGS/.test(note) ? " Renaming page addresses automatically is switched off for now, so nothing was changed." : "");
+    case "Internal links": {
+      if (t.status === "pass") return "Every link opens a real page.";
+      const k = (job.linkRedirects || []).length || n;
+      if (t.status === "fixed") return `${plural(k, "broken link")} now ${k === 1 ? "sends" : "send"} visitors to the closest matching page.`;
+      if (/do not work on the site/.test(note)) return sentence(note);
+      return `${plural(n, "link")} ${n === 1 ? "leads" : "lead"} to a page that does not exist.`;
+    }
+    case "Business name":
+      if (t.status === "pass") return "The business name is written the same way everywhere.";
+      if (t.status === "fixed") return sentence(`The business name was corrected: ${note}`);
+      return note ? sentence(`The business name was not changed: ${note}`) : "";
+    case "Contact details":
+      if (t.status === "pass") return "The phone number, email and address match on every page.";
+      return `${plural(n, "difference")} in the contact details — listed below for a person to decide which is right.`;
+    case "CTA on every page":
+      if (t.status === "pass" || /already has a CTA/i.test(note)) return "Every page has a way to book or get in touch.";
+      if (t.status === "fixed") return "A booking/contact section was added to the pages that had none.";
+      return `${plural(n, "page")} ${n === 1 ? "has" : "have"} no booking or contact section.`
+        + (/no existing CTA section/i.test(note) ? " None could be added automatically, because the site has no existing contact section to copy." : "");
+    case "Clickable contact":
+      if (t.status === "fixed") return `${plural(n, "phone number or email", "phone numbers and emails")} ${n === 1 ? "was" : "were"} made tappable.`;
+      return "Every phone number and email address is already tappable.";
+    case "Spelling":
+      if (t.status === "fixed") return sentence(`Spelling corrected: ${note}`);
+      if (!n) return "No spelling mistakes were found.";
+      return `${plural(n, "possible spelling mistake")} found — listed below. They could not be corrected automatically.`;
+    case "Page audit":
+      return n ? `${plural(n, "content suggestion")} for the content team — listed below.` : "No content problems were found.";
+    case "Favicon":
+      return t.status === "fixed" ? "The site icon was set." : t.status === "pass" ? "The site icon is set." : "";
+    case "Social sharing image":
+      if (t.status === "pass") return "A sharing picture is set, so shared links show a photo.";
+      if (t.status === "fixed") return "A photo from the site is now the sharing picture for shared links.";
+      if (t.status === "fail") return sentence(note);
+      return "No suitable photo was found in the site's images to use as the sharing picture.";
+    case "Custom 404":
+      if (t.status === "pass") return "The site already has its own branded 'page not found' page.";
+      if (t.status === "fixed") return "A branded 'page not found' page was added.";
+      if (t.status === "fail") return sentence(note);
+      return "This site cannot show a custom 'page not found' page, so the theme's standard one stays.";
+    case "Call Now": {
+      const dial = (note.match(/dialling (.+)$/) || [])[1] || "";
+      if (t.status === "pass") return `Phones already show a Call Now button${paren ? ` (${paren})` : ""}.`;
+      if (t.status === "fixed") return `A Call Now button was added for phones${dial ? `, calling ${dial}` : ""}.`;
+      if (t.status === "fail") return sentence(note);
+      return "No phone number was found on the site, so no Call Now button was added.";
+    }
+    case "BLVD button ID":
+      return t.status === "fixed" ? "Booking buttons now carry their tracking ID." : "There are no Boulevard booking buttons on this site — nothing to do.";
+    case "Blog sidebar widget":
+      return t.status === "fixed" ? "The blog sidebar was added." : "The blog layout has no sidebar area — nothing to do.";
+    case "Blog link colour": {
+      const hex = (note.match(/#[0-9a-f]{3,8}/i) || [])[0] || "";
+      return t.status === "fixed" ? `Blog links now use the brand colour${hex ? ` ${hex}` : ""}.` : "No brand colour was found, so blog links were left as they are.";
+    }
+    case "PageSpeed": {
+      const lines = (job.pageSpeed || []).map(psiLine).filter(Boolean);
+      if (lines.length) return lines.join("\n") + "\n(90 or more is good.)";
+      return "Google's PageSpeed test did not finish, so there are no scores this time. It runs again on the next pre-release run.";
+    }
+    default:
+      return "";
+  }
+}
+// A finding, as one plain line ("" to leave it out).
+function plainFinding(f) {
+  const page = f.page && !/^\(/.test(f.page) ? f.page : "";
+  switch (f.task) {
+    case "url-structure": return `${f.found || "/" + page} → should be ${f.expected || "the same address with the location"}`;
+    case "internal-links": return `${f.found} does not exist${page ? ` (linked from ${page})` : " (linked from the menu)"}`;
+    case "contact-details": return `${f.message}${f.found ? `: ${f.found}` : ""}`;
+    case "pagespeed": return /did not complete|score is/i.test(f.message) ? "" : `To speed it up: ${f.message}`;
+    default: return `${page ? page + ": " : ""}${f.message}`;
+  }
+}
+function whatNext(verdict, dry, decisions) {
+  if (dry) return verdict === "Fix ready" ? "These fixes are ready, but this was a test run, so nothing on the site was changed." : "This was a test run, so nothing on the site was changed.";
+  if (verdict === "Pass" || verdict === "Skipped") return "Nothing to do.";
+  if (verdict === "Fixed") return "Nothing to do — already fixed on the beta site.";
+  if (verdict === "Not run") return "This check did not run. It will run on the next pre-release run.";
+  return decisions ? "A person needs to review the items above and decide what is right." : "A person needs to fix the items above.";
+}
+
+// The image task answers three questions: what was each photo called, how big
+// was it, and does it have a description (alt text). Before and after side by
+// side — not the naming findings that produced them.
 function imageItemReport(job, item, verdict) {
   const rows = job.imageRows || [];
   const alts = job.imageAltSeen || [];
-  const findings = (job.prFindings || []).filter((f) => item.slugs.includes(f.task));
   const dry = !!(job.payload && job.payload.dryRun);
-
-  const renamed = rows.filter((r) => imgName(r.to) !== imgName(r.from)).length;
+  const changedRows = rows.filter((r) => imgName(r.to) !== imgName(r.from));
   const shrunk = rows.filter((r) => r.nowBytes && r.nowBytes !== r.wasBytes);
   const before = shrunk.reduce((a, r) => a + (r.wasBytes || 0), 0);
   const after = shrunk.reduce((a, r) => a + (r.nowBytes || 0), 0);
-  const saved = before && after ? Math.round((1 - after / before) * 100) : 0;
   const noAlt = alts.filter((a) => !String(a.alt || "").trim()).length;
 
-  const head = [];
-  head.push(renamed ? `Renamed ${renamed}` : "Renamed 0");
-  head.push(shrunk.length
-    ? `Optimised ${shrunk.length} (${imgKb(before)} → ${imgKb(after)}${saved > 0 ? `, −${saved}%` : ""})`
-    : "Optimised 0");
-  // Nothing in this run writes alt text, so this is a count, not a fix. Saying
-  // "0 missing" when we never looked would be worse than saying nothing.
-  head.push(alts.length ? `Alt text ${noAlt} of ${alts.length} missing` : "Alt text not checked");
-
-  const L = [`${item.title}: ${verdict}`, "", head.join(" · ")];
-
-  if (rows.length) {
-    L.push("");
-    for (const r of rows.slice(0, IMG_ROWS_SHOWN)) {
-      const name = imgName(r.to) !== imgName(r.from)
-        ? `${imgName(r.from)} → ${imgName(r.to)}`
-        : imgName(r.from);
-      const size = r.nowBytes && r.nowBytes !== r.wasBytes
-        ? `${imgKb(r.wasBytes)} → ${imgKb(r.nowBytes)}`
-        : imgKb(r.wasBytes);
-      L.push(`- ${r.page ? r.page + ": " : ""}${name} · ${size} · alt ${String(r.alt || "").trim() ? "ok" : "missing"}`);
-    }
-    if (rows.length > IMG_ROWS_SHOWN) L.push(`- …and ${rows.length - IMG_ROWS_SHOWN} more`);
+  const L = [`${item.title}: ${VERDICT_WORDS[verdict] || verdict}`, "", `What we checked: ${item.verify}`, "", "What we found:"];
+  L.push(`- ${changedRows.length ? `${plural(changedRows.length, "image")} renamed so the name says what the picture shows.` : "No image needed a new name."}`);
+  L.push(`- ${shrunk.length ? `${plural(shrunk.length, "image")} made smaller (${imgKb(before)} → ${imgKb(after)}).` : "No image was too large."}`);
+  if (alts.length) {
+    L.push(`- ${noAlt ? `${noAlt} of ${alts.length} images have no description (alt text). Descriptions help Google and people who use screen readers.` : "Every image has a description (alt text)."}`);
   }
-
-  const tail = [];
-  if (job.imageHotlinked) tail.push(`${job.imageHotlinked} still hotlinked in markup`);
-  if (findings.length) tail.push(`${findings.length} finding(s) in the full report`);
-  if (tail.length) L.push("", tail.join(" · "));
-  if (dry) L.push("", "Dry run: audited only. Nothing pushed.");
-  if (job.prUrl) L.push("", `Pull request: ${job.prUrl}`);
+  if (changedRows.length) {
+    L.push("", "Examples:");
+    for (const r of changedRows.slice(0, IMG_ROWS_SHOWN)) L.push(`- ${imgName(r.from)} → ${imgName(r.to)}`);
+    if (changedRows.length > IMG_ROWS_SHOWN) L.push(`- …and ${changedRows.length - IMG_ROWS_SHOWN} more`);
+  }
+  if (job.imageHotlinked) L.push("", `${plural(job.imageHotlinked, "image")} still ${job.imageHotlinked === 1 ? "loads" : "load"} from another website instead of this site's own image library.`);
+  L.push("", `What happens next: ${noAlt && !dry ? "A person should add descriptions (alt text) to the images that have none." : whatNext(verdict, dry, 0)}`);
+  if (job.prUrl) L.push("", `Changes: ${job.prUrl}`);
   L.push("", runStamp(job));
   return L.join("\n");
 }
 
-// The report for one checklist line. Everything it needs is already on the job —
-// this only decides which slice belongs to this item and how to say it.
+// Which finding slugs belong to which check, so each result line counts its own.
+const CHECK_FINDING_TASKS = {
+  "Pages from the live site": ["missing-pages"], "Location + URL structure": ["url-structure"],
+  "Internal links": ["internal-links"], "Business name": ["business-name"], "Contact details": ["contact-details"],
+  "CTA on every page": ["cta"], "Clickable contact": ["clickable-contact"], "Spelling": ["spelling"],
+  "Page audit": ["page-audit"], "PageSpeed": ["pagespeed"],
+};
+// The report for one checklist line.
 function checklistItemReport(job, item) {
   const dry = !!(job.payload && job.payload.dryRun);
   const tasks = (job.prTasks || []).filter((t) => item.labels.includes(t.label));
   const findings = (job.prFindings || []).filter((f) => item.slugs.includes(f.task));
   const verdict = checklistVerdict(tasks, dry, findings);
-  // Images gets its own shape. Model A has no rows to show, so it keeps the
-  // generic report rather than printing three zeroes and calling it a summary.
   if (item.key === "images" && (job.imageRows || []).length) {
     return { verdict, text: imageItemReport(job, item, verdict) };
   }
-  const L = [`${item.title}: ${verdict}`, "", item.what, ""];
-
-  // The check's own one-line summary, which is usually the whole answer.
-  for (const t of tasks) L.push(`- ${t.label}: ${t.detail || t.status}`);
-  // A label in the checklist that produced no check means the two lists have
-  // drifted apart - worth saying out loud rather than quietly reporting a pass.
-  const missing = item.labels.filter((l) => !tasks.some((t) => t.label === l));
-  if (missing.length && tasks.length) L.push(`- Not reached in this run: ${missing.join(", ")}`);
-
-  // A dedicated comment on a dedicated task can afford more detail than a line
-  // in a combined report could - collapsing at three was for a document carrying
-  // twenty checks at once, which is exactly what this replaced.
-  if (findings.length) {
-    const shown = collapseFindings(findings, 8);
-    L.push("", `${findings.length} finding(s):`);
-    for (const x of shown.slice(0, 12)) L.push(`- ${x.rollup || !x.page ? x.message : `${x.page}: ${x.message}`}`);
+  const L = [`${item.title}: ${VERDICT_WORDS[verdict] || verdict}`, "", `What we checked: ${item.verify}`, "", "What we found:"];
+  for (const t of tasks) {
+    const own = findings.filter((f) => (CHECK_FINDING_TASKS[t.label] || []).includes(f.task));
+    const line = plainResult(job, t, own);
+    if (line) L.push(...(line.includes("\n") ? line.split("\n").map((x) => `- ${x}`) : [`- ${line}`]));
   }
+  const missing = item.labels.filter((l) => !tasks.some((t) => t.label === l));
+  if (missing.length && tasks.length) L.push(`- Not checked this time: ${missing.join(", ")}.`);
+  if (!tasks.length) L.push("- This check did not run.");
 
+  const shown = collapseFindings(findings, 8).map((x) => x.rollup ? x.message : plainFinding(x)).filter(Boolean);
+  if (shown.length) {
+    L.push("", "Details:");
+    for (const s of shown.slice(0, 10)) L.push(`- ${s}`);
+    if (shown.length > 10) L.push(`- …and ${shown.length - 10} more in the full report`);
+  }
   const decisions = findings.filter((x) => x.outcome === OUTCOME.DECISION).length;
-  if (decisions) L.push("", `${decisions} of these need a human decision - the run will not guess at them.`);
-  if (dry) L.push("", "Dry run: audited only. No branch, no pull request, nothing pushed to the repository.");
-  if (job.prUrl) L.push("", `Pull request: ${job.prUrl}`);
+  L.push("", `What happens next: ${whatNext(verdict, dry, decisions)}`);
+  if (job.prUrl) L.push("", `Changes: ${job.prUrl}`);
   L.push("", runStamp(job));
   return { verdict, text: L.join("\n") };
 }
@@ -19402,9 +19769,11 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   const scopeNames = (job.scopedTo || [])
     .map((k) => (PRE_RELEASE_CHECKLIST.find((i) => i.key === k) || {}).title || k);
   const scopeSuffix = scopeNames.length ? ` — this run covered ${scopeNames.join(", ")} only.` : "";
+  // Plain words throughout: this comment is read by whoever owns the release
+  // task, not by a developer. No "CI", no "pull request is in".
   const lines = phase === "interim"
-    ? [`Pre-release checks ran for ${job.businessName}. Applying fixes and waiting on CI - each check reports on its own subtask.${scopeSuffix}`]
-    : [`Pre-release checks ${dry ? "dry run" : "completed"} for ${job.businessName}.${scopeSuffix}`];
+    ? [`The pre-release checks for ${job.businessName} have run. The fixes are now being published to the beta site — each check will report on its own subtask when that is done.${scopeSuffix}`]
+    : [`Pre-release checks ${dry ? "finished (test run — nothing on the site was changed)" : "finished"} for ${job.businessName}.${scopeSuffix}`];
 
   // An index, not a report. The detail deliberately lives on the thirteen
   // subtasks - repeating it here is what made the old single comment unreadable,
@@ -19417,31 +19786,34 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   const indexed = scoped ? PRE_RELEASE_CHECKLIST.filter((i) => scoped.has(i.key)) : PRE_RELEASE_CHECKLIST;
   if (phase !== "interim" && Object.keys(results).length) {
     const tally = (v) => indexed.filter((i) => results[i.key] === v).length;
-    lines.push("", `${tally("Pass")} pass, ${tally(dry ? "Fix ready" : "Fixed")} ${dry ? "fix ready" : "fixed"}, ${tally("Needs attention")} need attention.`, "");
-    lines.push(...indexed.map((i) => `- ${i.title}: ${results[i.key] || "not run"}`));
-    lines.push("", "Each check's full report is on its own Pre-Release subtask.");
+    const counts = [["Passed", tally("Pass")], [dry ? "Fix ready" : "Fixed", tally(dry ? "Fix ready" : "Fixed")],
+      ["Needs attention", tally("Needs attention")], ["Not applicable", tally("Skipped")], ["Not checked", indexed.filter((i) => !results[i.key] || results[i.key] === "Not run").length]]
+      .filter(([, n]) => n).map(([w, n]) => `${w}: ${n}`).join(" · ");
+    lines.push("", counts, "");
+    lines.push(...indexed.map((i) => `- ${i.title}: ${VERDICT_WORDS[results[i.key]] || "Not checked"}`));
+    lines.push("", "Each check has its own Pre-Release subtask with the details and what to do next.");
   }
 
   // The two checks with no subtask of their own, because both need a merged and
   // deployed build. They have nowhere else to go, so they report here or nowhere.
   const deployOnly = f.filter((x) => x.task === "link-check" || x.task === "live-verify");
   if (deployOnly.length) {
-    lines.push("", `Post-deploy checks - ${deployOnly.length} finding(s):`,
-      ...collapseFindings(deployOnly, 3).slice(0, 8).map((x) => `- ${x.rollup || !x.page ? x.message : `${x.page}: ${x.message}`}`));
+    lines.push("", `After publishing, ${plural(deployOnly.length, "link")} on the site did not open:`,
+      ...collapseFindings(deployOnly, 3).slice(0, 8).map((x) => `- ${String(x.message).replace(/^(\d{3}) → /, "error $1: ")}`));
   }
   if (extra) lines.push("", extra);
   // Say what the run is about to do to the ticket, in the comment that does it.
   // Nobody should have to infer a status change from the sidebar.
   if (phase === "final" && !dry && !scoped) {
     lines.push("", job.prUrl
-      ? `Pull request is in - marking this release task Completed.`
-      : `No pull request was opened, so this task stays open.`);
+      ? "The fixes are published to the beta site, so this task is now marked Completed."
+      : "Nothing was published, so this task stays open.");
   }
   // The release task closes when the RELEASE is done. A run asked for one check
   // has not established that, whatever that check found, so it reports and
   // leaves the task open for the full run that will.
-  if (scoped) lines.push("", "Scoped re-run — this release task is left open.");
-  if (job.prUrl) lines.push("", `Pull request: ${job.prUrl}`);
+  if (scoped) lines.push("", "Only some checks were re-run, so this task is left open.");
+  if (job.prUrl) lines.push("", `Changes: ${job.prUrl}`);
   lines.push("", runStamp(job));
   const text = lines.join("\n");
   // Keyed on the run, not just the task and phase. The release task must carry a
@@ -19647,14 +20019,17 @@ async function runPerformPrJob(job) {
     } else {
       task("Pages from the live site", "skipped", job.liveSite.reason);
     }
-    const urls = findingsUrlStructure(pages, facts);
+    // Service pages only, as the site itself identifies them (see GP.serviceEntries).
+    const urls = findingsUrlStructure(pages, facts, gitops ? GP.serviceEntries(tmp, pages) : null);
     task("Location + URL structure", urls.findings.length ? "fail" : "pass",
       `${urls.detail}${urls.findings.length ? ` — ${urls.findings.length} issue(s)` : " — all correct"}`, urls.findings);
-    // Checked against the page list rather than over the network, so a dead
-    // internal link can still be fixed in this PR instead of found after deploy.
+    // Checked against the page list first, so a dead internal link can still be
+    // fixed in this PR — then confirmed against the site, because the repository
+    // does not know every address WordPress answers on.
     // Page templates plus header/footer: a bad link in the chrome is on every page.
     const chrome = gitops ? GP.chromePages(tmp) : themeChromePages(themeAbs);
-    const linkF = findingsInternalLinks([...contentPages, ...chrome], muPages);
+    const linkF = await confirmDeadLinks(
+      findingsInternalLinks([...contentPages, ...chrome], muPages, gitops ? GP.knownPublicPaths(tmp) : null), P.liveUrl);
     task("Internal links", linkF.length ? "fail" : "pass", linkF.length ? `${linkF.length} link(s) point at a missing page` : "every internal link resolves", linkF);
     const nameF = findingsBusinessName(contentPages, contentName);
     task("Business name", nameF.length ? "fail" : "pass", nameF.length ? `${nameF.length} inconsistency(ies)` : `"${contentName}" used consistently`, nameF);
@@ -19712,19 +20087,20 @@ async function runPerformPrJob(job) {
       job.prChanged.push(...(result.changed || []));
       if (answers && (result.changed || []).length) fixedTasks.add(answers);
       const t = job.prTasks.find((x) => x.label === label);
-      if (t) { t.status = (result.changed || []).length ? "fixed" : (result.skipped ? "skipped" : t.status); t.detail = result.note || t.detail; }
-      else task(label, (result.changed || []).length ? "fixed" : "skipped", result.note);
+      // `existing`: the site already has what the check asks for (its own 404
+      // page, a call button from a plugin) — a pass, not a skip.
+      const settled = (result.changed || []).length ? "fixed" : result.existing ? "pass" : null;
+      if (t) { t.status = settled || (result.skipped ? "skipped" : t.status); t.detail = result.note || t.detail; }
+      else task(label, settled || "skipped", result.note);
       jobStep(job, 6, "running", label + " — " + result.note);
     };
     if (wantsLabel("Business name")) {
-      const nameFix = fixBusinessName(themeAbs, contentPages, contentName, facts.name, P.themePath);
-      // blogname is the one place the page-level rename cannot reach: WordPress
-      // prints it in the title tag and the feed, and no page template contains it.
-      if (gitops) {
-        const siteName = GP.fixSiteName(tmp, contentName, facts.name);
-        nameFix.changed = [...(nameFix.changed || []), ...siteName.changed];
-        if (siteName.changed.length) nameFix.note = [nameFix.note, siteName.note].filter(Boolean).join(" · ");
-      }
+      // Model B renames everywhere or nowhere (see fixBusinessNameEverywhere): the
+      // old name as the AI read it off the pages, plus every name the site's own
+      // settings call it by.
+      const nameFix = gitops
+        ? fixBusinessNameEverywhere(tmp, contentName, [facts.name, ...GP.siteNames(tmp)])
+        : fixBusinessName(themeAbs, contentPages, contentName, facts.name, P.themePath);
       record("Business name", nameFix, "business-name");
     }
     // Redirect map first, then the rename that depends on it.
@@ -19989,7 +20365,11 @@ async function runPerformPrJob(job) {
     jobStep(job, 10, "running", "Checking links on the deployed site...");
     const links = await verifyLinks(P.liveUrl);
     task("Link check", links.findings.length ? "fail" : "pass", `${links.checked} link(s) across ${links.pages} page(s)`, links.findings);
-    jobStep(job, 10, "done", `${links.findings.length} finding(s) after deploy`);
+    jobStep(job, 10, "running", "Checking each fix is visible on the deployed site...");
+    const seen = await verifyFixesLive(job, P.liveUrl);
+    const notSeen = seen.filter((s) => !s.ok);
+    jobStep(job, 10, "done", `${links.findings.length} link finding(s) after deploy · ${seen.length - notSeen.length} of ${seen.length} fix(es) confirmed on the site`
+      + (notSeen.length ? ` — not showing: ${notSeen.map((s) => s.label).join(", ")}` : ""));
 
     // Last, because it must measure the site as released — after the fixes above
     // are live, not the state we started from.
@@ -23914,7 +24294,8 @@ module.exports = {
   splitLocationSlug, findingsUrlStructure, pageSpeedRun, findingsPageSpeed, psiReportUrl, collapseFindings,
   fixSpelling, fixCta, extractCtaBlock, performPrFixImages, cdnWebpUrl, imageSubject, uniqueImageName,
   writeRedirectMap, readRedirectMap, fixUrlStructure, findingsInternalLinks, bestRedirectTarget, fixInternalLinks, themeChromePages,
-  closeSupersededPerformPrs, reusableChecklistSubtasks,
+  closeSupersededPerformPrs, reusableChecklistSubtasks, checklistDescription,
+  fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
