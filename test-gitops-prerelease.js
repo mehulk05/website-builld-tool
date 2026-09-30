@@ -478,7 +478,9 @@ head("redirects, slugs and the site-level fixes");
     assert.deepStrictEqual(r.changed, ["resources/templates/404/resource.json", "resources/templates/404/elementor.json"]);
     const meta = readJ(root, "templates/404/resource.json");
     assert.strictEqual(meta.elementor_template_type, "error-404");
-    assert.deepStrictEqual(meta.conditions, ["include/general"]);
+    // Only on missing pages. "include/general" put this template in place of
+    // every page and post on prodteam once Elementor rebuilt its conditions.
+    assert.deepStrictEqual(meta.conditions, ["include/singular/not_found404"]);
     assert.strictEqual(meta.status, "publish");
     const html = readJ(root, "templates/404/elementor.json").elements[0].elements[0].settings.html;
     assert.ok(html.includes("#7d4a2b"), "the brand colour is used");
