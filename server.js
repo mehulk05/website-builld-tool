@@ -25,6 +25,8 @@ const TED_VISUAL = require("./lib/ted/visual");
 // The pre-release run's Model B half: the page list, the brand colour and the
 // site-level fixes that have no PHP equivalent. See gitops-prerelease.js.
 const GP = require("./gitops-prerelease");
+// City/state out of the onboarding form's free-text "location" answer.
+const LOCATION = require("./lib/sitegen/location");
 
 const DIR = __dirname;
 
@@ -1547,7 +1549,7 @@ async function generateWebgenSite({ A = {}, composed = {}, existingUrl = "", pur
         name: A.business_name || (kit.brand && kit.brand.name),
         phone: A.phone_for_website || (kit.brand && kit.brand.phone),
         email: A.email || (kit.brand && kit.brand.email),
-        city: A.location || (kit.brand && kit.brand.city),
+        city: LOCATION.splitLocation(A.location).city || (kit.brand && kit.brand.city),
       });
       if (A.logo && kit.footer) kit.footer.logo = A.logo;
     } catch (e) { console.warn("webgen pure-scrape failed → fast mode:", e.message); kit = await runDefault(); }
@@ -2767,7 +2769,7 @@ function enforceFooterFacts(html) {
     // The city is the SECOND comma-segment ("123 Main St, Boston, MA" — index
     // 0 is the street, not the city); a wrong segment here just fails to
     // match anything below, harmless, but worth getting right.
-    const cityWord = (A.location || "").split(",")[1] && (A.location || "").split(",")[1].trim().split(/\s+/)[0];
+    const cityWord = (LOCATION.splitLocation(A.location).city || "").split(/\s+/)[0];
     const addrLink = cityWord && cityWord.length > 2
       ? footer.match(new RegExp(`<a\\b([^>]*)>[^<]*${escapeRe(cityWord)}[^<]*<\\/a>`, "i")) : null;
     if (addrLink) {
@@ -3181,7 +3183,7 @@ function seoEnhance(html, pageKey) {
   const ob = readOnboarding();
   const a = ob.answers;
   const kws = a.seo_keywords || [];
-  const city = (a.location || "").split(",").slice(-2).join(",").trim();
+  const city = LOCATION.placeName(a.location);
 
   // lang attribute
   if (!/<html[^>]+lang=/i.test(html)) html = html.replace(/<html/i, '<html lang="en"');
@@ -3220,9 +3222,9 @@ function seoEnhance(html, pageKey) {
   // — every generated site claimed to be in Scottsdale. Parse from the same
   // free-text `location` answer everything else here already uses.
   if (!/application\/ld\+json/i.test(html)) {
-    const locParts = String(a.location || "").split(",").map((s) => s.trim()).filter(Boolean);
-    const addressLocality = locParts.length >= 2 ? locParts[locParts.length - 2] : "";
-    const addressRegion = locParts.length >= 1 ? (locParts[locParts.length - 1].match(/\b[A-Z]{2}\b/) || [locParts[locParts.length - 1]])[0] : "";
+    // Structured data Google reads, so a street in addressLocality is worse
+    // than a blank one.
+    const { city: addressLocality, state: addressRegion } = LOCATION.splitLocation(a.location);
     const ld = {
       "@context": "https://schema.org", "@type": "MedicalBusiness",
       name: a.business_name, description: a.business_description,
@@ -3288,7 +3290,7 @@ function delimHead(title, brand) {
   </style></head><body>`;
 }
 async function brandGuideHtml(brand, a) {
-  const city = (a.location || "").split(",").slice(-2).join(",").trim();
+  const city = LOCATION.placeName(a.location);
   let c = {};
   try {
     const t = await aiCall([{ text:
@@ -10062,7 +10064,7 @@ function fallbackEditorialKit(A) {
   const team = Array.isArray(A.team_roster) ? A.team_roster : [];
   const name = A.business_name || "Our Practice";
   return {
-    brand: { name, sub: "", topbar: A.location || "", phone: A.phone_for_website || "", email: "", city: A.location || "" },
+    brand: { name, sub: "", topbar: A.location || "", phone: A.phone_for_website || "", email: "", city: LOCATION.splitLocation(A.location).city },
     theme: {},
     hero: { eyebrow: A.location || "", h1: A.hero_headline || name, body: A.hero_subheadline || A.business_description || "", cta: A.primary_cta || "Book a Consultation", image: "" },
     about: { eyebrow: "About Us", h2: `Welcome to ${name}`, paras: [String(A.business_description || A.why_patients_choose || "").slice(0, 400)].filter(Boolean), cta: "Learn More", image: "" },
@@ -11145,10 +11147,16 @@ async function runJob(job) {
         return name ? { name, role: t.role || t.title || "" } : null;
       }).filter(Boolean);
 
+      // The form's "location" is sometimes "City, ST" and sometimes a postal
+      // address. Splitting on the first comma read the street as the city, and it
+      // reached the page keyword, the H1 and the meta title — one client's home
+      // page said "in 523 Hilltop Plaza, Suite 4, Virginia Beach". See
+      // lib/sitegen/location.js.
+      const where = LOCATION.splitLocation(A.location);
       const agentClient = {
         name: job.businessName || A.business_name || "",
-        city: String(A.location || "").split(",")[0].trim(),
-        state: String(A.location || "").split(",")[1]?.trim() || "",
+        city: where.city,
+        state: where.state,
         phone: A.phone_for_website || "",
         email: A.email || "",
         address: A.address || "",
@@ -13610,11 +13618,9 @@ function selectServices(A, cap = MAX_SERVICE_PAGES) {
   }
   return { services, total: ordered.length, truncated: ordered.length > cap };
 }
+// Kept as a name the callers already use; the parsing lives in one place now.
 function deriveCity(location) {
-  const parts = String(location || "").split(",").map((x) => x.trim()).filter(Boolean);
-  if (!parts.length) return "";
-  const c = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
-  return c.replace(/\b[A-Z]{2}\b\s*\d{0,5}.*$/, "").trim();
+  return LOCATION.splitLocation(location).city;
 }
 // Best-effort discovery of the reference site's service pages (sitemap + keyword
 // filter). Used only to GROUND the template (structure + local-SEO URL pattern).
@@ -14760,8 +14766,8 @@ async function runServicesJob(job) {
 
     const client = {
       name: job.businessName || A.business_name || "",
-      city: String(A.location || "").split(",")[0].trim(),
-      state: String(A.location || "").split(",")[1]?.trim() || "",
+      city: LOCATION.splitLocation(A.location).city,
+      state: LOCATION.splitLocation(A.location).state,
       phone: A.phone_for_website || "", email: A.email || "", address: A.address || "", hours: A.hours || "",
       services: services.map((s) => s.name),
       about: A.business_description || "",
