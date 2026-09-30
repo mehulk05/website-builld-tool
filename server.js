@@ -17194,18 +17194,53 @@ function urlSlug(u) {
 // Matching on the last path segment, not the full path, because the new site
 // deliberately restructures URLs (/service/botox-in-evans-ga vs /botox). A page
 // that moved is not a page that is missing.
-function findingsMissingPages(pages, liveUrls) {
+// `alsoKnown` is everything else the new site answers on — blog posts, products,
+// service portfolio items and their real addresses (GP.knownPublicPaths). Pages
+// alone were compared before, so on prodteam 58 of the 60 "missing" pages were
+// blog posts that load fine; and the list stopped at 60, so the count was the
+// cap, not the answer.
+function findingsMissingPages(pages, liveUrls, alsoKnown) {
   const built = new Set(pages.map((p) => String(p.slug || "").toLowerCase()));
   built.add("home");
+  const paths = new Set();
+  for (const k of alsoKnown || []) {
+    const p = String(k || "").toLowerCase().replace(/^\/+|\/+$/g, "");
+    if (!p) continue;
+    paths.add(p);
+    built.add(p.split("/").pop());
+  }
   const out = [];
   for (const u of liveUrls) {
     const slug = urlSlug(u);
-    if (built.has(slug)) continue;
+    let path = "";
+    try { path = new URL(u).pathname.toLowerCase().replace(/^\/+|\/+$/g, ""); } catch (_) { /* not a URL */ }
+    if (built.has(slug) || (path && paths.has(path))) continue;
     // A restructured slug still counts as present when the built site has a page
     // whose slug contains it (botox -> botox-in-evans-ga) or vice versa.
     if ([...built].some((b) => b.includes(slug) || slug.includes(b))) continue;
     out.push(prFinding("missing-pages", "high", "(live site)", `"${slug}" exists on the live site but not on the new site`, { found: u.slice(0, 120), expected: "a matching page on the beta site", fix: "proposed" }));
-    if (out.length >= 60) break;
+  }
+  return out;
+}
+// The repository is not the whole site (see confirmDeadLinks): before a page is
+// reported missing, ask the beta site for the same address. Only a 404/410
+// keeps it; a site that cannot be asked keeps the finding.
+async function confirmMissingPages(findings, betaUrl) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  if (!origin || !findings.length) return findings;
+  const statusOf = async (f) => {
+    let path = "";
+    try { path = new URL(f.found).pathname; } catch (_) { return 0; }
+    try {
+      const r = await fetch(origin + path, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      return r.status;
+    } catch (_) { return 0; }
+  };
+  const out = [];
+  for (let i = 0; i < findings.length; i += 8) {           // eight at a time: a big sitemap stays quick
+    const batch = findings.slice(i, i + 8);
+    const st = await Promise.all(batch.map(statusOf));
+    batch.forEach((f, k) => { if (!(st[k] && st[k] < 400)) out.push(f); });
   }
   return out;
 }
@@ -17892,9 +17927,23 @@ function fixBusinessNameEverywhere(root, businessName, wrongNames) {
     }
     if (hits) { plan.push({ abs: path.join(res, doc.file), file: doc.file, text }); total += hits; }
   }
+  // Image descriptions (alt text) are not text nodes, so the pass above never
+  // sees them — prodteam kept "Treatment space at Spa Luxe Test med spa" on four
+  // pages after the name was changed everywhere else. They are read by Google
+  // and by screen readers, so they get the same rename, straight in the JSON.
+  const altFiles = [];
+  for (const kind of GP.NAME_KINDS) {
+    for (const dir of GP.subdirs(root, kind)) {
+      const rel = `${kind}/${dir}/elementor.json`;
+      const abs = path.join(res, rel);
+      if (!fs.existsSync(abs)) continue;
+      const raw = fs.readFileSync(abs, "utf8");
+      if (wrongs.some((w) => { const re = nameVariantRe(w); return re && re.test(raw); })) altFiles.push({ rel, abs });
+    }
+  }
   // Snapshot every real file this can touch, so a failure part-way can put the
   // tree back exactly — the commit takes whatever is on disk.
-  const touch = [...new Set([...plan.map((p) => GJ.realPath(p.file)), "site.json", "rank-math-settings.json"])];
+  const touch = [...new Set([...plan.map((p) => GJ.realPath(p.file)), ...altFiles.map((a) => a.rel), "site.json", "rank-math-settings.json"])];
   const before = new Map(touch.map((rel) => {
     const abs = path.join(res, rel);
     return [abs, fs.existsSync(abs) ? fs.readFileSync(abs) : null];
@@ -17907,7 +17956,7 @@ function fixBusinessNameEverywhere(root, businessName, wrongNames) {
   const title = String(GP.siteJson(root).blogname || "").trim();
   const siteName = { changed: [], manual: title && title !== correct && wrongs.some((w) => GP.sameName(title, w)) ? title : "" };
   const settings = GP.fixNamedSettings(root, correct, wrongs);
-  if (!plan.length && !siteName.changed.length && !settings.changed.length) {
+  if (!plan.length && !altFiles.length && !siteName.changed.length && !settings.changed.length) {
     return { changed: [], note: `"${wrongs.join('" / "')}" appears only in code or URLs — left alone` };
   }
   const changed = [...siteName.changed, ...settings.changed];
@@ -17915,6 +17964,28 @@ function fixBusinessNameEverywhere(root, businessName, wrongNames) {
   for (const p of plan) {
     if (srcWrite(p.abs, p.text)) changed.push(`${GP.RES}/${GJ.realPath(p.file)}`);
     else failed.push(GJ.realPath(p.file));
+  }
+  // After the text pass, which rewrote some of these same files through the view.
+  let altHits = 0;
+  if (!failed.length) {
+    for (const a of altFiles) {
+      try {
+        const j = JSON.parse(fs.readFileSync(a.abs, "utf8"));
+        let hits = 0;
+        const walk = (o) => {
+          if (!o || typeof o !== "object") return;
+          for (const [k, v] of Object.entries(o)) {
+            if (k === "alt" && typeof v === "string") {
+              let nv = v;
+              for (const w of wrongs) { const re = nameVariantRe(w); if (re) nv = nv.replace(re, () => { hits++; return correct; }); }
+              o[k] = nv;
+            } else if (v && typeof v === "object") walk(v);
+          }
+        };
+        walk(j);
+        if (hits) { GJ.writeJson(a.abs, j); changed.push(`${GP.RES}/${a.rel}`); altHits += hits; }
+      } catch (e) { failed.push(`${a.rel} (${e.message})`); }
+    }
   }
   if (failed.length) {
     // Half a rename is the thing this exists to prevent: put every file back.
@@ -17925,7 +17996,9 @@ function fixBusinessNameEverywhere(root, businessName, wrongNames) {
     return { changed: [], skipped: true, failed,
       note: `the old name could not be changed in ${failed.length} place(s) (${failed.slice(0, 3).join(", ")}), so it was changed nowhere` };
   }
+  if (!changed.length) return { changed: [], siteTitle: siteName.manual, note: `"${wrongs.join('" / "')}" appears only in code or URLs — left alone` };
   const where = [plan.length ? `${total} place(s) across ${plan.length} page(s), templates and posts` : "",
+    altHits ? `${altHits} image description(s)` : "",
     settings.changed.length ? "the SEO site name" : ""].filter(Boolean).join(", ");
   return { changed: [...new Set(changed)], siteTitle: siteName.manual,
     note: `"${wrongs.join('" / "')}" → "${correct}" in ${where}` };
@@ -19612,6 +19685,9 @@ function plainResult(job, t, findings) {
     case "PageSpeed": {
       const lines = (job.pageSpeed || []).map(psiLine).filter(Boolean);
       if (lines.length) return lines.join("\n") + "\n(90 or more is good.)";
+      // Say which of the two it was: a quota is not a slow site.
+      const why = (job.pageSpeed || []).map((r) => String((r && r.reason) || "")).join(" ");
+      if (/rate limited|quota/i.test(why)) return "Google's daily limit for PageSpeed tests on our account was used up, so there are no scores this time. They are measured again on the next pre-release run.";
       return "Google's PageSpeed test did not finish, so there are no scores this time. It runs again on the next pre-release run.";
     }
     default:
@@ -19842,7 +19918,9 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   const deployOnly = f.filter((x) => x.task === "link-check" || x.task === "live-verify");
   if (deployOnly.length) {
     lines.push("", `After publishing, ${plural(deployOnly.length, "link")} on the site did not open:`,
-      ...collapseFindings(deployOnly, 3).slice(0, 8).map((x) => `- ${String(x.message).replace(/^(\d{3}) → /, "error $1: ")}`));
+      ...collapseFindings(deployOnly, 3).slice(0, 8).map((x) => x.rollup
+        ? `- …and ${(String(x.message).match(/(\d+) more/) || [])[1] || "more"} more`
+        : `- ${String(x.message).replace(/^(\d{3}) → /, "error $1: ")}`));
   }
   if (extra) lines.push("", extra);
   // Say what the run is about to do to the ticket, in the comment that does it.
@@ -20060,7 +20138,8 @@ async function runPerformPrJob(job) {
     // ---- phase 1 -------------------------------------------------------------
     jobStep(job, 3, "running", "Pages from the live site, business name, contact, CTAs...");
     if (job.liveSite.ok) {
-      const missingF = findingsMissingPages(pages, liveUrls);
+      const known = [...muPages.map((m) => m.slug), ...(gitops ? GP.knownPublicPaths(tmp) : [])];
+      const missingF = await confirmMissingPages(findingsMissingPages(pages, liveUrls, known), P.liveUrl);
       task("Pages from the live site", missingF.length ? "fail" : "pass",
         missingF.length ? `${missingF.length} of ${liveUrls.length} live page(s) have no match` : `all ${liveUrls.length} live page(s) have a match`, missingF);
     } else {
@@ -20436,8 +20515,12 @@ async function runPerformPrJob(job) {
     job.pageSpeed = [psiMobile, psiDesktop];
     const psiF = findingsPageSpeed(job.pageSpeed);
     const scoreLine = (r) => r.ok ? `${r.strategy}: perf ${r.scores.performance ?? "—"} · a11y ${r.scores.accessibility ?? "—"} · best ${r.scores.bestPractices ?? "—"} · seo ${r.scores.seo ?? "—"}` : `${r.strategy}: ${r.reason}`;
-    task("PageSpeed", psiF.some((f) => f.severity === "high") ? "fail" : psiF.length ? "fail" : "pass",
-      [scoreLine(psiMobile), scoreLine(psiDesktop)].join(" | "), psiF);
+    // No score at all is "not checked", not "needs attention": nothing on the
+    // site is wrong, Google simply did not answer (prodteam, 30 Sep: the day's
+    // quota for our key was spent) — and there is nothing for a person to review.
+    const psiNone = !psiMobile.ok && !psiDesktop.ok;
+    task("PageSpeed", psiNone ? "skipped" : psiF.length ? "fail" : "pass",
+      [scoreLine(psiMobile), scoreLine(psiDesktop)].join(" | "), psiNone ? [] : psiF);
     jobStep(job, 11, "done", scoreLine(psiMobile));
 
     jobStep(job, 12, "running", "Writing the report...");
@@ -24356,7 +24439,7 @@ module.exports = {
   splitLocationSlug, findingsUrlStructure, pageSpeedRun, findingsPageSpeed, psiReportUrl, collapseFindings,
   fixSpelling, fixCta, extractCtaBlock, performPrFixImages, cdnWebpUrl, imageSubject, uniqueImageName,
   writeRedirectMap, readRedirectMap, fixUrlStructure, findingsInternalLinks, bestRedirectTarget, fixInternalLinks, themeChromePages,
-  closeSupersededPerformPrs, reusableChecklistSubtasks, checklistDescription,
+  closeSupersededPerformPrs, reusableChecklistSubtasks, checklistDescription, confirmMissingPages,
   fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,

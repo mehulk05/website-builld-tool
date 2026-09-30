@@ -890,7 +890,7 @@ module.exports = {
   notFoundTemplate, pluginOptions,
   publicPath, knownPublicPaths, serviceEntries,
   writeRedirects, fixUrlStructure,
-  fixSiteName, sameName, nameDocs, siteNames, fixNamedSettings, callNowState, blogState, fixBlogLinkColor,
+  fixSiteName, sameName, nameDocs, NAME_KINDS, siteNames, fixNamedSettings, callNowState, blogState, fixBlogLinkColor,
   hasProThemeBuilder, fix404,
   fixCallNow, fixBlogSidebar, snippetContent, writeSnippet, fixedCallLink,
 };
