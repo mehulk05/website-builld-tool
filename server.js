@@ -19127,6 +19127,22 @@ async function closeSupersededPerformPrs(repo, themeSlug, keepPrUrl) {
 // Fail-soft per item, not per batch: TED refusing one create must not cost the
 // other twelve their reports. An item whose subtask is null simply has nowhere to
 // post, and the parent's index comment still carries its verdict.
+// The subtasks a re-run may adopt, by title. Only real sub-tasks count: TED lists
+// its template checklist rows ("sub_19206") beside them under the same parent,
+// and the release_pre_dev template now ships rows titled exactly "Pre-Release:
+// Sitemap & Page Check" and so on. A checklist row takes no comments, so adopting
+// one sent all thirteen reports nowhere — QA client 2264's task 62716 had
+// thirteen such rows and would have received only its index comment.
+function reusableChecklistSubtasks(list) {
+  const out = new Map();
+  for (const s of list || []) {
+    if (!s || !s.id || !s.title || /^sub_/i.test(String(s.id))) continue;
+    const title = String(s.title).trim();
+    if (!out.has(title)) out.set(title, String(s.id));
+  }
+  return out;
+}
+
 async function createPreReleaseSubtasks(job, parentTaskId) {
   const made = {};
   let clientName, dueDate;
@@ -19143,11 +19159,9 @@ async function createPreReleaseSubtasks(job, parentTaskId) {
   // failure, or after someone fixed what the first pass flagged, must land on the
   // same thirteen tasks people have already opened, assigned and commented on —
   // otherwise the second run buries the first under a duplicate set.
-  const existing = new Map();
+  let existing = new Map();
   try {
-    for (const s of await tedListSubtasks(parentTaskId)) {
-      if (s && s.id && s.title) existing.set(String(s.title).trim(), String(s.id));
-    }
+    existing = reusableChecklistSubtasks(await tedListSubtasks(parentTaskId));
   } catch (e) {
     console.warn(`pre-release: could not list subtasks of ${parentTaskId} (${e.message}) - assuming none exist`);
   }
@@ -23900,7 +23914,7 @@ module.exports = {
   splitLocationSlug, findingsUrlStructure, pageSpeedRun, findingsPageSpeed, psiReportUrl, collapseFindings,
   fixSpelling, fixCta, extractCtaBlock, performPrFixImages, cdnWebpUrl, imageSubject, uniqueImageName,
   writeRedirectMap, readRedirectMap, fixUrlStructure, findingsInternalLinks, bestRedirectTarget, fixInternalLinks, themeChromePages,
-  closeSupersededPerformPrs,
+  closeSupersededPerformPrs, reusableChecklistSubtasks,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
