@@ -240,10 +240,17 @@ t("the boot path does not race the flush", () => {
 // slow page exactly when somebody is watching a build.
 
 t("slimJob drops the listed fields and keeps the rest", () => {
-  const out = REC.slimJob({ draftId: "d1", status: "done", mockups: [1, 2], steps: [{ key: "a" }] },
+  const out = REC.slimJob({ draftId: "d1", status: "done", type: "build", mockups: [1, 2], steps: [{ key: "a" }] },
     ["mockups", "steps"]);
-  assert.deepStrictEqual(Object.keys(out).sort(), ["draftId", "status"]);
+  // Two fields are ADDED on the way out rather than carried on the job:
+  // `category` names the kind of work so no screen derives it (categoryOf), and
+  // `progressPct` stands in for the `steps` this call drops, which the Activity
+  // list's progress bar is computed from.
+  assert.deepStrictEqual(Object.keys(out).sort(),
+    ["category", "draftId", "progressPct", "status", "type"]);
   assert.strictEqual(out.draftId, "d1");
+  assert.strictEqual(out.category, "beta");
+  assert.strictEqual(out.progressPct, 0);   // one step, not done
 });
 
 t("slimJob strips payload sub-keys without touching the job it was given", () => {

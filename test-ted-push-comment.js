@@ -164,9 +164,10 @@ t("rawHtml defaults off, so existing plain-text callers are unchanged", () => {
     "tedAiComment signature changed shape");
   assert.ok(/async function tedSayAsAi\(taskId, text, eventKey, opts = \{\}\)/.test(SRC),
     "tedSayAsAi signature changed shape");
-  // The two pre-existing callers pass no opts, so they keep the tedHtml path.
+  // The pre-existing caller passes no opts, so it keeps the tedHtml path. There
+  // were two; the other posted a content-review link onto a TED task and went
+  // with the content-review feature itself.
   assert.ok(/content-review:\$\{P\.tedTaskId\}:outcome/.test(SRC), "outcome caller vanished");
-  assert.ok(/content-review:\$\{taskId\}:link/.test(SRC), "link caller vanished");
 });
 
 t("logs the task id and author it landed as", () => {

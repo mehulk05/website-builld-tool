@@ -71,10 +71,13 @@ function row(r) {
   const repo = r.repo
     ? `<small class="trunc"><a href="https://github.com/${esc(r.repo)}" target="_blank" rel="noopener" title="${esc(r.repo)}">${esc(r.repo)}</a></small>`
     : "";
-  return `<tr${hist ? ` class="rowlink" data-href="${esc(hist)}" tabindex="0" role="link" aria-label="Generation history for ${esc(r.client || "this client")}"` : ""}>
+  // The row opens the client, not one of their reports. Generation history is
+  // one of several things about a client and was never the obvious landing.
+  const clientHref = `/client?key=${encodeURIComponent(r.siteKey || r.repo || r.betaSite || "")}`;
+  return `<tr class="rowlink" data-href="${esc(clientHref)}" tabindex="0" role="link" aria-label="Open ${esc(r.client || "this client")}">
     <td class="client">
       <b class="trunc" title="${esc(r.client || "Client")}">${esc(r.client || "Client")}</b>
-      ${waiting ? `<small class="pill accent" style="margin-top:4px;display:inline-block">designer: ${waiting} pending</small>` : ""}
+      ${waiting ? `<small class="pill accent" style="margin-top:4px;display:inline-block" title="A designer's upload passed checks and has not been approved to ship">designer upload: ${waiting} to approve</small>` : ""}
       <small class="trunc">${esc(r.draftId)}${r.builds > 1 ? ` \u00b7 ${r.builds} runs` : ""}</small></td>
     <td class="site">${site}${repo}</td>
     <td><span class="pill ${cls}">${esc(label)}</span>
@@ -86,7 +89,7 @@ function row(r) {
       <a href="${esc(coverage)}">Pages</a>
       ${hist ? `<a href="${esc(hist)}">History</a>` : ""}
       ${upload ? `<a href="${esc(upload)}" title="Upload a designer's zip for this client">Upload</a>` : ""}
-      <a class="primary" href="/job?id=${encodeURIComponent(r.draftId)}">Open</a>
+      <a class="primary" href="${esc(clientHref)}">Open</a>
     </div></td>
   </tr>`;
 }

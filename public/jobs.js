@@ -8,7 +8,7 @@ const { esc, avatarColor, initials, relTime, getJSON, postJSON, toast, ensureAut
 
 const $ = (id) => document.getElementById(id);
 
-let JOBS = [], FILTER = "all", QUERY = "", timer;
+let JOBS = [], FILTER = "all", SOURCE = "all", QUERY = "", timer;
 // One SERVER page. The old "Show more" grew a slice of an already-fetched
 // array, which cost nothing to click and nothing to load — the whole table
 // had already crossed the wire. Now a page is a request.
@@ -37,11 +37,22 @@ function clientMeta(j) {
   ].filter(Boolean).join("");
   return bits ? `<div class="cmeta">${bits}</div>` : "";
 }
+// The chips name the four kinds of work people talk about. Which category a run
+// belongs to is decided once on the server (lib/history/record.js categoryOf) and
+// carried on the run itself, so this screen and the client page cannot drift —
+// which is how two chips ended up matching nothing that is ever run.
 function match(j) {
   if (QUERY && !((j.businessName || "") + " " + title(j)).toLowerCase().includes(QUERY)) return false;
   if (FILTER === "all") return true;
   if (FILTER === "attention") return needsYou(j) || j.status === "error";
-  return j.type === FILTER;
+  // The run's own category, with the raw type as a fallback so an older bookmark
+  // or a hand-typed ?f=build keeps working.
+  if (j.category !== FILTER && j.type !== FILTER) return false;
+  // Within Revisions, which channel the request came through. This is what the
+  // Revisions screen used to be; it lives here now so the rail carries one entry
+  // for runs instead of two.
+  if (FILTER === "revision" && SOURCE !== "all") return j.revisionSource === SOURCE;
+  return true;
 }
 
 
@@ -169,15 +180,31 @@ async function load() {
   }
 }
 
-$("filters").onclick = (e) => {
-  const b = e.target.closest("button[data-f]");
-  if (!b) return;
-  FILTER = b.dataset.f;
-  [...$("filters").children].forEach((x) => {
+function press(group, b) {
+  [...group.children].forEach((x) => {
     const on = x === b;
     x.classList.toggle("on", on);
     x.setAttribute("aria-pressed", String(on));
   });
+}
+$("filters").onclick = (e) => {
+  const b = e.target.closest("button[data-f]");
+  if (!b) return;
+  FILTER = b.dataset.f;
+  press($("filters"), b);
+  // The source row is only an answer to a question Revisions asks. Leaving it on
+  // screen under "Beta site" would invite a filter combination that means nothing.
+  const sources = $("sources");
+  const show = FILTER === "revision";
+  sources.hidden = !show;
+  if (!show && SOURCE !== "all") { SOURCE = "all"; press(sources, sources.firstElementChild); }
+  render();
+};
+$("sources").onclick = (e) => {
+  const b = e.target.closest("button[data-s]");
+  if (!b) return;
+  SOURCE = b.dataset.s;
+  press($("sources"), b);
   render();
 };
 $("search").oninput = (e) => { QUERY = e.target.value.toLowerCase().trim(); render(); };
