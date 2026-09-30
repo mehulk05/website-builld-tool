@@ -153,12 +153,17 @@ function render(client, runs, strayed) {
     </div>
 
     <div class="acts">
-      ${histHref ? `<a href="${esc(histHref)}">Generation history</a>` : ""}
-      ${covHref ? `<a href="${esc(covHref)}">Page coverage</a>` : ""}
+      ${covHref ? `<a href="${esc(covHref)}">Page coverage →</a>` : ""}
       <a href="/jobs">All activity</a>
       <a href="/clients">← All clients</a>
     </div>
 
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="runs" class="on" aria-selected="true">Runs</button>
+      <button role="tab" data-tab="versions" aria-selected="false">Versions</button>
+    </div>
+
+    <div id="tab-runs">
     ${CATEGORIES.map((c) => categorySection(c, runs)).join("")}
     ${strayed.length ? `<section class="cat">
       <h2>Filed elsewhere<span class="n">${strayed.length}</span><span class="what">ran under this client's name, against another target</span></h2>
@@ -166,10 +171,16 @@ function render(client, runs, strayed) {
       ${strayed.length > SHOWN ? `<div class="more" hidden>${strayed.slice(SHOWN).map(strayRow).join("")}</div>
         <button class="reveal" type="button">Show ${strayed.length - SHOWN} more</button>` : ""}
     </section>` : ""}
+    </div>
+
+    <div id="tab-versions" hidden>
+      <p class="empty"><span class="spin"></span>Reading this client's versions…</p>
+    </div>
 
     <p class="foot">Runs are matched to this client by their build target — the repository, or the beta site URL when a run carries no repository.${strayed.length ? " A run that carried the wrong target, or none, is listed separately above rather than hidden." : ""}</p>
   `;
   document.title = "Growth99 · " + (client.client || "Client");
+  wireTabs(client);
   for (const b of document.querySelectorAll("button.reveal")) {
     b.addEventListener("click", () => {
       const box = b.previousElementSibling;
@@ -177,6 +188,82 @@ function render(client, runs, strayed) {
       b.remove();
     });
   }
+}
+
+// The stored generations for this client — what the Generation history screen
+// showed, on the client it belongs to. Fetched on first open rather than with
+// the page: most visits are about runs, and this is a second database round trip.
+let VERSIONS = null;
+
+function versionRow(v) {
+  const when = v.finishedAt || v.createdAt;
+  const cls = v.status === "done" ? "good" : v.status === "failed" ? "bad" : "";
+  const open = v.previewable && v.previewUrl
+    ? `<a class="btn sm" href="${esc(v.previewUrl)}">Preview</a>`
+    : `<span class="when">not previewable</span>`;
+  return `<div class="run">
+    <span class="bar" style="background:var(--${v.status === "done" ? "good" : "bad"})"></span>
+    <span class="mid">
+      <span class="t">V${esc(v.version)} · ${esc(v.engine || "")}</span>
+      <span class="s">${(v.pages || []).length} page(s)${v.job ? " · from " + esc(v.job) : ""}</span>
+    </span>
+    <span class="when">${esc(when ? relTime(when) : "")}</span>
+    ${open}
+    <span class="pill ${cls}">${esc(v.status || "")}</span>
+  </div>`;
+}
+
+async function showVersions(client) {
+  const box = $("tab-versions");
+  if (VERSIONS) return;   // already drawn
+  const key = urlKey(client.betaSite);
+  if (!key) { box.innerHTML = `<p class="empty">This client has no beta site, so nothing has been stored against one.</p>`; VERSIONS = []; return; }
+  try {
+    const d = await getJSON(`/api/history/client/${encodeURIComponent(key)}?per=50`);
+    VERSIONS = d.versions || [];
+    // Capped like the run categories, and for the same reason: the busiest
+    // client has forty stored versions and they are read newest-first.
+    const head = VERSIONS.slice(0, SHOWN);
+    const rest = VERSIONS.slice(SHOWN);
+    box.innerHTML = VERSIONS.length
+      ? `<section class="cat">
+          <h2>Versions<span class="n">${d.total}</span><span class="what">every generation stored for this client</span></h2>
+          ${head.map(versionRow).join("")}
+          ${rest.length ? `<div class="more" hidden>${rest.map(versionRow).join("")}</div>
+            <button class="reveal" type="button">Show ${rest.length} older version${rest.length === 1 ? "" : "s"}</button>` : ""}
+        </section>`
+      : `<p class="empty">No generations stored for this client yet.</p>`;
+    // The reveal buttons drawn here were not on the page when render() wired them.
+    for (const b of box.querySelectorAll("button.reveal")) {
+      b.addEventListener("click", () => {
+        const more = b.previousElementSibling;
+        if (more) more.hidden = false;
+        b.remove();
+      });
+    }
+  } catch (e) {
+    // Left unset on purpose, so opening the tab again retries rather than
+    // leaving the reader with a stale failure.
+    box.innerHTML = `<p class="empty">Could not read the versions: ${esc(e.message)}</p>`;
+  }
+}
+
+function wireTabs(client) {
+  const strip = document.querySelector(".tabs");
+  if (!strip) return;
+  strip.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-tab]");
+    if (!b) return;
+    for (const x of strip.children) {
+      const on = x === b;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-selected", String(on));
+    }
+    const want = b.dataset.tab;
+    $("tab-runs").hidden = want !== "runs";
+    $("tab-versions").hidden = want !== "versions";
+    if (want === "versions") showVersions(client);
+  });
 }
 
 function kpi(label, n, sub, textOnly) {
