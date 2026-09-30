@@ -440,10 +440,30 @@ head("redirects, slugs and the site-level fixes");
 {
   const root = fixture();
   const pages = GP.readPages(root, { pageText: S.pageText }).pages;
-  ok("the sharing card is the front page's featured image", () => {
+  // prodteam: the logo (an SVG) became the sharing image, and Rank Math prints
+  // no og:image for an SVG — "Fixed" in the report, no card on the site.
+  ok("a site with only a logo gets no sharing card rather than the logo", () => {
+    const r = GP.fixSocialImage(root, pages);
+    assert.ok(r.skipped && !r.changed.length, r.note);
+    assert.ok(!readJ(root, "pages/home/resource.json").featured_image);
+  });
+  ok("the sharing card is a photo, never the logo", () => {
+    fs.writeFileSync(path.join(root, "resources/media/hero-treatment-room.json"),
+      JSON.stringify({ ref: "hero-treatment-room", file: "hero-treatment-room.webp", alt: "", caption: "" }));
+    fs.writeFileSync(path.join(root, "resources/media/hero-treatment-room.webp"), Buffer.alloc(40 * 1024, 1));
     const r = GP.fixSocialImage(root, pages);
     assert.deepStrictEqual(r.changed, ["resources/pages/home/resource.json"]);
-    assert.strictEqual(readJ(root, "pages/home/resource.json").featured_image, "media:brew-logo");
+    assert.strictEqual(readJ(root, "pages/home/resource.json").featured_image, "media:hero-treatment-room");
+  });
+  ok("an SVG already set as the featured image does not count as a sharing card", () => {
+    fs.writeFileSync(path.join(root, "resources/media/brand-mark.json"),
+      JSON.stringify({ ref: "brand-mark", file: "brand-mark.svg", alt: "", caption: "" }));
+    fs.writeFileSync(path.join(root, "resources/media/brand-mark.svg"), "<svg/>");
+    const home = readJ(root, "pages/home/resource.json");
+    fs.writeFileSync(path.join(root, "resources/pages/home/resource.json"), JSON.stringify({ ...home, featured_image: "media:brand-mark" }));
+    assert.strictEqual(GP.socialImageState(root, pages).ok, false);
+    GP.fixSocialImage(root, pages);
+    assert.strictEqual(readJ(root, "pages/home/resource.json").featured_image, "media:hero-treatment-room");
   });
   ok("run twice, it changes nothing", () => {
     const r = GP.fixSocialImage(root, pages);
@@ -716,34 +736,45 @@ function imageComment() {
     imageAltSeen: Array.from({ length: 25 }, (_, i) => ({ alt: i < 6 ? "" : "described" })),
   });
 
-  ok("the comment leads with rename, weight and alt in one line", () => {
-    const head = S.checklistItemReport(job(), item).text.split(NL)[2];
-    assert.match(head, /Renamed 2/);
-    assert.match(head, /Optimised 2/);
-    assert.match(head, /Alt text 6 of 25 missing/);
+  // Written for whoever opens the subtask, not a developer: what was checked,
+  // what was found, what happens next — in words, not "Optimised 2 · Alt 6/25".
+  ok("the comment says what was checked, found and happens next", () => {
+    const { text } = S.checklistItemReport(job(), item);
+    assert.match(text, /^Image Optimization: Fixed/);
+    assert.match(text, /What we checked: /);
+    assert.match(text, /What we found:/);
+    assert.match(text, /What happens next: /);
+  });
+
+  ok("renames, size savings and missing descriptions are stated in plain words", () => {
+    const { text } = S.checklistItemReport(job(), item);
+    assert.match(text, /2 images renamed so the name says what the picture shows/);
+    assert.match(text, /2 images made smaller \(848 KB → 62 KB\)/);
+    assert.match(text, /6 of 25 images have no description \(alt text\)/);
   });
 
   ok("each image shows its own before and after", () => {
     const { text } = S.checklistItemReport(job(), item);
-    assert.match(text, /home: DSC_0042\.jpg → botox-room-nuvo\.webp/);
-    assert.match(text, /348KB → 21KB/);
+    assert.match(text, /DSC_0042\.jpg → botox-room-nuvo\.webp/);
   });
 
-  ok("an image with no alt text says so on its own line", () => {
-    const lines = S.checklistItemReport(job(), item).text.split(NL);
-    assert.match(lines.find((l) => l.includes("SHELBY")), /alt missing/);
-    assert.match(lines.find((l) => l.includes("DSC_0042")), /alt ok/);
+  ok("missing descriptions tell the reader what to do", () => {
+    assert.match(S.checklistItemReport(job(), item).text, /What happens next: A person should add descriptions/);
   });
 
-  ok("seventy findings collapse to one line instead of twelve bullets", () => {
+  ok("seventy naming findings do not become seventy bullets", () => {
     const { text } = S.checklistItemReport(job(), item);
-    assert.match(text, /70 finding\(s\) in the full report/);
     assert.ok(!/does not carry the business name/.test(text));
-    assert.ok(text.split(NL).length < 16, "comment is " + text.split(NL).length + " lines");
+    assert.ok(text.split(NL).length < 22, "comment is " + text.split(NL).length + " lines");
   });
 
-  ok("it still says what was left hotlinked", () => {
-    assert.match(S.checklistItemReport(job(), item).text, /17 still hotlinked in markup/);
+  ok("it still says what is loaded from another website", () => {
+    assert.match(S.checklistItemReport(job(), item).text, /17 images still load from another website/);
+  });
+
+  ok("no developer words reach the comment", () => {
+    const { text } = S.checklistItemReport(job(), item);
+    assert.ok(!/hotlinked|markup|finding\(s\)|PERFORM_PR|resource\.json/i.test(text), text);
   });
 
   ok("only the first eight images are listed", () => {
@@ -758,8 +789,8 @@ function imageComment() {
     const j = job();
     j.imageRows = [];
     const { text } = S.checklistItemReport(j, item);
-    assert.ok(!/Renamed 0/.test(text), "fell through to the image report with no rows");
-    assert.match(text, /Images are named for what they show/);
+    assert.ok(!/No image needed a new name/.test(text), "fell through to the image report with no rows");
+    assert.match(text, /What we checked: Each image's file name says what it shows/);
   });
 }
 
