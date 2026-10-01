@@ -523,17 +523,14 @@ head("redirects, slugs and the site-level fixes");
     assert.ok(!r.changed.length);
     assert.ok(/no widget areas|sidebars_widgets/.test(r.note), r.note);
   });
-  ok("blog link colour creates the stylesheet when the site has none", () => {
-    // Absent means absent: the exporter writes this file from the Customizer and
-    // deletes it when there is nothing to write, so there is no CSS to lose.
+  ok("blog link colour never creates the stylesheet — it hands the CSS to a person", () => {
+    // Absent does NOT mean the site has no Additional CSS. prodteam had some in
+    // WordPress that was never exported, and creating this file replaced it.
     const r = GP.fixBlogLinkColor(root, "#7d4a2b", "g99-perform-pr");
-    assert.deepStrictEqual(r.changed, ["resources/custom-css.css"]);
-    const css = fs.readFileSync(path.join(root, "resources", "custom-css.css"), "utf8");
-    assert.ok(css.startsWith("/*"), "no leading blank lines");
-    assert.ok(css.includes("#7d4a2b"));
-    const again = GP.fixBlogLinkColor(root, "#7d4a2b", "g99-perform-pr");
-    assert.ok(!again.changed.length, "and is not written twice");
-    fs.rmSync(path.join(root, "resources", "custom-css.css"));
+    assert.deepStrictEqual(r.changed, []);
+    assert.ok(r.skipped && /Additional CSS is kept in WordPress/.test(r.note), r.note);
+    assert.ok(r.manualCss.includes("#7d4a2b"), "the CSS to add is given");
+    assert.ok(!fs.existsSync(path.join(root, "resources", "custom-css.css")), "no file was created");
   });
   ok("where the stylesheet is a resource, it is appended to once", () => {
     fs.writeFileSync(path.join(root, "resources", "custom-css.css"), ".x{color:red}\n");
