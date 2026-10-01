@@ -37,9 +37,10 @@ function pages(r) {
   if (r.pagesPlanned == null) {
     return `<span class="pgnone">not scanned</span>`;
   }
-  const pct = r.pagesPlanned ? Math.round(((r.pagesBuilt || 0) / r.pagesPlanned) * 100) : 0;
+  const pct = r.coveragePct != null ? r.coveragePct
+    : r.pagesPlanned ? Math.round(((r.pagesBuilt || 0) / r.pagesPlanned) * 100) : 0;
   return `<div class="pgbar"><i style="width:${pct}%"></i></div>
-    <div class="pgtxt">${r.pagesBuilt || 0} / ${r.pagesPlanned} built${r.pagesPending ? ` \u00b7 ${r.pagesPending} left` : ""}</div>`;
+    <div class="pgtxt">${r.pagesBuilt || 0} / ${r.pagesPlanned} built${r.pagesPartial ? ` \u00b7 ${r.pagesPartial} partly` : ""}${r.pagesPending ? ` \u00b7 ${r.pagesPending} left` : ""}</div>`;
 }
 
 const host = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
@@ -51,7 +52,11 @@ const host = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/\/$/, "
 
 function row(r) {
   const [cls, label] = STATUS[r.status] || ["", r.status || "unknown"];
-  const coverage = r.betaSite ? `/coverage?url=${encodeURIComponent(r.betaSite)}` : "/coverage";
+  // The stored scan. The old /coverage?url= crawled the BETA site as if it were
+  // the client's own, so its numbers described the wrong website.
+  const coverage = r.betaSite
+    ? "/scan?" + new URLSearchParams({ client: r.betaSite, name: r.client || "", repo: r.repo || "" })
+    : "";
   // The row itself opens this client's generation history. The beta site URL is
   // the history key, so a client with no beta site yet has no history to open
   // and its row stays inert rather than landing on an empty screen.
@@ -86,7 +91,7 @@ function row(r) {
     <td>${pages(r)}</td>
     <td class="when">${r.receivedAt ? esc(relTime(r.receivedAt)) : "\u2014"}</td>
     <td><div class="acts">
-      <a href="${esc(coverage)}">Pages</a>
+      ${coverage ? `<a href="${esc(coverage)}">Pages</a>` : ""}
       ${hist ? `<a href="${esc(hist)}">History</a>` : ""}
       ${upload ? `<a href="${esc(upload)}" title="Upload a designer's zip for this client">Upload</a>` : ""}
       <a class="primary" href="${esc(clientHref)}">Open</a>
