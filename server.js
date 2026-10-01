@@ -17061,7 +17061,7 @@ const PRE_RELEASE_CHECKLIST = [
     task: "Check the standard Growth99 website features.",
     verify: "Phones show a Call Now button, booking buttons carry their tracking ID, and the blog has its sidebar and brand-coloured links.",
     fix: "Add whichever of these is missing.",
-    labels: ["Call Now", "BLVD button ID", "Blog sidebar widget", "Blog link colour"], slugs: [] },
+    labels: ["Call Now", "BLVD button ID", "Blog sidebar widget", "Blog link colour"], slugs: ["theme-manual"] },
   { key: "pagespeed", title: "PageSpeed (Mobile & Desktop)",
     task: "Check how fast the website loads.",
     verify: "Google PageSpeed scores for phones and computers: speed, accessibility, best practices and SEO (90 or more is good).",
@@ -19680,7 +19680,10 @@ function plainResult(job, t, findings) {
       return t.status === "fixed" ? "The blog sidebar was added." : "The blog layout has no sidebar area — nothing to do.";
     case "Blog link colour": {
       const hex = (note.match(/#[0-9a-f]{3,8}/i) || [])[0] || "";
-      return t.status === "fixed" ? `Blog links now use the brand colour${hex ? ` ${hex}` : ""}.` : "No brand colour was found, so blog links were left as they are.";
+      if (t.status === "fixed") return `Blog links now use the brand colour${hex ? ` ${hex}` : ""}.`;
+      if (/kept in WordPress/.test(note)) return `The blog links' brand colour${hex ? ` (${hex})` : ""} was not set automatically, because this site's extra CSS is kept in WordPress — the CSS to add is below.`;
+      if (/no blog/i.test(note)) return "This site has no blog — nothing to do.";
+      return "No brand colour was found, so blog links were left as they are.";
     }
     case "PageSpeed": {
       const lines = (job.pageSpeed || []).map(psiLine).filter(Boolean);
@@ -20307,7 +20310,17 @@ async function runPerformPrJob(job) {
     record("Call Now", () => gitops ? fixGitopsCallNow(tmp, contentPages, chrome, facts.phone, brand) : fixCallNow(themeAbs, P.themePath, facts.phone, brand));
     record("BLVD button ID", () => fixBlvd(themeAbs, contentPages, P.themePath));
     record("Blog sidebar widget", () => gitops ? fixGitopsBlogSidebar(tmp) : fixBlogSidebar(themeAbs));
-    record("Blog link colour", () => gitops ? GP.fixBlogLinkColor(tmp, brand, PR_MARK) : fixBlogLinkColor(themeAbs, P.themePath, brand));
+    record("Blog link colour", () => {
+      const r = gitops ? GP.fixBlogLinkColor(tmp, brand, PR_MARK) : fixBlogLinkColor(themeAbs, P.themePath, brand);
+      // The site keeps its extra CSS in WordPress: a to-do with the CSS to paste,
+      // rather than a file that would replace what is already there.
+      if (r.manualCss) {
+        job.prFindings.push(prFinding("theme-manual", "low", "(blog)",
+          `Blog links should use the brand colour ${brand}. Add this in WordPress → Appearance → Customize → Additional CSS, below what is already there: ${r.manualCss.replace(/s+/g, " ").trim()}`,
+          { fix: "proposed", outcome: OUTCOME.DECISION }));
+      }
+      return r;
+    });
     record("Clickable contact", () => fixClickable(themeAbs, contentPages, P.themePath), "clickable-contact");
     // Now — and only now — each finding learns what actually happened to it.
     // Kept on the job so the phase-4 findings (links, PageSpeed) get resolved

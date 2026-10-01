@@ -852,31 +852,33 @@ function fixBlogSidebar(root) {
   writeJson(abs, cfg);
   return { changed: [`${RES}/${WIDGETS_FILE}`], note: `moved ${spare.length} widget(s) into ${target}` };
 }
-// custom-css.css is only written when it already exists. Absent, it means the
-// site's Additional CSS lives in the database and creating the file would replace
-// it with these four lines.
+// custom-css.css is only written when it already exists. Absent, the site's
+// Additional CSS may still live in the database (prodteam's did), and creating
+// the file would replace it with these few lines.
 function fixBlogLinkColor(root, brand, mark) {
   const blog = blogState(root);
   if (!blog.has) return { changed: [], note: "this site has no blog", skipped: true };
   if (!brand) return { changed: [], note: "no brand colour detected", skipped: true };
   const abs = res(root, "custom-css.css");
-  // Creating this file used to be refused on the grounds that it would replace
-  // the site's Additional CSS. It cannot: Exporter::exportCustomCss writes the
-  // file from wp_get_custom_css() and DELETES it when the site has none, so an
-  // absent file means there is no Additional CSS to lose. CustomCssConfig is also
-  // only applied when the release actually touched this path.
-  //
-  // The one way that reasoning fails is drift — somebody typing into Appearance →
-  // Additional CSS without a re-export. That is a pull request a human reads
-  // before merging, and the file it adds is four lines long.
-  const cur = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : "";
   const marker = `${mark}:blog-links`;
-  if (cur.includes(marker)) return { changed: [], note: "blog link colour already set" };
   const block = [
     `/* ${marker} — in-content links inherited the theme default, not the brand. */`,
     ".entry-content a:not(.button):not(.btn),", ".elementor-widget-theme-post-content a:not(.button):not(.btn) {",
     `    color: ${brand};`, "    text-decoration: underline;", "}", "",
   ].join("\n");
+  // Never created, only appended to. This used to create the file on the
+  // reasoning that an absent file means the site has no Additional CSS. It does
+  // not: prodteam had Additional CSS in WordPress (a Call Now Button position fix
+  // and an Elementor rule, saved 13 Aug) that was never exported, and the file
+  // this run created REPLACED it on deploy. Nor does a person read the pull
+  // request first — the run merges it. So with no file, the CSS is handed to a
+  // person to add in WordPress, where it joins what is there.
+  if (!fs.existsSync(abs)) {
+    return { changed: [], skipped: true, manualCss: block,
+      note: `blog link colour not set automatically — this site's Additional CSS is kept in WordPress, so add the brand colour (${brand}) for blog links there` };
+  }
+  const cur = fs.readFileSync(abs, "utf8");
+  if (cur.includes(marker)) return { changed: [], note: "blog link colour already set" };
   fs.writeFileSync(abs, cur.trim() ? cur.replace(/\s*$/, "\n") + "\n" + block : block);
   return { changed: [`${RES}/custom-css.css`], note: `blog links set to ${brand}` };
 }

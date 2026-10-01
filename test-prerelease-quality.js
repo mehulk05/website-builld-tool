@@ -367,6 +367,17 @@ function serve(routes) {
     });
     srv.close();
   }
+  await t("a blog colour the run may not write is a to-do with the CSS, not 'no brand colour'", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "theme");
+    const job = { payload: {}, draftId: "x",
+      prTasks: [{ label: "Blog link colour", status: "skipped", detail: "blog link colour not set automatically — this site's Additional CSS is kept in WordPress, so add the brand colour (#3f6378) for blog links there" }],
+      prFindings: [{ task: "theme-manual", page: "(blog)", outcome: "decision", message: "Blog links should use the brand colour #3f6378. Add this in WordPress → Appearance → Customize → Additional CSS, below what is already there: .entry-content a { color: #3f6378; }" }] };
+    const r = S.checklistItemReport(job, item);
+    assert.strictEqual(r.verdict, "Needs attention");
+    assert.match(r.text, /extra CSS is kept in WordPress/);
+    assert.match(r.text, /Appearance → Customize → Additional CSS/);
+    assert.ok(!/No brand colour was found/.test(r.text));
+  });
   await t("a PageSpeed test that did not finish says so plainly", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "pagespeed");
     const job = { prTasks: [{ label: "PageSpeed", status: "fail", detail: "" }], payload: {}, draftId: "x",
