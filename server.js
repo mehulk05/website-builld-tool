@@ -18228,7 +18228,8 @@ function bestRedirectTarget(target, muPages) {
 // all are the same questions on both.
 function fixInternalLinks(themeAbs, themePath, findings, muPages, writeMap) {
   const dead = findings.filter((f) => f.task === "internal-links" && f.found && f.fix !== "proposed");
-  if (!dead.length) return { changed: [], note: "every internal link resolves", skipped: true, redirects: [] };
+  // Nothing dead is a pass: "skipped" made the subtask read "Not applicable — 0 links lead to a page that does not exist".
+  if (!dead.length) return { changed: [], note: "every internal link resolves", existing: true, redirects: [] };
   const pairs = [], redirects = [];
   for (const f of dead) {
     const target = String(f.found).replace(/^\/+|\/+$/g, "");
@@ -19683,7 +19684,7 @@ function plainResult(job, t, findings) {
       return `${plural(n, "service page address", "service page addresses")} ${n === 1 ? "is" : "are"} missing the location.`
         + (/PERFORM_PR_RENAME_SLUGS/.test(note) ? " Renaming page addresses automatically is switched off for now, so nothing was changed." : "");
     case "Internal links": {
-      if (t.status === "pass") return "Every link opens a real page.";
+      if (t.status === "pass" || /every internal link resolves/.test(note)) return "Every link opens a real page.";
       const k = (job.linkRedirects || []).length || n;
       if (t.status === "fixed") return `${plural(k, "broken link")} now ${k === 1 ? "sends" : "send"} visitors to the closest matching page.`;
       if (/do not work on the site/.test(note)) return sentence(note);
@@ -19764,7 +19765,11 @@ function plainFinding(f) {
     case "url-structure": return f.plain || `${f.found || "/" + page} → should be ${f.expected || "the same address with the location"}`;
     case "internal-links": return `${f.found} does not exist${page ? ` (linked from ${page})` : " (linked from the menu)"}`;
     case "contact-details": return `${f.message}${f.found ? `: ${f.found}` : ""}`;
-    case "pagespeed": return /did not complete|score is/i.test(f.message) ? "" : `To speed it up: ${f.message}`;
+    case "pagespeed": {
+      if (/did not complete|score is/i.test(f.message)) return "";
+      const device = /mobile/i.test(f.page) ? "Phone" : /desktop/i.test(f.page) ? "Computer" : "";
+      return `${device ? device + " — " : ""}to speed it up: ${f.message}`;
+    }
     case "cta": return `${page || "a page"}: no booking or contact button`;
     case "clickable-contact": {
       const what = (f.message.match(/"([^"]+)"/) || [])[1] || "";
@@ -19781,7 +19786,8 @@ function plainWords(s) {
     .replace(/\bslug\b/gi, "page address").replace(/\bog:image\b/gi, "sharing picture")
     .replace(/\b(elementor|resource|seo)\.json\b/gi, "page file");
 }
-function whatNext(verdict, dry, decisions) {
+function whatNext(verdict, dry, decisions, key) {
+  if (key === "pagespeed" && verdict === "Needs attention" && !dry) return "A developer can use the speed tips above to raise the scores.";
   if (verdict === "Not live") return "The fix is made, but the website refused the update, so visitors do not see it yet. A developer needs to look at the failed deploy.";
   if (dry) return verdict === "Fix ready" ? "These fixes are ready, but this was a test run, so nothing on the site was changed." : "This was a test run, so nothing on the site was changed.";
   if (verdict === "Pass" || verdict === "Skipped") return "Nothing to do.";
@@ -19862,8 +19868,11 @@ function checklistItemReport(job, item) {
     for (const s of shown.slice(0, 10)) L.push(`- ${s}`);
     if (shown.length > 10) L.push(`- …and ${shown.length - 10} more in the full report`);
   }
+  // CSS a person is asked to paste is printed whole, as its own block.
+  const css = findings.filter((x) => x.css);
+  for (const x of css) L.push("", "CSS to add:", x.css);
   const decisions = findings.filter((x) => x.outcome === OUTCOME.DECISION).length;
-  L.push("", `What happens next: ${whatNext(verdict, dry, decisions)}`);
+  L.push("", `What happens next: ${whatNext(verdict, dry, decisions, item.key)}`);
   if (job.prUrl) L.push("", `Changes: ${job.prUrl}`);
   L.push("", runStamp(job));
   return { verdict, text: L.join("\n") };
@@ -20377,9 +20386,11 @@ async function runPerformPrJob(job) {
       // The site keeps its extra CSS in WordPress: a to-do with the CSS to paste,
       // rather than a file that would replace what is already there.
       if (r.manualCss) {
+        // The CSS rides in its own field, printed whole under the details: inside
+        // the message it was cut at 300 characters and could not be copied.
         job.prFindings.push(prFinding("theme-manual", "low", "(blog)",
-          `Blog links should use the brand colour ${brand}. Add this in WordPress → Appearance → Customize → Additional CSS, below what is already there: ${r.manualCss.replace(/s+/g, " ").trim()}`,
-          { fix: "proposed", outcome: OUTCOME.DECISION }));
+          `Blog links should use the brand colour ${brand}. Add the CSS below in WordPress → Appearance → Customize → Additional CSS, under what is already there.`,
+          { fix: "proposed", outcome: OUTCOME.DECISION, css: r.manualCss.trim() }));
       }
       return r;
     });
