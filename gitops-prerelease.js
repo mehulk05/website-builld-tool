@@ -57,6 +57,104 @@ function siteUrl(root) {
   return String(siteJson(root).source_url || "").replace(/\/+$/, "");
 }
 
+// A plugin's saved options, from plugin-settings.json. Several checks have to ask
+// "does a plugin already do this?" before adding their own version: prodteam had
+// the Call Now Button plugin and Smart Custom 404 both switched on, and the run
+// added a second call bar and a second 404 page because it never looked here.
+function pluginOptions(root, plugin, option) {
+  const all = readJson(res(root, "plugin-settings.json")) || {};
+  const p = (all.plugins || {})[plugin];
+  if (!p || !p.options) return null;
+  return option ? (p.options[option] || null) : p.options;
+}
+
+// The path a resource is actually served at. Not its slug: Permalink Manager
+// puts prodteam's service portfolio items at /services/deka-consultation/ while
+// the slug reads deka-consultation-in-raleigh-nc, and a menu link to the real
+// address was reported as dead. The exporter writes public_url on every resource;
+// permalinks.json holds the same custom URIs keyed by git id.
+function publicPath(url) {
+  const bare = String(url || "").replace(/^\{\{SITE_URL\}\}/, "").replace(/^https?:\/\/[^/]+/i, "");
+  return bare.replace(/^\/+|\/+$/g, "").toLowerCase();
+}
+function permalinkUris(root) {
+  const uris = (readJson(res(root, "permalinks.json")) || {}).uris || {};
+  const byGitId = new Map();
+  for (const [key, uri] of Object.entries(uris)) {
+    const gitId = String(key).replace(/^[a-z]+:/i, "");
+    byGitId.set(gitId, publicPath(uri));
+  }
+  return byGitId;
+}
+// Every path this site answers on, as far as the repository can tell.
+function knownPublicPaths(root) {
+  const out = new Set();
+  const uris = permalinkUris(root);
+  for (const p of uris.values()) if (p) out.add(p);
+  for (const kind of ["pages", "posts", "products", "astra-portfolios"]) {
+    for (const slug of subdirs(root, kind)) {
+      const r = readJson(res(root, kind, slug, "resource.json")) || {};
+      const p = publicPath(r.public_url) || uris.get(String(r.git_id || "")) || "";
+      if (p) out.add(p);
+    }
+  }
+  return out;
+}
+
+// The service pages, and only those. The URL-structure rule ("a service URL
+// carries the location") was applied to every page that was not on a short
+// deny-list, so prodteam's membership page, glossary, gallery, 404 page and
+// refund policy were all told to end in -in-raleigh-nc. A page is a service
+// page when the site itself says so, by any of:
+//   - it is served under /services/ or /treatments/;
+//   - the Services / Treatments menu links to it;
+//   - the services hub page links to it (Studio sites: a "services" page that
+//     lists botox-dysport, dermal-fillers ... as ordinary top-level pages).
+// Each entry is { slug: the last path segment, path, title, dir (pages only) }.
+const SERVICE_HUBS = /^(services?|treatments?|our-services|our-treatments)$/i;
+function serviceEntries(root, pages) {
+  const uris = permalinkUris(root);
+  const items = [];
+  for (const kind of ["pages", "astra-portfolios"]) {
+    for (const dir of subdirs(root, kind)) {
+      const r = readJson(res(root, kind, dir, "resource.json")) || {};
+      if (String(r.status || "publish") !== "publish") continue;
+      const p = publicPath(r.public_url) || uris.get(String(r.git_id || "")) || String(r.slug || dir).toLowerCase();
+      items.push({ kind, dir, path: p, slug: p.split("/").pop(), title: String(r.title || dir) });
+    }
+  }
+  const linked = new Set();
+  const host = siteUrl(root);
+  const addHref = (href) => {
+    let h = String(href || "");
+    if (host && h.startsWith(host)) h = h.slice(host.length);
+    const p = publicPath(h.split(/[?#]/)[0]);
+    if (p) linked.add(p);
+  };
+  const menus = readJson(res(root, "menus.json")) || {};
+  // Items point at their parent by source_id, and a service can sit two levels
+  // down (Treatments → Injectables → Botox), so the whole branch under a hub counts.
+  for (const menu of menus.menus || []) {
+    const list = menu.items || [];
+    const parentOf = new Map(list.map((it) => [String(it.source_id), String(it.parent_source_id || 0)]));
+    const hubs = new Set(list.filter((it) => SERVICE_HUBS.test(String(it.title || "").trim().replace(/\s+/g, "-"))
+      || SERVICE_HUBS.test(publicPath(it.url).split("/").pop() || "")).map((it) => String(it.source_id)));
+    const underHub = (id) => {
+      for (let p = parentOf.get(id), hops = 0; p && p !== "0" && hops < 6; p = parentOf.get(p), hops++) {
+        if (hubs.has(p)) return true;
+      }
+      return false;
+    };
+    for (const it of list) if (underHub(String(it.source_id))) addHref(it.url);
+  }
+  for (const pg of pages || []) {
+    if (!SERVICE_HUBS.test(String(pg.slug || ""))) continue;
+    for (const m of String(pg.php || "").matchAll(/href\s*=\s*["']([^"'#?]+)["']/gi)) addHref(m[1]);
+  }
+  return items.filter((it) => !SERVICE_HUBS.test(it.slug) && it.slug
+    && (/^(services|treatments)\//.test(it.path) || linked.has(it.path)));
+}
+
 // ---- the page list -----------------------------------------------------------
 // `file` is a VIRTUAL path relative to resources/, which is what themePath points
 // at for a Model B repo. path.join(themeAbs, page.file) therefore produces
@@ -226,17 +324,111 @@ function socialImageState(root, pages) {
   const f = seo.fields || {};
   if (String(f.rank_math_facebook_image || f.rank_math_twitter_image || "").trim()) return { ok: true, home };
   const r = readJson(res(root, "pages", home.dir, "resource.json")) || {};
-  if (String(r.featured_image || "").trim()) return { ok: true, home };
+  const featured = String(r.featured_image || "").trim();
+  if (featured && sharableMedia(root, featured)) return { ok: true, home };
+  if (featured) return { ok: false, home, reason: "the front page's featured image is an SVG or GIF, which Facebook and LinkedIn will not show" };
   return { ok: false, home, reason: "the front page has neither a Rank Math sharing image nor a featured image" };
 }
-function fixSocialImage(root, pages) {
+// The site's own logo, as a media ref. In order: the logo set in site.json, the
+// image the header shows (prodteam: media:main-logo-at-beautyco-in-raleigh-nc —
+// its library also holds "Brand-Logo-One…Seven", the logos of brands the clinic
+// carries, which is how a partner's logo once became the sharing image), the
+// theme's custom_logo, and last a media file named as the site's own logo.
+function findSiteLogo(root) {
+  const asRef = (v) => { const m = String(v || "").match(/^media:(.+)$/); return m && mediaRefExists(root, m[1]) ? m[1] : ""; };
+  const fromSite = asRef(siteJson(root).custom_logo);
+  if (fromSite) return fromSite;
+  const header = readJson(res(root, "templates", "header", "elementor.json"));
+  if (header) {
+    let hit = "";
+    const walk = (els) => {
+      for (const e of els || []) {
+        if (hit) return;
+        const s = e.settings || {};
+        for (const key of ["image", "logo", "site_logo"]) {
+          const ref = asRef(s[key] && s[key].id);
+          if (ref && !/brand-logo/i.test(ref)) { hit = ref; return; }
+        }
+        walk(e.elements);
+      }
+    };
+    walk(header.elements || header.content);
+    if (hit) return hit;
+  }
+  const fromTheme = asRef((readJson(res(root, "theme-mods.json")) || {}).custom_logo);
+  if (fromTheme) return fromTheme;
+  return findMediaRef(root, [/(^|-)main-logo/i, /(^|-)site-logo/i, /^logo([-_]|$)/i]);
+}
+
+// Facebook, LinkedIn and Rank Math all want a photo here. An SVG logo is not
+// one: Rank Math prints no og:image for it at all, which is what happened on
+// prodteam — "fixed" in the report, no sharing image on the site.
+const SHARABLE_EXT = /\.(jpe?g|png|webp)$/i;
+function mediaFile(root, ref) {
+  const side = readJson(res(root, "media", String(ref || "").replace(/^media:/, "") + ".json")) || {};
+  return String(side.file || "");
+}
+function sharableMedia(root, ref) {
+  const file = mediaFile(root, ref);
+  if (!SHARABLE_EXT.test(file)) return false;
+  try { return fs.statSync(res(root, "media", file)).size > 8 * 1024; } catch (_) { return false; }
+}
+// The best photo for the card: a hero/banner image first, then any photo the
+// home page itself uses, then the largest photo in the library. Never a logo.
+function pickSharingImage(root, home) {
+  const dir = res(root, "media");
+  if (!fs.existsSync(dir)) return "";
+  const refs = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5))
+    .filter((r) => sharableMedia(root, r) && !/logo|icon|favicon/i.test(r));
+  const size = (r) => { try { return fs.statSync(res(root, "media", mediaFile(root, r))).size; } catch (_) { return 0; } };
+  const hero = refs.filter((r) => /hero|banner|header|slider/i.test(r)).sort((a, b) => size(b) - size(a))[0];
+  if (hero) return hero;
+  if (home) {
+    const doc = fs.existsSync(res(root, "pages", home.dir, "elementor.json"))
+      ? fs.readFileSync(res(root, "pages", home.dir, "elementor.json"), "utf8") : "";
+    const onHome = refs.filter((r) => doc.includes("media:" + r) || doc.includes(mediaFile(root, r)));
+    if (onHome.length) return onHome.sort((a, b) => size(b) - size(a))[0];
+  }
+  return refs.sort((a, b) => size(b) - size(a))[0] || "";
+}
+// `card`, when the caller could build one, is the site's logo drawn onto a
+// 1200×630 PNG (see buildLogoShareCard in server.js): { buf, ref, file, alt }.
+// The home page is the business's front door, so when it is shared it shows the
+// logo — not whichever photo happened to be largest. A Rank Math override set by
+// a person still wins; a featured image the run chose earlier does not.
+function fixSocialImage(root, pages, card) {
+  const home = (pages || []).find((p) => p.front) || (pages || []).find((p) => p.slug === "home");
+  if (card && home) {
+    const seo = (readJson(res(root, "pages", home.dir, "seo.json")) || {}).fields || {};
+    if (String(seo.rank_math_facebook_image || seo.rank_math_twitter_image || "").trim()) {
+      return { changed: [], existing: true, note: "a sharing image is already chosen for the front page in its SEO settings" };
+    }
+    const abs = res(root, "pages", home.dir, "resource.json");
+    const r = readJson(abs);
+    if (r) {
+      const changed = [];
+      const fileAbs = res(root, "media", card.file);
+      if (!fs.existsSync(fileAbs) || !fs.readFileSync(fileAbs).equals(card.buf)) {
+        fs.mkdirSync(path.dirname(fileAbs), { recursive: true });
+        fs.writeFileSync(fileAbs, card.buf);
+        fs.writeFileSync(res(root, "media", card.ref + ".json"),
+          JSON.stringify({ ref: card.ref, file: card.file, alt: card.alt, caption: "" }, null, 4) + "\n");
+        changed.push(`${RES}/media/${card.file}`, `${RES}/media/${card.ref}.json`);
+      }
+      if (r.featured_image !== "media:" + card.ref) {
+        r.featured_image = "media:" + card.ref;
+        writeJson(abs, r);
+        changed.push(`${RES}/pages/${home.dir}/resource.json`);
+      }
+      if (!changed.length) return { changed: [], existing: true, note: "the site's logo is already the front page's sharing image" };
+      return { changed, logo: true, note: `the site's logo (media:${card.logoRef}) is now the front page's sharing image, as a 1200×630 card` };
+    }
+  }
   const st = socialImageState(root, pages);
-  if (st.ok) return { changed: [], note: "a sharing image is already set for the front page" };
+  if (st.ok) return { changed: [], existing: true, note: "a sharing image is already set for the front page" };
   if (!st.home) return { changed: [], skipped: true, note: st.reason };
-  const site = siteJson(root);
-  const logo = String(site.custom_logo || "").replace(/^media:/, "");
-  const ref = (logo && mediaRefExists(root, logo)) ? logo : findMediaRef(root, [/logo/i, /hero/i]);
-  if (!ref) return { changed: [], skipped: true, note: "no logo or hero image in resources/media to use as the sharing card" };
+  const ref = pickSharingImage(root, st.home);
+  if (!ref) return { changed: [], skipped: true, note: "no photo (JPG, PNG or WebP) in the media library to use as the sharing card" };
   const abs = res(root, "pages", st.home.dir, "resource.json");
   const r = readJson(abs);
   if (!r) return { changed: [], skipped: true, note: "the front page's resource.json could not be read" };
@@ -251,6 +443,11 @@ function fixSocialImage(root, pages) {
 // reconciler validates and a layout nobody reviewed, on a page every visitor who
 // mistypes a URL will see. That is a build, not a fix.
 function notFoundTemplate(root) {
+  // A 404 plugin pointed at one of the site's own pages already gives it a
+  // branded 404. prodteam had Smart Custom 404 serving its custom-404 page, and
+  // a second template was added on top that WordPress never served.
+  const smart = pluginOptions(root, "404page", "404page_settings");
+  if (smart && String(smart.page_id || "").trim() && String(smart.page_id) !== "0") return `plugin:Smart Custom 404 Error Page (${smart.page_id})`;
   for (const slug of subdirs(root, "templates")) {
     if (/404|not-?found/i.test(slug)) return slug;
     const r = readJson(res(root, "templates", slug, "resource.json")) || {};
@@ -285,7 +482,11 @@ function hasProThemeBuilder(root) {
 // to overwrite, or notFoundTemplate() would have found it.
 function fix404(root, brand, businessName) {
   const found = notFoundTemplate(root);
-  if (found) return { changed: [], note: `templates/${found} already handles 404s` };
+  if (found) {
+    return { changed: [], existing: true, note: found.startsWith("plugin:")
+      ? `the site already has a custom 404 page, served by ${found.slice(7)}`
+      : `templates/${found} already handles 404s` };
+  }
   if (!hasProThemeBuilder(root)) {
     return {
       changed: [], skipped: true,
@@ -305,7 +506,12 @@ function fix404(root, brand, businessName) {
     elementor_template_type: "error-404",
     status: "publish",
     publication_approved: true,
-    conditions: ["include/general"],
+    // The 404 condition, NOT "include/general". An error-404 template is a
+    // single-location document, and "entire site" makes Elementor Pro render it
+    // in place of every page and post: on prodteam (template 13399, 30 Sep) the
+    // about, contact, treatment, service and blog pages all showed "We couldn't
+    // find that page" once Elementor rebuilt its conditions cache.
+    conditions: ["include/singular/not_found404"],
     is_active_kit: false,
   });
   const html = [
@@ -330,7 +536,7 @@ function fix404(root, brand, businessName) {
   });
   return {
     changed: [`${RES}/templates/404/resource.json`, `${RES}/templates/404/elementor.json`],
-    note: "branded 404 Theme Builder template created (condition: entire site)",
+    note: "branded 404 Theme Builder template created (shown only on missing pages)",
   };
 }
 
@@ -464,19 +670,88 @@ function fixUrlStructure(root, renames, enabled) {
 // The page-level rename is the shared fixer's job. This is the one place it
 // cannot reach: blogname is what WordPress prints in the title tag, the RSS feed
 // and every theme that asks for the site name.
+// Spacing and case are not part of a name: "BeautyCo", "Beauty Co" and
+// "Beauty-Co" are one business. Comparing them exactly is how prodteam's page
+// text was renamed while its site title ("BeautyCo") was left alone, and the
+// site ended up introducing itself by two different names.
+function sameName(a, b) {
+  const n = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return !!n(a) && n(a) === n(b);
+}
 function fixSiteName(root, correct, wrong) {
   const site = siteJson(root);
   const cur = String(site.blogname || "").trim();
   if (!cur || !correct) return { changed: [], skipped: true, note: "site.json has no blogname to check" };
   if (cur === correct) return { changed: [], note: `site.json already names the site "${correct}"` };
-  // Only the exact stale name is swapped. A site deliberately trading under a
-  // shorter name than its client record is normal, and is a decision.
-  if (wrong && cur.toLowerCase() !== String(wrong).toLowerCase()) {
+  // Only the stale name is swapped. A site deliberately trading under a shorter
+  // name than its client record is normal, and is a decision.
+  const wrongs = (Array.isArray(wrong) ? wrong : [wrong]).filter(Boolean);
+  if (wrongs.length && !wrongs.some((w) => sameName(cur, w))) {
     return { changed: [], skipped: true, note: `site.json says "${cur}", the record says "${correct}" — left for a human` };
   }
   site.blogname = correct;
   writeJson(res(root, "site.json"), site);
   return { changed: [`${RES}/site.json`], note: `blogname "${cur}" → "${correct}"` };
+}
+
+// The names the site currently calls itself by, from its own settings rather
+// than from the AI's reading of a page: the site title, and Rank Math's
+// knowledge-graph and website names (prodteam: "BeautyCo" and "Beauty Co" —
+// the second is what shared links print as the site name).
+function siteNames(root) {
+  const rm = (readJson(res(root, "rank-math-settings.json")) || {});
+  const titles = rm.titles || rm.options?.titles || {};
+  const flat = JSON.stringify(rm);
+  const grab = (k) => titles[k] || ((flat.match(new RegExp(`"${k}"\\s*:\\s*"([^"]*)"`)) || [])[1] || "");
+  return [siteJson(root).blogname, grab("knowledgegraph_name"), grab("website_name")]
+    .map((s) => String(s || "").trim()).filter(Boolean);
+}
+// Rank Math's copies of the name, swapped only where the whole value IS the old
+// name — a URL or a profile handle that merely contains it is left alone.
+const RM_NAME_KEYS = new Set(["knowledgegraph_name", "website_name", "website_alternate_name"]);
+function fixNamedSettings(root, correct, wrongs) {
+  const abs = res(root, "rank-math-settings.json");
+  const rm = readJson(abs);
+  if (!rm || !correct) return { changed: [], swapped: 0 };
+  let swapped = 0;
+  const walk = (o) => {
+    if (!o || typeof o !== "object") return;
+    for (const [k, v] of Object.entries(o)) {
+      if (typeof v === "string" && RM_NAME_KEYS.has(k) && v !== correct && wrongs.some((w) => sameName(v, w))) { o[k] = correct; swapped++; }
+      else if (v && typeof v === "object") walk(v);
+    }
+  };
+  walk(rm);
+  if (!swapped) return { changed: [], swapped: 0 };
+  writeJson(abs, rm);
+  return { changed: [`${RES}/rank-math-settings.json`], swapped };
+}
+
+// Every document the business name can appear in, as virtual paths the shared
+// page fixer reads and writes: page and template bodies, post/product/portfolio
+// bodies and titles, and the SEO fields Rank Math prints in the title tag. The
+// rename used to cover page bodies only, so the header, footer, twelve blog
+// posts and the title tag kept the old name — worse than changing nothing.
+const NAME_KINDS = ["pages", "templates", "posts", "products", "astra-portfolios"];
+function nameDocs(root) {
+  const out = [];
+  const add = (slug, rel) => {
+    let php = "";
+    try { php = GJ.readVirtualAbs(path.join(root, RES, rel)) || ""; } catch (_) { php = ""; }
+    if (php.trim()) out.push({ slug, file: rel, php });
+  };
+  for (const kind of NAME_KINDS) {
+    for (const dir of subdirs(root, kind)) {
+      const base = `${kind}/${dir}`;
+      if (fs.existsSync(res(root, kind, dir, "elementor.json"))) add(dir, `${base}/elementor.json${GJ.SEP}audit`);
+      if (fs.existsSync(res(root, kind, dir, "resource.json"))) {
+        add(dir, `${base}/resource.json${GJ.SEP}title`);
+        add(dir, `${base}/resource.json${GJ.SEP}content`);
+      }
+      if (fs.existsSync(res(root, kind, dir, "seo.json"))) add(dir, `${base}/seo.json${GJ.SEP}seo`);
+    }
+  }
+  return out;
 }
 
 // ---- Growth99 theme conventions ----------------------------------------------
@@ -560,6 +835,12 @@ function fixedCallLink(src) {
   return "";
 }
 function callNowState(root, pages, chrome) {
+  // The Call Now Button plugin draws its own bar. With it switched on, adding
+  // ours would put two call buttons on every phone screen.
+  const cnb = pluginOptions(root, "call-now-button", "cnb");
+  if (cnb && String(cnb.active) === "1" && String(cnb.number || "").trim()) {
+    return { ok: true, how: `the Call Now Button plugin already shows a call button (${String(cnb.number).trim()})` };
+  }
   const all = [...(pages || []), ...(chrome || [])];
   const src = all.map((p) => String(p.php || "")).join("\n") + "\n" + snippetContent(root);
   if (/g99-call-now/.test(src)) return { ok: true, how: "the call bar markup is already on the site" };
@@ -572,7 +853,7 @@ function callNowState(root, pages, chrome) {
 // for anything already fixed to the bottom of the viewport.
 function fixCallNow(root, pages, chrome, phone, brand) {
   const st = callNowState(root, pages, chrome);
-  if (st.ok) return { changed: [], note: st.how };
+  if (st.ok) return { changed: [], existing: true, note: st.how };
   if (!phone) return { changed: [], skipped: true, note: "no phone number on the site to call" };
   const digits = String(phone).replace(/[^\d+]/g, "");
   if (!digits) return { changed: [], skipped: true, note: `"${phone}" is not a dialable number` };
@@ -634,31 +915,33 @@ function fixBlogSidebar(root) {
   writeJson(abs, cfg);
   return { changed: [`${RES}/${WIDGETS_FILE}`], note: `moved ${spare.length} widget(s) into ${target}` };
 }
-// custom-css.css is only written when it already exists. Absent, it means the
-// site's Additional CSS lives in the database and creating the file would replace
-// it with these four lines.
+// custom-css.css is only written when it already exists. Absent, the site's
+// Additional CSS may still live in the database (prodteam's did), and creating
+// the file would replace it with these few lines.
 function fixBlogLinkColor(root, brand, mark) {
   const blog = blogState(root);
   if (!blog.has) return { changed: [], note: "this site has no blog", skipped: true };
   if (!brand) return { changed: [], note: "no brand colour detected", skipped: true };
   const abs = res(root, "custom-css.css");
-  // Creating this file used to be refused on the grounds that it would replace
-  // the site's Additional CSS. It cannot: Exporter::exportCustomCss writes the
-  // file from wp_get_custom_css() and DELETES it when the site has none, so an
-  // absent file means there is no Additional CSS to lose. CustomCssConfig is also
-  // only applied when the release actually touched this path.
-  //
-  // The one way that reasoning fails is drift — somebody typing into Appearance →
-  // Additional CSS without a re-export. That is a pull request a human reads
-  // before merging, and the file it adds is four lines long.
-  const cur = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : "";
   const marker = `${mark}:blog-links`;
-  if (cur.includes(marker)) return { changed: [], note: "blog link colour already set" };
   const block = [
     `/* ${marker} — in-content links inherited the theme default, not the brand. */`,
     ".entry-content a:not(.button):not(.btn),", ".elementor-widget-theme-post-content a:not(.button):not(.btn) {",
     `    color: ${brand};`, "    text-decoration: underline;", "}", "",
   ].join("\n");
+  // Never created, only appended to. This used to create the file on the
+  // reasoning that an absent file means the site has no Additional CSS. It does
+  // not: prodteam had Additional CSS in WordPress (a Call Now Button position fix
+  // and an Elementor rule, saved 13 Aug) that was never exported, and the file
+  // this run created REPLACED it on deploy. Nor does a person read the pull
+  // request first — the run merges it. So with no file, the CSS is handed to a
+  // person to add in WordPress, where it joins what is there.
+  if (!fs.existsSync(abs)) {
+    return { changed: [], skipped: true, manualCss: block,
+      note: `blog link colour not set automatically — this site's Additional CSS is kept in WordPress, so add the brand colour (${brand}) for blog links there` };
+  }
+  const cur = fs.readFileSync(abs, "utf8");
+  if (cur.includes(marker)) return { changed: [], note: "blog link colour already set" };
   fs.writeFileSync(abs, cur.trim() ? cur.replace(/\s*$/, "\n") + "\n" + block : block);
   return { changed: [`${RES}/custom-css.css`], note: `blog links set to ${brand}` };
 }
@@ -668,10 +951,11 @@ module.exports = {
   readPages, chromePages, brandColor,
   mediaRefExists, findMediaRef,
   hasFavicon, fixFavicon,
-  socialImageState, fixSocialImage,
-  notFoundTemplate,
+  socialImageState, fixSocialImage, sharableMedia, pickSharingImage, findSiteLogo, mediaFile,
+  notFoundTemplate, pluginOptions,
+  publicPath, knownPublicPaths, serviceEntries,
   writeRedirects, fixUrlStructure,
-  fixSiteName, callNowState, blogState, fixBlogLinkColor,
+  fixSiteName, sameName, nameDocs, NAME_KINDS, siteNames, fixNamedSettings, callNowState, blogState, fixBlogLinkColor,
   hasProThemeBuilder, fix404,
   fixCallNow, fixBlogSidebar, snippetContent, writeSnippet, fixedCallLink,
 };
