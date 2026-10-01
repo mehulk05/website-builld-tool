@@ -134,6 +134,32 @@ function serve(routes) {
       const r = S.findingsUrlStructure(pages, { city: "Georgetown", region: "TX" }, list);
       assert.deepStrictEqual(r.findings.map((f) => f.page), ["morpheus8"]);
     });
+    // Growth99's multi-location convention: a plain page per service plus one
+    // page per location. The per-location copies are correct, not duplicates.
+    const svc = (...slugs) => slugs.map((s) => ({ slug: s, path: s }));
+    await t("multi-location: plain page plus one page per location passes", () => {
+      const r = S.findingsUrlStructure([], {}, svc("botox", "botox-in-austin-tx", "botox-in-dallas-tx", "fillers", "fillers-in-austin-tx", "fillers-in-dallas-tx"));
+      assert.strictEqual(r.mode, "multi");
+      assert.deepStrictEqual(r.findings, []);
+    });
+    await t("multi-location: a service without its plain page is flagged", () => {
+      const r = S.findingsUrlStructure([], {}, svc("botox-in-austin-tx", "botox-in-dallas-tx", "fillers", "fillers-in-austin-tx", "fillers-in-dallas-tx"));
+      assert.deepStrictEqual(r.findings.map((f) => f.plain), ["/botox is missing — the menu needs one plain page for this service, next to its location pages"]);
+    });
+    await t("multi-location: a service missing one location is put to a person", () => {
+      const r = S.findingsUrlStructure([], {}, svc("botox", "botox-in-austin-tx", "botox-in-dallas-tx", "fillers", "fillers-in-austin-tx"));
+      assert.strictEqual(r.findings.length, 1);
+      assert.match(r.findings[0].plain, /^\/fillers-in-dallas-tx is missing — check whether this service is offered there$/);
+    });
+    await t("multi-location: a plain service page with no location pages at all is flagged for each location", () => {
+      const r = S.findingsUrlStructure([], {}, svc("botox", "botox-in-austin-tx", "botox-in-dallas-tx", "hydrafacial"));
+      assert.match(r.findings[0].plain, /\/hydrafacial-in-austin-tx, \/hydrafacial-in-dallas-tx are missing/);
+    });
+    await t("the URL Structure description explains the multi-location convention", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "urls");
+      assert.match(item.verify, /plain page for each service \(\/botox\) plus one page per location/);
+      assert.match(item.verify, /that is correct, not duplication/);
+    });
     await t("a site with no identifiable service pages says so instead of checking everything", () => {
       const r = S.findingsUrlStructure(pages, { city: "Raleigh" }, []);
       assert.strictEqual(r.findings.length, 0);
