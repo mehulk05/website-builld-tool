@@ -186,6 +186,22 @@ function serve(routes) {
       assert.strictEqual(rm.social_url_facebook, "https://www.facebook.com/beautycoraleigh", "URLs are untouched");
       assert.match(read("pages/home/elementor.json"), /info@beautyco\.com/, "email untouched");
     });
+    await t("image descriptions (alt text) get the new name too", () => {
+      const abs = path.join(root, "resources/pages/about-alt/elementor.json");
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(path.join(root, "resources/pages/about-alt/resource.json"), JSON.stringify(page("about-alt")));
+      fs.writeFileSync(abs, JSON.stringify({ elements: [{ id: "i1", elType: "widget", widgetType: "image",
+        settings: { image: { url: "x.jpg", alt: "Treatment space at Spa Luxe Test in Georgetown" }, html: "" }, elements: [] }] }, null, 4));
+      const r = S.fixBusinessNameEverywhere(root, "Beauty Co", ["Spa Luxe Test"]);
+      assert.match(r.note, /image description/);
+      assert.strictEqual(JSON.parse(fs.readFileSync(abs, "utf8")).elements[0].settings.image.alt, "Treatment space at Beauty Co in Georgetown");
+    });
+    await t("blog posts and service items count as pages the new site has", () => {
+      const live = ["https://btyco.com/discovering-how-long-dermal-fillers-last/", "https://btyco.com/services/deka-consultation/", "https://btyco.com/gone-page/"];
+      const known = [...GP.knownPublicPaths(root), "discovering-how-long-dermal-fillers-last"];
+      const f = S.findingsMissingPages([{ slug: "home" }], live, known);
+      assert.deepStrictEqual(f.map((x) => x.found), ["https://btyco.com/gone-page/"]);
+    });
     rmrf(root);
   }
 
@@ -333,6 +349,24 @@ function serve(routes) {
     assert.ok(!/Test Home The/.test(text), text);
     assert.match(text, /Settings → General → Site Title/);
   });
+  await t("a spent PageSpeed quota is named as such, not as a test that did not finish", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "pagespeed");
+    const job = { prTasks: [{ label: "PageSpeed", status: "skipped", detail: "" }], payload: {}, draftId: "x", prFindings: [],
+      pageSpeed: [{ ok: false, strategy: "mobile", reason: "rate limited by Google — the PSI_API_KEY quota is spent" }, { ok: false, strategy: "desktop", reason: "rate limited by Google — the PSI_API_KEY quota is spent" }] };
+    const { text, verdict } = S.checklistItemReport(job, item);
+    assert.strictEqual(verdict, "Skipped");
+    assert.match(text, /daily limit for PageSpeed tests on our account was used up/);
+    assert.match(text, /What happens next: Nothing to do/);
+  });
+  {
+    const { srv, url } = await serve({ "/discovering-how-long-dermal-fillers-last/": { status: 200, body: "post" }, "*": { status: 404, body: "" } });
+    await t("a page is only reported missing if the beta site says 404 for it", async () => {
+      const f = [{ found: "https://btyco.com/discovering-how-long-dermal-fillers-last/" }, { found: "https://btyco.com/gone-page/" }];
+      const out = await S.confirmMissingPages(f, url);
+      assert.deepStrictEqual(out.map((x) => x.found), ["https://btyco.com/gone-page/"]);
+    });
+    srv.close();
+  }
   await t("a PageSpeed test that did not finish says so plainly", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "pagespeed");
     const job = { prTasks: [{ label: "PageSpeed", status: "fail", detail: "" }], payload: {}, draftId: "x",
