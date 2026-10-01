@@ -9059,7 +9059,7 @@ async function remindPagesPending(key, betaUrl, t, business) {
   return remind({ clientKey: key, kind: "pages_pending",
     title: `Beta site is ready — ${left} page${left === 1 ? "" : "s"} still to build`,
     message: `${t.built} of ${t.total != null ? t.total : t.pages} pages are on the beta site (${t.coveragePct}%). Build the rest from the scan.`,
-    link: scanLink(betaUrl, business), meta: { built: t.built, total: t.total, missing: t.missing, partial: t.partial } });
+    link: scanLink(betaUrl, business), meta: { built: t.built, total: t.total, missing: t.missing, partial: t.partial, business: business || "" } });
 }
 
 // After every job: a failure is a reminder, and a finished beta build or

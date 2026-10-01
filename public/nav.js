@@ -530,9 +530,33 @@
     return { key: "live", label: "Live", cls: "good", dot: "var(--good)" };
   }
 
+  // "N pages still to build" → build the next batch straight from the reminder.
+  // Only pages the scan found missing are built (a partial page needs a person),
+  // six at a time, the same as the scan screen's button.
+  const BUILD_BATCH = 6;
+  function buildCount(r) {
+    const missing = r && r.kind === "pages_pending" && r.meta ? Number(r.meta.missing) || 0 : 0;
+    return Math.min(BUILD_BATCH, missing);
+  }
+  async function buildPagesNow(r) {
+    const n = buildCount(r);
+    if (!n) return;
+    const ok = await confirmAction({
+      title: `Build ${n} page${n === 1 ? "" : "s"} for ${r.client}?`,
+      body: "Claude writes the next missing pages from the live site's content, in the site's current design. It takes 15–50 minutes. You get a preview first; nothing reaches the beta site until someone ships it.",
+      confirmLabel: `Build ${n} now`,
+    });
+    if (!ok) return;
+    try {
+      const d = await postJSON("/api/build-pages/next", { client: r.client, business: (r.meta && r.meta.business) || "", count: n });
+      if (!r.read) postJSON("/api/reminders/read", { ids: [r.id] }).catch(() => {});
+      location.href = d.jobUrl;
+    } catch (e) { toast(e.message || "Could not start the build"); }
+  }
+
   window.G99 = {
     esc, avatarColor, initials, host, thumbBg, croColor, croInk, deltaInk, relTime, toast,
-    ensureAuth, getJSON, postJSON, authHeaders, IC, svg, confirm: confirmAction,
+    ensureAuth, getJSON, postJSON, authHeaders, IC, svg, confirm: confirmAction, buildCount, buildPagesNow,
     jobProgress, jobState, jobCost, jobStepLabel, isActiveJob, siteJobs, siteStatus,
     emitHops, stepEmissions,
   };
@@ -668,66 +692,78 @@
       text-align: center; box-shadow: 0 0 0 2px var(--bg);
     }
     .g99head .bellmenu {
-      position: absolute; top: calc(100% + 10px); right: 0; z-index: 70; width: min(400px, calc(100vw - 24px));
-      display: flex; flex-direction: column; max-height: min(560px, calc(100vh - 90px));
-      background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg);
-      opacity: 0; transform: translateY(-4px) scale(.98); pointer-events: none; transition: opacity .14s, transform .14s;
+      position: absolute; top: calc(100% + 10px); right: 0; z-index: 70; width: min(420px, calc(100vw - 24px));
+      display: flex; flex-direction: column; max-height: min(580px, calc(100vh - 90px));
+      background: var(--surface); border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: 16px;
+      box-shadow: 0 24px 48px -12px rgba(15, 23, 42, .18), 0 6px 16px -6px rgba(15, 23, 42, .08);
+      opacity: 0; transform: translateY(-4px) scale(.98); transform-origin: top right; pointer-events: none;
+      transition: opacity .16s ease, transform .16s ease;
     }
     .g99head .bellmenu.open { opacity: 1; transform: none; pointer-events: auto; }
     /* On a phone the bell sits mid-bar, so a panel anchored to it runs off the left edge. */
     @media (max-width: 720px) {
       .g99head .bellmenu { position: fixed; top: calc(var(--g99head) + 6px); left: 12px; right: 12px; width: auto; }
     }
-    .g99head .bellmenu .bhead {
-      display: flex; align-items: center; gap: 8px; padding: 14px 16px 12px; border-bottom: 1px solid var(--line); flex: none;
-    }
-    .g99head .bellmenu .bhead h3 { margin: 0; font-size: 14px; font-weight: 700; color: var(--ink); }
-    .g99head .bellmenu .bhead .pill { font: 700 10.5px/1 var(--sans); padding: 4px 7px; border-radius: 20px; background: var(--accent-soft); color: var(--accent); }
+    .g99head .bellmenu .bhead { display: flex; align-items: center; gap: 8px; padding: 16px 18px 12px; flex: none; }
+    .g99head .bellmenu .bhead h3 { margin: 0; font-size: 15px; font-weight: 700; color: var(--ink); letter-spacing: -.01em; }
+    .g99head .bellmenu .bhead .pill { font: 600 11px/1 var(--sans); padding: 4px 8px; border-radius: 20px; background: var(--accent-soft); color: var(--accent); }
     .g99head .bellmenu .bhead .pill[hidden], .g99head .bellbtn .count[hidden] { display: none; }
     .g99head .bellmenu .bhead .markall {
-      margin-left: auto; border: none; background: none; color: var(--accent); font: 600 12px/1 var(--sans);
-      cursor: pointer; padding: 6px 8px; border-radius: 7px;
+      margin-left: auto; border: none; background: none; color: var(--ink-3); font: 500 12px/1 var(--sans);
+      cursor: pointer; padding: 6px 8px; border-radius: 7px; transition: color .12s, background .12s;
     }
-    .g99head .bellmenu .bhead .markall:hover { background: var(--accent-soft); }
-    .g99head .bellmenu .bhead .markall:disabled { color: var(--muted); cursor: default; background: none; }
-    .g99head .bellmenu .blist { overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
-    .g99head .bellmenu .bgroup { border: 1px solid var(--line); border-radius: 11px; overflow: hidden; background: var(--surface); flex: none; }
+    .g99head .bellmenu .bhead .markall:hover { color: var(--accent); background: var(--accent-soft); }
+    .g99head .bellmenu .bhead .markall:disabled { color: var(--muted); opacity: .6; cursor: default; background: none; }
+    .g99head .bellmenu .blist { overflow-y: auto; padding: 0 0 6px; display: flex; flex-direction: column; overscroll-behavior: contain; border-top: 1px solid var(--line-2, var(--line)); }
+    .g99head .bellmenu .bgroup { flex: none; padding: 4px 0 2px; }
+    .g99head .bellmenu .bgroup + .bgroup { border-top: 1px solid var(--line-2, var(--line)); }
+    /* Site divider: a quiet label, not a box. */
     .g99head .bellmenu .bsite {
-      display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--surface-2, var(--line-2));
-      border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 700; color: var(--ink-2); text-decoration: none;
+      display: flex; align-items: center; gap: 8px; padding: 10px 18px 4px;
+      font-size: 12px; font-weight: 500; color: var(--muted); text-decoration: none;
     }
     .g99head .bellmenu .bsite:hover { color: var(--accent); }
-    .g99head .bellmenu .bsite .av { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; color: #fff; font: 700 10px/1 var(--sans); flex: none; }
+    .g99head .bellmenu .bsite .av { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; color: #fff; font: 700 9.5px/1 var(--sans); flex: none; }
     .g99head .bellmenu .bsite .host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .g99head .bellmenu .bsite .n { margin-left: auto; font-weight: 600; color: var(--muted); }
+    .g99head .bellmenu .bsite .n { margin-left: auto; font-size: 11px; }
     .g99head .bellmenu a.item {
-      position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; align-items: start;
-      padding: 11px 12px 11px 14px; text-decoration: none; color: var(--ink); border-top: 1px solid var(--line);
+      position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; align-items: start;
+      margin: 2px 8px; padding: 10px; border-radius: 12px; text-decoration: none; color: var(--ink);
       transition: background .12s;
     }
-    .g99head .bellmenu .bsite + a.item { border-top: 0; }
-    .g99head .bellmenu a.item:hover { background: var(--line-2); }
-    .g99head .bellmenu a.item.unread { background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+    .g99head .bellmenu a.item:hover, .g99head .bellmenu a.item:focus-visible { background: var(--line-2); outline: none; }
+    /* Unread: a light tint and a heavier title. No dots, no borders. */
+    .g99head .bellmenu a.item.unread { background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
     .g99head .bellmenu a.item.unread:hover { background: color-mix(in srgb, var(--accent) 11%, var(--surface)); }
-    .g99head .bellmenu a.item.unread::before {
-      content: ""; position: absolute; left: 5px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--accent);
-    }
-    .g99head .bellmenu .kic { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; }
-    .g99head .bellmenu .kic svg { width: 15px; height: 15px; }
+    .g99head .bellmenu .kic { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; }
+    .g99head .bellmenu .kic svg { width: 17px; height: 17px; }
     .g99head .bellmenu .kic.pages_pending { background: var(--warn-soft); color: var(--warn-ink); }
     .g99head .bellmenu .kic.restyle_ready { background: var(--good-soft); color: var(--good-ink); }
     .g99head .bellmenu .kic.upload_to_approve { background: var(--accent-soft); color: var(--accent); }
     .g99head .bellmenu .kic.job_failed { background: var(--bad-soft); color: var(--bad-ink); }
-    .g99head .bellmenu a.item b { display: block; font-size: 13px; font-weight: 600; line-height: 1.35; }
+    .g99head .bellmenu a.item .top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+    .g99head .bellmenu a.item b { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 600; line-height: 1.35; color: var(--ink); }
     .g99head .bellmenu a.item.unread b { font-weight: 700; }
+    .g99head .bellmenu a.item .when { flex: none; font-size: 11px; color: var(--muted); transition: opacity .12s; }
     .g99head .bellmenu a.item .msg {
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-      font-size: 12px; color: var(--ink-3); margin-top: 2px; line-height: 1.45;
+      font-size: 12px; color: var(--ink-3); margin-top: 3px; line-height: 1.45;
     }
-    .g99head .bellmenu a.item .when { display: block; font-size: 11px; color: var(--muted); margin-top: 4px; }
+    /* Quick actions: always shown under the text, so nothing moves or overlaps. */
+    .g99head .bellmenu .qa { display: flex; gap: 6px; margin-top: 8px; }
+    .g99head .bellmenu .qa span {
+      display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border-radius: 8px; cursor: pointer;
+      font-size: 12px; font-weight: 600; color: var(--ink-2); background: var(--surface); border: 1px solid var(--line);
+      transition: background .12s, border-color .12s, color .12s;
+    }
+    .g99head .bellmenu .qa span:hover { border-color: var(--accent); color: var(--accent); }
+    .g99head .bellmenu .qa span.go { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .g99head .bellmenu .qa span.go:hover { filter: brightness(1.08); color: #fff; }
+    .g99head .bellmenu .qa span.x { margin-left: auto; color: var(--muted); border-color: transparent; background: none; }
+    .g99head .bellmenu .qa span.x:hover { color: var(--bad-ink); background: var(--bad-soft); border-color: transparent; }
     .g99head .bellmenu .bfoot { padding: 10px; text-align: center; font-size: 12px; color: var(--muted); flex: none; }
-    .g99head .bellmenu .none { padding: 34px 16px; text-align: center; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
-    .g99head .bellmenu .none svg { width: 26px; height: 26px; color: var(--line); display: block; margin: 0 auto 8px; }
+    .g99head .bellmenu .none { padding: 40px 16px; text-align: center; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+    .g99head .bellmenu .none svg { width: 28px; height: 28px; color: var(--line); display: block; margin: 0 auto 10px; }
     .g99head .profile .logout {
       display: flex; align-items: center; gap: 10px; width: 100%;
       border: none; background: none; color: var(--bad, #e5484d); text-align: left;
@@ -908,6 +944,8 @@
     job_failed: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
   };
   const kic = (k) => `<span class="kic ${esc(k)}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${KIND_ICON[k] || KIND_ICON.pages_pending}</svg></span>`;
+  // The client page's Alerts section draws the same icons.
+  window.G99.kindIcon = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${KIND_ICON[k] || KIND_ICON.pages_pending}</svg>`;
   const bell = { items: [], next: 0, loading: false, unread: 0, open: 0 };
 
   const badge = () => {
@@ -917,6 +955,14 @@
     bellUnread.textContent = `${bell.unread} new`;
     markAll.disabled = !bell.unread;
     bellBtn.setAttribute("aria-label", bell.unread ? `Notifications: ${bell.unread} unread` : "Notifications: none unread");
+  };
+  // The one next step for each kind, right on the row.
+  const quickActions = (r) => {
+    const n = buildCount(r);
+    if (r.kind === "pages_pending" && n) return `<span class="go" role="button" data-qa="build">Build ${n} now</span>`;
+    if (!r.link) return "";
+    const label = { restyle_ready: "Preview ↗", upload_to_approve: "Review upload", job_failed: "Open run", pages_pending: "View scan" }[r.kind] || "Open";
+    return `<span class="${r.kind === "job_failed" ? "" : "go"}" role="button" data-qa="open">${label}</span>`;
   };
   const drawBell = () => {
     badge();
@@ -932,8 +978,9 @@
         <a class="bsite" href="/client?key=${encodeURIComponent(site)}#alerts"><span class="av" style="background:${avatarColor(site)}">${esc(initials(site))}</span>
           <span class="host">${esc(site)}</span><span class="n">${rows.length}</span></a>
         ${rows.map((r) => `<a class="item${r.read ? "" : " unread"}" data-id="${r.id}" href="/client?key=${encodeURIComponent(site)}#alerts">
-          ${kic(r.kind)}<span><b>${esc(r.title)}</b>${r.message ? `<span class="msg">${esc(r.message)}</span>` : ""}
-          <span class="when">${r.updatedAt ? esc(relTime(r.updatedAt)) : ""}</span></span></a>`).join("")}
+          ${kic(r.kind)}<span><span class="top"><b>${esc(r.title)}</b><span class="when">${r.updatedAt ? esc(relTime(r.updatedAt)) : ""}</span></span>
+          ${r.message ? `<span class="msg">${esc(r.message)}</span>` : ""}
+          <span class="qa">${quickActions(r)}<span class="x" role="button" data-qa="dismiss" title="Dismiss">Dismiss</span></span></span></a>`).join("")}
       </section>`).join("")
       + `<div class="bfoot" id="g99bellmore">${bell.next === null ? (bell.items.length > PAGE ? "That's everything." : "") : '<span class="spin"></span>'}</div>`;
     const more = bellList.querySelector("#g99bellmore");
@@ -969,6 +1016,26 @@
     const a = e.target.closest("a.item");
     if (!a) return;
     const r = bell.items.find((x) => String(x.id) === a.dataset.id);
+    const qa = e.target.closest("[data-qa]");
+    if (qa && r) {
+      e.preventDefault();
+      if (qa.dataset.qa === "build") return buildPagesNow(r);
+      if (qa.dataset.qa === "dismiss") {
+        try {
+          await postJSON("/api/reminders/dismiss", { id: Number(r.id) });
+          bell.items = bell.items.filter((x) => x !== r);
+          bell.open = Math.max(0, bell.open - 1);
+          if (!r.read) bell.unread = Math.max(0, bell.unread - 1);
+          drawBell();
+        } catch (err) { toast("Could not dismiss it"); }
+        return;
+      }
+      // "open": the reminder's own link; a preview opens beside the app.
+      if (!r.read) { r.read = true; bell.unread = Math.max(0, bell.unread - 1); badge(); postJSON("/api/reminders/read", { ids: [r.id] }).catch(() => {}); }
+      if (r.kind === "restyle_ready") { window.open(r.link, "_blank", "noopener"); a.classList.remove("unread"); return; }
+      location.href = r.link;
+      return;
+    }
     if (!r || r.read) return;
     e.preventDefault();
     r.read = true; bell.unread = Math.max(0, bell.unread - 1); a.classList.remove("unread"); badge();

@@ -236,27 +236,45 @@ function categorySection(cat, runs, client) {
 }
 
 // What this site needs from a person: the bell's reminders, for this site only.
-const ALERT_ICON = { pages_pending: "\u25A2", restyle_ready: "\u2728", upload_to_approve: "\u2191", job_failed: "!" };
+// One main action per alert, the rest quiet: what a person would do next for that kind.
+function alertActions(a) {
+  const link = (label, cls, ext) => a.link ? `<a class="btn sm${cls}" href="${esc(a.link)}"${ext ? ' target="_blank" rel="noopener"' : ""}>${label}</a>` : "";
+  const n = window.G99.buildCount(a);
+  if (a.kind === "pages_pending") return (n ? `<button class="btn sm primary" data-build="${a.id}">Build ${n} now</button>` : "") + link("View scan", n ? "" : " primary");
+  if (a.kind === "restyle_ready") return (a.meta && a.meta.jobId ? `<button class="btn sm primary" data-ship="${esc(a.meta.jobId)}">Ship to beta site</button>` : "") + link("Preview \u2197", "", true);
+  if (a.kind === "upload_to_approve") return link("Review upload", " primary");
+  return link("Open the run", "");
+}
 function alertsSection(alerts) {
   if (!alerts || !alerts.length) return "";
+  const icon = (k) => (window.G99.kindIcon ? window.G99.kindIcon(k) : "");
   return `<section class="cat alerts" id="alerts">
     <h2>Alerts<span class="n">${alerts.length}</span><span class="what">things to act on for this site</span></h2>
-    ${alerts.map((a) => `<div class="run alert ${esc(a.kind)}" data-id="${a.id}">
-      <span class="aic" aria-hidden="true">${ALERT_ICON[a.kind] || "\u2022"}</span>
-      <span class="mid">
-        <span class="t">${esc(a.title)}</span>
-        <span class="s">${esc(a.message || "")}${a.updatedAt ? " \u00b7 " + esc(relTime(a.updatedAt)) : ""}</span>
-        <span class="rowacts">
-          ${a.link ? `<a class="btn sm${a.kind === "restyle_ready" ? "" : " primary"}" href="${esc(a.link)}"${a.kind === "restyle_ready" ? ' target="_blank" rel="noopener"' : ""}>${a.kind === "restyle_ready" ? "Preview" : a.kind === "job_failed" ? "Open the run" : "Open"}</a>` : ""}
-          ${a.kind === "restyle_ready" && a.meta && a.meta.jobId ? `<button class="btn sm primary" data-ship="${esc(a.meta.jobId)}">Ship to beta site</button>` : ""}
-          <button class="btn sm" data-dismiss="${a.id}">Dismiss</button>
-        </span>
-      </span>
-    </div>`).join("")}
+    ${alerts.map((a) => {
+      const m = a.meta || {};
+      const pct = a.kind === "pages_pending" && m.total ? Math.round((m.built || 0) / m.total * 100) : null;
+      return `<div class="alert ${esc(a.kind)}" data-id="${a.id}">
+      <span class="aic" aria-hidden="true">${icon(a.kind)}</span>
+      <div class="abody">
+        <div class="ahead"><span class="at">${esc(a.title)}</span>${a.updatedAt ? `<span class="awhen">${esc(relTime(a.updatedAt))}</span>` : ""}</div>
+        ${a.message ? `<div class="amsg">${esc(a.message)}</div>` : ""}
+        ${pct !== null ? `<div class="aprog" title="${m.built || 0} of ${m.total} pages built"><span class="bar"><i style="width:${Math.max(pct, 2)}%"></i></span><span>${m.built || 0} of ${m.total} built</span></div>` : ""}
+      </div>
+      <div class="aacts">${alertActions(a)}
+        <button class="adismiss" data-dismiss="${a.id}" title="Dismiss" aria-label="Dismiss this alert"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+    </div>`;
+    }).join("")}
   </section>`;
 }
 
-function wireAlerts() {
+function wireAlerts(alerts) {
+  for (const b of document.querySelectorAll("[data-build]")) {
+    b.addEventListener("click", () => {
+      const a = (alerts || []).find((x) => String(x.id) === b.dataset.build);
+      if (a) window.G99.buildPagesNow(a);
+    });
+  }
   for (const b of document.querySelectorAll("[data-dismiss]")) {
     b.addEventListener("click", async () => {
       try { await postJSON("/api/reminders/dismiss", { id: Number(b.dataset.dismiss) }); b.closest(".alert").remove(); }
@@ -494,7 +512,7 @@ async function load() {
       ? await getJSON("/api/reminders?limit=100&client=" + encodeURIComponent(urlKey(client.betaSite))).then((d) => d.reminders || []).catch(() => [])
       : [];
     render(client, runs, strayed, await arts, alerts);
-    wireAlerts();
+    wireAlerts(alerts);
     // Seeing this site's alerts here is reading them.
     const unread = alerts.filter((a) => !a.read).map((a) => a.id);
     if (unread.length) postJSON("/api/reminders/read", { ids: unread }).then(() => window.G99.refreshBell && window.G99.refreshBell()).catch(() => {});
