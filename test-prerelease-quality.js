@@ -231,6 +231,68 @@ function serve(routes) {
     rmrf(root);
   }
 
+  console.log("\nthe home page shares the site's logo");
+  {
+    let sharp = null;
+    try { sharp = require("sharp"); } catch (_) { /* image tests need sharp */ }
+    const svg = (fill) => `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect x="10" y="10" width="380" height="80" fill="${fill}"/></svg>`;
+    const logoSite = (fill) => tree({
+      "site.json": { blogname: "BeautyCo" },
+      "media/main-logo.json": { ref: "main-logo", file: "Main-Logo.svg", alt: "", caption: "" },
+      "media/Main-Logo.svg": svg(fill),
+      "media/brand-logo-five.json": { ref: "brand-logo-five", file: "Brand-Logo-Five.svg", alt: "", caption: "" },
+      "media/Brand-Logo-Five.svg": svg("#ff0000"),
+      "templates/header/elementor.json": { elements: [{ id: "h", elType: "container", settings: {}, elements: [
+        { id: "a", elType: "widget", widgetType: "image", settings: { image: { id: "media:brand-logo-five" } }, elements: [] },
+        { id: "b", elType: "widget", widgetType: "image", settings: { image: { id: "media:main-logo" } }, elements: [] }] }] },
+      "pages/home/resource.json": page("home", { git_id: "page-home", featured_image: "media:some-photo" }),
+    });
+    await t("the logo is the one the header shows, never a partner brand's", () => {
+      const root = logoSite("#ffffff");
+      assert.strictEqual(GP.findSiteLogo(root), "main-logo");
+      rmrf(root);
+    });
+    if (sharp) {
+      await t("a white logo is drawn on the brand colour, 1200×630 PNG", async () => {
+        const root = logoSite("#ffffff");
+        const c = await S.buildLogoShareCard(root, "Beauty Co", "#6793ac");
+        const m = await sharp(c.buf).metadata();
+        assert.deepStrictEqual([m.width, m.height, m.format], [1200, 630, "png"]);
+        assert.strictEqual(c.background, "#6793ac");
+        assert.strictEqual(c.ref, "beauty-co-logo-social-share");
+        rmrf(root);
+      });
+      await t("a dark logo is drawn on white", async () => {
+        const root = logoSite("#222222");
+        const c = await S.buildLogoShareCard(root, "Beauty Co", "#6793ac");
+        assert.strictEqual(c.background, "#ffffff");
+        rmrf(root);
+      });
+      await t("the card becomes the home page's sharing image, and a second run changes nothing", async () => {
+        const root = logoSite("#ffffff");
+        const pages = GP.readPages(root, { pageText: S.pageText }).pages;
+        const c = await S.buildLogoShareCard(root, "Beauty Co", "#6793ac");
+        const r = GP.fixSocialImage(root, pages, c);
+        assert.ok(r.logo && r.changed.includes("resources/media/beauty-co-logo-social-share.png"), JSON.stringify(r));
+        assert.strictEqual(JSON.parse(fs.readFileSync(path.join(root, "resources/pages/home/resource.json"), "utf8")).featured_image, "media:beauty-co-logo-social-share");
+        assert.ok(JSON.parse(fs.readFileSync(path.join(root, "resources/media/beauty-co-logo-social-share.json"), "utf8")).alt === "Beauty Co logo");
+        const again = GP.fixSocialImage(root, pages, await S.buildLogoShareCard(root, "Beauty Co", "#6793ac"));
+        assert.ok(!again.changed.length && again.existing, JSON.stringify(again));
+        rmrf(root);
+      });
+      await t("a sharing image a person chose in Rank Math is kept", async () => {
+        const root = logoSite("#ffffff");
+        fs.writeFileSync(path.join(root, "resources/pages/home/seo.json"), JSON.stringify({ fields: { rank_math_facebook_image: "https://x/y.jpg" } }));
+        const pages = GP.readPages(root, { pageText: S.pageText }).pages;
+        const r = GP.fixSocialImage(root, pages, await S.buildLogoShareCard(root, "Beauty Co", "#6793ac"));
+        assert.ok(!r.changed.length && r.existing, r.note);
+        rmrf(root);
+      });
+    } else {
+      console.log("  skip  logo card tests (sharp is not installed here)");
+    }
+  }
+
   console.log("\nchecking fixes on the live site");
   {
     const { srv, url } = await serve({

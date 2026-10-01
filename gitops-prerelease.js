@@ -329,6 +329,37 @@ function socialImageState(root, pages) {
   if (featured) return { ok: false, home, reason: "the front page's featured image is an SVG or GIF, which Facebook and LinkedIn will not show" };
   return { ok: false, home, reason: "the front page has neither a Rank Math sharing image nor a featured image" };
 }
+// The site's own logo, as a media ref. In order: the logo set in site.json, the
+// image the header shows (prodteam: media:main-logo-at-beautyco-in-raleigh-nc —
+// its library also holds "Brand-Logo-One…Seven", the logos of brands the clinic
+// carries, which is how a partner's logo once became the sharing image), the
+// theme's custom_logo, and last a media file named as the site's own logo.
+function findSiteLogo(root) {
+  const asRef = (v) => { const m = String(v || "").match(/^media:(.+)$/); return m && mediaRefExists(root, m[1]) ? m[1] : ""; };
+  const fromSite = asRef(siteJson(root).custom_logo);
+  if (fromSite) return fromSite;
+  const header = readJson(res(root, "templates", "header", "elementor.json"));
+  if (header) {
+    let hit = "";
+    const walk = (els) => {
+      for (const e of els || []) {
+        if (hit) return;
+        const s = e.settings || {};
+        for (const key of ["image", "logo", "site_logo"]) {
+          const ref = asRef(s[key] && s[key].id);
+          if (ref && !/brand-logo/i.test(ref)) { hit = ref; return; }
+        }
+        walk(e.elements);
+      }
+    };
+    walk(header.elements || header.content);
+    if (hit) return hit;
+  }
+  const fromTheme = asRef((readJson(res(root, "theme-mods.json")) || {}).custom_logo);
+  if (fromTheme) return fromTheme;
+  return findMediaRef(root, [/(^|-)main-logo/i, /(^|-)site-logo/i, /^logo([-_]|$)/i]);
+}
+
 // Facebook, LinkedIn and Rank Math all want a photo here. An SVG logo is not
 // one: Rank Math prints no og:image for it at all, which is what happened on
 // prodteam — "fixed" in the report, no sharing image on the site.
@@ -360,7 +391,39 @@ function pickSharingImage(root, home) {
   }
   return refs.sort((a, b) => size(b) - size(a))[0] || "";
 }
-function fixSocialImage(root, pages) {
+// `card`, when the caller could build one, is the site's logo drawn onto a
+// 1200×630 PNG (see buildLogoShareCard in server.js): { buf, ref, file, alt }.
+// The home page is the business's front door, so when it is shared it shows the
+// logo — not whichever photo happened to be largest. A Rank Math override set by
+// a person still wins; a featured image the run chose earlier does not.
+function fixSocialImage(root, pages, card) {
+  const home = (pages || []).find((p) => p.front) || (pages || []).find((p) => p.slug === "home");
+  if (card && home) {
+    const seo = (readJson(res(root, "pages", home.dir, "seo.json")) || {}).fields || {};
+    if (String(seo.rank_math_facebook_image || seo.rank_math_twitter_image || "").trim()) {
+      return { changed: [], existing: true, note: "a sharing image is already chosen for the front page in its SEO settings" };
+    }
+    const abs = res(root, "pages", home.dir, "resource.json");
+    const r = readJson(abs);
+    if (r) {
+      const changed = [];
+      const fileAbs = res(root, "media", card.file);
+      if (!fs.existsSync(fileAbs) || !fs.readFileSync(fileAbs).equals(card.buf)) {
+        fs.mkdirSync(path.dirname(fileAbs), { recursive: true });
+        fs.writeFileSync(fileAbs, card.buf);
+        fs.writeFileSync(res(root, "media", card.ref + ".json"),
+          JSON.stringify({ ref: card.ref, file: card.file, alt: card.alt, caption: "" }, null, 4) + "\n");
+        changed.push(`${RES}/media/${card.file}`, `${RES}/media/${card.ref}.json`);
+      }
+      if (r.featured_image !== "media:" + card.ref) {
+        r.featured_image = "media:" + card.ref;
+        writeJson(abs, r);
+        changed.push(`${RES}/pages/${home.dir}/resource.json`);
+      }
+      if (!changed.length) return { changed: [], existing: true, note: "the site's logo is already the front page's sharing image" };
+      return { changed, logo: true, note: `the site's logo (media:${card.logoRef}) is now the front page's sharing image, as a 1200×630 card` };
+    }
+  }
   const st = socialImageState(root, pages);
   if (st.ok) return { changed: [], existing: true, note: "a sharing image is already set for the front page" };
   if (!st.home) return { changed: [], skipped: true, note: st.reason };
@@ -888,7 +951,7 @@ module.exports = {
   readPages, chromePages, brandColor,
   mediaRefExists, findMediaRef,
   hasFavicon, fixFavicon,
-  socialImageState, fixSocialImage, sharableMedia, pickSharingImage,
+  socialImageState, fixSocialImage, sharableMedia, pickSharingImage, findSiteLogo, mediaFile,
   notFoundTemplate, pluginOptions,
   publicPath, knownPublicPaths, serviceEntries,
   writeRedirects, fixUrlStructure,

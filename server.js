@@ -18421,6 +18421,47 @@ function imageCodec() {
   }
   return sharpModule;
 }
+// The home page's sharing card: the site's own logo, centred on 1200×630 (the
+// size Facebook and LinkedIn crop to), as a PNG. Logos are usually SVG, which
+// neither network shows, so it is drawn here rather than pointed at. A light
+// logo (a white one for a dark header) sits on a dark background, everything
+// else on white, so it is never invisible. Returns null when the site has no
+// logo or it cannot be drawn; the caller then falls back to a photo.
+async function buildLogoShareCard(root, businessName, brand) {
+  const sharp = imageCodec();
+  if (!sharp) return null;
+  const logoRef = GP.findSiteLogo(root);
+  if (!logoRef) return null;
+  const file = GP.mediaFile(root, logoRef);
+  const abs = path.join(root, GP.RES, "media", file);
+  if (!file || !fs.existsSync(abs)) return null;
+  try {
+    const isSvg = /\.svg$/i.test(file);
+    const logo = await sharp(abs, isSvg ? { density: 300 } : {})
+      .resize({ width: 760, height: 340, fit: "inside", withoutEnlargement: !isSvg })
+      .png().toBuffer();
+    // How light is the logo itself? Mean luminance of its opaque pixels.
+    const { data, info } = await sharp(logo).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    let sum = 0, n = 0;
+    for (let i = 0; i < data.length; i += info.channels) {
+      if (data[i + 3] < 128) continue;
+      sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]; n++;
+    }
+    if (!n) return null;                                      // an empty drawing
+    const light = sum / n > 200;
+    const hex = String(brand || "").match(/^#?([0-9a-f]{6})$/i);
+    const brandLum = hex ? (() => { const v = parseInt(hex[1], 16); return 0.2126 * (v >> 16) + 0.7152 * ((v >> 8) & 255) + 0.0722 * (v & 255); })() : 255;
+    const background = light ? (hex && brandLum < 140 ? "#" + hex[1] : "#1c1d29") : "#ffffff";
+    const buf = await sharp({ create: { width: 1200, height: 630, channels: 4, background } })
+      .composite([{ input: logo, gravity: "center" }])
+      .png({ compressionLevel: 9 }).toBuffer();
+    const ref = `${prSlugify(businessName) || "site"}-logo-social-share`;
+    return { buf, ref, file: ref + ".png", alt: `${String(businessName || "").trim() || "Site"} logo`, logoRef, background };
+  } catch (e) {
+    console.warn(`pre-release: logo share card not drawn (${e.message}) — falling back to a photo`);
+    return null;
+  }
+}
 // Step the width down until the encode fits the weight budget, and only drop
 // quality once the smallest sensible width still overshoots: a soft 700px photo
 // looks worse than a crisp one at q60.
@@ -19673,7 +19714,9 @@ function plainResult(job, t, findings) {
       return t.status === "fixed" ? "The site icon was set." : t.status === "pass" ? "The site icon is set." : "";
     case "Social sharing image":
       if (t.status === "pass") return "A sharing picture is set, so shared links show a photo.";
+      if (t.status === "fixed" && /logo/.test(note)) return "The site's logo is now the picture shown when the home page is shared on Facebook, LinkedIn and other sites.";
       if (t.status === "fixed") return "A photo from the site is now the sharing picture for shared links.";
+      if (t.status === "pass" && /logo/.test(note)) return "The site's logo is already the picture shown when the home page is shared.";
       if (t.status === "fail") return sentence(note);
       return "No suitable photo was found in the site's images to use as the sharing picture.";
     case "Custom 404":
@@ -20322,7 +20365,9 @@ async function runPerformPrJob(job) {
       }
     }
     record("Favicon", () => gitops ? GP.fixFavicon(tmp) : fixFavicon(themeAbs, contentPages, P.themePath, siteHost), "favicon");
-    record("Social sharing image", () => gitops ? GP.fixSocialImage(tmp, pages) : fixSocialImage(themeAbs, contentPages, P.themePath, siteHost));
+    // Drawn first (it is async; record() is not): the logo card the home page shares.
+    const shareCard = gitops && wantsLabel("Social sharing image") ? await buildLogoShareCard(tmp, contentName, brand) : null;
+    record("Social sharing image", () => gitops ? GP.fixSocialImage(tmp, pages, shareCard) : fixSocialImage(themeAbs, contentPages, P.themePath, siteHost));
     record("Custom 404", () => gitops ? fixGitops404(tmp, brand, contentName) : fix404(themeAbs, P.themePath, brand));
     record("Call Now", () => gitops ? fixGitopsCallNow(tmp, contentPages, chrome, facts.phone, brand) : fixCallNow(themeAbs, P.themePath, facts.phone, brand));
     record("BLVD button ID", () => fixBlvd(themeAbs, contentPages, P.themePath));
@@ -24522,7 +24567,7 @@ module.exports = {
   splitLocationSlug, findingsUrlStructure, pageSpeedRun, findingsPageSpeed, psiReportUrl, collapseFindings,
   fixSpelling, fixCta, extractCtaBlock, performPrFixImages, cdnWebpUrl, imageSubject, uniqueImageName,
   writeRedirectMap, readRedirectMap, fixUrlStructure, findingsInternalLinks, bestRedirectTarget, fixInternalLinks, themeChromePages,
-  closeSupersededPerformPrs, reusableChecklistSubtasks, checklistDescription, confirmMissingPages,
+  closeSupersededPerformPrs, reusableChecklistSubtasks, checklistDescription, confirmMissingPages, buildLogoShareCard,
   fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
