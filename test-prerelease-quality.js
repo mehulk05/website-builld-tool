@@ -404,6 +404,35 @@ function serve(routes) {
     assert.match(r.text, /Appearance → Customize → Additional CSS/);
     assert.ok(!/No brand colour was found/.test(r.text));
   });
+  await t("the CSS to paste is printed whole and unchanged", () => {
+    // Run 4 printed "/* g99-perform-pr:blog-link  — in-content link  inherited…"
+    // cut at 300 characters: a broken \\s in the message builder ate every "s".
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "theme");
+    const css = "/* g99-perform-pr:blog-links — in-content links inherited the theme default, not the brand. */\n.entry-content a:not(.button):not(.btn),\n.elementor-widget-theme-post-content a:not(.button):not(.btn) {\n    color: #6793ac;\n    text-decoration: underline;\n}";
+    const job = { payload: {}, draftId: "x",
+      prTasks: [{ label: "Blog link colour", status: "skipped", detail: "blog link colour not set automatically — this site's Additional CSS is kept in WordPress, so add the brand colour (#6793ac) for blog links there" }],
+      prFindings: [{ task: "theme-manual", page: "(blog)", outcome: "decision", css, message: "Blog links should use the brand colour #6793ac. Add the CSS below in WordPress → Appearance → Customize → Additional CSS, under what is already there." }] };
+    const { text } = S.checklistItemReport(job, item);
+    assert.ok(text.includes("CSS to add:\n" + css), text);
+  });
+  await t("a link check with nothing dead reads Passed, not 'Not applicable — 0 links'", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "links");
+    const job = { payload: {}, draftId: "x", prFindings: [], prTasks: [{ label: "Internal links", status: "pass", detail: "every internal link resolves" }] };
+    const r = S.checklistItemReport(job, item);
+    assert.strictEqual(r.verdict, "Pass");
+    assert.match(r.text, /Every link opens a real page/);
+    assert.ok(!/0 links/.test(r.text));
+  });
+  await t("PageSpeed tips say which device, and a developer acts on them", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "pagespeed");
+    const job = { payload: {}, draftId: "x", prTasks: [{ label: "PageSpeed", status: "fail", detail: "" }],
+      pageSpeed: [{ ok: true, strategy: "mobile", scores: { performance: 74 } }, { ok: true, strategy: "desktop", scores: { performance: 97 } }],
+      prFindings: [{ task: "pagespeed", page: "(mobile)", message: "Reduce unused CSS — about 450 ms" }, { task: "pagespeed", page: "(desktop)", message: "Reduce unused CSS — about 100 ms" }] };
+    const { text } = S.checklistItemReport(job, item);
+    assert.match(text, /Phone — to speed it up: Reduce unused CSS — about 450 ms/);
+    assert.match(text, /Computer — to speed it up: Reduce unused CSS — about 100 ms/);
+    assert.match(text, /A developer can use the speed tips above/);
+  });
   await t("a PageSpeed test that did not finish says so plainly", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "pagespeed");
     const job = { prTasks: [{ label: "PageSpeed", status: "fail", detail: "" }], payload: {}, draftId: "x",
