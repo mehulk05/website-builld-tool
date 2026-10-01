@@ -17006,12 +17006,12 @@ const PRE_RELEASE_CHECKLIST = [
   { key: "sitemap", title: "Sitemap & Page Check",
     task: "Make sure no page from the client's current website is lost.",
     verify: "Every page on the client's current website has a matching page on the new site.",
-    fix: "If a page is missing, add it to the new site, or send its old address to the closest new page.",
+    fix: "Nothing is changed automatically. Missing pages are listed for a person to add to the new site, or to point the old address at the closest new page.",
     labels: ["Pages from the live site"], slugs: ["missing-pages"] },
   { key: "urls", title: "URL Structure",
     task: "Check that every service page's web address includes the location.",
     verify: "Service page addresses read service-name-in-city-state, for example /botox-in-raleigh-nc. A business with several locations has a plain page for each service (/botox) plus one page per location (/botox-in-location1, /botox-in-location2 …) — that is correct, not duplication. Only service pages are checked — not About, Contact, Blog or other pages.",
-    fix: "If a service page's address has no location, add it, and send the old address to the new one.",
+    fix: "Nothing is changed automatically. Service pages without the location are listed for a person to rename, sending the old address to the new one.",
     labels: ["Location + URL structure"], slugs: ["url-structure"] },
   { key: "links", title: "Internal Links",
     task: "Check that no link on the site leads to a missing page.",
@@ -17398,12 +17398,12 @@ function findingsUrlStructure(pages, facts, serviceList) {
         if (expected) renames.push({ from: p.slug, to: `${p.base}-${expected}` });
         out.push(prFinding("url-structure", "medium", p.slug,
           `Service URL has no location — single-location sites should read /${p.base}-${expected || "in-<city>-<state>"}`,
-          { found: "/" + p.slug, expected: expected ? `/${p.base}-${expected}` : "/<service>-in-<city>-<state>", fix: expected ? "auto" : "proposed" }));
+          { found: "/" + p.slug, expected: expected ? `/${p.base}-${expected}` : "/<service>-in-<city>-<state>", fix: "proposed" }));
       } else if (city && !p.location.includes(city)) {
         if (expected) renames.push({ from: p.slug, to: `${p.base}-${expected}` });
         out.push(prFinding("url-structure", "high", p.slug,
           `URL says "${p.location}" but the business is in ${facts.city}${facts.region ? ", " + facts.region : ""}`,
-          { found: "/" + p.slug, expected: `/${p.base}-${expected}`, fix: expected ? "auto" : "proposed" }));
+          { found: "/" + p.slug, expected: `/${p.base}-${expected}`, fix: "proposed" }));
       }
     }
     return { findings: out, renames, mode: "single", detail: `single location${city ? " (" + facts.city + ")" : ""} · ${services.length} service page(s)` };
@@ -19681,8 +19681,7 @@ function plainResult(job, t, findings) {
         const k = (job.urlRenames || []).length || n;
         return `${plural(k, "service page address", "service page addresses")} now include the location, and the old addresses send visitors to the new ones.`;
       }
-      return `${plural(n, "service page address", "service page addresses")} ${n === 1 ? "is" : "are"} missing the location.`
-        + (/PERFORM_PR_RENAME_SLUGS/.test(note) ? " Renaming page addresses automatically is switched off for now, so nothing was changed." : "");
+      return `${plural(n, "service page address", "service page addresses")} ${n === 1 ? "is" : "are"} missing the location. Page addresses are never changed automatically.`;
     case "Internal links": {
       if (t.status === "pass" || /every internal link resolves/.test(note)) return "Every link opens a real page.";
       const k = (job.linkRedirects || []).length || n;
@@ -19787,6 +19786,8 @@ function plainWords(s) {
     .replace(/\b(elementor|resource|seo)\.json\b/gi, "page file");
 }
 function whatNext(verdict, dry, decisions, key) {
+  if (verdict === "Needs attention" && key === "urls") return "A person should rename the pages listed above and send each old address to its new one.";
+  if (verdict === "Needs attention" && key === "sitemap") return "A person should add the missing pages to the new site, or point each old address at the closest new page.";
   if (key === "pagespeed" && verdict === "Needs attention" && !dry) return "A developer can use the speed tips above to raise the scores.";
   if (verdict === "Not live") return "The fix is made, but the website refused the update, so visitors do not see it yet. A developer needs to look at the failed deploy.";
   if (dry) return verdict === "Fix ready" ? "These fixes are ready, but this was a test run, so nothing on the site was changed." : "This was a test run, so nothing on the site was changed.";
@@ -20307,14 +20308,11 @@ async function runPerformPrJob(job) {
           { found: nameFix.siteTitle, expected: contentName, fix: "proposed", outcome: OUTCOME.DECISION, siteTitle: true }));
       }
     }
-    // Redirect map first, then the rename that depends on it.
-    if (wantsLabel("Location + URL structure")) {
-      const urlFix = gitops
-        ? GP.fixUrlStructure(tmp, urls.renames || [], URL_RENAME_ENABLED)
-        : fixUrlStructure(themeAbs, muAbs, P.muPath, P.themePath, urls.renames || []);
-      job.urlRenames = urlFix.renamed || [];
-      record("Location + URL structure", urlFix, "url-structure");
-    }
+    // URL Structure only reports. Renaming a page changes its address, which
+    // touches links, menus, rankings and whatever has been shared — a decision
+    // for a person, so nothing is renamed and no redirect is written here, on
+    // either site model and whatever PERFORM_PR_RENAME_SLUGS says.
+    job.urlRenames = [];
     // Where a 301 is written is the only part of the link fix that differs
     // between the models: a PHP map on one, resources/redirections.json on the other.
     if (wantsLabel("Internal links")) {

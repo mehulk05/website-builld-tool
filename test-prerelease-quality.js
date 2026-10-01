@@ -495,6 +495,33 @@ function serve(routes) {
     assert.match(text, /Computer — to speed it up: Reduce unused CSS — about 100 ms/);
     assert.match(text, /A developer can use the speed tips above/);
   });
+  console.log("\nURL Structure and Sitemap only report");
+  await t("URL findings are proposals for a person, never automatic", () => {
+    const r = S.findingsUrlStructure([], { city: "Raleigh", region: "NC" }, [{ slug: "botox", path: "botox" }, { slug: "fillers", path: "fillers" }]);
+    assert.ok(r.findings.length === 2 && r.findings.every((f) => f.fix === "proposed"), JSON.stringify(r.findings.map((f) => f.fix)));
+  });
+  await t("both descriptions say nothing is changed automatically", () => {
+    for (const key of ["urls", "sitemap"]) {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === key);
+      assert.match(item.fix, /^Nothing is changed automatically\./, key);
+    }
+  });
+  await t("the URL comment flags and hands the renaming to a person", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "urls");
+    const job = { payload: {}, draftId: "x", prTasks: [{ label: "Location + URL structure", status: "fail", detail: "single location · 2 service page(s) — 2 issue(s)" }],
+      prFindings: [{ task: "url-structure", page: "botox", found: "/botox", expected: "/botox-in-raleigh-nc", fix: "proposed", message: "x" }] };
+    const { text, verdict } = S.checklistItemReport(job, item);
+    assert.strictEqual(verdict, "Needs attention");
+    assert.match(text, /Page addresses are never changed automatically/);
+    assert.match(text, /What happens next: A person should rename the pages listed above/);
+    assert.ok(!/switched off for now/.test(text));
+  });
+  await t("the sitemap comment hands missing pages to a person", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "sitemap");
+    const job = { payload: {}, draftId: "x", prTasks: [{ label: "Pages from the live site", status: "fail", detail: "1 of 10" }],
+      prFindings: [{ task: "missing-pages", page: "(live site)", found: "https://btyco.com/old/", fix: "proposed", message: "\"old\" exists on the live site but not on the new site" }] };
+    assert.match(S.checklistItemReport(job, item).text, /What happens next: A person should add the missing pages/);
+  });
   await t("a PageSpeed test that did not finish says so plainly", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "pagespeed");
     const job = { prTasks: [{ label: "PageSpeed", status: "fail", detail: "" }], payload: {}, draftId: "x",
