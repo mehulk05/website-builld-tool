@@ -305,6 +305,7 @@ if (!GEMINI_KEYS.length) console.warn("⚠ GEMINI_KEYS not set — all AI featur
 // Claude through the CLI: subscription capacity rather than metered keys.
 // Declared here, above the boot check that reads it — a `const` further down the
 // file is in its temporal dead zone while this runs, which fails at startup.
+const DESIGN_AGENT_KIT = require("./lib/design-agent");
 const COVERAGE_SCAN = require("./lib/coverage/scan");
 const CLAUDE = require("./lib/llm/claude-call.js");
 const { createContentAgent } = require("./lib/ted/content-agent");
@@ -8927,7 +8928,10 @@ function enqueueJob(payload) {
 // Across both lanes: never two jobs on the same repo at once — two PRs on one
 // branch base would conflict.
 const MAX_PARALLEL_BUILDS = Math.max(1, Number(process.env.MAX_PARALLEL_BUILDS) || 2);
-const SIDE_LANE_TYPES = new Set(["services"]);
+// Restyle and page builds work in their own temp folder and only store a preview, so
+// they must not hold the build lane for the twenty-odd minutes they take. Shipping
+// one (restyle-ship) pushes, so it stays in the build lane.
+const SIDE_LANE_TYPES = new Set(["services", "restyle", "build-pages"]);
 const laneOf = (job) => (job && SIDE_LANE_TYPES.has(job.type) ? "side" : "build");
 const RUNNING_JOBS = new Map();   // draftId -> { lane, job }
 const repoOf = (job) => {
@@ -8977,7 +8981,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j) };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) { console.error("job runner crashed:", e); }
   finally {
@@ -8994,6 +8998,9 @@ async function runQueued(id, lane) {
     // it finished on (SKIP_PUSH stop, full success, or any failure) — see
     // postBetaSiteComment()'s own comment for why this is the single call site.
     // A test run posts nothing to TED (see isTestRun).
+    if (job && (job.status === "done" || job.status === "error")) {
+      try { afterJobReminders(job); } catch (e) { console.warn(`reminders after ${job.draftId}:`, e.message); }
+    }
     if (job && job.payload && job.payload.contentAgent) {
       try { contentAgent().onFinished(job); } catch (e) { console.warn(`content-agent outcome for ${job.draftId} failed:`, e.message); }
     }
@@ -9017,6 +9024,160 @@ async function runQueued(id, lane) {
     processJobQueue();
   }
 }
+// ---- Page coverage scan, shared by the Scan button and the after-build hook ----
+// One at a time per client. A row stuck in "running" from a restart stops
+// blocking after 15 minutes; a scan takes one to three.
+async function startCoverageScan({ liveUrl, betaUrl, repo, business }) {
+  const key = HISTORY_DB.clientKey(betaUrl || liveUrl);
+  const prev = await HISTORY_DB.latestScan(key);
+  if (prev && prev.status === "running" && Date.now() - new Date(prev.created_at) < 15 * 60000) return { key, running: prev.id };
+  const id = await HISTORY_DB.startScan({ clientKey: key, repo, liveUrl, betaUrl });
+  if (!id) return { key, id: null };
+  const done = COVERAGE_SCAN.scanSite({
+    liveUrl, betaUrl, business, crawl: crawlSiteInventory, callJSON: CLAUDE.claudeCallJSON,
+    onStep: (m) => console.log(`scan ${id} (${key}): ${m}`),
+  })
+    .then(async ({ result, totals }) => {
+      await HISTORY_DB.finishScan(id, { status: "done", result, totals });
+      await remindPagesPending(key, betaUrl, totals, business);
+    })
+    .catch((e) => { console.warn(`scan ${id} failed:`, e.message); return HISTORY_DB.finishScan(id, { status: "error", error: e.message }); })
+    .catch((e) => console.warn(`scan ${id}: could not record the outcome:`, e.message));
+  return { key, id, done };
+}
+
+// ---- Reminders: things about one site a person should act on ----------------
+// Written only when something happens (a scan lands, a job ends, a zip is
+// uploaded), never computed on read, so the bell is one cheap query.
+const remind = (r) => HISTORY_DB.raiseReminder(r).catch((e) => console.warn(`reminder ${r.kind} for ${r.clientKey}:`, e.message));
+const unremind = (r) => HISTORY_DB.closeReminders(r).catch((e) => console.warn(`closing ${r.kind} for ${r.clientKey}:`, e.message));
+const scanLink = (betaUrl, business) => "/scan?" + new URLSearchParams({ client: betaUrl || "", name: business || "" });
+
+async function remindPagesPending(key, betaUrl, t, business) {
+  const left = (t.missing || 0) + (t.partial || 0);
+  if (!left) return unremind({ clientKey: key, kind: "pages_pending" });
+  return remind({ clientKey: key, kind: "pages_pending",
+    title: `Beta site is ready — ${left} page${left === 1 ? "" : "s"} still to build`,
+    message: `${t.built} of ${t.total != null ? t.total : t.pages} pages are on the beta site (${t.coveragePct}%). Build the rest from the scan.`,
+    link: scanLink(betaUrl, business), meta: { built: t.built, total: t.total, missing: t.missing, partial: t.partial } });
+}
+
+// After every job: a failure is a reminder, and a finished beta build or
+// service-pages run is scanned so the reminder can say how many pages are left.
+// Building those pages stays a button — nothing here builds anything.
+function afterJobReminders(job) {
+  const P = job.payload || {};
+  const beta = job.liveUrl || P.betaSiteUrl || "";
+  // A restyle or page build carries its client key; a build carries its beta URL.
+  const key = HISTORY_DB.clientKey(beta) || String(P.clientKey || "");
+  if (!key || !HISTORY_DB.enabled()) return;
+  if (job.status === "error" && job.type !== "content-plan") {
+    remind({ clientKey: key, kind: "job_failed", ref: job.draftId,
+      title: `${categoryLabel(job.type)} failed`, message: String(job.error || "").slice(0, 300),
+      link: "/job?id=" + encodeURIComponent(job.draftId), meta: { type: job.type } });
+  }
+  if (job.status === "done" && (job.type === "build" || job.type === "services") && !testRunFlag(job)) {
+    const liveUrl = job.existingWebsite || P.existingWebsite || "";
+    if (/^https?:\/\//i.test(liveUrl)) {
+      startCoverageScan({ liveUrl, betaUrl: beta, repo: job.repo || P.betaSiteRepo, business: job.businessName })
+        .catch((e) => console.warn(`auto-scan after ${job.draftId}:`, e.message));
+    }
+  }
+}
+function categoryLabel(type) {
+  return ({ build: "Beta site build", services: "Service pages", restyle: "Restyle from mockup",
+    enhancement: "Designer upload", edit: "Website edit" })[type] || ("Run · " + type);
+}
+
+// ---- The Design Agent (lib/design-agent) --------------------------------------
+let DESIGN_AGENT = null;
+function designAgent() {
+  return DESIGN_AGENT ||= DESIGN_AGENT_KIT.createDesignAgent({
+    claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+    db: HISTORY_DB, jobStep, saveJobs,
+    unpack: (buf, dir) => ARTIFACT_UNPACK.unpack(buf, dir),
+    fetchText: async (url) => {
+      try {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 20000);
+        const r = await fetch(url, { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
+        clearTimeout(t);
+        return r.ok ? await r.text() : "";
+      } catch (e) { return ""; }
+    },
+    onReport: async (job, outcome) => {
+      const P = job.payload || {};
+      if (outcome.status === "preview") {
+        const failed = outcome.pages.filter((x) => !x.ok && !x.unchanged).length;
+        const done = outcome.pages.filter((x) => x.ok).length;
+        const built = job.type === "build-pages";
+        await remind({ clientKey: P.clientKey, kind: "restyle_ready", ref: job.draftId,
+          title: built ? "New pages are ready to preview" : "New design is ready to preview",
+          message: `${done} page${done === 1 ? "" : "s"} ${built ? "built" : "restyled"}`
+            + (failed ? `, ${failed} kept on the old design` : "") + ". Check it, then ship.",
+          link: outcome.previewUrl, meta: { jobId: job.draftId, version: outcome.version } });
+      }
+      if (P.ted && P.ted.callbackUrl) await tedDesignCallback(P.ted, job, outcome);
+    },
+  });
+}
+
+// TED's half of @TED Design Agent. The webhook carries a request id only; the
+// work (instruction + zip) is read back from TED with this tool's token, so a
+// forged webhook can start at most what a person already asked for in TED.
+async function tedDesignCallback(ted, job, outcome) {
+  try {
+    if (new URL(ted.callbackUrl).origin !== new URL(TED_BASE).origin) throw new Error("callback is not on TED");
+    const preview = outcome.previewUrl ? G99_TOOL_PUBLIC_URL + outcome.previewUrl : undefined;
+    const u = new URL(ted.callbackUrl);
+    await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: outcome.status, jobId: job.draftId, previewUrl: preview,
+        pages: outcome.pages, message: outcome.message || "" }) });
+  } catch (e) { console.warn(`design-agent: TED callback for ${job.draftId} failed:`, e.message); }
+}
+
+// Ship an approved restyle: the same gitops push the service-pages job uses,
+// pages only (each restyled page carries its own header, footer and styles).
+async function runRestyleShip(job) {
+  const P = job.payload;
+  const STEP = 0;
+  job.status = "running"; job.startedAt = new Date().toISOString();
+  try {
+    const src = JOBS.get(P.restyleJobId) || await HISTORY_DB.readJobRun(P.restyleJobId);
+    if (!src || !src.restyle) throw new Error(`restyle ${P.restyleJobId} has no preview to ship`);
+    const key = src.payload.clientKey;
+    const siteDir = path.join(GEN, "exports", job.draftId, "site");
+    fs.mkdirSync(siteDir, { recursive: true });
+    const pages = [];
+    for (const pg of src.restyle.pages.filter((x) => x.ok)) {
+      const html = await HISTORY_DB.readPage(key, src.restyle.version, pg.slug);
+      if (!html) continue;
+      const file = pg.slug === "home" ? "index.html" : `${pg.slug}.html`;
+      fs.writeFileSync(path.join(siteDir, file), html);
+      const title = ((String(html).match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || pg.slug).split(/[|–-]/)[0].trim();
+      pages.push({ file, slug: pg.slug, title });
+    }
+    if (!pages.length) throw new Error("no restyled page could be read back");
+    jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
+    const push = await localApi("/api/push-wordpress", {
+      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, pages, pagesOnly: true,
+    }, 15 * 60 * 1000);
+    if (push.noChanges) { jobStep(job, STEP, "done", "No changes"); }
+    else {
+      job.prUrl = push.prUrl; job.repo = src.repo; job.liveUrl = src.liveUrl;
+      const base = push.baseBranch || await resolveDeployBranch(src.repo);
+      await localApi("/api/pr-merge", { prUrl: push.prUrl });
+      await awaitRevisionDeploy(job, STEP, src.liveUrl, base);
+    }
+    job.status = "done";
+    unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
+  } catch (e) {
+    job.status = "error"; job.error = String(e.message || e);
+    jobStep(job, STEP, "error", job.error);
+  }
+  job.finishedAt = new Date().toISOString();
+  saveJobs();
+}
+
 // The @TED Content Agent (lib/ted/content-agent). Built on first use because the
 // helpers it is handed are declared further down this file.
 let CONTENT_AGENT = null;
@@ -9372,6 +9533,7 @@ async function runEnhancementJob(job) {
     // The artifact is live. Recorded here rather than after the audit: the audit
     // is a measurement of what shipped, and a failed audit must not un-ship it.
     if (row) await HISTORY_DB.setArtifactStatus(row.id, "shipped", { version });
+    if (row) unremind({ clientKey: row.client_key, kind: "upload_to_approve", ref: String(row.id) });
 
     // 8 — the final score, and the delta if step 2 got a before.
     jobStep(job, 7, "running", "Auditing the live site");
@@ -21364,24 +21526,121 @@ const server = http.createServer(async (req, res) => {
       const okUrl = (x) => /^https?:\/\/[^\s/]+\.[^\s]+/i.test(String(x || ""));
       if (!okUrl(body.liveUrl)) return json(res, 400, { error: "the client's live site URL is required, e.g. https://example.com" });
       if (body.betaUrl && !okUrl(body.betaUrl)) return json(res, 400, { error: "the beta site URL is not a URL" });
-      const key = HISTORY_DB.clientKey(body.betaUrl || body.liveUrl);
-      const prev = await HISTORY_DB.latestScan(key);
-      // One at a time per client. A row stuck in "running" from a restart stops
-      // blocking after 15 minutes; a scan takes one to three.
-      if (prev && prev.status === "running" && Date.now() - new Date(prev.created_at) < 15 * 60000) {
-        return json(res, 409, { error: "a scan is already running for this client", scanId: prev.id });
+      const started = await startCoverageScan(body);
+      if (started.running) return json(res, 409, { error: "a scan is already running for this client", scanId: started.running });
+      if (!started.id) return json(res, 503, { error: "could not record the scan — the history database did not answer" });
+      return json(res, 202, { ok: true, scanId: started.id, client: started.key });
+    }
+    // Restyle every page from a designer's upload (the artifact screen's option).
+    if (p === "/api/restyle" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const row = await HISTORY_DB.readArtifact(body.artifactId);
+      if (!row) return json(res, 404, { error: "no such upload" });
+      // Rejected is fine here: that is about shipping the zip as the site, not
+      // about reading it as a design. It only needs HTML, which the job checks.
+      if (!row.unpack_dir || !fs.existsSync(row.unpack_dir)) return json(res, 410, { error: "the upload's files are gone after a redeploy — upload the zip again" });
+      const src = JOBS.get(row.draft_id) || await HISTORY_DB.readJobRun(row.draft_id) || {};
+      const betaUrl = src.liveUrl || (src.payload || {}).betaSiteUrl || "";
+      const job = designAgent().newRestyleJob({
+        clientKey: row.client_key, betaUrl, repo: src.repo || (src.payload || {}).betaSiteRepo || "",
+        businessName: src.businessName || row.client_key, source: "artifact", artifactId: row.id,
+        mockupDir: row.unpack_dir, instruction: String(body.instruction || ""), requestedBy: req.headers["x-user-email"] || "",
+      });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
+    }
+    // Build the next pages the beta is missing, from the latest scan, in the
+    // client's current design. A button, never automatic: pages cost Claude time
+    // and the monthly budget has run out five times in twelve days.
+    if (p === "/api/build-pages/next" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const key = HISTORY_DB.clientKey(body.client || "");
+      const scan = key ? await HISTORY_DB.latestScan(key) : null;
+      if (!scan || scan.status !== "done") return json(res, 409, { error: "scan the site first — the pages to build come from the scan" });
+      const res0 = scan.result || {};
+      const ORDER = ["Treatments", "Offers & memberships", "Proof & trust", "Locations", "Service hubs", "Forms & booking",
+        "Pre / post care", "Core", "Legal", "Other", "Blog"];
+      const rank = (r) => { const i = ORDER.indexOf(r.category); return i < 0 ? 99 : i; };
+      const slugOf = (pth) => String(pth || "").replace(/\/+$/, "").split("/").pop().toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "page";
+      const want = (res0.rows || []).filter((r) => (r.kind === "page" || r.kind === "blog") && r.status === "missing" && r.path !== "/")
+        .sort((a, b) => rank(a) - rank(b))
+        .slice(0, Math.max(1, Math.min(12, Number(body.count) || 6)))
+        .map((r) => ({ slug: slugOf(r.path), title: r.title, category: r.category, liveUrl: res0.liveOrigin + r.path }));
+      if (!want.length) return json(res, 409, { error: "nothing is missing — every page is on the beta site" });
+      const job = designAgent().newBuildJob({ clientKey: key, betaUrl: scan.beta_url, repo: scan.repo || "",
+        businessName: body.business || key, pages: want, requestedBy: req.headers["x-user-email"] || "" });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), pages: want });
+    }
+    // Ship a restyle someone has looked at. Never automatic.
+    if (p === "/api/restyle/ship" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
+      if (!src || !["restyle", "build-pages"].includes(src.type) || !src.restyle) return json(res, 404, { error: "no finished restyle or page build with that id" });
+      const job = { type: "restyle-ship", draftId: `restyle-ship-${Date.now()}`, businessName: src.businessName,
+        status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
+        repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey },
+        error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
+    }
+    // @TED Design Agent: TED says "request N is ready"; the work is read back from TED.
+    if (p === "/api/webhook/ted-design" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set — cannot read the request from TED" });
+      const requestId = Number(body.requestId);
+      if (!Number.isInteger(requestId) || requestId <= 0) return json(res, 400, { error: "requestId is required" });
+      const dupe = [...JOBS.values()].find((j) => j.type === "restyle" && j.payload && j.payload.ted
+        && j.payload.ted.requestId === requestId && (j.status === "queued" || j.status === "running"));
+      if (dupe) return json(res, 202, { ok: true, jobId: dupe.draftId, dedupe: true });
+      try {
+        const work = await tedFetchJson(`/api/design-agent/requests/${requestId}/work`);
+        const zip = (work.attachments || []).find((a) => /\.zip$/i.test(a.filename || "") || /zip/i.test(a.contentType || ""));
+        // A prompt alone is enough ("make it red"); a zip is the usual case.
+        if (!zip && !String(work.instruction || "").trim()) return json(res, 409, { error: `request ${requestId} has neither a zip nor a prompt` });
+        if (new URL(work.callbackUrl).origin !== new URL(TED_BASE).origin) return json(res, 409, { error: "callback is not on TED" });
+        const site = await tedClientSite(work.clientId, work.clientName);
+        const betaUrl = site.liveUrl || "";
+        const job = designAgent().newRestyleJob({
+          clientKey: HISTORY_DB.clientKey(betaUrl), betaUrl, repo: site.githubRepo || "",
+          businessName: work.clientName || site.businessName, source: "ted",
+          mockupZipBase64: zip ? zip.base64 : "", instruction: work.instruction || "", requestedBy: work.requestedBy || "TED",
+          ted: { requestId, taskId: work.taskId, callbackUrl: work.callbackUrl },
+        });
+        JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+        // Only the job id: TED has already told the person it got the request, and a second
+        // "restyling now" comment on top of that one read as a duplicate.
+        tedDesignCallback(job.payload.ted, job, { status: "queued", message: "" });
+        return json(res, 202, { ok: true, jobId: job.draftId });
+      } catch (e) {
+        console.warn(`ted-design webhook: request ${requestId}: ${e.message}`);
+        return json(res, e.status || 502, { error: e.message });
       }
-      const id = await HISTORY_DB.startScan({ clientKey: key, repo: body.repo, liveUrl: body.liveUrl, betaUrl: body.betaUrl });
-      if (!id) return json(res, 503, { error: "could not record the scan — the history database did not answer" });
-      COVERAGE_SCAN.scanSite({
-        liveUrl: body.liveUrl, betaUrl: body.betaUrl, business: body.business,
-        crawl: crawlSiteInventory, callJSON: CLAUDE.claudeCallJSON,
-        onStep: (m) => console.log(`scan ${id} (${key}): ${m}`),
-      })
-        .then(({ result, totals }) => HISTORY_DB.finishScan(id, { status: "done", result, totals }))
-        .catch((e) => { console.warn(`scan ${id} failed:`, e.message); return HISTORY_DB.finishScan(id, { status: "error", error: e.message }); })
-        .catch((e) => console.warn(`scan ${id}: could not record the outcome:`, e.message));
-      return json(res, 202, { ok: true, scanId: id, client: key });
+    }
+    // The bell: open reminders, every site's or one site's.
+    if (p === "/api/reminders" && req.method === "GET") {
+      // Paged: the bell asks for 20 at a time and more as it scrolls, so it stays
+      // light however many reminders pile up. The counts cover every page.
+      const client = u.searchParams.get("client");
+      const key = client ? HISTORY_DB.clientKey(client) : null;
+      const limit = Math.max(1, Math.min(100, Number(u.searchParams.get("limit")) || 20));
+      const offset = Math.max(0, Number(u.searchParams.get("offset")) || 0);
+      const [rows, counts] = await Promise.all([HISTORY_DB.listReminders({ clientKey: key, limit: limit + 1, offset }), HISTORY_DB.countReminders({ clientKey: key })]);
+      const more = rows.length > limit;
+      return json(res, 200, { open: counts.open, unread: counts.unread, nextOffset: more ? offset + limit : null, reminders: rows.slice(0, limit).map((r) => ({ id: r.id, client: r.client_key, kind: r.kind, title: r.title,
+        message: r.message, link: r.link, createdAt: r.created_at, updatedAt: r.updated_at, meta: r.meta, read: !!r.read_at })) });
+    }
+    if (p === "/api/reminders/read" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      await HISTORY_DB.markRemindersRead(body.all ? null : (body.ids || []).filter((x) => Number(x) > 0));
+      return json(res, 200, { ok: true });
+    }
+    if (p === "/api/reminders/dismiss" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      await HISTORY_DB.closeReminders({ id: body.id, status: "dismissed" });
+      return json(res, 200, { ok: true });
     }
     if (p === "/api/coverage/latest") {
       const key = HISTORY_DB.clientKey(u.searchParams.get("client") || "");
@@ -22113,9 +22372,18 @@ const server = http.createServer(async (req, res) => {
         uploadedBy: req.headers["x-user-email"] || "", fileName: file.filename,
         sizeBytes: file.data.length, status, report, unpackDir: dir,
       });
-      if (!report.ok) {
-        // Leave the unpacked folder in place: the designer may want to preview
-        // what DID parse while fixing the rest.
+      if (row && report.ok) {
+        // One open "to approve" per site: a newer upload replaces the older one.
+        const ck = HISTORY_DB.clientKey(job.betaSiteUrl || (job.payload || {}).betaSiteUrl || job.liveUrl || "");
+        await unremind({ clientKey: ck, kind: "upload_to_approve" });
+        await remind({ clientKey: ck, kind: "upload_to_approve", ref: String(row.id),
+          title: "Designer upload waiting for approval", message: `${file.filename} passed the checks.`,
+          link: "/artifact?draftId=" + encodeURIComponent(draftId), meta: { artifactId: row.id } });
+      }
+      // A zip that cannot ship as-is (it lacks index/services/about/contact) can
+      // still be a mockup to restyle the site from, so its files stay when it
+      // has any HTML at all.
+      if (!report.ok && !ARTIFACT_VALIDATE.walk(dir).some((f) => /.html?$/i.test(f))) {
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
       }
       // The worst of these: it answered 200 with status "validated" and a null

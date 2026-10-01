@@ -50,6 +50,8 @@
   .repbox { border-radius: 10px; padding: 12px 14px; font-size: 12.5px; }
   .repbox.bad  { background: var(--bad-soft); }
   .repbox.warn { background: var(--warn-soft); }
+  .repbox.restyle { background: var(--accent-soft); margin-top: 10px; }
+  .repbox.restyle p { margin: 4px 0 10px; color: var(--ink-2); line-height: 1.55; }
   .repbox.ok   { background: var(--good-soft); }
   .repbox h3 { margin: 0 0 7px; font-size: 12.5px; font-weight: 700; }
 
@@ -174,6 +176,15 @@
     } else if (!r.ok) {
       out.push('<div class="acts" style="margin-top:6px"><button class="btn primary" id="again">Try again</button></div>');
     }
+    // The other use of a designer's zip: take its design and apply it to every
+    // page the beta site already has. Offered even when the zip cannot ship as
+    // the site itself — a mockup does not need the four page names.
+    if (r.artifactId) {
+      out.push('<div class="repbox restyle"><h3>Use this as the new design for the whole site</h3>' +
+        '<p>Claude restyles every page already on the beta site to match this mockup. The words on each page stay exactly the same. ' +
+        'You get a preview first; nothing reaches the beta site until you ship it.</p>' +
+        '<div class="acts"><button class="btn primary" id="restyle" data-id="' + r.artifactId + '">Restyle all existing pages</button></div></div>');
+    }
     $("report").innerHTML = out.join("");
 
     var again = $("again");
@@ -181,6 +192,27 @@
 
     var ap = $("approve");
     if (ap) ap.onclick = function () { approve(ap.getAttribute("data-id"), ap); };
+    var rs = $("restyle");
+    if (rs) rs.onclick = function () { restyle(rs.getAttribute("data-id"), rs); };
+  }
+
+  function restyle(id, btn) {
+    btn.disabled = true;
+    btn.textContent = "Starting…";
+    fetch("/api/restyle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-admin-key": key() },
+      body: JSON.stringify({ artifactId: Number(id) }),
+    }).then(function (r) { return r.json(); })
+      .then(function (b) {
+        if (b.ok && b.jobUrl) { location.href = b.jobUrl; return; }
+        btn.disabled = false; btn.textContent = "Restyle all existing pages";
+        renderReport({ ok: false, errors: [b.error || "the restyle could not be started"], warnings: [], pages: [] });
+      })
+      .catch(function (e) {
+        btn.disabled = false; btn.textContent = "Restyle all existing pages";
+        renderReport({ ok: false, errors: ["Could not start the restyle: " + e.message], warnings: [], pages: [] });
+      });
   }
 
   function reset() {

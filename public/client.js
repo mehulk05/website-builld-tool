@@ -11,7 +11,7 @@
 // what it finds into the four kinds of work people actually name.
 "use strict";
 
-const { esc, avatarColor, initials, host, relTime, getJSON, ensureAuth, jobState, jobStepLabel, isActiveJob } = window.G99;
+const { esc, avatarColor, initials, host, relTime, getJSON, postJSON, toast, ensureAuth, jobState, jobStepLabel, isActiveJob } = window.G99;
 const $ = (id) => document.getElementById(id);
 
 const KEY = new URLSearchParams(location.search).get("key") || "";
@@ -65,6 +65,9 @@ function runTitle(j) {
     edit: "Website edit",
     restore: "Restore a previous version",
     enhancement: "Designer artifact",
+    restyle: "Restyle from mockup",
+    "restyle-ship": "Ship the new design",
+    "build-pages": "Build missing pages",
     "perform-pr": "Performance pass",
     "pre-release": "Pre-release check",
   };
@@ -232,7 +235,45 @@ function categorySection(cat, runs, client) {
   </section>`;
 }
 
-function render(client, runs, strayed, arts) {
+// What this site needs from a person: the bell's reminders, for this site only.
+const ALERT_ICON = { pages_pending: "\u25A2", restyle_ready: "\u2728", upload_to_approve: "\u2191", job_failed: "!" };
+function alertsSection(alerts) {
+  if (!alerts || !alerts.length) return "";
+  return `<section class="cat alerts" id="alerts">
+    <h2>Alerts<span class="n">${alerts.length}</span><span class="what">things to act on for this site</span></h2>
+    ${alerts.map((a) => `<div class="run alert ${esc(a.kind)}" data-id="${a.id}">
+      <span class="aic" aria-hidden="true">${ALERT_ICON[a.kind] || "\u2022"}</span>
+      <span class="mid">
+        <span class="t">${esc(a.title)}</span>
+        <span class="s">${esc(a.message || "")}${a.updatedAt ? " \u00b7 " + esc(relTime(a.updatedAt)) : ""}</span>
+        <span class="rowacts">
+          ${a.link ? `<a class="btn sm${a.kind === "restyle_ready" ? "" : " primary"}" href="${esc(a.link)}"${a.kind === "restyle_ready" ? ' target="_blank" rel="noopener"' : ""}>${a.kind === "restyle_ready" ? "Preview" : a.kind === "job_failed" ? "Open the run" : "Open"}</a>` : ""}
+          ${a.kind === "restyle_ready" && a.meta && a.meta.jobId ? `<button class="btn sm primary" data-ship="${esc(a.meta.jobId)}">Ship to beta site</button>` : ""}
+          <button class="btn sm" data-dismiss="${a.id}">Dismiss</button>
+        </span>
+      </span>
+    </div>`).join("")}
+  </section>`;
+}
+
+function wireAlerts() {
+  for (const b of document.querySelectorAll("[data-dismiss]")) {
+    b.addEventListener("click", async () => {
+      try { await postJSON("/api/reminders/dismiss", { id: Number(b.dataset.dismiss) }); b.closest(".alert").remove(); }
+      catch (e) { toast(e.message || "could not dismiss", true); }
+    });
+  }
+  for (const b of document.querySelectorAll("[data-ship]")) {
+    b.addEventListener("click", async () => {
+      if (!window.confirm("Ship the restyled pages to the beta site? This opens a pull request and deploys it.")) return;
+      b.disabled = true;
+      try { const r = await postJSON("/api/restyle/ship", { jobId: b.dataset.ship }); location.href = r.jobUrl; }
+      catch (e) { b.disabled = false; toast(e.message || "could not start the ship", true); }
+    });
+  }
+}
+
+function render(client, runs, strayed, arts, alerts) {
   const color = avatarColor(client.client || KEY);
   const failed = runs.filter((j) => j.status === "error").length;
   const active = runs.filter(isActiveJob).length;
@@ -285,6 +326,8 @@ function render(client, runs, strayed, arts) {
       <a href="/jobs">All activity</a>
       <a href="/clients">← All clients</a>
     </div>
+
+    ${alertsSection(alerts)}
 
     <div class="tabs" role="tablist">
       <button role="tab" data-tab="runs" class="on" aria-selected="true">Runs</button>
@@ -412,9 +455,15 @@ async function load() {
     // The client first, because its beta site and name are what scope the runs.
     const poolRes = await getJSON("/api/pool?per=200");
     const rows = poolRes.rows || [];
-    const client = rows.find((r) => String(r.siteKey) === KEY)
+    let client = rows.find((r) => String(r.siteKey) === KEY)
       || rows.find((r) => normRepo(r.repo) === normRepo(KEY))
       || rows.find((r) => urlKey(r.betaSite) === urlKey(KEY));
+    // A site with no pool row (a shared test site such as prodteam) can still have
+    // runs and alerts, and the bell links here. A key that looks like a host is
+    // shown as that beta site rather than as a dead end.
+    if (!client && /^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(urlKey(KEY))) {
+      client = { client: urlKey(KEY), betaSite: `https://${urlKey(KEY).replace(/\/+$/, "")}/`, repo: "", siteKey: KEY, notInPool: true };
+    }
     if (!client) {
       $("wrap").innerHTML = `<p class="empty">No client in the pool for <b>${esc(KEY)}</b>.<br><a href="/clients">← all clients</a></p>`;
       return;
@@ -441,7 +490,15 @@ async function load() {
     // beats a page that quietly omits work somebody remembers starting.
     const strayed = (jobsRes.jobs || []).filter((j) =>
       !runs.includes(j) && j.businessName && client.client && j.businessName === client.client);
-    render(client, runs, strayed, await arts);
+    const alerts = client.betaSite
+      ? await getJSON("/api/reminders?limit=100&client=" + encodeURIComponent(urlKey(client.betaSite))).then((d) => d.reminders || []).catch(() => [])
+      : [];
+    render(client, runs, strayed, await arts, alerts);
+    wireAlerts();
+    // Seeing this site's alerts here is reading them.
+    const unread = alerts.filter((a) => !a.read).map((a) => a.id);
+    if (unread.length) postJSON("/api/reminders/read", { ids: unread }).then(() => window.G99.refreshBell && window.G99.refreshBell()).catch(() => {});
+    if (location.hash === "#alerts" && document.getElementById("alerts")) document.getElementById("alerts").scrollIntoView();
   } catch (e) {
     $("wrap").innerHTML = `<p class="empty">Could not load this client: ${esc(e.message)}</p>`;
   }

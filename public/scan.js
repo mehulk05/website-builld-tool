@@ -48,6 +48,8 @@ function header() {
       ${live
     ? `<button class="btn primary" id="go" ${running ? "disabled" : ""}>${running ? `<span class="spin"></span>Scanning…` : SCAN ? "Scan again" : "Scan site"}</button>`
     : `<form class="liveform" id="liveform"><input id="liveurl" type="url" required placeholder="https://client-site.com" aria-label="Client's live site"><button class="btn primary">Scan site</button></form>`}
+      ${!running && SCAN && SCAN.status === "done" && SCAN.totals && SCAN.totals.missing
+    ? `<button class="btn" id="buildnext" title="Claude writes the next missing pages in the site's current design, from the live pages' content. You get a preview first.">Build next ${Math.min(6, SCAN.totals.missing)} pages</button>` : ""}
       <small>${running ? "Reading both sites and sorting pages — about a minute or two" : esc(when)}</small>
     </div>
   </div>`;
@@ -178,6 +180,14 @@ function render() {
 }
 
 function wire() {
+  const bn = $("buildnext");
+  if (bn) bn.addEventListener("click", async () => {
+    bn.disabled = true; bn.textContent = "Starting…";
+    try {
+      const r = await postJSON("/api/build-pages/next", { client: CLIENT.beta || SCAN.betaUrl, business: CLIENT.name });
+      location.href = r.jobUrl;
+    } catch (e) { bn.disabled = false; bn.textContent = "Build next pages"; toast(e.message || "could not start", true); }
+  });
   const go = $("go");
   if (go) go.addEventListener("click", () => start(CLIENT.live || SCAN.liveUrl));
   const form = $("liveform");
