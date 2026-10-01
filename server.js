@@ -11398,13 +11398,14 @@ async function buildWorkOrder(prompt, ctx, ai) {
     "- For new text with nothing being replaced, leave \"replaces\" empty. For a removal, leave \"literal\" empty.",
     "- If the sender did not dictate exact wording, leave both empty rather than inventing wording.",
     "- \"where\" is the sender's own words for the location (\"homepage hero\", \"the footer\", a page URL). Do not guess a filename.",
+    "- \"everywhere\" is true ONLY when the sender explicitly asked for every copy (\"everywhere\", \"all the buttons\", \"on every page\", \"all instances\"). Otherwise false — a change named in one place means that place.",
     "- Anything the sender said to leave alone goes in \"constraints\".",
     "- Anything too vague to act on without guessing goes in \"unclear\", and NOT in \"changes\".",
     "- Ignore greetings, sign-offs, thanks, deadlines and background chat.",
     "",
     "REQUEST:", "-----", String(prompt || "").slice(0, 6000), "-----",
     "",
-    'Return ONLY minified JSON: {"summary":"one line covering the whole request","changes":[{"what":"the change, imperative","where":"where on the site, in the sender\'s words","replaces":"exact text being replaced, or empty","literal":"exact text it must become, or empty"}],"constraints":["things to leave alone"],"unclear":["parts too vague to action"]}',
+    'Return ONLY minified JSON: {"summary":"one line covering the whole request","changes":[{"what":"the change, imperative","where":"where on the site, in the sender\'s words","everywhere":false,"replaces":"exact text being replaced, or empty","literal":"exact text it must become, or empty"}],"constraints":["things to leave alone"],"unclear":["parts too vague to action"]}',
   ].filter(Boolean).join("\n");
   const raw = await aiCall([{ text: p }], { ...(ai || {}), temperature: 0.1, maxOutputTokens: 1500, timeoutMs: 45000, json: true });
   const d = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
@@ -11418,7 +11419,7 @@ async function buildWorkOrder(prompt, ctx, ai) {
       let replaces = unquote(c && c.replaces), literal = unquote(c && c.literal);
       const pair = literal.match(/^["“”](.+?)["“”]\s+(?:to|→|->|with)\s+["“”](.+?)["“”]$/i);
       if (pair) { replaces = replaces || pair[1].trim(); literal = pair[2].trim(); }
-      return { what: String((c && c.what) || "").trim(), where: String((c && c.where) || "").trim(), replaces, literal };
+      return { what: String((c && c.what) || "").trim(), where: String((c && c.where) || "").trim(), everywhere: !!(c && c.everywhere === true), replaces, literal };
     })
     .filter((c) => c.what);
   // No usable items means the extraction misread the request, not that the
@@ -11544,6 +11545,53 @@ function visibleHits(content, find, wordSafe) {
 // holds a bare word or a hex colour to a single occurrence — when a ceiling
 // exists, and that rule is what actually catches this class of mistake.
 const EDIT_SWAP_MAX_HITS = Number(process.env.EDIT_SWAP_MAX_HITS || 6);
+
+// ---- "where" → which copies of a repeated phrase -----------------------------
+// The sender's words for a place within a page, reduced to what markup calls it.
+// Page words are dropped ("homepage", "about page"): the page is already chosen
+// by `scope`, and a page name says nothing about which copy on it was meant.
+const PLACE_FILLER = new Set(["the", "a", "an", "on", "in", "at", "of", "to", "and", "for", "my", "our",
+  "home", "homepage", "page", "site", "website", "section", "area", "part", "block", "button", "text",
+  "link", "title", "heading", "copy", "top", "bottom", "main"]);
+const PLACE_ALIASES = {
+  hero: ["hero", "banner"], banner: ["hero", "banner"],
+  menu: ["nav", "menu"], navigation: ["nav", "menu"], navbar: ["nav", "menu"], nav: ["nav", "menu"],
+  header: ["header", "nav"], footer: ["footer"],
+  testimonials: ["testimonial"], testimonial: ["testimonial"], reviews: ["review", "testimonial"],
+  faqs: ["faq"], faq: ["faq"], cta: ["cta"],
+};
+function placeWords(where) {
+  const words = String(where || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const out = [];
+  words.forEach((w, k) => {
+    if (PLACE_FILLER.has(w) || w.length < 3) return;
+    if (words[k + 1] === "page") return;            // "about page" is a page, not a section
+    out.push(PLACE_ALIASES[w] || [w.replace(/s$/, "")]);
+  });
+  return out;
+}
+function allHits(content, find) {
+  const out = [];
+  for (let i = content.indexOf(find); i !== -1; i = content.indexOf(find, i + find.length)) out.push(i);
+  return out;
+}
+// Is the copy at `pos` inside the named place? Read from the markup around it:
+// the nearest enclosing section-level tag and the element's own opening tag,
+// whose class, id and aria-label are how a page names its parts ("hero",
+// "c-nav__book", "site-footer"). Never reaches back past that section tag, so
+// the tail of the previous section cannot vouch for this one.
+const SECTION_TAG = /<(section|header|nav|footer|aside|main|form)\b[^>]*>|<!--G99 [^>]*-->/gi;
+function inNamedPlace(content, pos, place) {
+  let start = 0, tag = "";
+  SECTION_TAG.lastIndex = 0;
+  for (let m; (m = SECTION_TAG.exec(content)) && m.index < pos;) { start = m.index; tag = m[0]; }
+  // The section's own tag always counts, however far above the copy it opens —
+  // a hero button sits a thousand characters below <section class="hero">.
+  const around = (tag + " " + content.slice(Math.max(start, pos - 400), pos)).toLowerCase();
+  const said = (alias) => new RegExp(`(^|[^a-z])${alias}s?([^a-z]|$)`).test(around);
+  return place.every((aliases) => aliases.some(said));
+}
+
 function applyTextSwaps(workOrder, files, rootAbs, opts) {
   const O = opts || {};
   const done = [];
@@ -11598,6 +11646,39 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       const nWhole = whole.reduce((n, x) => n + x.at.length, 0);
       const nAll = chosen.reduce((n, x) => n + x.at.length, 0);
       if (nWhole && nWhole < nAll) chosen = whole.filter((x) => x.at.length).map((x) => ({ ...x, count: x.at.length }));
+    }
+
+    // "Change Book a Visit on the homepage hero" named ONE place. Before this, a
+    // phrase under the ceiling was replaced everywhere it occurred, so the hero
+    // button, the menu button and the mobile-menu button all changed (NUVO
+    // PR #221). When the sender's "where" names a section, only the copies that
+    // sit in that section are changed; if none of them do, the swap is not
+    // guessed at and the change goes on to the planner. A "where" that names only
+    // a page ("homepage") says nothing about which copy, so it narrows nothing,
+    // and neither does an explicit "everywhere".
+    if (O.placeScope && !c.everywhere && chosen.reduce((n, x) => n + x.count, 0) > 1) {
+      const place = placeWords(c.where);
+      if (place.length) {
+        const all = chosen.reduce((n, x) => n + x.count, 0);
+        let kept = 0;
+        for (const x of chosen) {
+          const pos = x.at || allHits(x.f.content, x.form);
+          x.at = pos.filter((p) => inNamedPlace(x.f.content, p, place));
+          x.count = x.at.length;
+          x.placed = true;
+          kept += x.count;
+        }
+        if (!kept) {
+          if (O.refused) {
+            O.refused.push({
+              n: i + 1, what: c.what, replaces: c.replaces, literal: c.literal, hits: all,
+              reason: `"${c.replaces}" appears ${all} times and none of them is in "${c.where}", so none was changed blindly — this was left to the planner.`,
+            });
+          }
+          return;
+        }
+        chosen = chosen.filter((x) => x.count);
+      }
     }
 
     const total = chosen.reduce((n, x) => n + x.count, 0);
@@ -12398,6 +12479,9 @@ async function runEditJob(job) {
       maxHits: 5, visibleOnly: true, wordSafe: true, refused: reviewRefused,
     } : {
       ...swapBase, maxHits: tedItems ? Math.max(EDIT_SWAP_MAX_HITS, 60) : EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true,
+      // Keep a swap inside the place the request names ("the hero", "the menu"):
+      // NUVO PR #221 changed three buttons for "on the homepage hero, change ...".
+      placeScope: true,
       preferWhole: tedItems ? (c, i) => !TED_WANTS_EVERY.test(`${(tedItems[i] || {}).quote || ""} ${(tedItems[i] || {}).instruction || ""}`) : null,
     };
     const swaps = workOrder ? applyTextSwaps(workOrder, source, tmp, swapOpts) : [];
@@ -12648,7 +12732,7 @@ async function runEditJob(job) {
       if (check && check.missed) {
         jobStep(job, 3, "running", `${check.missed} of ${check.total} item(s) not done — trying once more…`);
         const again = check.results.filter((r) => r.done === false);
-        const retryWo = { changes: again.map((r) => ({ what: r.what, where: r.where, replaces: r.replaces, literal: r.literal })), constraints: workOrder.constraints, unclear: [] };
+        const retryWo = { changes: again.map((r) => ({ what: r.what, where: r.where, everywhere: !!(workOrder.changes[r.n - 1] || {}).everywhere, replaces: r.replaces, literal: r.literal })), constraints: workOrder.constraints, unclear: [] };
         const scan = scanTheme();     // the files as the first pass left them
         const retryBrief = {
           prompt: P.prompt, businessName: P.businessName, gitops, conventions,

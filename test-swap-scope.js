@@ -260,5 +260,93 @@ t("the page comes from the files the run changed", () => {
   assert.strictEqual(S.changedPagePath({ payload: {}, editPlan: [], swapFiles: ["resources/pages/contact/elementor.json"] }), "/contact/");
 });
 
+// ---- "where" narrows a repeated phrase to the section it names ---------------
+// The bug this covers (NUVO PR #221): "On the homepage hero, change the button
+// text 'Book a Visit' to 'Book Your Visit'. Change nothing else." changed three
+// buttons — the hero's, the top menu's and the mobile menu's — because a phrase
+// under the ceiling was replaced everywhere and `where` was never consulted.
+console.log("\nswap scope: the named place\n");
+
+// The shape of the NUVO home page's editable view: one G99 widget per section,
+// the button text far below the section tag that names it.
+const nuvoHome = () => [{
+  rel: "resources/pages/home/elementor.json::doc",
+  content: [
+    '<!--G99 w1 html--><header class="c-nav"><nav><ul><li><a href="/about/">About</a></li></ul>',
+    '<a href="/contact/" class="c-nav__book">Book a Visit</a></nav></header><!--/G99 w1-->',
+    '<!--G99 w2 html--><div class="nav-drawer"><a href="/about/">About</a>',
+    '<a href="/contact/" class="nav-drawer__book">Book a Visit</a></div><!--/G99 w2-->',
+    '<!--G99 w3 html--><section class="hero" aria-label="Welcome"><div class="hero__media"><img src="x.webp" alt="clinic interior"></div>',
+    '<div class="hero__scrim"></div><div class="hero__body"><span class="eyebrow">LEHI, UTAH</span><h1>A Modern,<br><em>Innovative</em> Space</h1>',
+    '<p>' + "Welcome to our clinic, where we focus on natural, lasting results. ".repeat(12) + '</p>',
+    '<div class="btn-wrap"><a href="/contact/" class="btn">Book a Visit</a><a href="/about/" class="btn btn--ghost">Our Story</a></div></div></section><!--/G99 w3-->',
+    '<!--G99 w4 html--><footer class="site-footer"><p>Questions? Call us.</p></footer><!--/G99 w4-->',
+  ].join("\n"),
+}];
+const placeOrder = (where, extra) => ({ changes: [{
+  what: "Change the button text", where, replaces: "Book a Visit", literal: "Book Your Visit", ...(extra || {}),
+}] });
+const editPlaceOpts = (sink, refused) => ({ ...editOpts(sink, refused), placeScope: true });
+const count = (s, x) => s.split(x).length - 1;
+
+t("'homepage hero' changes only the hero's button", () => {
+  const files = nuvoHome(), refused = [];
+  const applied = S.applyTextSwaps(placeOrder("homepage hero"), files, "/tmp", editPlaceOpts(new Map(), refused));
+  const out = files[0].content;
+  assert.strictEqual(applied.length, 1);
+  assert.strictEqual(count(out, "Book Your Visit"), 1, "exactly one button may change");
+  assert.ok(/class="btn">Book Your Visit/.test(out), "and it must be the hero's");
+  assert.ok(/c-nav__book">Book a Visit/.test(out), "the top-menu button stays as it was");
+  assert.ok(/nav-drawer__book">Book a Visit/.test(out), "and so does the mobile-menu button");
+  assert.strictEqual(refused.length, 0);
+});
+
+t("'the menu' changes both menu buttons and leaves the hero alone", () => {
+  const files = nuvoHome();
+  S.applyTextSwaps(placeOrder("the menu"), files, "/tmp", editPlaceOpts(new Map(), []));
+  const out = files[0].content;
+  assert.strictEqual(count(out, "Book Your Visit"), 2);
+  assert.ok(/class="btn">Book a Visit/.test(out), "the hero button is not in the menu");
+});
+
+t("a 'where' that names only a page narrows nothing, as before", () => {
+  const files = nuvoHome();
+  S.applyTextSwaps(placeOrder("homepage"), files, "/tmp", editPlaceOpts(new Map(), []));
+  assert.strictEqual(count(files[0].content, "Book Your Visit"), 3,
+    "'on the homepage' says which page, not which copy — a changed phone number must still change everywhere");
+});
+
+t("an explicit 'everywhere' overrides the named place", () => {
+  const files = nuvoHome();
+  S.applyTextSwaps(placeOrder("homepage hero", { everywhere: true }), files, "/tmp", editPlaceOpts(new Map(), []));
+  assert.strictEqual(count(files[0].content, "Book Your Visit"), 3);
+});
+
+t("a named place that holds none of the copies changes nothing and says so", () => {
+  const files = nuvoHome(), refused = [], written = new Map();
+  const applied = S.applyTextSwaps(placeOrder("the footer"), files, "/tmp", editPlaceOpts(written, refused));
+  assert.strictEqual(applied.length, 0, "guessing a copy outside the footer is the mistake this prevents");
+  assert.strictEqual(written.size, 0);
+  assert.strictEqual(count(files[0].content, "Book Your Visit"), 0);
+  assert.strictEqual(refused.length, 1);
+  assert.match(refused[0].reason, /none of them is in "the footer"/);
+  assert.match(refused[0].reason, /left to the planner/i);
+});
+
+t("a single copy is never narrowed away", () => {
+  // One occurrence is already unambiguous; the place check exists for repeats.
+  const files = [{ rel: "a::doc", content: '<footer class="site-footer"><a class="btn">Book a Visit</a></footer>' }];
+  const applied = S.applyTextSwaps(placeOrder("homepage hero"), files, "/tmp", editPlaceOpts(new Map(), []));
+  assert.strictEqual(applied.length, 1);
+  assert.ok(files[0].content.includes("Book Your Visit"));
+});
+
+t("the place rule is off unless the caller asks for it", () => {
+  // The review path picks its copy by index instead; it must not change here.
+  const files = nuvoHome();
+  S.applyTextSwaps(placeOrder("homepage hero"), files, "/tmp", editOpts(new Map(), []));
+  assert.strictEqual(count(files[0].content, "Book Your Visit"), 3);
+});
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exitCode = fail ? 1 : 0;
