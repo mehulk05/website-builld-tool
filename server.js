@@ -305,6 +305,7 @@ if (!GEMINI_KEYS.length) console.warn("⚠ GEMINI_KEYS not set — all AI featur
 // Claude through the CLI: subscription capacity rather than metered keys.
 // Declared here, above the boot check that reads it — a `const` further down the
 // file is in its temporal dead zone while this runs, which fails at startup.
+const COVERAGE_SCAN = require("./lib/coverage/scan");
 const CLAUDE = require("./lib/llm/claude-call.js");
 const { createContentAgent } = require("./lib/ted/content-agent");
 // Jobs run strictly one at a time (processJobQueue), so every Claude call made
@@ -21921,6 +21922,46 @@ const server = http.createServer(async (req, res) => {
     // Page-coverage report: every page the client's current site publishes, grouped
     // by section, matched against what the beta site has. ?demo=1 uses ruma.com with
     // a SIMULATED built set so the report can be reviewed without running a build.
+    // Page coverage scan, run on request and stored. Unlike /api/site-inventory
+    // (a live crawl on every page open, matched against jobs in memory), this
+    // reads the beta site's own WordPress pages, lets Claude sort the live URLs,
+    // and keeps the result, so the clients list can say "9 / 31 built".
+    if (p === "/api/coverage/scan" && req.method === "POST") {
+      if (!HISTORY_DB.enabled()) return json(res, 503, { error: "scans are stored in the history database, which is off: " + HISTORY_DB.whyDisabled() });
+      const body = JSON.parse(await readBody(req) || "{}");
+      const okUrl = (x) => /^https?:\/\/[^\s/]+\.[^\s]+/i.test(String(x || ""));
+      if (!okUrl(body.liveUrl)) return json(res, 400, { error: "the client's live site URL is required, e.g. https://example.com" });
+      if (body.betaUrl && !okUrl(body.betaUrl)) return json(res, 400, { error: "the beta site URL is not a URL" });
+      const key = HISTORY_DB.clientKey(body.betaUrl || body.liveUrl);
+      const prev = await HISTORY_DB.latestScan(key);
+      // One at a time per client. A row stuck in "running" from a restart stops
+      // blocking after 15 minutes; a scan takes one to three.
+      if (prev && prev.status === "running" && Date.now() - new Date(prev.created_at) < 15 * 60000) {
+        return json(res, 409, { error: "a scan is already running for this client", scanId: prev.id });
+      }
+      const id = await HISTORY_DB.startScan({ clientKey: key, repo: body.repo, liveUrl: body.liveUrl, betaUrl: body.betaUrl });
+      if (!id) return json(res, 503, { error: "could not record the scan — the history database did not answer" });
+      COVERAGE_SCAN.scanSite({
+        liveUrl: body.liveUrl, betaUrl: body.betaUrl, business: body.business,
+        crawl: crawlSiteInventory, callJSON: CLAUDE.claudeCallJSON,
+        onStep: (m) => console.log(`scan ${id} (${key}): ${m}`),
+      })
+        .then(({ result, totals }) => HISTORY_DB.finishScan(id, { status: "done", result, totals }))
+        .catch((e) => { console.warn(`scan ${id} failed:`, e.message); return HISTORY_DB.finishScan(id, { status: "error", error: e.message }); })
+        .catch((e) => console.warn(`scan ${id}: could not record the outcome:`, e.message));
+      return json(res, 202, { ok: true, scanId: id, client: key });
+    }
+    if (p === "/api/coverage/latest") {
+      const key = HISTORY_DB.clientKey(u.searchParams.get("client") || "");
+      if (!key) return json(res, 400, { error: "client is required — the beta site URL" });
+      const row = await HISTORY_DB.latestScan(key);
+      if (!row) return json(res, 404, { error: "not scanned yet", client: key });
+      return json(res, 200, {
+        id: row.id, client: row.client_key, status: row.status, liveUrl: row.live_url, betaUrl: row.beta_url,
+        startedAt: row.created_at, finishedAt: row.finished_at, error: row.error, totals: row.totals, result: row.result,
+      });
+    }
+
     if (p === "/api/site-inventory") {
         const siteIdParam = u.searchParams.get("siteId") || "";
         const demo = u.searchParams.get("demo") === "1" && !siteIdParam;
@@ -22170,6 +22211,8 @@ const server = http.createServer(async (req, res) => {
     if (p === "/client.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "client.js")));
     if (p === "/clients" || p === "/clients.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "clients.html")));
     if (p === "/clients.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "clients.js")));
+    if (p === "/scan" || p === "/scan.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "scan.html")));
+    if (p === "/scan.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "scan.js")));
     if (p === "/coverage" || p === "/coverage.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "coverage.html")));
 
     if (p === "/coverage.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "coverage.js")));
@@ -22244,6 +22287,17 @@ const server = http.createServer(async (req, res) => {
           }
         }
       } catch (e) { console.warn("pool: could not count runs per client:", e.message); }
+      // Page coverage from the newest stored scan. These columns were always null:
+      // nothing ever wrote them, so every client read "not scanned".
+      try {
+        const scans = await HISTORY_DB.latestScanTotals();
+        for (const r of bySite.values()) {
+          const t = scans.get(HISTORY_DB.clientKey(r.betaSite || ""));
+          if (!t) continue;
+          r.pagesPlanned = t.pages; r.pagesBuilt = t.built; r.pagesPending = t.missing;
+          r.pagesPartial = t.partial; r.coveragePct = t.coveragePct; r.scannedAt = t.scannedAt;
+        }
+      } catch (e) { console.warn("pool: could not read page scans:", e.message); }
       const claiming = [...bySite.values()]
         .filter((r) => ["running", "queued"].includes(r.status) && !live.has(String(r.draftId)));
       if (claiming.length) {
