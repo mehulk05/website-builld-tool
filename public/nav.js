@@ -292,6 +292,7 @@
     sites: `<rect x="3" y="4" width="18" height="16" rx="2"/><path stroke-linecap="round" d="M3 9h18"/><circle cx="6.5" cy="6.5" r=".6" fill="currentColor"/>`,
     plus: `<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m7-7H5"/>`,
     activity: `<path stroke-linecap="round" stroke-linejoin="round" d="M22 12h-4l-3 9L9 3l-3 9H2"/>`,
+    bell: `<path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 6 0 10-12 0v3.2a2 2 0 01-.6 1.4L4 17h5m6 0a3 3 0 11-6 0m6 0H9"/>`,
     search: `<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/>`,
     edit: `<path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.4-9.4a2 2 0 112.8 2.8L11.8 15H9v-2.8l8.6-8.6z"/>`,
     build: `<path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>`,
@@ -653,6 +654,80 @@
       transition: opacity .14s, transform .14s;
     }
     .g99head .profile .dropdown.open { opacity: 1; transform: none; pointer-events: auto; }
+    /* Notifications panel: open reminders, grouped by site, unread first-class, paged on scroll. */
+    .g99head .bell { position: relative; flex: none; }
+    .g99head .bellbtn {
+      position: relative; display: grid; place-items: center; width: 36px; height: 36px;
+      border: 1px solid var(--line); background: var(--surface); border-radius: 10px;
+      color: var(--ink-2); cursor: pointer; box-shadow: var(--shadow-sm);
+    }
+    .g99head .bellbtn:hover, .g99head .bellbtn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+    .g99head .bellbtn .count {
+      position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px; padding: 0 5px;
+      border-radius: 9px; background: var(--bad, #e5484d); color: #fff; font: 700 10.5px/18px var(--sans);
+      text-align: center; box-shadow: 0 0 0 2px var(--bg);
+    }
+    .g99head .bellmenu {
+      position: absolute; top: calc(100% + 10px); right: 0; z-index: 70; width: min(400px, calc(100vw - 24px));
+      display: flex; flex-direction: column; max-height: min(560px, calc(100vh - 90px));
+      background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg);
+      opacity: 0; transform: translateY(-4px) scale(.98); pointer-events: none; transition: opacity .14s, transform .14s;
+    }
+    .g99head .bellmenu.open { opacity: 1; transform: none; pointer-events: auto; }
+    /* On a phone the bell sits mid-bar, so a panel anchored to it runs off the left edge. */
+    @media (max-width: 720px) {
+      .g99head .bellmenu { position: fixed; top: calc(var(--g99head) + 6px); left: 12px; right: 12px; width: auto; }
+    }
+    .g99head .bellmenu .bhead {
+      display: flex; align-items: center; gap: 8px; padding: 14px 16px 12px; border-bottom: 1px solid var(--line); flex: none;
+    }
+    .g99head .bellmenu .bhead h3 { margin: 0; font-size: 14px; font-weight: 700; color: var(--ink); }
+    .g99head .bellmenu .bhead .pill { font: 700 10.5px/1 var(--sans); padding: 4px 7px; border-radius: 20px; background: var(--accent-soft); color: var(--accent); }
+    .g99head .bellmenu .bhead .pill[hidden], .g99head .bellbtn .count[hidden] { display: none; }
+    .g99head .bellmenu .bhead .markall {
+      margin-left: auto; border: none; background: none; color: var(--accent); font: 600 12px/1 var(--sans);
+      cursor: pointer; padding: 6px 8px; border-radius: 7px;
+    }
+    .g99head .bellmenu .bhead .markall:hover { background: var(--accent-soft); }
+    .g99head .bellmenu .bhead .markall:disabled { color: var(--muted); cursor: default; background: none; }
+    .g99head .bellmenu .blist { overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
+    .g99head .bellmenu .bgroup { border: 1px solid var(--line); border-radius: 11px; overflow: hidden; background: var(--surface); flex: none; }
+    .g99head .bellmenu .bsite {
+      display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--surface-2, var(--line-2));
+      border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 700; color: var(--ink-2); text-decoration: none;
+    }
+    .g99head .bellmenu .bsite:hover { color: var(--accent); }
+    .g99head .bellmenu .bsite .av { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; color: #fff; font: 700 10px/1 var(--sans); flex: none; }
+    .g99head .bellmenu .bsite .host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .g99head .bellmenu .bsite .n { margin-left: auto; font-weight: 600; color: var(--muted); }
+    .g99head .bellmenu a.item {
+      position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; align-items: start;
+      padding: 11px 12px 11px 14px; text-decoration: none; color: var(--ink); border-top: 1px solid var(--line);
+      transition: background .12s;
+    }
+    .g99head .bellmenu .bsite + a.item { border-top: 0; }
+    .g99head .bellmenu a.item:hover { background: var(--line-2); }
+    .g99head .bellmenu a.item.unread { background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+    .g99head .bellmenu a.item.unread:hover { background: color-mix(in srgb, var(--accent) 11%, var(--surface)); }
+    .g99head .bellmenu a.item.unread::before {
+      content: ""; position: absolute; left: 5px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--accent);
+    }
+    .g99head .bellmenu .kic { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; }
+    .g99head .bellmenu .kic svg { width: 15px; height: 15px; }
+    .g99head .bellmenu .kic.pages_pending { background: var(--warn-soft); color: var(--warn-ink); }
+    .g99head .bellmenu .kic.restyle_ready { background: var(--good-soft); color: var(--good-ink); }
+    .g99head .bellmenu .kic.upload_to_approve { background: var(--accent-soft); color: var(--accent); }
+    .g99head .bellmenu .kic.job_failed { background: var(--bad-soft); color: var(--bad-ink); }
+    .g99head .bellmenu a.item b { display: block; font-size: 13px; font-weight: 600; line-height: 1.35; }
+    .g99head .bellmenu a.item.unread b { font-weight: 700; }
+    .g99head .bellmenu a.item .msg {
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      font-size: 12px; color: var(--ink-3); margin-top: 2px; line-height: 1.45;
+    }
+    .g99head .bellmenu a.item .when { display: block; font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .g99head .bellmenu .bfoot { padding: 10px; text-align: center; font-size: 12px; color: var(--muted); flex: none; }
+    .g99head .bellmenu .none { padding: 34px 16px; text-align: center; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+    .g99head .bellmenu .none svg { width: 26px; height: 26px; color: var(--line); display: block; margin: 0 auto 8px; }
     .g99head .profile .logout {
       display: flex; align-items: center; gap: 10px; width: 100%;
       border: none; background: none; color: var(--bad, #e5484d); text-align: left;
@@ -757,6 +832,14 @@
     <div class="ttl">${esc(title)}</div>
     <button class="searchbtn" id="g99search" aria-label="Search sites and actions">${svg("search", 15)}<span>Search sites, actions…</span><kbd>⌘K</kbd></button>
     ${onBuild ? "" : `<a class="btn primary newsite" href="/dashboard">${svg("plus", 15, 2.2)}<span>New site</span></a>`}
+    <div class="bell">
+      <button class="bellbtn" id="g99bell" aria-haspopup="true" aria-expanded="false" aria-label="Reminders">${svg("bell", 17)}<span class="count" id="g99bellcount" hidden></span></button>
+      <div class="bellmenu" id="g99bellmenu" role="dialog" aria-label="Notifications">
+        <div class="bhead"><h3>Notifications</h3><span class="pill" id="g99bellunread" hidden></span>
+          <button class="markall" id="g99markall" type="button">Mark all as read</button></div>
+        <div class="blist" id="g99belllist"></div>
+      </div>
+    </div>
     <div class="profile">
       <button class="avbtn" id="g99profile" aria-haspopup="true" aria-expanded="false" aria-label="Account menu">${profileChipHtml()}</button>
       <div class="dropdown" id="g99profilemenu" role="menu">
@@ -806,6 +889,112 @@
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && profileMenu.classList.contains("open")) { setProfileMenu(false); profileBtn.focus(); }
   });
+
+  // ---- notifications bell ----
+  // Open reminders, grouped by site, newest first; 20 at a time with more loaded as
+  // the list scrolls, so the panel stays light however many pile up. Opening one
+  // marks it read before following its link; "Mark all as read" clears the badge.
+  const bellBtn = head.querySelector("#g99bell");
+  const bellMenu = head.querySelector("#g99bellmenu");
+  const bellCount = head.querySelector("#g99bellcount");
+  const bellList = head.querySelector("#g99belllist");
+  const bellUnread = head.querySelector("#g99bellunread");
+  const markAll = head.querySelector("#g99markall");
+  const PAGE = 20;
+  const KIND_ICON = {
+    pages_pending: '<path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6M7 3h7l5 5v11a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2z"/>',
+    restyle_ready: '<path stroke-linecap="round" stroke-linejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4M13 3l2.3 6.9L22 12l-6.7 2.1L13 21l-2.3-6.9L4 12l6.7-2.1L13 3z"/>',
+    upload_to_approve: '<path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12l-4 4m4-4l4 4"/>',
+    job_failed: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
+  };
+  const kic = (k) => `<span class="kic ${esc(k)}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${KIND_ICON[k] || KIND_ICON.pages_pending}</svg></span>`;
+  const bell = { items: [], next: 0, loading: false, unread: 0, open: 0 };
+
+  const badge = () => {
+    bellCount.hidden = !bell.unread;
+    bellCount.textContent = bell.unread > 99 ? "99+" : String(bell.unread);
+    bellUnread.hidden = !bell.unread;
+    bellUnread.textContent = `${bell.unread} new`;
+    markAll.disabled = !bell.unread;
+    bellBtn.setAttribute("aria-label", bell.unread ? `Notifications: ${bell.unread} unread` : "Notifications: none unread");
+  };
+  const drawBell = () => {
+    badge();
+    if (!bell.items.length && bell.next === null) {
+      bellList.innerHTML = `<div class="none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">${IC.bell}</svg>You're all caught up.<br>Nothing needs doing right now.</div>`;
+      return;
+    }
+    // Grouped by site in the order each site first appears, so a later page adds
+    // to a site's card instead of starting a second one.
+    const groups = new Map();
+    for (const r of bell.items) { if (!groups.has(r.client)) groups.set(r.client, []); groups.get(r.client).push(r); }
+    bellList.innerHTML = [...groups].map(([site, rows]) => `<section class="bgroup">
+        <a class="bsite" href="/client?key=${encodeURIComponent(site)}#alerts"><span class="av" style="background:${avatarColor(site)}">${esc(initials(site))}</span>
+          <span class="host">${esc(site)}</span><span class="n">${rows.length}</span></a>
+        ${rows.map((r) => `<a class="item${r.read ? "" : " unread"}" data-id="${r.id}" href="/client?key=${encodeURIComponent(site)}#alerts">
+          ${kic(r.kind)}<span><b>${esc(r.title)}</b>${r.message ? `<span class="msg">${esc(r.message)}</span>` : ""}
+          <span class="when">${r.updatedAt ? esc(relTime(r.updatedAt)) : ""}</span></span></a>`).join("")}
+      </section>`).join("")
+      + `<div class="bfoot" id="g99bellmore">${bell.next === null ? (bell.items.length > PAGE ? "That's everything." : "") : '<span class="spin"></span>'}</div>`;
+    const more = bellList.querySelector("#g99bellmore");
+    if (more && bell.next !== null) bellObs.observe(more);
+  };
+  const loadPage = async (reset) => {
+    if (bell.loading || (!reset && bell.next === null)) return;
+    bell.loading = true;
+    try {
+      const from = reset ? 0 : bell.next;
+      const d = await getJSON(`/api/reminders?limit=${PAGE}&offset=${from}`);
+      bell.items = reset ? (d.reminders || []) : bell.items.concat(d.reminders || []);
+      bell.next = d.nextOffset == null ? null : d.nextOffset;
+      bell.unread = d.unread || 0; bell.open = d.open || 0;
+      drawBell();
+    } catch (e) { /* the bell is optional */ }
+    bell.loading = false;
+  };
+  // Next page when the last row scrolls into view inside the panel.
+  const bellObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { bellObs.disconnect(); loadPage(false); } },
+    { root: bellList, rootMargin: "80px" });
+  // Between opens only the badge is kept fresh: one row, and the counts.
+  const refreshBadge = async () => {
+    try { const d = await getJSON("/api/reminders?limit=1"); bell.unread = d.unread || 0; bell.open = d.open || 0; badge(); } catch (e) { /* optional */ }
+  };
+  const setBell = (open) => {
+    bellMenu.classList.toggle("open", open);
+    bellBtn.setAttribute("aria-expanded", String(open));
+    if (open) loadPage(true);
+  };
+  bellBtn.onclick = (e) => { e.stopPropagation(); setBell(!bellMenu.classList.contains("open")); };
+  bellList.addEventListener("click", async (e) => {
+    const a = e.target.closest("a.item");
+    if (!a) return;
+    const r = bell.items.find((x) => String(x.id) === a.dataset.id);
+    if (!r || r.read) return;
+    e.preventDefault();
+    r.read = true; bell.unread = Math.max(0, bell.unread - 1); a.classList.remove("unread"); badge();
+    try { await postJSON("/api/reminders/read", { ids: [r.id] }); } catch (err) { /* navigating anyway */ }
+    location.href = a.href;
+  });
+  markAll.onclick = async (e) => {
+    e.stopPropagation();
+    markAll.disabled = true;
+    try {
+      await postJSON("/api/reminders/read", { all: true });
+      for (const r of bell.items) r.read = true;
+      bell.unread = 0; drawBell();
+    } catch (err) { markAll.disabled = false; toast("Could not mark them read", true); }
+  };
+  document.addEventListener("click", (e) => {
+    if (bellMenu.classList.contains("open") && !e.target.closest("#g99bellmenu, #g99bell")) setBell(false);
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && bellMenu.classList.contains("open")) { setBell(false); bellBtn.focus(); }
+  });
+  badge();
+  refreshBadge();
+  // A page that marks reminders read (the client page's Alerts) refreshes the badge through this.
+  window.G99.refreshBell = refreshBadge;
+  setInterval(() => { if (!bellMenu.classList.contains("open")) refreshBadge(); }, 60000);
 
   // ---- mobile drawer ----
   rail.id = "g99rail";

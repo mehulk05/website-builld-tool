@@ -1,0 +1,32 @@
+# Design Agent — restyle pages in the client's new design
+
+The client's website is being moved onto a new design. The design is already decided and
+written down, and the home page is already done in it. Your job: restyle the pages listed
+in `BATCH.md` so they look like they belong to the same site as the new home page.
+
+## What is in the working folder
+
+- `BATCH.md` — the pages to do in this call, one per line (`about`, `botox`, …).
+- `DESIGN.md` — the new design: colours, type, spacing, components, section patterns.
+- `out/home.html` — the home page already in the new design. **Copy its `<header>` and
+  `<footer>` exactly** (and the shared CSS), so every page has the same chrome. If there is
+  no `out/home.html`, the change is limited to some pages: keep each page's own header and
+  footer, and change only what `REQUEST.md` and `DESIGN.md` ask for.
+- `mockup/` — the designer's original files, for anything `DESIGN.md` does not answer.
+- `site/<page>.html` — each page as it is now. It carries the words, links and photos.
+
+## For each page in `BATCH.md`, write `out/<page>.html`
+
+- **Every word stays.** Same headings, paragraphs, lists, button labels, FAQ questions
+  and answers, form labels — same words, same order, same spelling and punctuation. Do
+  not add, drop, shorten, merge or rewrite anything. A program compares the visible text
+  of `site/<page>.html` and `out/<page>.html`; a page whose text differs is discarded.
+- **Every link stays** (same `href`) and **every photo stays** (same `src` and `alt`).
+- **The look comes from the new design**: use `DESIGN.md` and `out/home.html` for colours,
+  fonts, spacing and components. Match each section of the page to the closest section
+  pattern in the design. Do not keep any colour, font or component style from the old page.
+- Header and footer: copied from `out/home.html`, not re-invented.
+- One self-contained HTML document per page, like `out/home.html`.
+
+Do the pages one after another and write each file as soon as it is finished. Write only
+into `out/`. If a page cannot be done, skip it and continue with the next.

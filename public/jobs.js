@@ -20,7 +20,12 @@ let loadingMore = false;
 // isActiveJob guards against a stale awaitingApproval flag on a run that has
 // already ended — a finished job can't be waiting for you.
 const needsYou = (j) => j.awaitingApproval && !j.approved && isActiveJob(j);
-const title = (j) => j.editSummary || (j.payload && j.payload.prompt) || (j.type === "edit" ? "Website edit" : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : "Build " + j.businessName);
+// Named by what the run does. Everything unnamed used to read "Build <client>",
+// which made a restyle or a page build look like a second beta build.
+const NAMED = { restyle: "Restyle from mockup", "restyle-ship": "Ship the new design", "build-pages": "Build missing pages",
+  services: "Service pages", enhancement: "Designer upload" };
+const title = (j) => j.editSummary || (j.payload && j.payload.prompt) || (j.type === "edit" ? "Website edit" : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName
+  : NAMED[j.type] ? NAMED[j.type] + " — " + j.businessName : "Build " + j.businessName);
 
 // Client info the onboarding form brought with it: the build target from the
 // HubSpot deal, plus when the submission actually arrived. Shown on every row so

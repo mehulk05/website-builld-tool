@@ -1,0 +1,73 @@
+# Design Agent — step 1: read the mockup, write the brief, restyle the home page
+
+A designer made a new mockup for this client's website. The beta site was built in an
+older design. Your job in this step: understand the mockup completely, write down its
+design so that every other page can be made in it, and restyle the home page.
+
+## What is in the working folder
+
+- `REQUEST.md` — who asked, and anything they said about the design (it may be empty).
+- `mockup/` — the designer's files: HTML, CSS, JS, images. Open the HTML files and the
+  CSS they load. The CSS is the truth about colours, fonts and spacing; the HTML is the
+  truth about layout and components. If a page loads JS that builds the page, read it.
+  **If `mockup/` is empty**, there is no mockup: the new design is described in words in
+  `REQUEST.md` ("make it red", "more modern, rounded cards"). Then keep everything about
+  the current design (`site/home.html`) that the request does not change, and change
+  exactly what it asks, consistently across every component.
+- `site/` — the beta site's current pages, one HTML file each (`home.html`, `about.html`,
+  `botox.html`, …). These carry the words, links and photos that must survive.
+
+## 1. Write `out/DESIGN.md`
+
+A brief another designer could rebuild the look from without seeing the mockup:
+
+- **Colours** — every colour the mockup uses, as hex, each with its job (page background,
+  text, headings, primary button, button hover, accent, borders, dark bands, footer).
+- **Type** — font families (and the Google Fonts URL if the mockup loads one), the size,
+  weight, line height and letter spacing of H1, H2, H3, body, small text, buttons, nav.
+- **Spacing and shape** — section padding, content width, grid gaps, corner radius,
+  shadows, border styles.
+- **Components** — header (logo position, nav style, CTA), hero, buttons (primary and
+  secondary), cards, lists, FAQ, testimonial, CTA band, footer. For each: what it looks
+  like and the CSS that makes it so.
+- **Section patterns** — the section layouts the mockup uses (split image/text, three
+  cards, full-bleed band, …) and when each is used.
+- **Motion** — hover and scroll effects, if any.
+
+Quote real values from the CSS. Do not describe what you imagine; describe what is there.
+
+## 1b. Only when `mockup/` is empty: write `out/SCOPE.json`
+
+A request in words may be about the whole site ("make it navy") or about particular pages
+("on the About page, make the hero dark"). Decide which, from `REQUEST.md`:
+
+- If it names particular pages, write `{"pages": ["about"]}` with the file names from
+  `site/` (without `.html`) of exactly those pages. Restyle only those pages; every other
+  page stays as it is.
+- If it is about the whole site, or you are not sure, write `{"pages": "all"}`.
+
+With a mockup there is no scope: a new mockup is a new design for every page, so skip this.
+
+## 2. Write `out/home.html` — the home page, restyled
+
+(Skip this step when `out/SCOPE.json` lists pages and `home` is not one of them — then the
+home page must not change.)
+
+Take `site/home.html` and rebuild its look in the mockup's design. Rules:
+
+- **Every word stays.** Headings, paragraphs, button labels, nav labels, footer text,
+  form labels — same words, same order, same spelling and punctuation. Do not add a word,
+  drop a word, shorten, merge or rewrite anything. This is checked by a program and a page
+  whose text changed is thrown away.
+- **Every link stays** (same `href`), **every photo stays** (same `src`, same `alt`).
+- **Everything visual comes from the mockup**: colours, fonts, spacing, components,
+  section layout, header and footer design. You may reorder nothing, but you may change
+  how each section is laid out (e.g. text-left/image-right vs stacked) to match the mockup.
+- Keep it one self-contained HTML document: `<!doctype html>`, a `<style>` block (or the
+  mockup's CSS inlined), Google Fonts `<link>` if needed. No build step, no local files
+  outside what is already referenced.
+- The header and the footer you write here are copied onto every other page, so make
+  them complete.
+
+Write only the two files `out/DESIGN.md` and `out/home.html`. Do not change `mockup/` or
+`site/`.
