@@ -17009,7 +17009,7 @@ const PRE_RELEASE_CHECKLIST = [
     labels: ["Pages from the live site"], slugs: ["missing-pages"] },
   { key: "urls", title: "URL Structure",
     task: "Check that every service page's web address includes the location.",
-    verify: "Service page addresses read service-name-in-city-state, for example /botox-in-raleigh-nc. Only service pages are checked — not About, Contact, Blog or other pages.",
+    verify: "Service page addresses read service-name-in-city-state, for example /botox-in-raleigh-nc. A business with several locations has a plain page for each service (/botox) plus one page per location (/botox-in-location1, /botox-in-location2 …) — that is correct, not duplication. Only service pages are checked — not About, Contact, Blog or other pages.",
     fix: "If a service page's address has no location, add it, and send the old address to the new one.",
     labels: ["Location + URL structure"], slugs: ["url-structure"] },
   { key: "links", title: "Internal Links",
@@ -17415,13 +17415,29 @@ function findingsUrlStructure(pages, facts, serviceList) {
     if (!byBase.has(p.base)) byBase.set(p.base, []);
     byBase.get(p.base).push(p);
   }
+  // The Growth99 multi-location convention: every service has a plain page the
+  // menu links to (/botox) AND one page per location (/botox-in-location1,
+  // /botox-in-location2, ...). The per-location copies are intended, never
+  // duplicates. So two things can be missing: the plain page, and a location.
+  // A missing location is a question, not a certainty — a service may really
+  // not be offered everywhere — so it is put to a person, never created.
   const bare = new Set(parsed.filter((p) => !p.location).map((p) => p.base));
   for (const [base, group] of byBase) {
     const withLoc = group.filter((p) => p.location);
     if (withLoc.length && !bare.has(base)) {
       out.push(prFinding("url-structure", "medium", withLoc[0].slug,
         `"${base}" has ${withLoc.length} location page(s) but no location-free page for the menu`,
-        { found: withLoc.map((p) => "/" + p.slug).join(", ").slice(0, 120), expected: `/${base}`, fix: "proposed" }));
+        { found: withLoc.map((p) => "/" + p.slug).join(", ").slice(0, 120), expected: `/${base}`, fix: "proposed",
+          plain: `/${base} is missing — the menu needs one plain page for this service, next to its location pages` }));
+    }
+    const have = new Set(withLoc.map((p) => p.location));
+    const missing = locations.filter((l) => !have.has(l));
+    // Only for a real service: one with a location page or its own plain page.
+    if (missing.length && (withLoc.length || bare.has(base))) {
+      out.push(prFinding("url-structure", "medium", base,
+        `"${base}" has no page for ${missing.join(", ")}`,
+        { found: `/${base}`, expected: missing.map((l) => `/${base}-in-${l}`).join(", ").slice(0, 160), fix: "proposed",
+          plain: `${missing.map((l) => `/${base}-in-${l}`).join(", ")} ${missing.length === 1 ? "is" : "are"} missing — check whether this service is offered there` }));
     }
   }
   return { findings: out, renames: [], mode: "multi", detail: `${locations.length} locations (${locations.slice(0, 4).join(", ")}) · ${services.length} service page(s)` };
@@ -19701,7 +19717,7 @@ function plainResult(job, t, findings) {
 function plainFinding(f) {
   const page = f.page && !/^\(/.test(f.page) ? f.page : "";
   switch (f.task) {
-    case "url-structure": return `${f.found || "/" + page} → should be ${f.expected || "the same address with the location"}`;
+    case "url-structure": return f.plain || `${f.found || "/" + page} → should be ${f.expected || "the same address with the location"}`;
     case "internal-links": return `${f.found} does not exist${page ? ` (linked from ${page})` : " (linked from the menu)"}`;
     case "contact-details": return `${f.message}${f.found ? `: ${f.found}` : ""}`;
     case "pagespeed": return /did not complete|score is/i.test(f.message) ? "" : `To speed it up: ${f.message}`;
