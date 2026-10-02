@@ -91,6 +91,22 @@ const post = async (body) => {
     } finally { delete process.env.TED_ACT_ON_COMMENTS; }
   });
   await t("Assign to AI ticked later still starts the work", () => assert.strictEqual(S.tedWebhookSkip(updated(["aiAssigned"])), ""));
+  // Production TED stores "Subtask updated" as SUBTASK_UPDATED (2 Oct); its
+  // fields may sit under `trigger` like SUBTASK_CREATED's, or under `data`.
+  const subUpdated = (where, fields, ai) => ({ event: "SUBTASK_UPDATED",
+    [where]: { subtaskId: "74044", parentTaskId: "13540", parentTemplateKey: "beta_site.revision_cycle",
+      ...(fields ? { changedFields: fields } : {}), ...(ai === undefined ? {} : { aiAssigned: ai }) } });
+  await t("SUBTASK_UPDATED: a title or date edit is answered for free", () => {
+    assert.match(S.tedWebhookSkip(subUpdated("trigger", ["title", "dueDate"])), /only title, dueDate changed/);
+    assert.match(S.tedWebhookSkip(subUpdated("data", ["status"])), /only status changed/);
+  });
+  await t("SUBTASK_UPDATED: Assign to AI ticked goes on", () => {
+    assert.strictEqual(S.tedWebhookSkip(subUpdated("trigger", ["aiAssigned"], true)), "");
+    assert.strictEqual(S.tedWebhookSkip(subUpdated("data", ["description"])), "");
+  });
+  await t("SUBTASK_UPDATED: AI switched off is not acted on", () => assert.match(S.tedWebhookSkip(subUpdated("trigger", null, false)), /not assigned to AI/));
+  await t("SUBTASK_UPDATED with no field list goes on (the run's own guards decide)", () => assert.strictEqual(S.tedWebhookSkip(subUpdated("trigger", null)), ""));
+  await t("SUBTASK_UPDATED: the sub-task id is read from trigger.subtaskId", () => assert.strictEqual(S.tedSubtaskIdFromPayload(subUpdated("trigger", ["title"])).taskId, "74044"));
   await t("the sub-task id in a comment event is data.id", () => assert.strictEqual(S.tedSubtaskIdFromPayload(commented("Priya OS")).taskId, "45217"));
   await t("\"Assign to AI\" unticked is not", () => assert.match(S.tedWebhookSkip(updated(["aiAssigned"], false)), /not assigned/));
   await t("an update that does not say what changed is looked at", () => {
