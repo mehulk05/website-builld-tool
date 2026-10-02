@@ -7991,6 +7991,8 @@ const HISTORY = require("./lib/history/record");
 const HISTORY_DB = require("./lib/history/db");
 const HISTORY_PREVIEW = require("./lib/history/preview");
 const REVISIONS = require("./lib/history/revisions");
+// Writer-model vs Claude site copy, per section (PLAN.md, Writer content plan).
+const CONTENT_PACK = require("./lib/content/pack");
 // The designer round trip. Kept in three files because they are three
 // different kinds of risk: upload reads untrusted bytes, unpack writes them to
 // disk, validate decides whether they may reach a client's repository.
@@ -11096,8 +11098,40 @@ async function runJob(job) {
       const guidelines = { enabled: require("./lib/sitegen/guidelines.js").guidelinesEnabled(job.payload), answers: A };
       // What the writer was given and where each part came from, for the job page.
       job.contentSources = contentSourcesOf({ guidelines, client: agentClient, pages: ["index", "services", "about", "contact"], services: knownServices, answers: A, referenceUrl, layoutUrl: layoutRefUrl && layoutRefUrl !== liveUrl ? layoutRefUrl : "" });
+      // Who writes the copy (lib/content/pack.js): claude = unchanged; shadow =
+      // Writer + Claude both write every section in the background, stored for the
+      // comparison page, build untouched; writer-first = Writer per section, Claude
+      // where it fails the fact gate, handed to the agent as the copy to use.
+      const contentMode = CONTENT_PACK.resolveMode(job.payload);
+      job.contentMode = { ...contentMode, sections: 0, writer: 0, edited: 0, claude: 0 };
+      job.contentSpecs = { part: "core" };
       saveJobs();
+      const contentPack = contentMode.mode === "claude" ? undefined : async (siteText) => {
+        const clientKey = HISTORY_DB.clientKey(job.liveUrl || "");
+        const run = () => CONTENT_PACK.runContentPack({
+          mode: contentMode.mode, answers: (job.payload && job.payload.answers) || A, siteText, part: "core",
+          log: (m) => console.log(`[content ${job.draftId}] ${m}`),
+          onSection: async (row) => {
+            job.contentMode.sections++;
+            if (row.usedSource === "writer") job.contentMode.writer++;
+            if (row.usedSource === "edited") job.contentMode.edited++;
+            if (row.usedSource === "claude") job.contentMode.claude++;
+            await HISTORY_DB.saveContentSection({ draftId: job.draftId, clientKey, ...row });
+          },
+        });
+        if (contentMode.mode === "shadow") {
+          // Not awaited: shadow must cost the build nothing. Errors only reach the log.
+          run().then((r) => { job.contentFacts = r.facts; saveJobs(); }, (e) => console.error(`[content ${job.draftId}] shadow failed: ${e.message}`));
+          return null;
+        }
+        jobStep(job, 2, "running", "Writing site copy (Writer first; Claude aligns what fails the rules)…");
+        const r = await run();
+        job.contentFacts = r.facts;   // kept for the comparison page's "Score" button
+        saveJobs();
+        return { sections: r.sections, pack: r.pack };
+      };
       const ag = await generateAgentSite({
+        contentPack,
         liveUrl, referenceUrl: layoutRefUrl, referenceUrl2: layoutRefUrl2,
         siteDir, client: agentClient, services: knownServices,
         guidelines,
@@ -11178,6 +11212,9 @@ async function runJob(job) {
       try {
         if (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered) {
           const svcJob = enqueueServicesJob({ parentDraftId: job.draftId, businessName: job.businessName, answers: A, referenceUrl,
+            // Same copy mode as the core pages (lib/content/pack.js). The service pack
+            // reuses the core build's scraped site text, read from the parent job.
+            contentSource: (job.contentMode && job.contentMode.mode) || (job.payload || {}).contentSource || undefined,
             businessId: job.businessId || null, betaSiteRepo: job.repo || null, betaSiteUrl: job.liveUrl || null,
             testRun: (job.payload || {}).testRun === true });
           job.servicesJobId = svcJob.draftId;   // so the build's own page can link to it
@@ -14810,6 +14847,41 @@ async function runServicesJob(job) {
     job.contentSources = contentSourcesOf({ guidelines, client, pages: services.map((s) => s.slug), services, answers: A, referenceUrl: "" });
     { const parent = JOBS.get(P.parentDraftId); if (parent) parent.serviceContentSources = job.contentSources; }
     saveJobs();
+    // Service-page copy, same flow as the core pages: Writer first, Claude aligns
+    // what breaks the rules, fresh Claude only when the Writer gave nothing.
+    // A failure here leaves the agent writing its own copy, never fails the job.
+    const contentMode = CONTENT_PACK.resolveMode(P);
+    job.contentMode = { ...contentMode, sections: 0, writer: 0, edited: 0, claude: 0 };
+    if (contentMode.mode !== "claude") {
+      try {
+        const parent = JOBS.get(P.parentDraftId);
+        const siteText = (parent && parent.contentFacts && parent.contentFacts.siteText) || "";
+        const svcList = services.map((sv) => ({ name: sv.name, slug: sv.slug }));
+        job.contentSpecs = { part: "services", services: svcList };
+        const clientKey = HISTORY_DB.clientKey(P.betaSiteUrl || (parent && parent.liveUrl) || "");
+        const run = () => CONTENT_PACK.runContentPack({
+          mode: contentMode.mode, answers: A, siteText, part: "services", services: svcList,
+          log: (m) => console.log(`[content ${job.draftId}] ${m}`),
+          onSection: async (row) => {
+            job.contentMode.sections++;
+            if (row.usedSource === "writer") job.contentMode.writer++;
+            if (row.usedSource === "edited") job.contentMode.edited++;
+            if (row.usedSource === "claude") job.contentMode.claude++;
+            await HISTORY_DB.saveContentSection({ draftId: job.draftId, clientKey, ...row });
+          },
+        });
+        if (contentMode.mode === "shadow") {
+          run().then((cp) => { job.contentFacts = cp.facts; saveJobs(); }, (e) => console.error(`[content ${job.draftId}] shadow failed: ${e.message}`));
+        } else {
+          jobStep(job, 1, "running", `Writing copy for ${services.length} service page(s) (Writer first; Claude aligns what fails the rules)…`);
+          mirrorToParent(job, "running", `Writing copy for ${services.length} service page(s)…`);
+          const cp = await run();
+          job.contentFacts = cp.facts;
+          client.contentPack = { sections: cp.sections, pack: cp.pack };
+        }
+        saveJobs();
+      } catch (e) { console.warn(`[services ${job.draftId}] content pack skipped (non-fatal): ${e.message}`); }
+    }
     const r = await buildSiteAgent({
       tokens, client,
       guidelines,
@@ -21184,6 +21256,9 @@ const server = http.createServer(async (req, res) => {
         // Engine + output format overrides ride the webhook payload (used by
         // GitOps-format repos; absent for normal builds → theme).
         engine: body.engine || undefined,
+        // Who writes the site copy: claude | shadow | writer-first (lib/content/pack.js).
+        // Absent → CONTENT_SOURCE env → claude.
+        contentSource: body.contentSource || body.content_source || undefined,
         output_format: body.output_format || body.outputFormat || undefined,
         // testRun: build and preview only: no GitHub push, no TED, no product service (isTestRun).
         testRun: body.testRun === true || undefined,
@@ -22033,8 +22108,14 @@ const server = http.createServer(async (req, res) => {
     }
     // Retry a finished job — re-enqueue the same payload as a fresh job.
     if (p === "/api/job-retry" && req.method === "POST") {
-      const { id } = JSON.parse(await readBody(req) || "{}");
+      const { id, contentSource } = JSON.parse(await readBody(req) || "{}");
       const j = JOBS.get(id); if (!j) return json(res, 404, { error: "job not found" });
+      // "Re-run with Writer first" etc.: the override rides on the new job's payload only.
+      if (contentSource !== undefined && j.type === "build") {
+        if (contentSource && !CONTENT_PACK.MODES.includes(contentSource)) return json(res, 400, { error: "contentSource must be one of " + CONTENT_PACK.MODES.join(", ") });
+        const nj = enqueueJob({ ...j.payload, contentSource: contentSource || undefined }).job;
+        return json(res, 202, { ok: true, jobId: nj.draftId });
+      }
       const nj = j.type === "edit" ? enqueueEditJob({ ...j.payload, jobId: "edit-" + Date.now() })
         : j.type === "restore" ? enqueueRestoreJob({ ...j.payload, jobId: "restore-" + Date.now() })
         : j.type === "seo" ? enqueueSeoJob({ ...j.payload, jobId: "seo-" + Date.now() })
@@ -22066,7 +22147,7 @@ const server = http.createServer(async (req, res) => {
     }
     // Patch editable fields on a job record: repo, liveUrl, existingWebsite, and answers array.
     if (p === "/api/job-update" && req.method === "POST") {
-      const { id, repo, liveUrl, existingWebsite, answers, stitchKeyOverride, andRerun } = JSON.parse(await readBody(req) || "{}");
+      const { id, repo, liveUrl, existingWebsite, answers, stitchKeyOverride, contentSource, andRerun } = JSON.parse(await readBody(req) || "{}");
       const j = JOBS.get(id); if (!j) return json(res, 404, { error: "job not found" });
       j.payload = j.payload || {};
       // j.repo/j.liveUrl are the CURRENT run's own display fields — but a retry re-enqueues
@@ -22078,11 +22159,53 @@ const server = http.createServer(async (req, res) => {
       if (existingWebsite !== undefined) j.payload.existingWebsite = existingWebsite || null;
       if (answers !== undefined) j.payload.answers = answers;
       if (stitchKeyOverride !== undefined) j.payload.stitchKeyOverride = stitchKeyOverride || null;
+      if (contentSource !== undefined) {
+        if (contentSource && !CONTENT_PACK.MODES.includes(contentSource)) return json(res, 400, { error: "contentSource must be one of " + CONTENT_PACK.MODES.join(", ") });
+        j.payload.contentSource = contentSource || undefined;
+      }
       saveJobs();
       if (!andRerun) return json(res, 200, { ok: true });
       if (j.type !== "build") return json(res, 400, { error: "only a build job's data can be saved-and-rerun this way" });
       const nj = enqueueJob(j.payload).job;
       return json(res, 202, { ok: true, jobId: nj.draftId });
+    }
+    // Writer vs Claude copy for one build (content_sections, migrations/007).
+    if (p === "/api/job-content" && req.method === "GET") {
+      const id = u.searchParams.get("id") || "";
+      const j = JOBS.get(id);
+      const rows = await HISTORY_DB.listContentSections(id);
+      if (!rows.length && !(await HISTORY_DB.reachable())) return json(res, 503, { error: "history database unreachable" });
+      return json(res, 200, {
+        job: j ? { draftId: j.draftId, businessName: j.businessName, liveUrl: j.liveUrl, status: j.status,
+          existingWebsite: (j.payload || {}).existingWebsite || "", contentMode: j.contentMode || null,
+          canScore: !!j.contentFacts } : { draftId: id },
+        defaultMode: CONTENT_PACK.resolveMode({}).mode,
+        // Field order + word limit per section, for the page (same specs the build used).
+        limits: j && j.contentFacts ? Object.fromEntries(require("./lib/content/pack-schema.js").sectionsFor(j.contentFacts, j.contentSpecs || {})
+          .map((sp) => [sp.id, require("./lib/content/pack-schema.js").textsOf(sp, {}).map(([path, , max]) => [path, max])])) : {},
+        rows,
+      });
+    }
+    // Blind-judge every section of one build (Claude + Gemini). Two model calls per
+    // section, so it runs on request, in the background; the page polls job-content.
+    if (p === "/api/job-content-score" && req.method === "POST") {
+      const { id } = JSON.parse(await readBody(req) || "{}");
+      const j = JOBS.get(id);
+      if (!j || !j.contentFacts) return json(res, 400, { error: "no stored facts for this job — only builds run with shadow or writer-first can be scored" });
+      const rows = (await HISTORY_DB.listContentSections(id)).filter((r) => r.writer_content && r.claude_content);
+      if (!rows.length) return json(res, 400, { error: "no section has both a Writer and a Claude version to compare" });
+      const { judgeBoth } = require("./lib/content/judge.js");
+      const { sectionsFor } = require("./lib/content/pack-schema.js");
+      const specs = sectionsFor(j.contentFacts, j.contentSpecs || {});
+      (async () => {
+        for (const r of rows) {
+          const spec = specs.find((s) => s.id === r.section_id);
+          if (!spec) continue;
+          try { await HISTORY_DB.saveContentScores(r.id, await judgeBoth(spec, j.contentFacts, r.writer_content, r.claude_content)); }
+          catch (e) { console.error(`[content ${id}] scoring ${r.section_id} failed: ${e.message}`); }
+        }
+      })();
+      return json(res, 202, { ok: true, sections: rows.length });
     }
     // Return Stitch key list for the admin key-picker UI (admin-only route).
     if (p === "/api/stitch-keys" && req.method === "GET") {
@@ -22610,6 +22733,8 @@ const server = http.createServer(async (req, res) => {
     if (p === "/clients.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "clients.js")));
     if (p === "/scan" || p === "/scan.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "scan.html")));
     if (p === "/scan.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "scan.js")));
+    if (p === "/content" || p === "/content.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "content.html")));
+    if (p === "/content.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "content.js")));
     if (p === "/coverage" || p === "/coverage.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "coverage.html")));
 
     if (p === "/coverage.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "coverage.js")));
