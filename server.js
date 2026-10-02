@@ -6645,6 +6645,16 @@ function tedWebhookSkip(body) {
   const b = body && typeof body === "object" ? body : {};
   const evt = String(b.event || b.eventType || b.type || "").toUpperCase();
   const d = b.data && typeof b.data === "object" ? b.data : {};
+  // Follow-up comments are not acted on (decided 2 Oct): a revision runs from
+  // the subtask itself — created, or "Assign to AI" ticked — never from a
+  // comment added afterwards. So every TASK_COMMENT_ADDED, including the ones
+  // this tool's own comments produce, is answered here without a TED call.
+  // TED_ACT_ON_COMMENTS=on brings people's comments back; the tool's own
+  // ("AI Agent") are skipped either way.
+  if (evt === "TASK_COMMENT_ADDED") {
+    if (/^ai[ _-]?agent$/i.test(String(d.commentAuthor || "").trim())) return "a comment the tool itself posted";
+    if (String(process.env.TED_ACT_ON_COMMENTS || "").toLowerCase() !== "on") return "follow-up comments are not acted on";
+  }
   if (evt !== "TASK_UPDATED") return "";
   if (d.aiAssigned === false) return "not assigned to AI";
   const changed = Array.isArray(d.changedFields) ? d.changedFields.map(String) : null;
