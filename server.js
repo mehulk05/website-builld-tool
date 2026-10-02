@@ -9096,7 +9096,11 @@ let DESIGN_AGENT = null;
 function designAgent() {
   return DESIGN_AGENT ||= DESIGN_AGENT_KIT.createDesignAgent({
     claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
-    db: HISTORY_DB, jobStep, saveJobs,
+    db: HISTORY_DB,
+    // Wrap jobStep so a TED-linked design job streams its live steps back to the TED card
+    // (the request's events endpoint), the same way the Content Agent shows per-step progress.
+    jobStep: (job, i, status, detail) => { jobStep(job, i, status, detail); tedDesignStepCallback(job); },
+    saveJobs,
     unpack: (buf, dir) => ARTIFACT_UNPACK.unpack(buf, dir),
     fetchText: async (url) => {
       try {
@@ -9123,6 +9127,21 @@ function designAgent() {
   });
 }
 
+// Stream the design job's live steps to the TED card (fire-and-forget). TED stores the snapshot
+// and shows which step is running; it posts no comment for these, so they are not spammy.
+function tedDesignStepCallback(job) {
+  const ted = job && job.payload && job.payload.ted;
+  if (!ted || !ted.callbackUrl) return;
+  try {
+    const u = new URL(ted.callbackUrl);
+    if (u.origin !== new URL(TED_BASE).origin) return;
+    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status }));
+    tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "running", jobId: job.draftId, steps }) })
+      .catch(() => { /* a dropped step update is cosmetic — the final callback still lands */ });
+  } catch (e) { /* ignore */ }
+}
+
 // TED's half of @TED Design Agent. The webhook carries a request id only; the
 // work (instruction + zip) is read back from TED with this tool's token, so a
 // forged webhook can start at most what a person already asked for in TED.
@@ -9131,9 +9150,10 @@ async function tedDesignCallback(ted, job, outcome) {
     if (new URL(ted.callbackUrl).origin !== new URL(TED_BASE).origin) throw new Error("callback is not on TED");
     const preview = outcome.previewUrl ? G99_TOOL_PUBLIC_URL + outcome.previewUrl : undefined;
     const u = new URL(ted.callbackUrl);
+    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status }));
     await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: outcome.status, jobId: job.draftId, previewUrl: preview,
-        pages: outcome.pages, message: outcome.message || "" }) });
+        pages: outcome.pages, steps, message: outcome.message || "" }) });
   } catch (e) { console.warn(`design-agent: TED callback for ${job.draftId} failed:`, e.message); }
 }
 
