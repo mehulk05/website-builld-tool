@@ -3863,12 +3863,37 @@ const titleFromPath = (p) => p === "/" ? "Home"
 async function crawlSiteInventory(siteUrl) {
   const origin = (() => { try { return new URL(siteUrl).origin; } catch (e) { return null; } })();
   if (!origin) throw new Error("bad url");
-  const get = async (u) => {
+  // Many client sites sit behind a bot wall that answers this server's requests with 403 (ruma.com:
+  // 59 pages in its sitemap, 1 found, coverage "100%"). Ask like a browser first; when refused, read
+  // the same URL through a real Chrome — the route the build's own crawl already uses for these
+  // sites. One browser per crawl, opened only if needed, always closed.
+  const { BROWSER_HEADERS } = require("./lib/designgen");
+  let browser = null, page = null;
+  const refused = [];
+  const viaBrowser = async (u) => {
     try {
-      const r = await fetch(u, { redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
-      return r.ok ? await r.text() : "";
+      if (!page) {
+        const { chromium } = require("playwright");
+        browser = await chromium.launch();
+        page = await browser.newPage({ userAgent: BROWSER_HEADERS["User-Agent"], locale: "en-US" });
+      }
+      const r = await page.goto(u, { waitUntil: "domcontentloaded", timeout: 45000 });
+      return r && r.ok() ? await r.text() : "";   // the raw body: a sitemap's XML, not Chrome's rendering of it
     } catch (e) { return ""; }
   };
+  const get = async (u) => {
+    let why;
+    try {
+      const r = await fetch(u, { redirect: "follow", headers: BROWSER_HEADERS });
+      if (r.ok) return await r.text();
+      if (![403, 429, 503].includes(r.status)) return "";   // 404 and friends: the URL really is not there
+      why = `HTTP ${r.status}`;
+    } catch (e) { why = e.message; }
+    const text = await viaBrowser(u);
+    refused.push({ url: u, why, browser: !!text });
+    return text;
+  };
+  try {
   const locsOf = (xml) => (xml.match(/<loc>([^<]+)<\/loc>/g) || []).map((m) => m.replace(/<\/?loc>/g, "").trim());
   const pages = new Map();                     // path -> { path, source }
   const add = (u, source) => {
@@ -3908,7 +3933,14 @@ async function crawlSiteInventory(siteUrl) {
     const sec = classifyPage(x.path, x.source);
     return { ...x, section: sec.key, sectionLabel: sec.label, scope: sec.scope, title: titleFromPath(x.path) };
   });
-  return { origin, discoveredVia, sitemaps: sitemaps.length, total: list.length, pages: list };
+  // blocked: the site refused us and the browser could not get past it either, so the list is
+  // missing pages we were not allowed to see.
+  const blocked = refused.some((x) => !x.browser);
+  if (refused.length) console.log(`crawl ${origin}: ${refused.length} request(s) refused (${refused[0].why}) — ${refused.filter((x) => x.browser).length} read through a browser${blocked ? ", the rest stayed blocked" : ""}`);
+  return { origin, discoveredVia, sitemaps: sitemaps.length, total: list.length, pages: list, refused: refused.length, blocked };
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
 }
 
 // Match what exists against what we've built. Deliberately conservative: a page
@@ -9080,7 +9112,9 @@ async function remindPagesPending(key, betaUrl, t, business) {
   if (!left) return unremind({ clientKey: key, kind: "pages_pending" });
   return remind({ clientKey: key, kind: "pages_pending",
     title: `Beta site is ready — ${left} page${left === 1 ? "" : "s"} still to build`,
-    message: `${t.built} of ${t.total != null ? t.total : t.pages} pages are on the beta site (${t.coveragePct}%). Build the rest from the scan.`,
+    message: t.incomplete
+      ? `The live site blocked part of the scan, so the page list is incomplete — ${t.built} of ${t.total != null ? t.total : t.pages} pages found are on the beta site. Re-run the scan before trusting the count.`
+      : `${t.built} of ${t.total != null ? t.total : t.pages} pages are on the beta site (${t.coveragePct}%). Build the rest from the scan.`,
     link: scanLink(betaUrl, business), meta: { built: t.built, total: t.total, missing: t.missing, partial: t.partial, business: business || "" } });
 }
 
@@ -9179,6 +9213,34 @@ async function tedDesignCallback(ted, job, outcome) {
 
 // Ship an approved restyle: the same gitops push the service-pages job uses,
 // pages only (each restyled page carries its own header, footer and styles).
+// Queue the push of a finished restyle. Shared by the Studio's Ship button and TED's Approve, so
+// both carry the TED request along (a restyle TED asked for reports its ship back to TED, whoever
+// clicked) and a second click while one is in flight reuses it instead of pushing twice.
+function queueRestyleShip(src) {
+  const inFlight = [...JOBS.values()].find((j) => j.type === "restyle-ship" && j.payload
+    && j.payload.restyleJobId === src.draftId && (j.status === "queued" || j.status === "running"));
+  if (inFlight) return inFlight;
+  const ted = (src.payload && src.payload.ted) || undefined;
+  const job = { type: "restyle-ship", draftId: `restyle-ship-${Date.now()}`, businessName: src.businessName,
+    status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
+    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted },
+    error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
+  JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+  return job;
+}
+
+// Tell TED how an approved ship ended. Status and message only: the card keeps the restyle's own
+// steps, which a one-step ship snapshot would otherwise replace.
+async function tedShipCallback(ted, job) {
+  try {
+    if (new URL(ted.callbackUrl).origin !== new URL(TED_BASE).origin) throw new Error("callback is not on TED");
+    const u = new URL(ted.callbackUrl);
+    await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: job.status === "done" ? "shipped" : "failed", jobId: job.draftId,
+        message: job.status === "done" ? "" : String(job.error || "the push did not finish") }) });
+  } catch (e) { console.warn(`design-agent: TED ship callback for ${job.draftId} failed:`, e.message); }
+}
+
 async function runRestyleShip(job) {
   const P = job.payload;
   const STEP = 0;
@@ -9218,6 +9280,7 @@ async function runRestyleShip(job) {
   }
   job.finishedAt = new Date().toISOString();
   saveJobs();
+  if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
 }
 
 // The @TED Content Agent (lib/ted/content-agent). Built on first use because the
@@ -22447,12 +22510,32 @@ const server = http.createServer(async (req, res) => {
       const body = JSON.parse(await readBody(req) || "{}");
       const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
       if (!src || !["restyle", "build-pages"].includes(src.type) || !src.restyle) return json(res, 404, { error: "no finished restyle or page build with that id" });
-      const job = { type: "restyle-ship", draftId: `restyle-ship-${Date.now()}`, businessName: src.businessName,
-        status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
-        repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey },
-        error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
-      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      const job = queueRestyleShip(src);
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
+    }
+    // @TED Design Agent, Approve: TED says "request N is approved". Like ted-design below, the
+    // webhook carries only the id and the facts are read back from TED with this tool's token —
+    // TED cannot send the admin key, and a forged call can ship only what TED already marked
+    // "shipping" (a person clicked Approve), and only the restyle TED recorded for that request.
+    if (p === "/api/webhook/ted-ship" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set — cannot read the request from TED" });
+      const requestId = Number(body.requestId);
+      if (!Number.isInteger(requestId) || requestId <= 0) return json(res, 400, { error: "requestId is required" });
+      try {
+        const work = await tedFetchJson(`/api/design-agent/requests/${requestId}/work`);
+        if (work.status !== "shipping") return json(res, 409, { error: `request ${requestId} is "${work.status}", not approved for shipping` });
+        const src = work.buildJobId && (JOBS.get(work.buildJobId) || await HISTORY_DB.readJobRun(work.buildJobId));
+        if (!src || !["restyle", "build-pages"].includes(src.type) || !src.restyle) return json(res, 404, { error: `request ${requestId} has no finished restyle to ship` });
+        const ted = src.payload && src.payload.ted;
+        if (!ted || Number(ted.requestId) !== requestId) return json(res, 409, { error: `restyle ${src.draftId} does not belong to request ${requestId}` });
+        const job = queueRestyleShip(src);
+        return json(res, 202, { ok: true, jobId: job.draftId });
+      } catch (e) {
+        console.warn(`ted-ship webhook: request ${requestId}: ${e.message}`);
+        return json(res, e.status || 502, { error: e.message });
+      }
     }
     // @TED Design Agent: TED says "request N is ready"; the work is read back from TED.
     if (p === "/api/webhook/ted-design" && req.method === "POST") {
@@ -22857,7 +22940,7 @@ const server = http.createServer(async (req, res) => {
           const t = scans.get(HISTORY_DB.clientKey(r.betaSite || ""));
           if (!t) continue;
           r.pagesPlanned = t.pages; r.pagesBuilt = t.built; r.pagesPending = t.missing;
-          r.pagesPartial = t.partial; r.coveragePct = t.coveragePct; r.scannedAt = t.scannedAt;
+          r.pagesPartial = t.partial; r.coveragePct = t.incomplete ? null : t.coveragePct; r.scannedAt = t.scannedAt;
         }
       } catch (e) { console.warn("pool: could not read page scans:", e.message); }
       const claiming = [...bySite.values()]

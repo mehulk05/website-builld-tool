@@ -144,6 +144,21 @@ const row = (path, o) => ({ path, title: path, kind: "page", category: "Treatmen
     global.fetch = real;
     assert.ok(/could not be read/.test(r.result.notes[0]));
   });
+  await t("a live site that blocked the crawl is marked incomplete, not 100%", async () => {
+    // ruma.com: every request from the server got 403, the crawl kept only "/", and the scan said 100%.
+    const blockedCrawl = async () => ({ origin: "https://live.test", discoveredVia: "homepage links",
+      pages: [], refused: 3, blocked: true });
+    const r = await scanSite({ liveUrl: "https://live.test", betaUrl: "https://beta.test/", crawl: blockedCrawl,
+      callJSON: async () => ({ pages: [row("/", { category: "Core", status: "built", betaPath: "/" })], betaOnly: [], notes: [] }) });
+    assert.strictEqual(r.totals.incomplete, true);
+    assert.ok(/refused 3 of the scan's requests/.test(r.result.notes[0]), r.result.notes[0]);
+  });
+  await t("a crawl the browser got through is a normal scan", async () => {
+    const r = await scanSite({ liveUrl: "https://live.test", betaUrl: "https://beta.test/",
+      crawl: async () => ({ ...(await crawl()), refused: 2, blocked: false }),
+      callJSON: async () => ({ pages: [], betaOnly: [], notes: [] }) });
+    assert.strictEqual(r.totals.incomplete, undefined);
+  });
   await t("an empty site counts to zero without dividing by it", () => {
     assert.strictEqual(totalsOf([], { blogPosts: 0, products: 0 }).coveragePct, 0);
   });

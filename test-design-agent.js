@@ -189,6 +189,9 @@ function mockupDir() {
     assert.deepStrictEqual(job.restyle.pages.map((p) => [p.slug, p.ok, p.unchanged]),
       [["home", false, true], ["about", true, false], ["botox", false, true]]);
     assert.deepStrictEqual(job.restyle.scope, ["about"]);
+    // The card says what is happening: no mockup was read, and only About was restyled.
+    assert.deepStrictEqual(job.steps.map((s) => s.label).slice(0, 4),
+      ["Read the request", "Read the beta site's pages", "Plan the change (Claude)", "Restyle about (Claude)"]);
   });
   await t("with a mockup the scope is ignored: a new design is for every page", async () => {
     const db = fakeDb(), claude = fakeClaude({ scope: ["about"] });
@@ -198,6 +201,8 @@ function mockupDir() {
     assert.strictEqual(job.status, "done", job.error);
     assert.ok(job.restyle.pages.every((p) => p.ok && !p.unchanged));
     assert.strictEqual(job.restyle.scope, "all");
+    assert.deepStrictEqual(job.steps.map((s) => s.label).slice(0, 4),
+      ["Read the mockup", "Read the beta site's pages", "Design brief + home page (Claude)", "Restyle the other pages (Claude)"]);
   });
 
   console.log("\nbuild missing pages");

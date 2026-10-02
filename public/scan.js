@@ -70,7 +70,7 @@ function summary(t, res) {
   ].filter(Boolean);
   return `<div class="hero">
     <div class="card pct">
-      <div class="n">${t.coveragePct}%</div>
+      <div class="n">${t.incomplete ? "Incomplete" : `${t.coveragePct}%`}</div>
       <div class="l">of the live site is on the beta site, blog included${t.partial ? " (partly covered counts as half)" : ""}</div>
       ${t.real ? `<div class="sub">Real pages only: <b>${t.real.coveragePct}%</b> · ${t.real.built} of ${t.realPages} built</div>` : ""}
     </div>
