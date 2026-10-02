@@ -81,16 +81,24 @@ const post = async (body) => {
     data: { id: "45217", parentTaskId: "13540", templateKey: "beta_site.revision_cycle", commentId: "6692", commentAuthor: author, clientId: "1534" },
     client: { clientId: "1534" }, target: null, targetTemplateKey: "" });
   await t("the tool's own comment (AI Agent) is answered without reading TED", () => assert.match(S.tedWebhookSkip(commented("AI Agent")), /the tool itself posted/));
-  await t("a person's comment still goes through", () => assert.strictEqual(S.tedWebhookSkip(commented("Priya OS")), ""));
-  await t("a comment with no author named still goes through", () => assert.strictEqual(S.tedWebhookSkip(commented("")), ""));
+  await t("a person's follow-up comment is not acted on", () => assert.match(S.tedWebhookSkip(commented("Priya OS")), /follow-up comments are not acted on/));
+  await t("nor one with no author named", () => assert.match(S.tedWebhookSkip(commented("")), /follow-up comments are not acted on/));
+  await t("TED_ACT_ON_COMMENTS=on lets a person's comment through, never the tool's own", () => {
+    process.env.TED_ACT_ON_COMMENTS = "on";
+    try {
+      assert.strictEqual(S.tedWebhookSkip(commented("Priya OS")), "");
+      assert.match(S.tedWebhookSkip(commented("AI Agent")), /the tool itself posted/);
+    } finally { delete process.env.TED_ACT_ON_COMMENTS; }
+  });
+  await t("Assign to AI ticked later still starts the work", () => assert.strictEqual(S.tedWebhookSkip(updated(["aiAssigned"])), ""));
   await t("the sub-task id in a comment event is data.id", () => assert.strictEqual(S.tedSubtaskIdFromPayload(commented("Priya OS")).taskId, "45217"));
   await t("\"Assign to AI\" unticked is not", () => assert.match(S.tedWebhookSkip(updated(["aiAssigned"], false)), /not assigned/));
   await t("an update that does not say what changed is looked at", () => {
     const b = updated([]); delete b.data.changedFields;
     assert.strictEqual(S.tedWebhookSkip(b), "");
   });
-  await t("comments and new subtasks are always looked at", () => {
-    assert.strictEqual(S.tedWebhookSkip(commentAdded), "");
+  await t("new subtasks are always looked at; comments are not (2 Oct)", () => {
+    assert.match(S.tedWebhookSkip(commentAdded), /follow-up comments are not acted on/);
     assert.strictEqual(S.tedWebhookSkip(created), "");
   });
 
@@ -117,7 +125,11 @@ const post = async (body) => {
       const r = await post(updated(["aiAssigned"]));
       assert.strictEqual(r.status, 502, JSON.stringify(r.body));
     });
-    await t("a comment goes on to TED", async () => assert.strictEqual((await post(commentAdded)).status, 502));
+    await t("a comment is answered 200 without going to TED", async () => {
+      const r = await post(commentAdded);
+      assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+      assert.strictEqual(r.body.ignored, true);
+    });
     await t("a new subtask goes on to TED", async () => assert.strictEqual((await post(created)).status, 502));
     await t("the boot log mentions no poll", () => assert.ok(!/subtask poll/i.test(srv.log()), srv.log().slice(-400)));
   } finally { srv.child.kill(); }
