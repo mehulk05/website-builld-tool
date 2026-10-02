@@ -6655,10 +6655,20 @@ function tedWebhookSkip(body) {
     if (/^ai[ _-]?agent$/i.test(String(d.commentAuthor || "").trim())) return "a comment the tool itself posted";
     if (String(process.env.TED_ACT_ON_COMMENTS || "").toLowerCase() !== "on") return "follow-up comments are not acted on";
   }
-  if (evt !== "TASK_UPDATED") return "";
-  if (d.aiAssigned === false) return "not assigned to AI";
-  const changed = Array.isArray(d.changedFields) ? d.changedFields.map(String) : null;
-  if (changed && !changed.some((f) => /^(aiAssigned|description)$/i.test(f))) {
+  // An edit to a subtask arrives as TASK_UPDATED (Mehul's sample, fields under
+  // `data`) or as SUBTASK_UPDATED — the name production TED stores for the
+  // "Subtask updated" trigger (saved 2 Oct). The SUBTASK_* events carry their
+  // fields under `trigger`, as SUBTASK_CREATED does, so both places are read.
+  // Without this, every title, date or status edit on a revision subtask went on
+  // to read the task from TED before being turned away.
+  if (evt !== "TASK_UPDATED" && evt !== "SUBTASK_UPDATED") return "";
+  const t = b.trigger && typeof b.trigger === "object" ? b.trigger : {};
+  const pick = (k) => (d[k] !== undefined ? d[k] : t[k]);
+  if (pick("aiAssigned") === false) return "not assigned to AI";
+  const raw = pick("changedFields") ?? pick("updatedFields") ?? pick("changes");
+  const changed = Array.isArray(raw) ? raw.map(String)
+    : raw && typeof raw === "object" ? Object.keys(raw) : null;
+  if (changed && !changed.some((f) => /^(aiAssigned|ai_assigned|description)$/i.test(f))) {
     return `only ${changed.join(", ") || "nothing"} changed`;
   }
   return "";
