@@ -804,6 +804,14 @@ function outputsCard(j) {
   if (j.servicesJobId || j.enrichJobId) rows.push(item("spark", "", "Services run", "child run", `/job?id=${encodeURIComponent(j.servicesJobId || j.enrichJobId)}`, "View run"));
   if (parent) rows.push(item("back", "", "Build run", "parent run", `/job?id=${encodeURIComponent(parent)}`, "View run"));
   if (j.reportUrl) rows.push(item("activity", "", "Comparison report", "before / after CRO", j.reportUrl, "Open report", ext));
+  // Writer vs Claude copy (content.html) — only for runs that wrote a content pack.
+  const cm = j.contentMode;
+  if (cm && cm.mode && cm.mode !== "claude") {
+    const sub = cm.mode === "writer-first"
+      ? `writer first · ${(cm.writer || 0) + (cm.edited || 0)} Writer (${cm.edited || 0} aligned by Claude) / ${cm.claude || 0} fresh Claude`
+      : `shadow · ${cm.sections || 0} sections compared`;
+    rows.push(item("activity", "", "Content: Writer vs Claude", sub, `/content?id=${encodeURIComponent(j.draftId)}`, "Compare"));
+  }
 
   // TED delivery — the three comments a build (or its services run) posts.
   const ted = [];

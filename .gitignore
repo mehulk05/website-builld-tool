@@ -50,3 +50,6 @@ scratch-*.js
 test-bank/cache/
 test-bank/results/
 
+
+# Writer vs Claude eval runs (scripts/content-eval.js): large, regenerable
+content-eval/
