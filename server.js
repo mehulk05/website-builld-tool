@@ -6645,6 +6645,14 @@ function tedWebhookSkip(body) {
   const b = body && typeof body === "object" ? body : {};
   const evt = String(b.event || b.eventType || b.type || "").toUpperCase();
   const d = b.data && typeof b.data === "object" ? b.data : {};
+  // Every comment this tool posts on a subtask (the "reading the request" note,
+  // the plan, the outcome) comes straight back as TASK_COMMENT_ADDED. TED names
+  // the author, and the tool posts as "AI Agent", so its own comments are
+  // answered here without reading the task — which would spend TED calls on the
+  // shared 120/min token for nothing. A person's comment still goes through.
+  if (evt === "TASK_COMMENT_ADDED" && /^ai[ _-]?agent$/i.test(String(d.commentAuthor || "").trim())) {
+    return "a comment the tool itself posted";
+  }
   if (evt !== "TASK_UPDATED") return "";
   if (d.aiAssigned === false) return "not assigned to AI";
   const changed = Array.isArray(d.changedFields) ? d.changedFields.map(String) : null;
