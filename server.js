@@ -8191,6 +8191,12 @@ if (HISTORY_DB.enabled()) {
     // for the same four pool connections and made both fail. Say what will
     // happen instead, so a quiet startup is not mistaken for a broken one.
     if (JOBS.size) console.log(`job runs: ${JOBS.size} local job(s) will be written to postgres by the first flush`);
+    // A redeploy kills whatever was running, and the new task's jobs.json is empty, so those runs
+    // stayed "running" in postgres forever and nobody was told (two Spa Luxe service jobs sat there
+    // two days). Wait out the rolling deploy's overlap first: the old task is still alive for a
+    // minute or two and its rows are not ours to close.
+    setTimeout(() => healInterruptedRuns().catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)),
+      INTERRUPTED_RUN_GRACE_MS).unref();
   });
 } else {
   console.log("generation history: OFF — " + HISTORY_DB.whyDisabled());
@@ -9116,6 +9122,23 @@ async function remindPagesPending(key, betaUrl, t, business) {
       ? `The live site blocked part of the scan, so the page list is incomplete — ${t.built} of ${t.total != null ? t.total : t.pages} pages found are on the beta site. Re-run the scan before trusting the count.`
       : `${t.built} of ${t.total != null ? t.total : t.pages} pages are on the beta site (${t.coveragePct}%). Build the rest from the scan.`,
     link: scanLink(betaUrl, business), meta: { built: t.built, total: t.total, missing: t.missing, partial: t.partial, business: business || "" } });
+}
+
+const PROCESS_STARTED = new Date();
+const INTERRUPTED_RUN_GRACE_MS = 5 * 60000;
+async function healInterruptedRuns() {
+  const healed = await HISTORY_DB.interruptStaleRuns([...JOBS.keys()], PROCESS_STARTED);
+  for (const job of healed) {
+    console.warn(`job runs: ${job.draftId} (${job.type}) was cut off by a server restart — marked interrupted`);
+    afterJobReminders(job);                                       // the bell: "<type> failed — run it again"
+    const ted = job.payload && job.payload.ted;                   // a TED design request must not hang on "running"
+    if (ted && ted.callbackUrl) {
+      await tedDesignCallback(ted, job, { status: "failed", message: "The server restarted while this was running — ask again." });
+    }
+  }
+  if (healed.length) console.log(`job runs: closed ${healed.length} run(s) interrupted by a restart`);
+  const scans = await HISTORY_DB.interruptStaleScans(PROCESS_STARTED);
+  if (scans.length) console.log(`scans: closed ${scans.length} scan(s) interrupted by a restart (${scans.map((s) => `${s.id} ${s.client_key}`).join(", ")})`);
 }
 
 // After every job: a failure is a reminder, and a finished beta build or
@@ -10601,10 +10624,17 @@ async function convertSiteToElementor(job, o = {}) {
   const { convertPages } = require("./lib/gitops/elementor-agent");
   const siteDir = o.siteDir || path.join(GEN, "site");   // services job: its exports folder
   const step = o.step === undefined ? 4 : o.step;         // the job step that shows progress
-  const pages = pageSources(siteDir, o.pages);            // o.pages undefined → the four core pages
+  const pages = pageSources(siteDir, o.pages)             // o.pages undefined → the four core pages
+    .filter((p) => !(o.skip || []).includes(p.slug));
   let done = 0;
   jobStep(job, step, "running", `Converting ${pages.length} page(s) to native Elementor widgets…`);
+  // Every page at once (up to 8). The old cap of 3 made the 4th page wait a whole conversion: on
+  // 2026-10-02 contact waited ~6 min, and six service pages ran as two rounds of ~10 min. Measured
+  // that day with 3 agents running: 24% of the task's 3 GB and under 25% CPU — the agents wait on
+  // the API, not the box. ELEMENTOR_AGENT_CONCURRENCY turns it down if the API starts refusing.
+  const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 8);
   const results = await convertPages(pages, {
+    limit,
     siteDir,
     call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
     log: (m) => console.log(`[elementor-agent ${job.draftId}] ${m}`),
@@ -11453,7 +11483,11 @@ async function runJob(job) {
     // onboarding.json's betaSiteUrl — one shared file that the job never updates —
     // so the zip ends up named after whichever client submitted the form last.
     if (outputFormat === "gitops" && GITOPS_AGENT_WIDGETS) {
-      try { await convertSiteToElementor(job, job.buildDir ? { siteDir: job.buildDir } : {}); }
+      // When a service-pages job is queued it rewrites services.html (it adds the links to the new
+      // pages) and converts it again, so converting it here is a whole agent run (~8 min) thrown
+      // away. Until then the page ships as html widgets, styled the same.
+      const skip = job.servicesJobId ? ["services"] : [];
+      try { await convertSiteToElementor(job, { ...(job.buildDir ? { siteDir: job.buildDir } : {}), skip }); }
       catch (e) { console.warn(`[elementor-agent ${job.draftId}] conversion failed, pushing html widgets:`, e.message); }
       jobStep(job, 4, "running", "Building theme, pushing, opening PR…");
     }
