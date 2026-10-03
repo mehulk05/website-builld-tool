@@ -17,23 +17,14 @@ const facts = { businessName: "NUVO Aesthetics Clinic", services: ["Botox and Dy
   siteText: "Physician-led care in Lehi.", guidelines: "x".repeat(8000) };
 
 (async () => {
-  console.log("cleaning a Writer reply");
-  await t("our own instruction lines are removed", () =>
-    assert.strictEqual(clean("Natural results in Lehi, UT. At most 12 words. Use only the facts above.", "headline", 12), "Natural results in Lehi, UT."));
-  await t("a question keeps the question, not the answer that follows it", () =>
-    assert.strictEqual(clean("- How long does dermal filler last? Most fillers last 6 to 18 months.", "question", 15), "How long does dermal filler last?"));
-  await t("a title shaped like a <title> tag keeps its first part", () =>
-    assert.strictEqual(clean("Botox & Dysport in Lehi | Smooth Wrinkles Naturally - Book Consultation Now", "title", 6), "Botox & Dysport in Lehi"));
-  await t("an item label on its own line does not empty the field", () =>
-    assert.strictEqual(clean("Reason #2:\nPhysician-led care", "title", 6), "Physician-led care"));
-  await t("'Based on the facts above,' is dropped, the sentence kept", () =>
-    assert.strictEqual(clean("Based on the facts above, NUVO offers physician-led care.", "body", 35), "NUVO offers physician-led care."));
-  await t("a dangling dash at the end is removed", () =>
-    assert.strictEqual(clean("Book Your Consultation Today -", "cta_label", 5), "Book Your Consultation Today"));
-  await t("a paragraph keeps whole sentences up to the limit, never a cut mid-sentence", () => {
-    assert.strictEqual(clean("One two three. Four five six seven eight nine.", "body", 5), "One two three.");
+  console.log("cleaning a Writer reply — shape only; the gate and Claude's review handle the rest");
+  await t("a one-line field keeps its first line, a label prefix removed", () =>
+    assert.strictEqual(clean("Headline: Natural results in Lehi\nmore text the model ran on with", "headline"), "Natural results in Lehi"));
+  await t("a paragraph field keeps its first paragraph", () =>
+    assert.strictEqual(clean("First paragraph here.\n\nA second paragraph that should go.", "body"), "First paragraph here."));
+  await t("copy is not rewritten: an over-long reply stays long for the gate to catch", () => {
     const long = "Book your consultation today and discover how our team can help you";
-    assert.strictEqual(clean(long, "cta_label", 5), long, "left long, so the gate sends it to Claude");
+    assert.strictEqual(clean(long, "cta_label"), long);
   });
   await t("the Writer gets the form and site text, not the guidelines block", () => {
     const sheet = writerSheet(facts, true);
