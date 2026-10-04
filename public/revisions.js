@@ -34,7 +34,7 @@ const P = (j) => j.payload || {};
 // What changed, in the words the run used. A content-review prompt opens with
 // "Content review by X on /path:" and then the pairs; the pairs are the change.
 function title(j) {
-  if (j.editSummary) return j.editSummary;
+  if (j.editSummary) return window.G99.plain(j.editSummary);
   if (j.type === "restore") return "Undo " + String(P(j).sha || "").slice(0, 7) + (P(j).versionLabel ? " — " + P(j).versionLabel : "");
   const lines = String(P(j).prompt || "").split("\n").map((s) => s.trim()).filter(Boolean);
   if (j.revisionSource === "review" && lines.length > 1) return lines.slice(1).join("  ");

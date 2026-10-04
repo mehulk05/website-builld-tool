@@ -5475,6 +5475,58 @@ async function tedFetchJson(path, init) {
   return r.json();
 }
 
+// ---- Content registry <-> TED (lib/content/registry.js) ----------------------
+// The build tool records every page it writes; TED reads the registry (views) and is told here
+// when a job added or changed pages, so the content team gets one bell + one task comment.
+async function fetchLiveHtml(url) {
+  try {
+    const { BROWSER_HEADERS } = require("./lib/designgen");
+    const r = await fetch(url + (url.includes("?") ? "&" : "?") + "g99nocache=" + Date.now(), { redirect: "follow", headers: BROWSER_HEADERS });
+    if (r.status === 404 || r.status === 410 || !r.ok) return { status: r.status };
+    return { status: r.status, html: await r.text() };
+  } catch (e) { return { status: 0, error: e.message }; }
+}
+async function sendContentEvent(evt) {
+  console.log(`content registry: ${evt.event} ${evt.pages.length} page(s) for ${evt.clientKey}${evt.tedClientId ? " -> TED client " + evt.tedClientId : " (no TED client linked, not sent)"}`);
+  if (!evt.tedClientId || !TED_API_TOKEN) return;
+  try {
+    await tedFetchJson("/api/webhooks/content/pages", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: evt.event, ted_client_id: evt.tedClientId, job_id: evt.jobId, source: evt.source, client_key: evt.clientKey, pages: evt.pages }) });
+  } catch (e) { console.warn(`content registry: TED did not take ${evt.event} for client ${evt.tedClientId}: ${e.message}`); }
+}
+const slugOfPath = (u) => {
+  const s = String(u || "").replace(/^https?:\/\/[^/]+/i, "").split(/[?#]/)[0].replace(/^\/+|\/+$/g, "");
+  return s || "home";
+};
+/**
+ * After a Content Agent edit: does the live beta page show a given text? Read once per page (the
+ * edit job has merged and deployed by then). Lets the registry take a change it could not place
+ * instead of hiding a live change from review.
+ * Returns null when the page cannot be read — the change is then reported, as before.
+ */
+async function liveTextCheck(base, pagePath) {
+  const { extractSections, missingOnLive } = require("./lib/content/registry");
+  const root = String(base || "").replace(/\/+$/, "");
+  if (!root) return null;
+  const url = root + "/" + String(pagePath || "").replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+/, "");
+  const read = async () => {
+    const res = await fetch(url + (url.includes("?") ? "&" : "?") + "cb=" + Date.now(), { redirect: "follow" });
+    return res.ok ? extractSections(await res.text()) : null;
+  };
+  let secs;
+  try { secs = await read(); } catch { return null; }
+  if (!secs) return null;
+  const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9$%]+/g, " ").trim();
+  // Short texts must sit inside one part of the page (as whole words), not just occur somewhere
+  // across the joined page — "Free" alone would match almost any page.
+  const inOnePart = (t) => secs.some((s) => (" " + norm(s.text) + " ").includes(" " + t + " "));
+  const shows = (text) => {
+    const t = norm(text);
+    if (!t) return false;
+    return t.split(" ").length < 4 ? inOnePart(t) : !missingOnLive([{ kind: "BODY", text }], secs).length;
+  };
+  return (text) => shows(text);
+}
 // The whole client list. Cached: it is large and changes far more slowly than
 // requests arrive.
 let TED_CLIENTS = { at: 0, list: [] };
@@ -8041,6 +8093,8 @@ const G99_STATUS_SECRET = process.env.G99_STATUS_SECRET || process.env.WEBHOOK_S
 // a set of no-ops and the tool behaves exactly as before it existed.
 const HISTORY = require("./lib/history/record");
 const HISTORY_DB = require("./lib/history/db");
+// Page registry events (pages added / changed / removed / edited outside) go to TED.
+HISTORY_DB.registry.setOnEvent(sendContentEvent);
 const HISTORY_PREVIEW = require("./lib/history/preview");
 const REVISIONS = require("./lib/history/revisions");
 // Writer-model vs Claude site copy, per section (PLAN.md, Writer content plan).
@@ -9333,6 +9387,41 @@ function contentAgent() {
     findJob: (pred) => [...JOBS.values()].find(pred),
     claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
     GJ, literalPresent, TEXTUAL,
+    // Approved (locked) pages: refuse before any work starts, and say how to proceed.
+    lockCheck: async (work, site) => {
+      const key = HISTORY_DB.clientKey(site.liveUrl || site.betaUrl || "");
+      if (!key || !HISTORY_DB.enabled()) return;
+      if (work.clientId) await HISTORY_DB.registry.linkTedClient(key, Number(work.clientId)).catch(() => {});
+      const slugs = work.scope === "all_pages" ? null : (work.pageUrls || []).map(slugOfPath);
+      const locked = await HISTORY_DB.registry.lockedSlugs(key, slugs && slugs.length ? slugs : null);
+      const whole = locked.filter((l) => l.whole);
+      const blocked = slugs && slugs.length ? whole.length >= new Set(slugs).size : whole.length > 0 && whole.length === locked.length;
+      if (whole.length && blocked) {
+        const names = whole.map((l) => l.slug).join(", ");
+        throw Object.assign(new Error(names + (whole.length === 1 ? " is" : " are") + " approved and locked. Unapprove in TED first, then ask again."), { status: 409 });
+      }
+    },
+    // The approved plan is what changed: apply its before → after to the pages' reviewed text.
+    onApplied: async ({ job, plan }) => {
+      const P = job.payload || {};
+      const key = HISTORY_DB.clientKey(P.liveUrl || "");
+      if (!key || !HISTORY_DB.enabled()) return;
+      const source = "content_agent:#" + ((P.contentAgent || {}).requestId || "");
+      const bySlug = new Map();
+      for (const c of plan.changes || []) {
+        const slug = slugOfPath(c.page);
+        if (slug) bySlug.set(slug, [...(bySlug.get(slug) || []), c]);
+      }
+      const batch = source + ":" + Date.now();
+      for (const [slug, changes] of bySlug) {
+        const onSite = await liveTextCheck(P.liveUrl, changes[0].page || `/${slug}/`);
+        const r = await HISTORY_DB.registry.applyChanges({ clientKey: key, slug, changes, source, batch, onSite });
+        console.log(`content-agent: ${slug} ${r.kind}${r.version ? " -> v" + r.version : ""}`
+          + (r.added ? `; ${r.added} change(s) the registry did not hold were added as new text` : "")
+          + (r.unplaced.length ? `; ${r.unplaced.length} removal(s) of text the registry never held, review the page on the beta site` : ""));
+      }
+      await HISTORY_DB.registry.flush(batch);
+    },
     undoUrl: (job) => {
       const P = job.payload || {};
       const pr = job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
@@ -11230,6 +11319,9 @@ async function runJob(job) {
       // CONTENT_GUIDELINES=off or this job's payload says contentGuidelines:false.
       const guidelines = { enabled: require("./lib/sitegen/guidelines.js").guidelinesEnabled(job.payload), answers: A };
       // What the writer was given and where each part came from, for the job page.
+      // Content the content team approved and locked: the agent keeps it word for word.
+      agentClient.approvedPages = await HISTORY_DB.registry.approvedContent(HISTORY_DB.clientKey(job.liveUrl || "")).catch(() => []);
+      if (agentClient.approvedPages.length) console.log(`[agent ${job.draftId}] ${agentClient.approvedPages.length} approved page(s) handed to the agent as locked content`);
       job.contentSources = contentSourcesOf({ guidelines, client: agentClient, pages: ["index", "services", "about", "contact"], services: knownServices, answers: A, referenceUrl, layoutUrl: layoutRefUrl && layoutRefUrl !== liveUrl ? layoutRefUrl : "" });
       // Who writes the copy (lib/content/pack.js): claude = unchanged; shadow =
       // Writer + Claude both write every section in the background, stored for the
@@ -12106,8 +12198,17 @@ function wholeField(content, k, form) {
   const text = (s) => String(s).replace(/<[^>]+>/g, " ").replace(/&nbsp;|\u00a0/g, " ").replace(/\s+/g, " ").trim();
   return text(content.slice(start + 3, end)) === text(form);
 }
+// Swap texts can be HTML fragments (a table row the agent edited): read as page text, cells joined.
+function plainHtml(s) {
+  return String(s || "")
+    .replace(/<\/t[dh]>\s*<t[dh]\b[^>]*>/gi, " · ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 function swapsText(swaps) {
-  return swaps.map((s) => `"${s.replaces}" → "${s.literal}" in ${s.files.map((f) => `${f.rel.split("/").pop()}${f.count > 1 ? ` ×${f.count}` : ""}`).join(", ")}`).join("; ");
+  return swaps.map((s) => `"${plainHtml(s.replaces)}" → "${plainHtml(s.literal)}" in ${s.files.map((f) => `${f.rel.split("/").pop()}${f.count > 1 ? ` ×${f.count}` : ""}`).join(", ")}`).join("; ");
 }
 
 // ---- 2. Where things live ---------------------------------------------------
@@ -12934,7 +13035,8 @@ async function runEditJob(job) {
     job.editPlan = plan.files.map(f => ({ path: f.path, op: f.op }));
     // Where the exact swaps landed — the outcome screenshot reads the page off these.
     job.swapFiles = swaps.flatMap((s) => (s.files || []).map((f) => (typeof f === "string" ? f : f && (f.rel || f.path)))).filter(Boolean);
-    job.editSummary = plan.summary || swapsText(swaps);
+    // A Content Agent change reads as its plan's own summary (plain words), not a list of swaps.
+    job.editSummary = plan.summary || (P.source === "ted-content" && workOrder && workOrder.summary ? plainHtml(workOrder.summary) : "") || swapsText(swaps);
     // Client-facing version of the same summary: what changed, never which file it
     // lives in — file names are implementation detail, not something to put in a
     // reply email. swapsText() names files on purpose (it's used in Slack/PR/TED,
@@ -15019,6 +15121,9 @@ async function runServicesJob(job) {
         saveJobs();
       } catch (e) { console.warn(`[services ${job.draftId}] content pack skipped (non-fatal): ${e.message}`); }
     }
+    // Content the content team approved and locked: the agent keeps it word for word.
+    client.approvedPages = await HISTORY_DB.registry.approvedContent(HISTORY_DB.clientKey(P.betaSiteUrl || job.liveUrl || "")).catch(() => []);
+    if (client.approvedPages.length) console.log(`[services ${job.draftId}] ${client.approvedPages.length} approved page(s) handed to the agent as locked content`);
     const r = await buildSiteAgent({
       tokens, client,
       guidelines,
@@ -22572,6 +22677,71 @@ const server = http.createServer(async (req, res) => {
       }
     }
     // @TED Design Agent: TED says "request N is ready"; the work is read back from TED.
+    // TED's content panel. Like ted-design and ted-ship, the call carries only an id; the facts
+    // are read back from TED with this tool's token, so a forged call can do only what a person
+    // with the right role already asked for in TED.
+    if (p === "/api/webhook/ted-content-approval" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set" });
+      const actionId = Number(body.actionId);
+      if (!Number.isInteger(actionId) || actionId <= 0) return json(res, 400, { error: "actionId is required" });
+      try {
+        const a = await tedFetchJson("/api/content-approval/actions/" + actionId);
+        if (!a || !["approve", "unapprove"].includes(a.action)) return json(res, 409, { error: "unknown action" });
+        if (a.state && a.state !== "pending") return json(res, 409, { error: "action " + actionId + " is already " + a.state });
+        const row = await HISTORY_DB.registry.pageRow(a.pageId);
+        if (!row) return json(res, 404, { error: "page not found" });
+        if (Number(row.ted_client_id) !== Number(a.tedClientId)) return json(res, 409, { error: "page does not belong to that client" });
+        const page = a.action === "approve"
+          ? await HISTORY_DB.registry.approve({ pageId: a.pageId, version: a.version, sectionIds: a.sectionIds, byEmail: a.byEmail })
+          : await HISTORY_DB.registry.unapprove({ pageId: a.pageId, sectionIds: a.sectionIds });
+        console.log("content approval: " + a.action + " page " + a.pageId + " (" + row.slug + ") " + (a.sectionIds && a.sectionIds.length ? a.sectionIds.length + " section(s)" : "whole page") + " by " + a.byEmail + " -> " + page.status);
+        return json(res, 200, { ok: true, page });
+      } catch (e) {
+        // TED answering 404 means there is no such action: nobody asked for this.
+        if (/^HTTP 404/.test(e.message)) return json(res, 404, { error: "no such action in TED" });
+        return json(res, e.status || 502, { error: e.message });
+      }
+    }
+    // "Sync pages": link TED's client, record stored pages not yet in the registry, then compare
+    // with what the beta site shows (pages removed, or edited outside the tools).
+    if (p === "/api/webhook/ted-content-sync" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set" });
+      const tedClientId = Number(body.tedClientId);
+      if (!Number.isInteger(tedClientId) || tedClientId <= 0) return json(res, 400, { error: "tedClientId is required" });
+      if (!HISTORY_DB.enabled()) return json(res, 503, { error: "page history is off on this deployment" });
+      // This endpoint writes the registry, so — like the approval webhook — it acts only on a sync a
+      // person pressed in TED: the action is read back from TED with our token and must be a pending
+      // sync for this same client. A call TED did not make has nothing to read back.
+      const actionId = Number(body.actionId);
+      if (!Number.isInteger(actionId) || actionId <= 0) return json(res, 400, { error: "actionId is required" });
+      try {
+        const a = await tedFetchJson("/api/content-approval/actions/" + actionId);
+        if (!a || a.action !== "sync") return json(res, 403, { error: "action " + actionId + " is not a sync" });
+        if (a.state && a.state !== "pending") return json(res, 409, { error: "action " + actionId + " is already " + a.state });
+        if (Number(a.tedClientId) !== tedClientId) return json(res, 403, { error: "action " + actionId + " is for another client" });
+      } catch (e) {
+        return json(res, 403, { error: "could not confirm the sync with TED: " + e.message });
+      }
+      try {
+        const info = await tedFetchJson("/api/clients/" + tedClientId + "/info");
+        const betaUrl = info && (info.betaSiteUrl || info.betaUrl);
+        if (!betaUrl) return json(res, 409, { error: "TED has no beta site URL for this client" });
+        const key = HISTORY_DB.clientKey(betaUrl);
+        if (!(await HISTORY_DB.clientIdOf(key))) return json(res, 404, { error: "no pages have been built for " + key + " yet" });
+        await HISTORY_DB.registry.linkTedClient(key, tedClientId);
+        const recorded = await HISTORY_DB.registry.backfill(key);
+        const scan = await HISTORY_DB.registry.reconcile(key, fetchLiveHtml, { threshold: Number(process.env.CONTENT_OUTSIDE_EDIT_THRESHOLD) || 0.5 });
+        return json(res, 200, { ok: true, clientKey: key,
+          recorded: recorded.filter((r) => r.kind !== "unchanged").map((r) => ({ slug: r.slug, kind: r.kind })),
+          removed: scan.removed, outsideEdits: scan.outside, matching: scan.same.length, notLive: scan.notLive });
+      } catch (e) {
+        return json(res, e.status || 502, { error: e.message });
+      }
+    }
     if (p === "/api/webhook/ted-design" && req.method === "POST") {
       let body;
       try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
@@ -22589,6 +22759,8 @@ const server = http.createServer(async (req, res) => {
         if (new URL(work.callbackUrl).origin !== new URL(TED_BASE).origin) return json(res, 409, { error: "callback is not on TED" });
         const site = await tedClientSite(work.clientId, work.clientName);
         const betaUrl = site.liveUrl || "";
+        // So pages this request builds reach the right client's content panel in TED.
+        if (work.clientId) await HISTORY_DB.registry.linkTedClient(HISTORY_DB.clientKey(betaUrl), Number(work.clientId)).catch(() => {});
         const job = designAgent().newRestyleJob({
           clientKey: HISTORY_DB.clientKey(betaUrl), betaUrl, repo: site.githubRepo || "",
           businessName: work.clientName || site.businessName, source: "ted",

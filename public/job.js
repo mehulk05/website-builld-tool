@@ -231,7 +231,7 @@ function noteRows(j) {
       <span class="ic">${ic[s.status] || ""}</span>
       <div class="jb">
         <span class="lb">${esc(s.label)}${s.status === "running" ? etaBadge(s) : ""}</span>
-        ${s.detail ? `<span class="dt"${s.status === "error" ? ' style="color:var(--bad)"' : ""}>${esc(s.detail)}</span>` : ""}
+        ${s.detail ? `<span class="dt"${s.status === "error" ? ' style="color:var(--bad)"' : ""}>${esc(isAgentJob(j) ? inlineText(s.detail) : s.detail)}</span>` : ""}
         ${canRetryStep ? `<button class="btn sm" data-act="retry-step" data-step="theme_activation_watch" style="margin-top:8px">${svg("refresh", 14)}Retry this step</button>` : ""}
         ${extra}
       </div>
@@ -271,6 +271,101 @@ function tedChecklist(j) {
     + ((c.notes || []).length ? `<div class="wo-note"><b>Notes:</b> ${esc(c.notes.join("; "))}</div>` : "");
 }
 
+
+// ── Content Agent runs (TED) ────────────────────────────────────────────────
+// A Content Agent request runs as two jobs: a plan job (content-plan) and, once the plan is
+// approved (or applied straight from a page thread), an edit job. Both pages lead with what the
+// person asked for, in their words, then the plan — as page text, never as the HTML the agent quoted.
+const isAgentJob = (j) => j.type === "content-plan" || !!(j.payload && j.payload.source === "ted-content");
+
+/** What a plan's before/after says as page text (agents sometimes quote the HTML they edit). */
+// Text only, by pattern: the input is agent output, so it is never parsed as HTML (an
+// <img onerror> would run even in a detached element).
+function asText(s) {
+  const v = String(s || "");
+  if (!/<[a-z][^>]*>/i.test(v)) return v.trim();
+  return window.G99.plain(v);
+}
+
+/** A line that quotes HTML fragments ('"<th>A</th><th>B</th>" → …'): cells joined, tags dropped. */
+function inlineText(s) {
+  return String(s || "")
+    .replace(/<\/t[dh]>\s*<t[dh]\b[^>]*>/gi, " · ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function agentBrief(j) {
+  const P = j.payload || {};
+  const ca = P.contentAgent || {};
+  const w = P.work || P.request || {};
+  const plan = j.type === "content-plan" ? ((j.contentAgentResult || {}).plan || null) : (ca.plan || null);
+  const question = j.type === "content-plan" ? ((j.contentAgentResult || {}).question || null) : null;
+  return { w, plan, question, requestId: ca.requestId || w.requestId || null, taskId: ca.taskId || w.taskId || null };
+}
+
+function agentTitle(j) {
+  const { requestId } = agentBrief(j);
+  return (j.type === "content-plan" ? "Content plan" : "Content change") + (requestId ? ` · request #${requestId}` : "");
+}
+
+function agentCard(j) {
+  const { w, plan, question, requestId, taskId } = agentBrief(j);
+  const files = Array.isArray(w.fileNames) ? w.fileNames : [];
+  const convo = Array.isArray(w.conversation) ? w.conversation : [];
+  const pages = (Array.isArray(w.pageUrls) ? w.pageUrls : []).map((u) => String(u).replace(/^https?:\/\/[^/]+/i, "") || "/");
+  const changes = (plan && plan.changes) || [];
+  const notes = (plan && plan.notApplied) || [];
+  const row = (c) => {
+    const before = asText(c.before), after = asText(c.after);
+    if (before && before === after) {
+      return `<li class="ag-chg ag-same">
+      <div class="ag-where">${esc(c.page || "")}${c.section ? ` · ${esc(c.section)}` : ""}</div>
+      <div class="ag-after"><span>Same text</span>${esc(after)} <em>· no visible change (layout only, e.g. an empty cell)</em></div>
+    </li>`;
+    }
+    return `<li class="ag-chg">
+      <div class="ag-where">${esc(c.page || "")}${c.section ? ` · ${esc(c.section)}` : ""}</div>
+      ${before ? `<div class="ag-before"><span>Before</span>${esc(before)}</div>` : ""}
+      ${after ? `<div class="ag-after"><span>${before ? "After" : "Added"}</span>${esc(after)}</div>` : `<div class="ag-after"><span>Removed</span>—</div>`}
+    </li>`;
+  };
+  return `<div class="card pad ag">
+    <div class="card-h"><h2>What was asked</h2><span class="card-sub">${requestId ? `Content Agent request #${esc(requestId)}` : "Content Agent"}${w.requestedBy ? ` · asked by ${esc(w.requestedBy)}` : ""}</span>
+      ${taskId ? `<a class="right linkbtn" data-ted-task="${esc(taskId)}" href="#" target="_blank" rel="noopener">Open in TED${svg("ext", 13)}</a>` : ""}</div>
+    ${w.instruction ? `<blockquote class="ag-ask">${esc(w.instruction)}</blockquote>` : files.length ? `<p class="ag-muted">No message — the request came with a file only.</p>` : `<p class="ag-muted">The request's words are on the plan run and in TED.</p>`}
+    ${files.length ? `<div class="ag-files">${files.map((f) => `<span class="ag-file">${svg("file", 13)}${esc(f)}</span>`).join("")}</div>` : ""}
+    ${w.fileText ? `<details class="ag-filetext"><summary>What the file says</summary><pre>${esc(String(w.fileText).slice(0, 4000))}${String(w.fileText).length > 4000 ? "\n…" : ""}</pre></details>` : ""}
+    ${convo.length ? `<div class="ag-convo">${convo.map((m) => {
+      const agent = m.kind === "question" || m.author === "build-tool" || m.role === "agent";
+      const who = agent ? "The agent asked" : `${m.author || "Answer"} answered`;
+      return `<div class="ag-msg ${agent ? "a" : "u"}"><b>${esc(who)}</b> ${esc(m.message || m.text || "")}</div>`;
+    }).join("")}</div>` : ""}
+    ${pages.length ? `<div class="ag-pages">${pages.length > 6 ? `${pages.length} pages` : pages.map((p) => `<code>${esc(p)}</code>`).join("")}</div>` : ""}
+    ${question ? `<div class="ag-q"><b>The agent asked</b> ${esc(question.text || "")}${(question.options || []).length ? `<ul>${question.options.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+    ${plan ? `<div class="ag-plan">
+      <h3>${j.type === "content-plan" ? "The plan" : "What this run changes"}</h3>
+      ${plan.summary ? `<p class="ag-sum">${esc(asText(plan.summary))}</p>` : ""}
+      ${changes.length ? `<ul class="ag-chgs">${changes.map(row).join("")}</ul>` : ""}
+      ${notes.length ? `<div class="ag-notes"><b>Not changed — the agent's notes</b><ul>${notes.map((n) => `<li>${esc(asText(n))}</li>`).join("")}</ul></div>` : ""}
+    </div>` : ""}
+  </div>`;
+}
+
+async function linkTed() {
+  const els = document.querySelectorAll("[data-ted-task]");
+  if (!els.length) return;
+  try {
+    const d = await getJSON("/api/auth-check");
+    const base = d && d.tedLoginUrl ? new URL(d.tedLoginUrl).origin : "";
+    for (const a of els) {
+      if (base) a.href = `${base}/dashboard/tasks/${encodeURIComponent(a.dataset.tedTask)}?tab=pages`;
+      else a.remove();
+    }
+  } catch { for (const a of els) a.remove(); }
+}
+
 function workOrder(j) {
   if (j.tedChecklist && Array.isArray(j.tedChecklist.items)) return tedChecklist(j);
   const w = j.workOrder;
@@ -289,12 +384,15 @@ function workOrder(j) {
   // A swap reads as old → new. Showing one blob of text made it impossible to
   // tell what was being replaced from what it was becoming.
   const text = (c) => {
-    if (c.replaces && c.literal) return `<span class="lit"><s>${esc(c.replaces)}</s> → ${esc(c.literal)}</span>`;
-    if (c.literal) return `<span class="lit">${esc(c.literal)}</span>`;
-    if (c.replaces) return `<span class="lit">remove: <s>${esc(c.replaces)}</s></span>`;
+    // Only markup changed (e.g. an empty table cell added): the words read the same, so no strike.
+    if (c.replaces && c.literal && asText(c.replaces) === asText(c.literal)) return `<span class="lit">${esc(asText(c.literal))} <em class="same">· no visible change (layout only, e.g. an empty cell)</em></span>`;
+    if (c.replaces && c.literal) return `<span class="lit"><s>${esc(asText(c.replaces))}</s> → ${esc(asText(c.literal))}</span>`;
+    if (c.literal) return `<span class="lit">${esc(asText(c.literal))}</span>`;
+    if (c.replaces) return `<span class="lit">remove: <s>${esc(asText(c.replaces))}</s></span>`;
     return "";
   };
-  const items = w.changes.map((c, i) => `<li>${mark(i)}${esc(c.what)}${c.where ? ` <span class="whr">· ${esc(c.where)}</span>` : ""}${text(c)}</li>`).join("");
+  const agent = isAgentJob(j);
+  const items = w.changes.map((c, i) => `<li>${mark(i)}${agent ? "" : esc(c.what)}${c.where ? ` <span class="whr">${agent ? "" : "· "}${esc(c.where)}</span>` : ""}${text(c)}</li>`).join("");
   const note = (label, list) => (list && list.length ? `<div class="wo-note"><b>${label}</b> ${esc(list.join("; "))}</div>` : "");
   const chk = j.verification;
   return (chk ? `<div class="wo-hd">${chk.done} of ${chk.total} confirmed in the changes${chk.missed ? ` · ${chk.missed} not done` : ""}${j.retried ? " · retried once" : ""}</div>` : "")
@@ -398,7 +496,7 @@ function actions(j) {
   if (j.type === "services" && j.status === "done" && j.payload && j.payload.parentDraftId) {
     b.push(`<a class="btn primary" href="/view/${encodeURIComponent(j.payload.parentDraftId)}/" target="_blank" rel="noopener">${svg("ext", 15)}Open site</a>`);
   }
-  if (["done", "error", "cancelled"].includes(j.status)) b.push(`<button class="btn" data-act="retry">${svg("refresh", 15)}Run again</button>`);
+  if (["done", "error", "cancelled"].includes(j.status) && !isAgentJob(j)) b.push(`<button class="btn" data-act="retry">${svg("refresh", 15)}Run again</button>`);
   b.push(`<div style="position:relative">
     <button class="dots-btn" id="dotsBtn" title="More options">&#8942;</button>
     <div class="job-menu" id="jobMenu">
@@ -775,7 +873,7 @@ function kpiStrip(j) {
   const tile = (k, v, sub, cls = "") => `<div class="kpi ${cls}"><span class="kk">${esc(k)}</span><b class="kv2">${v}</b><span class="ks">${esc(sub)}</span></div>`;
   return `<div class="kpis">
     ${tile("Run completion", `${done} of ${steps.length}`, `${pct}% completed`)}
-    ${tile("CRO score", `${before == null ? "—" : before} → ${after == null ? "—" : after}`,
+    ${isAgentJob(j) ? tile("Changes", String(((agentBrief(j).plan || {}).changes || []).length), j.type === "content-plan" ? "in the plan" : "applied to the beta site") : tile("CRO score", `${before == null ? "—" : before} → ${after == null ? "—" : after}`,
       after != null ? (j.delta >= 0 ? `+${j.delta} after deploy` : `${j.delta} after deploy`) : before != null ? "after-audit pending" : "not audited")}
     ${tile("Warnings", String(w.list.length), w.list.length ? `across ${files} file${files === 1 ? "" : "s"}` : "none reported", w.list.length ? "warn" : "")}
     ${tile("Elapsed / cost", `${mins == null ? "—" : mins + "m"} · ${esc(jobCost(j))}`, calls ? `${calls} Claude call${calls === 1 ? "" : "s"}` : "estimated")}
@@ -803,7 +901,7 @@ function outputsCard(j) {
   }
   if (j.servicesJobId || j.enrichJobId) rows.push(item("spark", "", "Services run", "child run", `/job?id=${encodeURIComponent(j.servicesJobId || j.enrichJobId)}`, "View run"));
   if (parent) rows.push(item("back", "", "Build run", "parent run", `/job?id=${encodeURIComponent(parent)}`, "View run"));
-  if (j.reportUrl) rows.push(item("activity", "", "Comparison report", "before / after CRO", j.reportUrl, "Open report", ext));
+  if (j.reportUrl && !isAgentJob(j)) rows.push(item("activity", "", "Comparison report", "before / after CRO", j.reportUrl, "Open report", ext));
   // Writer vs Claude copy (content.html) — only for runs that wrote a content pack.
   const cm = j.contentMode;
   if (cm && cm.mode && cm.mode !== "claude") {
@@ -868,10 +966,10 @@ function render() {
         <span class="ava lg" style="width:42px;height:42px;border-radius:11px;font-size:15px;background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
         <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <h1>${esc(j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : "Build " + j.businessName))}</h1>
+            <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : "Build " + j.businessName))}</h1>
             <span class="pill ${st.cls}">${esc(st.label)}</span>
           </div>
-          <div class="meta">${TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
+          <div class="meta">${isAgentJob(j) ? "Content Agent" : TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
         </div>
       </div>
       <div class="acts">${actions(j)}</div>
@@ -897,7 +995,8 @@ function render() {
     ${seoCards(j)}
     ${mobileCards(j)}
 
-    ${isEdit && j.payload && j.payload.prompt ? `<div class="card pad"><div class="card-h"><h2>The request</h2></div><p class="req">${esc(j.payload.prompt)}</p>${workOrder(j)}</div>` : ""}
+    ${isAgentJob(j) ? agentCard(j) : ""}
+    ${isEdit && j.payload && j.payload.prompt ? `<div class="card pad"><div class="card-h"><h2>${isAgentJob(j) ? "The work order" : "The request"}</h2></div>${isAgentJob(j) ? "" : `<p class="req">${esc(j.payload.prompt)}</p>`}${workOrder(j)}</div>` : ""}
 
     <div class="card pad">
       <div class="card-h"><h2>Progress</h2><span class="card-sub">${(j.steps || []).length} steps</span>${j.prUrl ? `<a class="right linkbtn" href="${esc(j.prUrl)}" target="_blank" rel="noopener">Pull request${svg("ext", 13)}</a>` : ""}</div>
@@ -906,7 +1005,7 @@ function render() {
       ${j.editPlan && j.editPlan.length ? `<div class="filebox"><div class="fhead">${j.editPlan.length} file${j.editPlan.length > 1 ? "s" : ""} changed</div>${j.editPlan.map((f) => `<div class="frow"><span class="fop ${esc((f.op || "edit").toLowerCase())}">${esc(f.op || "edit")}</span><span class="fpath">${esc(f.path)}</span></div>`).join("")}</div>` : ""}
       ${(assembledUrl(j) || j.reportUrl || j.enrichJobId || (j.payload && j.payload.parentDraftId)) ? `<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:14px;align-items:center">
         ${assembledUrl(j) ? `<a class="linkbtn" href="${esc(assembledUrl(j))}" target="_blank" rel="noopener">Assembled site${svg("ext", 13)}</a>` : ""}
-        ${j.reportUrl ? `<a class="linkbtn" href="${esc(j.reportUrl)}" target="_blank" rel="noopener">Comparison report${svg("ext", 13)}</a>` : ""}
+        ${j.reportUrl && !isAgentJob(j) ? `<a class="linkbtn" href="${esc(j.reportUrl)}" target="_blank" rel="noopener">Comparison report${svg("ext", 13)}</a>` : ""}
         ${j.enrichJobId ? `<a class="btn sm" href="/job?id=${encodeURIComponent(j.enrichJobId)}">${svg("spark", 14)}View service pages run</a>` : ""}
         ${(j.payload && j.payload.parentDraftId) ? `<a class="btn sm" href="/job?id=${encodeURIComponent(j.payload.parentDraftId)}">${svg("back", 14)}Back to the build run</a>` : ""}
       </div>` : ""}
@@ -969,6 +1068,7 @@ function render() {
     };
   });
   if (TECH_OPEN) loadDiff();
+  linkTed();
 }
 
 // The ZIP lives behind the admin-key gate, so it has to be fetched (header) and

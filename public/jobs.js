@@ -24,7 +24,15 @@ const needsYou = (j) => j.awaitingApproval && !j.approved && isActiveJob(j);
 // which made a restyle or a page build look like a second beta build.
 const NAMED = { restyle: "Restyle from mockup", "restyle-ship": "Ship the new design", "build-pages": "Build missing pages",
   services: "Service pages", enhancement: "Designer upload" };
-const title = (j) => j.editSummary || (j.payload && j.payload.prompt) || (j.type === "edit" ? "Website edit" : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName
+// A Content Agent run reads as what it is (request # and the plan's own summary), not a list of swaps.
+const agentTitle = (j) => {
+  const P = j.payload || {};
+  if (j.type !== "content-plan" && P.source !== "ted-content") return "";
+  const n = (P.contentAgent || {}).requestId || (P.work || {}).requestId;
+  const sum = (P.workOrder && P.workOrder.summary) || "";
+  return (j.type === "content-plan" ? "Content plan" : "Content change") + (n ? ` · request #${n}` : "") + (sum ? ` — ${window.G99.plain(sum)}` : "");
+};
+const title = (j) => agentTitle(j) || window.G99.plain(j.editSummary) || (j.payload && j.payload.prompt) || (j.type === "edit" ? "Website edit" : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName
   : NAMED[j.type] ? NAMED[j.type] + " — " + j.businessName : "Build " + j.businessName);
 
 // Client info the onboarding form brought with it: the build target from the

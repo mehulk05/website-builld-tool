@@ -90,7 +90,7 @@ function renderActive(jobs) {
       <div class="hd">
         <span class="ava" style="background:${color}">${esc(initials(j.businessName))}</span>
         <div style="flex:1;min-width:0">
-          <div class="nm trunc">${esc(j.editSummary || (j.payload && j.payload.prompt) || (j.type === "edit" ? "Website edit" : "Building " + j.businessName))}</div>
+          <div class="nm trunc">${esc(window.G99.plain(j.editSummary) || (j.payload && j.payload.prompt) || (j.type === "edit" ? "Website edit" : "Building " + j.businessName))}</div>
           <div class="sub trunc">${esc(j.businessName)} · ${esc(jobStepLabel(j))}</div>
         </div>
         <span class="pill ${st.cls}">${esc(st.label)}</span>
@@ -185,7 +185,7 @@ function renderRecent(jobs) {
     return `<a class="act" href="${jobHref(j)}">
       <span class="dot" style="width:8px;height:8px;margin-top:5px;background:${dot}"></span>
       <div style="flex:1;min-width:0">
-        <div class="nm trunc">${esc(j.editSummary || (j.type === "edit" ? "Website edit" : "Site generated & deployed"))}</div>
+        <div class="nm trunc">${esc(window.G99.plain(j.editSummary) || (j.type === "edit" ? "Website edit" : "Site generated & deployed"))}</div>
         <div class="sub trunc">${esc(j.businessName)} · ${esc(relTime(j.finishedAt || j.createdAt))} · ${esc(st.label)}</div>
       </div>
       ${delta}

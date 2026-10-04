@@ -172,7 +172,7 @@ function runsCard() {
       const st = window.G99.jobState(j);
       return `<a class="kv" href="/job?id=${encodeURIComponent(j.draftId)}" style="text-decoration:none;color:inherit">
         <div style="flex:1;min-width:0">
-          <div class="k trunc">${esc(j.editSummary || (j.payload && j.payload.prompt) || "Website edit")}</div>
+          <div class="k trunc">${esc(window.G99.plain(j.editSummary) || (j.payload && j.payload.prompt) || "Website edit")}</div>
           <div class="v" style="font-family:var(--sans);font-size:11.5px">${esc(relTime(j.finishedAt || j.createdAt))}</div>
         </div>
         <span class="pill ${st.cls}">${esc(st.label)}</span>
