@@ -5505,17 +5505,21 @@ const slugOfPath = (u) => {
  * Returns null when the page cannot be read — the change is then reported, as before.
  */
 async function liveTextCheck(base, pagePath) {
-  const { extractSections, missingOnLive } = require("./lib/content/registry");
+  const { extractSections, pageText, missingOnLive } = require("./lib/content/registry");
   const root = String(base || "").replace(/\/+$/, "");
   if (!root) return null;
   const url = root + "/" + String(pagePath || "").replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+/, "");
   const read = async () => {
     const res = await fetch(url + (url.includes("?") ? "&" : "?") + "cb=" + Date.now(), { redirect: "follow" });
-    return res.ok ? extractSections(await res.text()) : null;
+    return res.ok ? await res.text() : null;
   };
-  let secs;
-  try { secs = await read(); } catch { return null; }
-  if (!secs) return null;
+  let html;
+  try { html = await read(); } catch { return null; }
+  if (html == null) return null;
+  const secs = extractSections(html);
+  // Longer texts are matched against every word the page shows — builder widgets (<div>/<span>)
+  // are not sections, and their words must still count as on the page.
+  const all = pageText(html);
   const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9$%]+/g, " ").trim();
   // Short texts must sit inside one part of the page (as whole words), not just occur somewhere
   // across the joined page — "Free" alone would match almost any page.
@@ -5523,7 +5527,7 @@ async function liveTextCheck(base, pagePath) {
   const shows = (text) => {
     const t = norm(text);
     if (!t) return false;
-    return t.split(" ").length < 4 ? inOnePart(t) : !missingOnLive([{ kind: "BODY", text }], secs).length;
+    return t.split(" ").length < 4 ? inOnePart(t) : !missingOnLive([{ kind: "BODY", text }], all).length;
   };
   return (text) => shows(text);
 }

@@ -3,7 +3,7 @@
 // works on its own throwaway client and removes it at the end.
 const assert = require("assert");
 const DB = require("./lib/history/db");
-const { extractSections, missingOnLive } = require("./lib/content/registry");
+const { extractSections, pageText, missingOnLive } = require("./lib/content/registry");
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => {
@@ -211,6 +211,19 @@ const page = (h1, paras, extra = "") => `<!doctype html><html><head><title>${h1}
     assert.strictEqual(missingOnLive(rec, sameWithMenus).length, 0);
     const edited = extractSections(page("Botox in Lehi", ["Ask us about our seasonal gift cards and holiday offers."]));
     assert.deepStrictEqual(missingOnLive(rec, edited).map((s) => s.kind), ["BODY"]);
+  });
+  await t("rows a page builder shows as <div>/<span> widgets are on the page, not missing", async () => {
+    // tedtest's About page: the stored table became Elementor heading widgets on WordPress.
+    const rec = extractSections("<html><body><h2>What treatments does NUVO offer in Lehi?</h2><table><tr><td>Botox and Dysport in Lehi</td><td>Fine lines and wrinkles</td></tr><tr><td>HydraFacial in Lehi</td><td>Cleansing and hydration</td></tr></table></body></html>");
+    const widget = (name, what) => `<div class="e-con"><div class="elementor-widget-heading"><div class="elementor-heading-title"><a href="/x/">${name}</a></div></div>`
+      + `<div class="elementor-widget-heading"><span class="elementor-heading-title">${what}</span></div></div>`;
+    const live = `<html><body><header><nav><a href="/">Home</a></nav></header><h2>What treatments does NUVO offer in Lehi?</h2>`
+      + widget("Botox and Dysport in Lehi", "Fine lines and wrinkles") + widget("HydraFacial in Lehi", "Cleansing and hydration") + "</body></html>";
+    assert.strictEqual(missingOnLive(rec, extractSections(live)).length, 2, "the old live side missed the widgets");
+    assert.strictEqual(missingOnLive(rec, pageText(live)).length, 0);
+    // A row really changed on the live page is still caught.
+    const changed = live.replace("Cleansing and hydration", "Ask about our monthly membership");
+    assert.deepStrictEqual(missingOnLive(rec, pageText(changed)).map((s) => s.text), ["HydraFacial in Lehi · Cleansing and hydration"]);
   });
   await t("reconcile: a 404 is removed, an edited page is flagged, a matching page is left alone", async () => {
     events.length = 0;
