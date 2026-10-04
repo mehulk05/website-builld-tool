@@ -739,7 +739,7 @@ function imageComment() {
   // what was found, what happens next — in words, not "Optimised 2 · Alt 6/25".
   ok("the comment says what was checked, found and happens next", () => {
     const { text } = S.checklistItemReport(job(), item);
-    assert.match(text, /^Image Optimization: Fixed/);
+    assert.match(text, /^Image Optimization - Size, Format, Dimensions & Naming Check: Fixed/);
     assert.match(text, /What we checked: /);
     assert.match(text, /What we found:/);
     assert.match(text, /What happens next: /);
@@ -789,7 +789,7 @@ function imageComment() {
     j.imageRows = [];
     const { text } = S.checklistItemReport(j, item);
     assert.ok(!/No image needed a new name/.test(text), "fell through to the image report with no rows");
-    assert.match(text, /What we checked: Each image's file name says what it shows/);
+    assert.match(text, /What we checked: Every image on the beta site is checked/);
   });
 }
 
@@ -831,7 +831,7 @@ function runScope() {
   ok("every fix label maps to a checklist key", () => {
     const labels = ["Business name", "Location + URL structure", "Internal links",
       "Spelling", "CTA on every page", "Image naming", "Favicon", "Social sharing image",
-      "Custom 404", "Call Now", "BLVD button ID", "Blog sidebar widget",
+      "Custom 404", "Call Now", "BLVD button ID",
       "Blog link colour", "Clickable contact"];
     for (const l of labels) assert.ok(S.CHECK_KEY_BY_LABEL.get(l), l + " maps to no key");
   });

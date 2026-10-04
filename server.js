@@ -6714,10 +6714,18 @@ function tedOutcomeComment(job, outcome) {
   // every requested item was found in the change. Anything less is said as
   // exactly that, so nobody closes a task on a change they cannot see.
   const unconfirmed = (outcome.ok && outcome.unconfirmed) || [];
+  // A page that lost its stylesheet is live but broken: never "Change is live".
+  const unstyled = (outcome.ok && job && job.styleMissing) || [];
   const head = !outcome.ok ? `Change could not be completed — ${P.businessName || "site"}`
     : job && job.deployUnconfirmed ? `Change merged, deploy not confirmed — ${P.businessName || "site"}`
+    : unstyled.length ? `Change deployed, but page styling is missing — please check — ${P.businessName || "site"}`
     : unconfirmed.length ? `Change deployed, but not confirmed — please check — ${P.businessName || "site"}`
     : `Change is live — ${P.businessName || "site"}`;
+  const styleNote = unstyled.length
+    ? "\nPage styling did not load after the deploy:\n"
+      + unstyled.map((m) => `- ${(P.liveUrl || "").replace(/\/+$/, "")}${m.page} — ${m.file} returns ${m.status || "no answer"}`).join("\n")
+      + "\n" + STYLE_FIX
+    : "";
   const notFound = unconfirmed.length
     ? "\nCould not be found in the change, even after a retry:\n" + unconfirmed.map((w) => `- ${String(w).slice(0, 120)}`).join("\n")
     : "";
@@ -6755,6 +6763,7 @@ function tedOutcomeComment(job, outcome) {
     outcome.ok && P.liveUrl ? P.liveUrl : "",
     "",
     outcome.detail,
+    styleNote,
     notFound,
     held,
     undo,
@@ -17458,71 +17467,85 @@ const PERFORM_PR_STEPS = [
 // is, what "good" looks like, and what gets done when it is not. No file names,
 // settings or jargon. `what` is the one-line summary used in the full report.
 const PRE_RELEASE_CHECKLIST = [
-  { key: "sitemap", title: "Sitemap & Page Check",
-    task: "Make sure no page from the client's current website is lost.",
-    verify: "Every page on the client's current website has a matching page on the new site.",
-    fix: "Nothing is changed automatically. Missing pages are listed for a person to add to the new site, or to point the old address at the closest new page.",
+  // `formerTitles`: what the subtask was called before, so a re-run still finds
+  // (and renames) the subtask an older run made instead of adding a second one.
+  { key: "sitemap", title: "Missing Pages Check - Live vs Beta", formerTitles: ["Sitemap & Page Check"],
+    task: "Make sure no page or service page from the client's current website is lost on the new site.",
+    verify: "Every page and service page on the current site has a matching page on the dev site. The comment lists every page with its Current Site and Dev Site address; \"Not Found\" marks the side that does not have it. Blog posts and products are not part of this check.",
+    fix: "Nothing is changed automatically. For each page marked \"Not Found\" on the Dev Site, add the page to the new site, or send its old address to the closest new page.",
     labels: ["Pages from the live site"], slugs: ["missing-pages"] },
-  { key: "urls", title: "URL Structure",
-    task: "Check that every service page's web address includes the location.",
-    verify: "Service page addresses read service-name-in-city-state, for example /botox-in-raleigh-nc. A business with several locations has a plain page for each service (/botox) plus one page per location (/botox-in-location1, /botox-in-location2 …) — that is correct, not duplication. Only service pages are checked — not About, Contact, Blog or other pages.",
-    fix: "Nothing is changed automatically. Service pages without the location are listed for a person to rename, sending the old address to the new one.",
+  { key: "urls", title: "Service Page URLs - Location Check", formerTitles: ["URL Structure"],
+    task: "Check that every service page's web address includes the business's location.",
+    verify: "Each service page address ends with the service and the location, for example /botox-in-raleigh-nc. A business with several locations has one plain page for each service (/botox) plus one page per location (/botox-in-cary-nc, /botox-in-durham-nc) — that is correct, not duplication. The comment lists every service page with its address, and the address it should have where it is wrong. Only service pages are checked — not About, Contact, Blog or other pages.",
+    fix: "Nothing is changed automatically. A person renames each page marked \"Should Be\" and sends its old address to the new one. With several locations, a person adds the pages marked \"Not Found\" where the service is offered.",
     labels: ["Location + URL structure"], slugs: ["url-structure"] },
-  { key: "links", title: "Internal Links",
-    task: "Check that no link on the site leads to a missing page.",
-    verify: "Every link in the menu, header, footer and pages opens a real page.",
-    fix: "If a link is broken, send it to the right page.",
+  { key: "links", title: "Internal Links - Broken, Redirect & Live-Site Check", formerTitles: ["Internal Links", "Internal Links - Broken & Live-Site Links"],
+    task: "Check that every link on the new site opens the right page on the new site.",
+    verify: "Every link a visitor can click in the menus, header, footer, website pages, service pages, blog posts and products is checked on the beta site. A link needs attention when it is broken (page not found), when it redirects (it works, but only after being forwarded to another address), or when it points at the client's current live website instead of the new site. The comment lists each of these as Page (where the link is), Link (where it goes), Where (the words a visitor clicks) and Action (what to change), followed by how many links work.",
+    fix: "Nothing is changed automatically. A person updates each link listed, following its Action: a broken link to the right page, a redirecting link straight to the final address, a live-site link to the same page on the new site.",
     labels: ["Internal links"], slugs: ["internal-links"] },
-  { key: "identity", title: "Business Name & Contact Details",
-    task: "Check the business name and contact details are right everywhere.",
-    verify: "The business name is written the same way on every page, and the phone number, email and address match on every page.",
-    fix: "Correct the business name wherever it is wrong. Different phone numbers, emails or addresses are listed for a person to decide which is right.",
+  { key: "identity", title: "Business Details - Name, Phone, Email & Address Check", formerTitles: ["Business Name & Contact Details", "Business Name, Phone, Email & Address"],
+    task: "Check the business name, phone number, email and address are the same everywhere on the site.",
+    verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products, plus the parts shown on every page - header, footer, menus and pop-ups, the Call Now button and the business details sent to Google (Rank Math). The business name should match the client name in TED everywhere, including the browser title. The site should show one phone number, one email and one address. No staging address (gogroth.com) should be printed. The comment lists each value with every page it appears on and the words around it, so it is easy to find.",
+    fix: "Nothing is changed automatically. A person decides which spelling, phone number, email or address is right and updates the pages that show a different one, following the Action under each item.",
     labels: ["Business name", "Contact details"], slugs: ["business-name", "contact-details"] },
-  { key: "cta", title: "CTA on Every Page",
-    task: "Make sure every page gives visitors a way to book or get in touch.",
-    verify: "Each page has a booking or contact button or section.",
-    fix: "Add a booking or contact section to any page that has none.",
+  { key: "cta", title: "CTA Section - Website & Service Pages Check", formerTitles: ["CTA on Every Page"],
+    task: "Make sure every website page and service page ends with a CTA section that asks the visitor to book or call.",
+    verify: "A CTA section is a block in the page itself, usually just above the footer, with three parts: a heading that asks the visitor to act (for example \"Book an Appointment Today\" or \"Schedule a Consultation\"), a short line of text, and a button that calls, books online or opens the contact page. The booking button in the header, the footer and the Call Now button do not count. Every website page and service page on the beta site is checked, including Contact Us. Blog posts and products are not checked, and shop pages (shop, cart, checkout, my account), thank-you pages and 404 pages are skipped. The comment lists only the pages that have no CTA section, each with its link and what to add.",
+    fix: "Nothing is changed automatically. A person adds a CTA section above the footer on each page listed.",
     labels: ["CTA on every page"], slugs: ["cta"] },
-  { key: "clickable", title: "Clickable Contact",
-    task: "Make phone numbers and email addresses tappable.",
-    verify: "Tapping a phone number starts a call, and tapping an email address opens a new email.",
-    fix: "Turn any phone number or email address that is plain text into a link.",
+  { key: "clickable", title: "Clickable Contact - Phone & Email Links Check", formerTitles: ["Clickable Contact"],
+    task: "Check that every phone number and email address on the site is a working link.",
+    verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products, plus the header, footer, pop-ups and Call Now button. Tapping a phone number should call that number, and tapping an email address should open a new email to that address. Three things need attention: a phone number or email shown as plain text, a link that shows one number or email but goes to a different one, and a link that does not work (an incomplete phone number, or an email link with a space or no address). The comment lists each with its page link and the words around it, followed by how many links work.",
+    fix: "Nothing is changed automatically. A person updates each item listed, following its Action.",
     labels: ["Clickable contact"], slugs: ["clickable-contact"] },
-  { key: "content", title: "Spelling & Content Review",
-    task: "Check the spelling and the content of every page.",
-    verify: "No spelling mistakes, and each page reads correctly for this business.",
-    fix: "Correct spelling mistakes. Content suggestions are listed for the content team.",
+  { key: "content", title: "Spelling & Content - Typos, Placeholder & Wrong Content Check", formerTitles: ["Spelling & Content Review"],
+    task: "Check that every word on the site is spelled right and belongs on its page.",
+    verify: "Every word on the beta site is read in full: website pages, service pages, blog posts and products, plus the header, footer, pop-ups, every browser title and every page address. It flags: published pages with no content, placeholder text (such as Lorem ipsum), another business's name or city, content that belongs on another page (for example a filler FAQ on the Botox page), spelling (US English), grammar, punctuation, capital letters, words typed twice, misspelled treatment and brand names, one name spelled two ways, and dashes (— and –). The comment lists each item with its page link, the words as they are and how they should read.",
+    fix: "Nothing is changed automatically. A person corrects each item listed, following its Action.",
     labels: ["Spelling", "Page audit"], slugs: ["spelling", "page-audit"] },
-  { key: "images", title: "Image Optimization",
-    task: "Check that images are named well and load quickly.",
-    verify: "Each image's file name says what it shows (with the business name and location), and no image is too large.",
-    fix: "Rename unclear image files and shrink images that are too large.",
+  { key: "images", title: "Image Optimization - Size, Format, Dimensions & Naming Check", formerTitles: ["Image Optimization"],
+    task: "Check that every image on the site is light, the right format, the right size and properly named.",
+    verify: "Every image on the beta site is checked - website pages, service pages, blog posts and products, the header, footer and pop-ups, and section backgrounds. Each image should be 150 KB or less, in .webp format (.svg only for logos and icons), and no more than 2200 px wide or tall. Its file name should never be a camera name (IMG_4823), a random code, only numbers, or end in a/b/c/d or 1/2/3/4. Images that do not load, load from another website, are placeholders, or carry another client's name or city are flagged first.",
+    fix: "Nothing is changed automatically. A person fixes each image listed, following its Action, and updates it on the pages that use it.",
     labels: ["Image naming", "Image format + weight"], slugs: ["image-naming", "image-format", "image-weight"] },
-  { key: "favicon", title: "Favicon",
-    task: "Check the small icon shown in the browser tab.",
-    verify: "The site's icon appears in the browser tab.",
-    fix: "If there is no icon, use the site's logo or icon.",
+  { key: "favicon", title: "Favicon - Site Icon & Search Results Check", formerTitles: ["Favicon"],
+    task: "Check the favicon is set the way the SOP \"Onboarding - Add Favicon\" asks, so it shows in the browser tab and in Google's search results.",
+    verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products. 1) A Site Icon is set in Appearance > Site Identity: square, 48 x 48 px or larger, it loads, and every page prints it. 2) An Elementor Custom Code snippet in <head>, priority 10, Entire Website, puts <link rel=\"shortcut icon\" href=\"/wp-content/uploads/...\"> on every page, pointing at the Site Icon file. 3) /favicon.ico opens the icon.",
+    fix: "If the Custom Code line is missing and the Site Icon is right, the run adds the \"Favicon Code\" snippet and confirms it on the deployed pages. A missing or wrong Site Icon is left for a person, with the steps to fix it.",
     labels: ["Favicon"], slugs: ["favicon"] },
-  { key: "social", title: "Social Sharing Image",
-    task: "Check the picture shown when the website is shared.",
-    verify: "Sharing the home page on Facebook or LinkedIn shows a photo, not a blank card.",
-    fix: "If there is no picture, set a photo from the site as the sharing picture.",
+  { key: "social", title: "Social Sharing Image - Home Page Logo Check", formerTitles: ["Social Sharing Image"],
+    task: "Check the picture shown when the home page is shared is the site's logo.",
+    verify: "The live home page is read the way Facebook and LinkedIn read it: it must have a sharing image that loads, is a JPG, PNG or WebP (not SVG or GIF), and is at least 600 x 315 px. It should be the site's logo.",
+    fix: "If the home page has no working sharing image, the run puts the site's logo on a 1200 x 630 card, sets it as the home page's Facebook and Twitter image in Rank Math, and confirms it on the deployed home page. A working image a person chose is left as it is.",
     labels: ["Social sharing image"], slugs: [] },
-  { key: "notfound", title: "Custom 404 Page",
-    task: "Check the 'page not found' page.",
-    verify: "Opening an address that does not exist shows a branded page with a way back to the home page.",
-    fix: "If the site has no branded 'page not found' page, create one.",
+  { key: "notfound", title: "Custom 404 Page - Wrong Links & Not Found Page Check", formerTitles: ["Custom 404 Page"],
+    task: "Check that wrong or broken links show the site's own 404 page (SOP \"Onboarding - Configure 404\").",
+    verify: "Three addresses that cannot exist are opened on the beta site (top level, under /services/, and a deeper path). Each must answer with a 404 status - not a normal page, and not a redirect to the home page - and show the site's own 404 page: the site's header and footer, a link back to the home page, and no placeholder text. However it is built (the Custom 404 page with a plugin, or an Elementor 404 template), what a visitor gets is what counts.",
+    fix: "Nothing is changed automatically. A person fixes each item listed, following its Action.",
     labels: ["Custom 404"], slugs: [] },
-  { key: "theme", title: "Growth99 Theme Conventions",
-    task: "Check the standard Growth99 website features.",
-    verify: "Phones show a Call Now button, booking buttons carry their tracking ID, and the blog has its sidebar and brand-coloured links.",
-    fix: "Add whichever of these is missing.",
-    labels: ["Call Now", "BLVD button ID", "Blog sidebar widget", "Blog link colour"], slugs: ["theme-manual"] },
-  { key: "pagespeed", title: "PageSpeed (Mobile & Desktop)",
-    task: "Check how fast the website loads.",
-    verify: "Google PageSpeed scores for phones and computers: speed, accessibility, best practices and SEO (90 or more is good).",
-    fix: "List the speed problems a developer can fix.",
+  { key: "theme", title: "Growth99 Theme Conventions - Call Now, Booking & Blog Links Check", formerTitles: ["Growth99 Theme Conventions"],
+    task: "Check the three Growth99 conventions from the onboarding SOPs: the Call Now button, the booking link, and the colour of links in blog posts.",
+    verify: "1) Call Now: phones see the Call Now button on the home page, and it dials the site's phone number. 2) Booking link: the booking buttons are followed to find the provider; if it is Boulevard, every Boulevard button carries the ID blvd_booking, otherwise the answer is \"No Boulevard.\" 3) Blog links: links inside blog posts use one of the website's brand colours (Elementor Primary, Secondary or Accent), not the theme's default link colour.",
+    fix: "Nothing is changed automatically. A person fixes each item listed, following its Action.",
+    labels: ["Call Now", "BLVD button ID", "Blog link colour"], slugs: ["theme-manual"] },
+  { key: "pagespeed", title: "PageSpeed - Mobile & Desktop Performance Check", formerTitles: ["PageSpeed (Mobile & Desktop)"],
+    task: "Run the PageSpeed audit from the SOP \"Onboarding - PageSpeed Audit\" on the home page, for phones and computers.",
+    verify: "Google PageSpeed Insights scores for phones and computers - Performance, Accessibility, Best Practices and SEO - with links to both reports. Passed when phone performance is 70 or more and every other score is 90 or more; SEO is not judged on the beta site, which is hidden from Google until launch. The four areas the SOP asks a developer to review are listed: large images, third-party scripts, render-blocking resources, and other issues a developer can fix.",
+    fix: "Nothing is changed automatically. A developer fixes what the platform allows and notes in the task anything that cannot be fixed (a client requirement, a third-party service).",
     labels: ["PageSpeed"], slugs: ["pagespeed"] },
+  // WooCommerce sites only (`woo`): created once the run has seen the repository
+  // is a shop (GP.wooState), and never on a site without one.
+  { key: "woo-store", woo: true, title: "WooCommerce - Store, Tax, Shipping & Payments Check",
+    task: "Check the WooCommerce store is set up as the SOP \"Onboarding - WooCommerce Setup\" asks.",
+    verify: "1) The store address (WooCommerce > Settings > General) is filled in and matches the address on the site. 2) Selling and shipping locations are reported as set. 3) Customers can create an account during checkout, with the password setup link on. 4) Taxes are reported as set, with the tax a test cart is charged at the store's address. 5) The shipping options a test cart gets. 6) The payment plugin installed and the payment methods checkout offers. The test cart uses the live store the way the checkout page does; no order is placed.",
+    fix: "Nothing is changed automatically. A person fixes each item marked with an Action; taxes, shipping and selling countries are the client's choice, confirmed with the PM.",
+    labels: ["WooCommerce store"], slugs: ["woo-store"] },
+  { key: "woo-emails", woo: true, title: "WooCommerce - Order Emails Check",
+    task: "Check the WooCommerce order emails are set up as the SOP \"Onboarding - Test Woo-commerce Emails Settings\" asks.",
+    verify: "1) Order emails are sent from info@ the client's domain, with the business name as the sender name. 2) New, cancelled and failed order notifications go to the client's email (one never set goes to the WordPress admin email, normally Growth99's). 3) The email colours match the website's brand colours.",
+    fix: "Nothing is changed automatically. A person fixes each item marked with an Action in WooCommerce > Settings > Emails.",
+    labels: ["WooCommerce emails"], slugs: ["woo-emails"] },
 ].map((it) => ({ ...it, what: it.verify }));
 
 // ---- phase 0: the client's current live site ---------------------------------
@@ -17620,26 +17643,43 @@ async function sitemapFromRobots(root) {
     return [...(await r.text()).matchAll(/^\s*sitemap:\s*(\S+)/gim)].map((m) => m[1]).slice(0, 5);
   } catch (_) { return []; }
 }
+// What a child sitemap lists, from its name. Yoast, Rank Math and WordPress core
+// all name them after the content type (post-sitemap.xml, product_cat-sitemap.xml,
+// wp-sitemap-posts-page-1.xml). Only "page" entries take part in the page check;
+// anything unrecognised (a portfolio or service type) counts as a page, because
+// leaving a real page out is worse than listing one extra.
+function sitemapKind(sitemapUrl) {
+  const name = String(sitemapUrl || "").toLowerCase().split(/[?#]/)[0].split("/").pop();
+  if (/^post-sitemap|posts-post-/.test(name)) return "post";
+  if (/product/.test(name)) return "product";
+  if (/categor|tag|author|users|taxonom|format/.test(name)) return "archive";
+  if (/^(local|video|news|image)-sitemap/.test(name)) return "other";
+  return "page";
+}
+// Not pages: images, documents and the map file Rank Math's local SEO lists.
+const SITEMAP_NOT_A_PAGE = /\.(xml|jpe?g|png|webp|gif|svg|pdf|kml|kmz|txt|csv)$/i;
 async function fetchLiveSitemap(origin, maxUrls = 500) {
   const root = String(origin).replace(/\/+$/, "");
   const candidates = [...SITEMAP_PATHS.map((p) => root + p), ...(await sitemapFromRobots(root))];
   for (const candidate of [...new Set(candidates)]) {
     const xml = await fetchXml(candidate);
     if (!xml) continue;
-    let urls = sitemapLocs(xml);
+    // A flat sitemap says nothing about what each address is, so all of it counts.
+    let entries = sitemapLocs(xml).map((url) => ({ url, kind: "page" }));
     if (/<sitemapindex\b/i.test(xml)) {
-      const children = urls.slice(0, 25);
-      urls = [];
+      const children = entries.slice(0, 25).map((e) => e.url);
+      entries = [];
       for (const child of children) {
-        if (urls.length >= maxUrls) break;
+        if (entries.length >= maxUrls) break;
         const sub = await fetchXml(child);
-        if (sub) urls.push(...sitemapLocs(sub));
+        if (sub) entries.push(...sitemapLocs(sub).map((url) => ({ url, kind: sitemapKind(child) })));
       }
     }
-    urls = urls.filter((u) => !/\.(xml|jpe?g|png|webp|gif|svg|pdf)$/i.test(u));
-    if (urls.length) return { ok: true, url: candidate, urls: [...new Set(urls)].slice(0, maxUrls) };
+    const seen = new Set();
+    entries = entries.filter((e) => !SITEMAP_NOT_A_PAGE.test(e.url) && !seen.has(e.url) && seen.add(e.url)).slice(0, maxUrls);
+    if (entries.length) return { ok: true, url: candidate, urls: entries.map((e) => e.url), entries };
   }
-  return { ok: false, url: "", urls: [], reason: "no readable sitemap found on the live site (checked the usual paths and robots.txt)" };
+  return { ok: false, url: "", urls: [], entries: [], reason: "no readable sitemap found on the live site (checked the usual paths and robots.txt)" };
 }
 function urlSlug(u) {
   let pathname = "";
@@ -17647,58 +17687,177 @@ function urlSlug(u) {
   const parts = pathname.replace(/\/+$/, "").split("/").filter(Boolean);
   return (parts[parts.length - 1] || "home").toLowerCase();
 }
-// Matching on the last path segment, not the full path, because the new site
-// deliberately restructures URLs (/service/botox-in-evans-ga vs /botox). A page
-// that moved is not a page that is missing.
-// `alsoKnown` is everything else the new site answers on — blog posts, products,
-// service portfolio items and their real addresses (GP.knownPublicPaths). Pages
-// alone were compared before, so on prodteam 58 of the 60 "missing" pages were
-// blog posts that load fine; and the list stopped at 60, so the count was the
-// cap, not the answer.
-function findingsMissingPages(pages, liveUrls, alsoKnown) {
-  const built = new Set(pages.map((p) => String(p.slug || "").toLowerCase()));
-  built.add("home");
-  const paths = new Set();
-  for (const k of alsoKnown || []) {
-    const p = String(k || "").toLowerCase().replace(/^\/+|\/+$/g, "");
-    if (!p) continue;
-    paths.add(p);
-    built.add(p.split("/").pop());
+const trimPath = (p) => String(p || "").toLowerCase().replace(/^\/+|\/+$/g, "");
+function pathOf(u) {
+  try { return trimPath(new URL(u).pathname); } catch (_) { return trimPath(u); }
+}
+// A WordPress title as a person reads it: entities decoded, markup gone
+// ("BOTOX <sup>®</sup>" -> "BOTOX®").
+const decodeTitle = (s) => String(s || "")
+  .replace(/<[^>]*>/g, "")
+  .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+  .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+  .replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, " ")
+  .replace(/\s+([®™©])/g, "$1").replace(/\s+/g, " ").trim();
+// A page's address in words, the way the onboarding team names a page only the
+// old site has: "medical-weight-loss-in-nashville-tn" -> "Medical Weight Loss in
+// Nashville TN". Its <title> was tried first and read worse — SEO titles like
+// "Unlock your skin" for /join-our-waitlist/ do not say which page it is.
+const SMALL_WORDS = new Set(["in", "and", "of", "for", "the", "with", "to", "a", "an", "at", "by", "on", "or", "vs"]);
+const ACRONYMS = new Set(["iv", "bbl", "rf", "prp", "prf", "co2", "hrt", "trt", "faq", "ipl", "hifu", "pdo", "nad", "usa"]);
+const slugWords = (slug) => {
+  const words = String(slug || "home").split("-").filter(Boolean);
+  return words.map((w, i) => {
+    if (ACRONYMS.has(w) || (i === words.length - 1 && i > 0 && /^[a-z]{2}$/.test(w) && words[i - 1] !== "a")) return w.toUpperCase();
+    if (i > 0 && SMALL_WORDS.has(w)) return w;
+    return w[0].toUpperCase() + w.slice(1);
+  }).join(" ");
+};
+const livePageName = async (url) => slugWords(urlSlug(url));
+// Pages every shop or theme carries that no sitemap lists and nobody migrates:
+// listing them as "only on the dev site" is noise.
+const UTILITY_PAGE = /^(cart|checkout|my-account|wishlist|sample-page|page-not-found|custom-404|404|thank-you(-.*)?|order-received)$/;
+// A new-site slug that carries the old one as whole words: botox ->
+// botox-in-raleigh-nc, gallery -> our-gallery. One direction only. The reverse
+// (an old slug containing a new one) is what hid real missing pages on prodteam:
+// a beta page called "wellness" made "fall-beauty-wellness-week" look present.
+function carriesSlug(devSlug, liveSlug) {
+  if (!devSlug || !liveSlug) return false;
+  return devSlug === liveSlug || devSlug.startsWith(liveSlug + "-") || devSlug.endsWith("-" + liveSlug)
+    || devSlug.includes("-" + liveSlug + "-");
+}
+// Every page and service page, side by side: one row per page with its address
+// on the current site and on the dev (beta) site, "" where it is missing. This
+// is the list the onboarding team writes by hand, so nothing is folded away.
+//
+// `live` is fetchLiveSitemap().entries; only its pages take part. `dev` is the
+// new site's page list ({ path, title }). An old address counts as present when
+//   1. the new site has a page at the same address;
+//   2. the beta answers on that address (WordPress-only pages, redirects) — the
+//      address it lands on is the one shown, unless it lands on the home page;
+//   3. a new page carries the old slug (see carriesSlug), shown as its new address.
+// `ask(url)` resolves to { status, url } and exists so tests need no network.
+async function comparePages(live, dev, betaUrl, ask) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const devUrl = (p) => origin + "/" + (p ? p + "/" : "");
+  const devPages = (dev || []).map((d) => ({ ...d, path: trimPath(d.path), title: decodeTitle(d.title) }));
+  const byPath = new Map(devPages.map((d) => [d.path, d]));
+  const used = new Set();
+  const probe = ask || (async (url) => {
+    try {
+      const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      return { status: r.status, url: r.url || url };
+    } catch (_) { return { status: 0, url }; }
+  });
+  const pages = (live || []).filter((e) => (e.kind || "page") === "page");
+  const rows = new Array(pages.length);
+  const matchOne = async (e, i) => {
+    const p = pathOf(e.url);
+    const same = byPath.get(p);
+    if (same) { used.add(same.path); rows[i] = { name: same.title, current: e.url, dev: devUrl(same.path) }; return; }
+    if (origin) {
+      const r = await probe(devUrl(p));
+      const landed = pathOf(r.url);
+      if (r.status && r.status < 400 && (landed || !p)) {
+        const d = byPath.get(landed);
+        if (d) used.add(d.path);
+        rows[i] = { name: d ? d.title : "", current: e.url, dev: r.url };
+        return;
+      }
+    }
+    const slug = p.split("/").pop();
+    const moved = slug && devPages.find((d) => carriesSlug(d.path.split("/").pop(), slug));
+    if (moved) { used.add(moved.path); rows[i] = { name: moved.title, current: e.url, dev: devUrl(moved.path) }; return; }
+    rows[i] = { name: "", current: e.url, dev: "" };
+  };
+  for (let i = 0; i < pages.length; i += 8) {             // eight at a time: a big sitemap stays quick
+    await Promise.all(pages.slice(i, i + 8).map((e, k) => matchOne(e, i + k)));
   }
-  const out = [];
-  for (const u of liveUrls) {
-    const slug = urlSlug(u);
-    let path = "";
-    try { path = new URL(u).pathname.toLowerCase().replace(/^\/+|\/+$/g, ""); } catch (_) { /* not a URL */ }
-    if (built.has(slug) || (path && paths.has(path))) continue;
-    // A restructured slug still counts as present when the built site has a page
-    // whose slug contains it (botox -> botox-in-evans-ga) or vice versa.
-    if ([...built].some((b) => b.includes(slug) || slug.includes(b))) continue;
-    out.push(prFinding("missing-pages", "high", "(live site)", `"${slug}" exists on the live site but not on the new site`, { found: u.slice(0, 120), expected: "a matching page on the beta site", fix: "proposed" }));
+  for (const d of devPages) {
+    if (used.has(d.path) || UTILITY_PAGE.test(d.path.split("/").pop())) continue;
+    rows.push({ name: d.title, current: "", dev: devUrl(d.path) });
+  }
+  return rows;
+}
+// Names for the rows comparePages left unnamed — the pages the new site does not
+// have, plus the odd WordPress-only page — read off the live page itself.
+async function namePageRows(rows, nameOf = livePageName) {
+  const todo = rows.filter((r) => !r.name);
+  for (let i = 0; i < todo.length; i += 8) {
+    await Promise.all(todo.slice(i, i + 8).map(async (r) => {
+      r.name = r.current ? await nameOf(r.current) : slugWords(urlSlug(r.dev));
+    }));
+  }
+  return rows;
+}
+// "skinpen-in-raleigh-nc" -> { base: "skinpen", where: "raleigh-nc" }; null when
+// the slug names no location.
+function locationSplit(slug) {
+  const i = String(slug || "").lastIndexOf("-in-");
+  return i > 0 ? { base: slug.slice(0, i), where: slug.slice(i + 4) } : null;
+}
+// A multi-location service is one service with a page per location on the beta
+// (/services/botox-in-location-a/, /services/botox-in-location-b/ …), and maybe a
+// plain /services/botox/ above them. The live site usually has one page for it,
+// or none — so listing each location as its own "only on the dev site" block
+// reads as if the beta grew pages nobody asked for. Instead the service becomes
+// one block: the live page(s) once, and every location page under Dev Site.
+// Service pages only, and only when there are two or more location pages; one
+// location page is an ordinary page.
+function groupServiceLocations(rows, devPages, betaUrl) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const devUrl = (p) => origin + "/" + (p ? p + "/" : "");
+  const isService = (d) => d.kind === "service" || /^(services|treatments)\//.test(d.path);
+  const split = (d) => {
+    const parts = trimPath(d.path).split("/");
+    const slug = parts.pop();
+    return { dir: parts.join("/"), slug, loc: locationSplit(slug) };
+  };
+  const groups = new Map();
+  for (const d of (devPages || []).filter(isService)) {
+    const { dir, loc } = split(d);
+    if (!loc) continue;
+    const key = `${dir}/${loc.base}`;
+    if (!groups.has(key)) groups.set(key, { base: loc.base, plain: null, locs: [] });
+    groups.get(key).locs.push({ ...d, path: trimPath(d.path) });
+  }
+  for (const d of (devPages || []).filter(isService)) {
+    const { dir, slug, loc } = split(d);
+    const g = !loc && groups.get(`${dir}/${slug}`);
+    if (g) g.plain = { ...d, path: trimPath(d.path) };
+  }
+  const memberOf = new Map();
+  for (const [key, g] of groups) {
+    if (g.locs.length < 2) { groups.delete(key); continue; }
+    g.locs.sort((a, b) => a.path.localeCompare(b.path));
+    for (const d of [g.plain, ...g.locs].filter(Boolean)) memberOf.set(d.path, key);
+  }
+  if (!groups.size) return rows;
+
+  const out = [], currents = new Map();
+  for (const r of rows) {
+    const key = r.dev && memberOf.get(pathOf(r.dev));
+    if (!key) { out.push(r); continue; }
+    if (!currents.has(key)) currents.set(key, []);
+    if (r.current) currents.get(key).push(r.current);
+  }
+  for (const [key, g] of groups) {
+    const cur = currents.get(key) || [];
+    // The service's name without the location: "SkinPen® Microneedling in Raleigh, NC" -> "SkinPen® Microneedling".
+    const title = decodeTitle((g.plain || g.locs[0]).title).replace(/\s+in\s+[^,]+(,\s*[A-Za-z. ]+)?$/i, "").trim();
+    const locations = [
+      ...(g.plain ? [{ label: "Main Page", url: devUrl(g.plain.path) }] : []),
+      ...g.locs.map((d, i) => ({ label: `Location ${i + 1}`, url: devUrl(d.path) })),
+    ];
+    out.push({ name: title || slugWords(g.base), current: cur[0] || "", currents: cur, dev: locations[0].url, locations });
   }
   return out;
 }
-// The repository is not the whole site (see confirmDeadLinks): before a page is
-// reported missing, ask the beta site for the same address. Only a 404/410
-// keeps it; a site that cannot be asked keeps the finding.
-async function confirmMissingPages(findings, betaUrl) {
-  const origin = String(betaUrl || "").replace(/\/+$/, "");
-  if (!origin || !findings.length) return findings;
-  const statusOf = async (f) => {
-    let path = "";
-    try { path = new URL(f.found).pathname; } catch (_) { return 0; }
-    try {
-      const r = await fetch(origin + path, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
-      return r.status;
-    } catch (_) { return 0; }
-  };
-  const out = [];
-  for (let i = 0; i < findings.length; i += 8) {           // eight at a time: a big sitemap stays quick
-    const batch = findings.slice(i, i + 8);
-    const st = await Promise.all(batch.map(statusOf));
-    batch.forEach((f, k) => { if (!(st[k] && st[k] < 400)) out.push(f); });
-  }
-  return out;
+// Missing on the dev site first (the work), then pages only the dev site has,
+// then pages on both; alphabetical inside each group.
+function sortPageRows(rows) {
+  const group = (r) => (!r.dev ? 0 : !r.current ? 1 : 2);
+  return rows.slice().sort((a, b) => group(a) - group(b) || String(a.name).localeCompare(String(b.name)));
 }
 async function crawlLiveSite(origin, max = 12) {
   const root = String(origin).replace(/\/+$/, "");
@@ -17825,8 +17984,21 @@ function splitLocationSlug(slug) {
 // services" (see GP.serviceEntries) and replaces the deny-list guess. The rule
 // is about service URLs only: without it, prodteam's membership page, glossary,
 // gallery, 404 page and refund policies were all told to end in -in-raleigh-nc.
+//
+// Besides the findings it returns `rows` — every service page, right or wrong —
+// so the comment can list all of them, and `locations` with where they came from.
+//
+// The location comes from the service addresses first. When most of them
+// already say "-in-raleigh-nc", that is the business's location — far better
+// evidence than one contact page, which on the shared prodteam sandbox belonged
+// to another build and turned 27 correct addresses into "rename to Georgetown,
+// Texas". The contact page (facts) is the fallback for a site whose addresses
+// carry no location yet, and a disagreement between the two is reported, not acted on.
+// "raleigh-nc" -> "Raleigh, NC": a trailing state code gets its comma.
+const locationLabel = (slug) => slugWords(slug).replace(/ ([A-Z]{2})$/, ", $1");
 function findingsUrlStructure(pages, facts, serviceList) {
   const out = [];
+  facts = facts || {};
   // The deny-list still applies to the site's own list: a services hub page
   // links to About and Contact too, and neither is a service.
   const services = (serviceList || pages).filter((p) => {
@@ -17834,53 +18006,91 @@ function findingsUrlStructure(pages, facts, serviceList) {
     return slug !== "home" && !NON_SERVICE_SLUGS.has(slug) && !NON_SERVICE_SLUGS.has(bareSlug(slug))
       && !/^(blog|post|category|tag)-/.test(slug);
   });
-  if (!services.length) return { findings: out, renames: [], mode: "none", detail: "no service pages found on this site" };
+  const none = { findings: out, renames: [], rows: [], locations: [], mode: "none", detail: "no service pages found on this site" };
+  if (!services.length) return none;
 
-  const parsed = services.map((p) => ({ ...splitLocationSlug(p.slug), slug: p.slug, title: p.title }));
-  const locations = [...new Set(parsed.map((p) => p.location).filter(Boolean))];
+  const parsed = services.map((p) => ({ ...splitLocationSlug(p.slug), slug: p.slug, title: decodeTitle(p.title || ""),
+    path: trimPath(p.path || p.slug) }));
+  // A location is real when two or more service pages use it, or when one
+  // service has pages for it and for another location. One page with an odd
+  // location on a single-location site is a mistake on that page — it must not
+  // turn the whole site into a multi-location one.
+  const uses = new Map();
+  for (const p of parsed) if (p.location) uses.set(p.location, (uses.get(p.location) || 0) + 1);
+  const locsOfBase = new Map();
+  for (const p of parsed) if (p.location) {
+    if (!locsOfBase.has(p.base)) locsOfBase.set(p.base, new Set());
+    locsOfBase.get(p.base).add(p.location);
+  }
+  const real = [...uses.keys()].filter((l) => uses.get(l) >= 2 || [...locsOfBase.values()].some((s) => s.has(l) && s.size > 1));
+  const multi = real.length > 1;
+
   const city = prSlugify(facts.city);
-  const multi = locations.length > 1;
+  const factsLoc = city ? `${city}${facts.region ? "-" + prSlugify(facts.region) : ""}` : "";
+  const factsLabel = [facts.city, facts.region].filter(Boolean).join(", ");
 
-  // Slug changes the fixer can apply. Only ever produced for the single-location
-  // rule: a multi-location site needs pages created, not renamed, and creating
-  // pages is a content decision.
-  const renames = [];
   if (!multi) {
     // Single location: the location belongs in every service URL.
-    const expected = city ? `in-${city}${facts.region ? "-" + prSlugify(facts.region) : ""}` : (locations[0] ? "in-" + locations[0] : "");
+    const fromUrls = real[0] || [...uses.keys()].sort((a, b) => uses.get(b) - uses.get(a))[0] || "";
+    const loc = fromUrls || factsLoc;
+    const source = fromUrls ? "service page addresses" : factsLoc ? "contact page" : "";
+    const label = fromUrls ? locationLabel(fromUrls) : factsLabel;
+    let note = "";
+    if (fromUrls && city && !fromUrls.includes(city)) {
+      note = `The contact page says ${factsLabel}, but ${plural(uses.get(fromUrls), "service page address", "service page addresses")} say ${label} - the addresses were used. Check which location is right.`;
+    }
+    const renames = [], rows = [];
     for (const p of parsed) {
+      const want = loc ? `${p.base}-in-${loc}` : "";
+      const ok = p.location && loc && p.location === loc;
+      const swap = (seg) => p.path.split("/").slice(0, -1).concat(seg).join("/");
+      rows.push({ name: p.title || slugWords(p.slug), path: p.path, ok: !!ok, shouldBe: ok ? "" : (want ? swap(want) : "") });
+      if (ok) continue;
+      if (want) renames.push({ from: p.slug, to: want });
       if (!p.location) {
-        if (expected) renames.push({ from: p.slug, to: `${p.base}-${expected}` });
         out.push(prFinding("url-structure", "medium", p.slug,
-          `Service URL has no location — single-location sites should read /${p.base}-${expected || "in-<city>-<state>"}`,
-          { found: "/" + p.slug, expected: expected ? `/${p.base}-${expected}` : "/<service>-in-<city>-<state>", fix: "proposed" }));
-      } else if (city && !p.location.includes(city)) {
-        if (expected) renames.push({ from: p.slug, to: `${p.base}-${expected}` });
+          `Service URL has no location — single-location sites should read /${p.base}-${loc ? "in-" + loc : "in-<city>-<state>"}`,
+          { found: "/" + p.slug, expected: want ? `/${want}` : "/<service>-in-<city>-<state>", fix: "proposed" }));
+      } else if (loc) {
         out.push(prFinding("url-structure", "high", p.slug,
-          `URL says "${p.location}" but the business is in ${facts.city}${facts.region ? ", " + facts.region : ""}`,
-          { found: "/" + p.slug, expected: `/${p.base}-${expected}`, fix: "proposed" }));
+          `URL says "${p.location}" but the business is in ${label}`,
+          { found: "/" + p.slug, expected: `/${want}`, fix: "proposed" }));
       }
     }
-    return { findings: out, renames, mode: "single", detail: `single location${city ? " (" + facts.city + ")" : ""} · ${services.length} service page(s)` };
+    return { findings: out, renames, rows, mode: "single", source, note,
+      locations: loc ? [{ slug: loc, label }] : [],
+      detail: `single location${label ? " (" + label + ")" : ""} · ${services.length} service page(s)` };
   }
 
-  // Multi-location: every service with location pages also needs one clean page
-  // for the menu, or the nav has nowhere to point.
+  // Multi-location: the Growth99 convention is one plain page per service that
+  // the menu links to (/botox) AND one page per location (/botox-in-location1,
+  // /botox-in-location2, ...). The per-location copies are intended, never
+  // duplicates. So two things can be missing: the plain page, and a location.
+  // A missing location is a question, not a certainty — a service may really
+  // not be offered everywhere — so it is put to a person, never created.
+  const locations = real.slice().sort();
   const byBase = new Map();
   for (const p of parsed) {
     if (!byBase.has(p.base)) byBase.set(p.base, []);
     byBase.get(p.base).push(p);
   }
-  // The Growth99 multi-location convention: every service has a plain page the
-  // menu links to (/botox) AND one page per location (/botox-in-location1,
-  // /botox-in-location2, ...). The per-location copies are intended, never
-  // duplicates. So two things can be missing: the plain page, and a location.
-  // A missing location is a question, not a certainty — a service may really
-  // not be offered everywhere — so it is put to a person, never created.
-  const bare = new Set(parsed.filter((p) => !p.location).map((p) => p.base));
+  const rows = [];
   for (const [base, group] of byBase) {
+    const plainPage = group.find((p) => !p.location);
     const withLoc = group.filter((p) => p.location);
-    if (withLoc.length && !bare.has(base)) {
+    const dir = (plainPage || withLoc[0]).path.split("/").slice(0, -1);
+    const at = (seg) => dir.concat(seg).join("/");
+    const name = decodeTitle((plainPage || withLoc[0]).title).replace(/\s+in\s+[^,]+(,\s*[A-Za-z. ]+)?$/i, "").trim() || slugWords(base);
+    rows.push({
+      name, main: plainPage ? plainPage.path : "", mainShouldBe: at(base),
+      locations: locations.map((l) => {
+        const pg = withLoc.find((p) => p.location === l);
+        return { label: locationLabel(l), path: pg ? pg.path : "", shouldBe: at(`${base}-in-${l}`) };
+      }),
+      // A page whose location is not one of the site's locations (a typo) is shown as it is.
+      other: withLoc.filter((p) => !locations.includes(p.location)).map((p) => ({ label: locationLabel(p.location), path: p.path })),
+    });
+    if (withLoc.length && !plainPage) {
       out.push(prFinding("url-structure", "medium", withLoc[0].slug,
         `"${base}" has ${withLoc.length} location page(s) but no location-free page for the menu`,
         { found: withLoc.map((p) => "/" + p.slug).join(", ").slice(0, 120), expected: `/${base}`, fix: "proposed",
@@ -17888,15 +18098,16 @@ function findingsUrlStructure(pages, facts, serviceList) {
     }
     const have = new Set(withLoc.map((p) => p.location));
     const missing = locations.filter((l) => !have.has(l));
-    // Only for a real service: one with a location page or its own plain page.
-    if (missing.length && (withLoc.length || bare.has(base))) {
+    if (missing.length) {
       out.push(prFinding("url-structure", "medium", base,
         `"${base}" has no page for ${missing.join(", ")}`,
         { found: `/${base}`, expected: missing.map((l) => `/${base}-in-${l}`).join(", ").slice(0, 160), fix: "proposed",
           plain: `${missing.map((l) => `/${base}-in-${l}`).join(", ")} ${missing.length === 1 ? "is" : "are"} missing — check whether this service is offered there` }));
     }
   }
-  return { findings: out, renames: [], mode: "multi", detail: `${locations.length} locations (${locations.slice(0, 4).join(", ")}) · ${services.length} service page(s)` };
+  return { findings: out, renames: [], rows, mode: "multi", source: "service page addresses", note: "",
+    locations: locations.map((l) => ({ slug: l, label: locationLabel(l) })),
+    detail: `${locations.length} locations (${locations.slice(0, 4).join(", ")}) · ${services.length} service page(s)` };
 }
 
 // ---- PageSpeed (pre-release doc, tab 5) --------------------------------------
@@ -17956,6 +18167,7 @@ async function pageSpeedOnce(url, strategy) {
       ok: true, strategy, reportUrl: psiReportUrl(url, strategy),
       scores: { performance: pct("performance"), accessibility: pct("accessibility"), bestPractices: pct("best-practices"), seo: pct("seo") },
       opportunities,
+      areas: psiAreas(audits),
     };
   } catch (e) {
     const aborted = e && (e.name === "AbortError" || /aborted/i.test(String(e.message)));
@@ -17966,10 +18178,62 @@ async function pageSpeedOnce(url, strategy) {
   }
   finally { clearTimeout(timer); }
 }
+// The four things the SOP "Onboarding - PageSpeed Audit" asks a developer to
+// review, read off Lighthouse's audits (13.x insight ids first, the older ids as
+// a fallback): large images, third-party scripts, render-blocking resources, and
+// other issues a developer can fix. Each item says what and how much.
+function psiAreas(audits) {
+  const A = audits || {};
+  const items = (...ids) => { for (const id of ids) { const a = A[id]; if (a && (a.details || {}).items) return { a, list: a.details.items }; } return { a: null, list: [] }; };
+  const kb = (b) => `${Math.round((b || 0) / 1024)} KB`;
+  const failing = (a) => a && typeof a.score === "number" && a.score < 0.9;
+  const img = items("image-delivery-insight", "uses-optimized-images", "modern-image-formats", "uses-responsive-images");
+  const images = failing(img.a) ? img.list.filter((x) => x.url).map((x) => ({ url: x.url, saving: kb(x.wastedBytes), bytes: x.wastedBytes || 0 })).sort((a, b) => b.bytes - a.bytes) : [];
+  const tp = items("third-parties-insight", "third-party-summary");
+  // The heaviest file behind each outside service, so "b-cdn.net - 15 MB" says what it is.
+  const biggest = (x) => (((x.subItems || {}).items || []).slice().sort((a, b) => (b.transferSize || 0) - (a.transferSize || 0))[0] || {}).url || "";
+  const third = tp.list.map((x) => ({ name: x.entity && (x.entity.text || x.entity) || "", size: x.transferSize || 0, ms: Math.round(x.mainThreadTime || x.blockingTime || 0), file: biggest(x) }))
+    .filter((x) => x.name && (x.ms >= 50 || x.size >= 100 * 1024)).sort((a, b) => b.ms - a.ms || b.size - a.size);
+  const rb = items("render-blocking-insight", "render-blocking-resources");
+  const blocking = failing(rb.a) ? rb.list.filter((x) => x.url).map((x) => ({ url: x.url, ms: Math.round(x.wastedMs || 0) })).filter((x) => x.ms > 0).sort((a, b) => b.ms - a.ms) : [];
+  // Google's own estimate for the whole page: the per-file times overlap, so they do not add up.
+  const blockingSaving = failing(rb.a) ? String(rb.a.displayValue || "") : "";
+  const other = [];
+  const add = (ids, say) => { const r = items(...ids); if (failing(r.a)) other.push(say(r)); };
+  const urls = (list, n) => [...new Set(list.map((x) => x.url).filter(Boolean))].slice(0, n);
+  add(["unused-javascript"], (r) => ({ what: "Unused JavaScript", detail: r.a.displayValue || "", top: urls(r.list, 3) }));
+  add(["unused-css-rules"], (r) => ({ what: "Unused CSS", detail: r.a.displayValue || "", top: urls(r.list, 3) }));
+  add(["cache-insight", "uses-long-cache-ttl"], (r) => ({ what: "Files with no browser caching", detail: `${plural(r.list.length, "file")}${r.a.displayValue ? `, ${r.a.displayValue}` : ""}`, top: [] }));
+  add(["unminified-javascript"], (r) => ({ what: "JavaScript not minified", detail: r.a.displayValue || "", top: [] }));
+  add(["unminified-css"], (r) => ({ what: "CSS not minified", detail: r.a.displayValue || "", top: [] }));
+  add(["bootup-time"], (r) => ({ what: "Slow JavaScript (time spent running scripts)", detail: r.a.displayValue || "", top: urls(r.list.filter((x) => /^https?:/.test(x.url || "")), 2) }));
+  add(["legacy-javascript-insight", "legacy-javascript"], (r) => ({ what: "Old-style JavaScript", detail: r.a.displayValue || "", top: [] }));
+  add(["unsized-images"], (r) => ({ what: "Images without a width and height (page jumps while loading)", detail: plural(r.list.length, "image"), top: [] }));
+  add(["server-response-time"], (r) => ({ what: "Slow server response", detail: r.a.displayValue || "", top: [] }));
+  add(["uses-text-compression"], (r) => ({ what: "Files sent without compression", detail: r.a.displayValue || "", top: [] }));
+  return { images, third, blocking, blockingSaving, other };
+}
+// The pass mark (user, 2026-10-04): phone performance 70+, everything else 90+.
+// SEO is not judged on a beta: it is set to "noindex" on purpose until launch.
+const PSI_PASS = { mobile: { performance: 70 }, default: 90 };
+function psiFailing(run) {
+  if (!run || !run.ok) return [];
+  return ["performance", "accessibility", "bestPractices"].filter((k) => {
+    const v = run.scores[k];
+    const need = (PSI_PASS[run.strategy] || {})[k] ?? PSI_PASS.default;
+    return v != null && v < need;
+  }).map((k) => ({ key: k, value: run.scores[k], need: (PSI_PASS[run.strategy] || {})[k] ?? PSI_PASS.default }));
+}
 function findingsPageSpeed(runs) {
   const out = [];
   for (const run of runs) {
     if (!run.ok) { out.push(prFinding("pagespeed", "low", `(${run.strategy})`, `PageSpeed did not complete: ${run.reason}`, { fix: "none" })); continue; }
+    // The SOP's audit: the verdict follows the pass mark; the four review areas
+    // are listed in the comment, not counted as failures (see pageSpeedItemReport).
+    if (run.areas) {
+      for (const f of psiFailing(run)) out.push(prFinding("pagespeed", f.value < 50 ? "high" : "medium", `(${run.strategy})`, `${f.key} score is ${f.value} (pass mark ${f.need})`, { found: String(f.value), expected: `${f.need}+`, fix: "proposed" }));
+      continue;
+    }
     for (const [label, value] of Object.entries(run.scores)) {
       if (value == null) continue;
       // Mobile is the one Google ranks on, so a weak mobile score matters more.
@@ -18093,15 +18357,211 @@ function findingsContact(pages, facts) {
   // the phone to ring. Only an email that disagrees with itself is a problem.
   return out;
 }
+// ---- business name, phone, email and address: report only -------------------
+// Read off the pages visitors see, not the repository: every published page,
+// service page, blog post and product, plus the header and footer once (they
+// print on every page, so they are attributed to "Header"/"Footer" rather than
+// counted 250 times). Nothing is changed — the old check renamed the business
+// across the whole site from a name an AI read off two pages, and on prodteam it
+// rewrote another client's content in 164 places.
+//
+// There is no trusted source for phone, email or address (TED's fields are
+// empty), so the site is compared with itself: one value everywhere is right,
+// two values is a question for a person. The expected business name is the
+// client name in TED.
+const IDENT_ADDR_RE = /\b(\d{2,6})\s+([A-Z][\w.'’-]*(?:\s+[A-Z0-9][\w.'’-]*){0,5}?)\s+(Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Parkway|Pkwy|Court|Ct|Highway|Hwy|Place|Pl|Circle|Cir|Plaza|Square|Sq|Trail|Trl)\b\.?,?(?:\s*(?:Suite|Ste|Unit|#)\.?\s*[\w-]+,?)?\s*([A-Z][A-Za-z .]+?),?\s+([A-Z]{2})\s*,?\s*(\d{5})(?:-\d{4})?/g;
+// The <div> or <header>/<footer> carrying `cls`, with everything inside it.
+function elementorRegion(html, cls) {
+  const start = String(html).search(new RegExp(`<(div|header|footer)\\b[^>]*class=["'][^"']*\\b${cls}\\b`, "i"));
+  if (start < 0) return "";
+  const tag = (String(html).slice(start).match(/^<(\w+)/) || [])[1].toLowerCase();
+  const re = new RegExp(`<\\/?${tag}\\b[^>]*>`, "gi");
+  re.lastIndex = start;
+  let depth = 0, m;
+  while ((m = re.exec(html))) {
+    depth += m[0][1] === "/" ? -1 : 1;
+    if (depth === 0) return html.slice(start, re.lastIndex);
+  }
+  return html.slice(start);
+}
+// The parts of a page that print on every page: header, footer, each Elementor
+// popup (prodteam's mobile menu repeats the phone), the Call Now Button plugin,
+// and Rank Math's business details for Google (in <head>; `keep` because the
+// <head> is dropped wholesale anyway). Each is reported once, by name.
+function siteWideRegions(page) {
+  const out = [];
+  const header = elementorRegion(page, "elementor-location-header");
+  const footer = elementorRegion(page, "elementor-location-footer");
+  if (header) out.push({ label: "Header", html: header });
+  if (footer) out.push({ label: "Footer", html: footer });
+  for (const m of String(page).matchAll(/<div\b[^>]*data-elementor-type=["']popup["'][^>]*data-elementor-id=["'](\d+)["']/gi)) {
+    const at = m.index, tail = String(page).slice(at);
+    const re = /<\/?div\b[^>]*>/gi;
+    let depth = 0, end = tail.length, x;
+    while ((x = re.exec(tail))) { depth += x[0][1] === "/" ? -1 : 1; if (depth === 0) { end = re.lastIndex; break; } }
+    out.push({ label: `Popup ${m[1]} (e.g. mobile menu)`, html: tail.slice(0, end) });
+  }
+  const cnb = String(page).match(/<a\b[^>]*id=["']callnowbutton["'][\s\S]*?<\/a>/i);
+  if (cnb) out.push({ label: "Call Now button", html: cnb[0] });
+  // Rank Math's schema: the name and phone Google is told, as plain text.
+  const schema = [...String(page).matchAll(/<script[^>]*class=["'][^"']*rank-math-schema[^"']*["'][^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).join(" ");
+  if (schema) {
+    const bits = [];
+    for (const m of schema.matchAll(/"(name|telephone|email|streetAddress|addressLocality|addressRegion|postalCode)"\s*:\s*"([^"]+)"/g)) {
+      // Rank Math writes "@type" as a string or a list (["Person","Organization"]).
+      if (m[1] === "name" && !/"@type"\s*:\s*(?:\[[^\]]*)?"(?:Organization|LocalBusiness|[A-Z]\w*Business)"/.test(schema)) continue;
+      bits.push(m[2].replace(/\\\//g, "/"));
+    }
+    if (bits.length) out.push({ label: "Google business details (Rank Math)", html: `<p>${bits.join(" \n ")}</p>`, keep: true });
+  }
+  return out;
+}
+function visibleText(html) {
+  return String(html || "")
+    .replace(/<(script|style|noscript|template|svg)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<br\s*\/?>|<\/(p|div|li|h\d|span|a|td|section)>/gi, " \n ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&").replace(/&#0*39;|&#8217;|&rsquo;/gi, "'")
+    .replace(/&#8211;|&#8212;|&ndash;|&mdash;/gi, "-").replace(/&quot;|&#8220;|&#8221;/gi, '"')
+    .replace(/[ \t]+/g, " ");
+}
+// The words around a match, so a person can find it on the page with Ctrl+F.
+const around = (text, at, len) => {
+  const t = String(text);
+  // Whole words only, on one line: cut at the first space before and last space after.
+  const pre = t.slice(Math.max(0, at - 40), at).replace(/\s+/g, " ").replace(/^\S*\s/, "").trimStart();
+  const post = t.slice(at + len, at + len + 35).replace(/\s+/g, " ").replace(/\s\S*$/, "").trimEnd();
+  return `${pre}${t.slice(at, at + len)}${post}`.replace(/\s+/g, " ").trim();
+};
+// What one stretch of HTML says about the business. `name` is a nameVariantRe.
+function identityIn(html, nameRe) {
+  const text = visibleText(html);
+  const title = visibleText((String(html).match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || "");
+  const out = { phones: [], emails: [], addresses: [], names: [], titleNames: [], staging: [] };
+  for (const m of text.matchAll(PHONE_RE)) out.phones.push({ key: digits(m[0]).slice(-10), shown: m[0].trim(), how: "text", near: around(text, m.index, m[0].length) });
+  for (const m of String(html).matchAll(/href\s*=\s*["']tel:([^"']+)["']/gi)) {
+    const d = digits(decodeURIComponent(m[1])).slice(-10);
+    if (d.length === 10) out.phones.push({ key: d, shown: `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`, how: "call link" });
+  }
+  const emailOk = (e) => !/\.(png|jpe?g|webp|gif|svg|css|js)$/i.test(e);
+  for (const m of text.matchAll(EMAIL_RE)) if (emailOk(m[0])) out.emails.push({ key: m[0].toLowerCase(), shown: m[0], how: "text", near: around(text, m.index, m[0].length) });
+  for (const m of String(html).matchAll(/href\s*=\s*["']mailto:([^"'?]+)/gi)) {
+    const e = decodeURIComponent(m[1]).trim();
+    if (emailOk(e) && /@/.test(e)) out.emails.push({ key: e.toLowerCase(), shown: e, how: "email link" });
+  }
+  for (const m of text.matchAll(IDENT_ADDR_RE)) {
+    // "(984) 222-0026 Location 1110 Mercantile Dr." reads as street number 0026:
+    // the street number is the last number before the street name.
+    let shown = m[0].replace(/\s+/g, " ").trim();
+    const nums = [...shown.matchAll(/\b\d{2,6}\s+(?=[A-Z])/g)];
+    const street = nums.filter((n) => !/^\d{2,6}\s+(?:Suite|Ste|Unit)\b/i.test(shown.slice(n.index)));
+    const lastBeforeType = street.filter((n) => /\b(Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Parkway|Pkwy|Court|Ct|Highway|Hwy|Place|Pl|Circle|Cir|Plaza|Square|Sq|Trail|Trl)\b/.test(shown.slice(n.index))).pop();
+    if (lastBeforeType) shown = shown.slice(lastBeforeType.index);
+    const num = (shown.match(/^(\d{2,6})/) || [])[1] || m[1];
+    out.addresses.push({ key: `${num}|${m[6]}`, shown, how: "text" });
+  }
+  // The browser title is built from a site-wide setting (site name / SEO title
+  // template), so its spellings are kept apart from what the page itself says.
+  if (nameRe) for (const m of text.matchAll(nameRe)) out.names.push({ key: m[0].toLowerCase(), shown: m[0], how: "text", near: around(text, m.index, m[0].length) });
+  if (nameRe) for (const m of title.match(nameRe) || []) out.titleNames.push({ key: m.toLowerCase(), shown: m, how: "page title" });
+  for (const m of text.matchAll(/\b[a-z0-9-]+\.gogro(w)?th\.com\b/gi)) out.staging.push({ key: m[0].toLowerCase(), shown: m[0], how: "text", near: around(text, m.index, m[0].length) });
+  return out;
+}
+// docs: GP.publishedDocs(). Resolves to { sources, values, pagesChecked, ... }
+// where values[kind] is a Map(key -> { shown, how:Set, at:Map(sourceLabel -> url) }).
+// `getPage(url)` resolves to HTML or null and exists so tests need no network.
+async function checkIdentity(docs, betaUrl, expectedName, getPage) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const fetchPage = getPage || (async (url) => {
+    try {
+      const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      return r.ok ? await r.text() : null;
+    } catch (_) { return null; }
+  });
+  const nameRe = nameVariantRe(expectedName);
+  const values = { phones: new Map(), emails: new Map(), addresses: new Map(), names: new Map(), titleNames: new Map(), staging: new Map() };
+  const add = (found, label, url, area) => {
+    for (const [kind, list] of Object.entries(found)) for (const v of list) {
+      if (!values[kind].has(v.key)) values[kind].set(v.key, { shown: v.shown, how: new Set(), at: new Map(), areas: {}, count: 0 });
+      const e = values[kind].get(v.key);
+      e.how.add(v.how); e.count++;
+      if (!e.at.has(label)) { e.at.set(label, url); e.areas[area || "page"] = (e.areas[area || "page"] || 0) + 1; if (v.near) (e.near || (e.near = new Map())).set(label, v.near); }
+    }
+  };
+  const ordered = [...docs].sort((a, b) => (a.path === "/" ? -1 : b.path === "/" ? 1 : 0));
+  const html = new Map();
+  for (let i = 0; i < ordered.length; i += 8) {
+    await Promise.all(ordered.slice(i, i + 8).map(async (d) => html.set(d.path, await fetchPage(origin + d.path))));
+  }
+  let chromeDone = false, checked = 0;
+  const templatesSeen = new Set();
+  const counts = {};
+  for (const d of ordered) {
+    let page = html.get(d.path);
+    if (!page) continue;
+    checked++;
+    counts[d.kind] = (counts[d.kind] || 0) + 1;
+    // The browser title is one setting; it is read on its own.
+    const title = visibleText((page.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || "");
+    if (nameRe) for (const m of title.match(nameRe) || []) add({ titleNames: [{ key: m.toLowerCase(), shown: m, how: "page title" }] }, decodeTitle(d.name), origin + d.path, d.kind);
+    // Everything that prints on every page is listed once, as itself.
+    const chrome = siteWideRegions(page);
+    if (!chromeDone && chrome.length) {
+      chromeDone = true;
+      for (const c of chrome) add(identityIn(c.html, nameRe), c.label, origin + "/", "chrome");
+    }
+    page = page.replace(/<head\b[\s\S]*?<\/head>/i, " ");
+    for (const c of chrome) if (!c.keep) page = page.replace(c.html, " ");
+    // Blog posts and products sit inside a shared Theme Builder template (sidebar,
+    // author box, CTA) that repeats on every post of that type. Only the post's
+    // own content counts as the page; the template is listed once, by name.
+    const tpl = String(page).match(/<div\b[^>]*data-elementor-type=["'](single-post|single-page|single|product)["'][^>]*data-elementor-id=["'](\d+)["']/i);
+    if (tpl) {
+      const block = elementorRegion(page.slice(tpl.index), "elementor-location-single") || elementorRegion(page.slice(tpl.index), `elementor-${tpl[2]}`);
+      const own = ["elementor-widget-theme-post-content", "elementor-widget-woocommerce-product-content", "elementor-widget-woocommerce-product-short-description"]
+        .map((c) => elementorRegion(block, c)).filter(Boolean);
+      if (block && own.length) {
+        const label = `${{ "single-post": "Blog post template", product: "Product template", "single-page": "Page template", single: "Post template" }[tpl[1].toLowerCase()]} ${tpl[2]}`;
+        if (!templatesSeen.has(label)) {
+          templatesSeen.add(label);
+          let rest = block;
+          for (const o of own) rest = rest.replace(o, " ");
+          add(identityIn(rest, nameRe), label, origin + d.path, "chrome");
+        }
+        page = page.replace(block, " " + own.join(" ") + " ");
+      }
+    }
+    const found = identityIn(page, nameRe);
+    found.titleNames = [];
+    add(found, decodeTitle(d.name), origin + d.path, d.kind);
+  }
+  return { values, pagesChecked: checked, counts, expectedName: String(expectedName || ""), docs: docs.length };
+}
+// The findings the verdict is built from: anything with two values, a spelling
+// other than the expected one, a staging address in the text, or no phone.
+function identityFindings(ident) {
+  const name = [], contact = [];
+  const exp = String(ident.expectedName || "").toLowerCase();
+  for (const [k, v] of ident.values.names) if (k !== exp) name.push(prFinding("business-name", "medium", "(site-wide)", `The business name is also spelled "${v.shown}"`, { found: v.shown, expected: ident.expectedName, fix: "proposed" }));
+  for (const [k, v] of ident.values.titleNames || new Map()) if (k !== exp) name.push(prFinding("business-name", "medium", "(page titles)", `Page titles spell the business name "${v.shown}"`, { found: v.shown, expected: ident.expectedName, fix: "proposed" }));
+  for (const [, v] of ident.values.staging) name.push(prFinding("business-name", "high", "(site-wide)", `The staging address "${v.shown}" is printed on the site`, { found: v.shown, fix: "proposed" }));
+  for (const [kind, label] of [["phones", "phone numbers"], ["emails", "email addresses"], ["addresses", "addresses"]]) {
+    if (ident.values[kind].size > 1) contact.push(prFinding("contact-details", "high", "(site-wide)", `${ident.values[kind].size} different ${label} appear on the site`, { fix: "proposed" }));
+  }
+  if (!ident.values.phones.size) contact.push(prFinding("contact-details", "high", "(site-wide)", "No phone number found anywhere on the site", { fix: "proposed" }));
+  return { name, contact };
+}
+
 function findingsClickable(pages, facts) {
   const out = [];
   for (const pg of pages) {
     for (const node of textNodesOutsideAnchors(pg.php)) {
       for (const m of node.text.match(PHONE_RE) || []) {
-        out.push(prFinding("clickable-contact", "medium", pg.slug, `Phone "${m.trim()}" is plain text — not a tel: link`, { found: m.trim(), fix: "auto" }));
+        out.push(prFinding("clickable-contact", "medium", pg.slug, `Phone "${m.trim()}" is plain text — not a tel: link`, { found: m.trim(), fix: "proposed" }));
       }
       for (const m of node.text.match(EMAIL_RE) || []) {
-        out.push(prFinding("clickable-contact", "medium", pg.slug, `Email "${m.trim()}" is plain text — not a mailto: link`, { found: m.trim(), fix: "auto" }));
+        out.push(prFinding("clickable-contact", "medium", pg.slug, `Email "${m.trim()}" is plain text — not a mailto: link`, { found: m.trim(), fix: "proposed" }));
       }
     }
   }
@@ -18120,6 +18580,1132 @@ function findingsCta(pages) {
   }
   return out;
 }
+// ---- CTA section on every website and service page: report only -------------
+// A CTA section is a block in the page itself — not the header, footer, pop-ups
+// or Call Now button, which every page shares — with a heading that invites the
+// visitor to act ("Book an Appointment Today", "Ready to Smooth Fine Lines? Book
+// Your Consultation") and a button that does it (call, book online, contact).
+// Read off the live pages: prodteam's website pages carry the shared `cta`
+// template, which the repository copy of each page does not show, so the old
+// repo-based check flagged 13 pages that all had one.
+//
+// Blog posts and products are not checked. Shop pages (shop, cart, checkout,
+// my account), thank-you pages and 404 pages are skipped: a booking section has
+// no place there. Contact Us and test pages are checked like any other page.
+const CTA_SKIP = /^(shop|shop-[\w-]+|cart|checkout|my-account|wishlist|order-received|thank-you(-[\w-]+)?|thanks|custom-404|404|page-not-found|not-found)$/i;
+// A heading that asks the visitor to act. "DEKA Consultation" (a service card) or
+// "17. Contact Information" (a legal paragraph) carry the words but ask nothing,
+// so a bare noun is not enough: it takes a verb or a question.
+const CTA_HEADING = /\b(book\s+(an?|your|now|online|today)|schedule\s+(an?|your|now|today)|request\s+(an?|your)|make\s+an?\s+appointment|get\s+in\s+touch|contact\s+us|call\s+(us|now|today)|ready\s+(to|for)|reserve\s+(an?|your)|start\s+your|let'?s\s+(talk|chat|connect)|visit\s+us|free\s+consult)/i;
+// The same, said by the button instead: "Book Now", "Contact Us", "Call Us (984) …".
+const CTA_BUTTON = /\b(book(\s+(now|online|an?|your|today))?|schedule|request\s+an?|contact\s+us|call\s+(us|now|today)|get\s+started|reserve)\b/i;
+const CTA_ACTION = /href\s*=\s*["'](tel:[^"']+|#elementor-action[^"']*popup[^"']*|[^"']*(book|appointment|schedule|consult|contact|aestheticrecord|boulevard|joinblvd|vagaro|mindbody|calendly|zenoti|janeapp|mangomint|glossgenius|square\.site)[^"']*)["']/i;
+// docs: GP.publishedDocs(). Resolves to { rows, skipped } where each row is one
+// checked page: { name, kind, url, has, heading, action, unread }.
+async function checkCtaSections(docs, betaUrl, getPage) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const fetchPage = getPage || (async (url) => {
+    try {
+      const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      return r.ok ? await r.text() : null;
+    } catch (_) { return null; }
+  });
+  const pages = (docs || []).filter((d) => d.kind === "page" || d.kind === "service");
+  const skipped = [], todo = [];
+  for (const d of pages) {
+    const slug = d.path.replace(/^\/+|\/+$/g, "").split("/").pop();
+    (slug && CTA_SKIP.test(slug) ? skipped : todo).push(d);
+  }
+  const rows = [];
+  for (let i = 0; i < todo.length; i += 8) {
+    await Promise.all(todo.slice(i, i + 8).map(async (d) => {
+      const url = origin + d.path;
+      let h = await fetchPage(url);
+      const row = { name: decodeTitle(d.name), kind: d.kind, url, has: false, heading: "", action: "", unread: h == null };
+      if (h != null) {
+        h = String(h).replace(/<head\b[\s\S]*?<\/head>/i, " ");
+        for (const r of siteWideRegions(h)) if (!r.keep) h = h.replace(r.html, " ");
+        // Every Elementor container/section; nested ones are checked too, so a CTA
+        // inside a page-wide wrapper is still found. A section counts when its
+        // heading asks the visitor to act and it has a button that does it. The
+        // best wins: a button that also asks ("Book Now", "Call Us") over one that
+        // does not, then the lowest on the page — CTA sections close a page.
+        for (const m of h.matchAll(/<(div|section)\b[^>]*class=["'][^"']*\b(e-con|elementor-section)\b[^"']*["'][^>]*>/g)) {
+          const sec = elementorRegion(h.slice(m.index), m[2]);
+          if (!sec || sec.length > 80000) continue;
+          const heads = [...sec.matchAll(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi)].map((x) => decodeTitle(x[1]).replace(/\s+/g, " ").trim()).filter(Boolean);
+          if (!heads.length) continue;
+          const buttons = [...sec.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)]
+            .filter((x) => CTA_ACTION.test(`href="${x[1]}"`)).map((x) => ({ href: x[1], text: decodeTitle(x[2]).replace(/\s+/g, " ").trim() }));
+          if (!buttons.length) continue;
+          // The heading must ask: a button alone is not a CTA section. On prodteam a
+          // team card ("Kai Ramirez" + Book) and a contact block ("Connect with us")
+          // passed that way while the pages had no CTA section at all.
+          const asking = heads.find((t) => CTA_HEADING.test(t));
+          if (!asking) continue;
+          const btn = buttons.find((b) => CTA_BUTTON.test(b.text)) || buttons[0];
+          const score = CTA_BUTTON.test(btn.text) ? 2 : 1;
+          if (row.has && (score < row.score || (score === row.score && m.index < row.at))) continue;
+          const a = btn.href;
+          Object.assign(row, { has: true, heading: (asking || heads[0]).slice(0, 90), score, at: m.index,
+            action: /^tel:/i.test(a) ? `calls ${a.slice(4)}` : /^#elementor-action/i.test(a) ? "opens a booking pop-up"
+              : /(book|appointment|schedule|aestheticrecord|boulevard|joinblvd|vagaro|mindbody|calendly|zenoti|janeapp|mangomint|glossgenius|square\.site)/i.test(a) ? "goes to online booking" : "goes to the contact page" });
+        }
+      }
+      delete row.score; delete row.at;
+      rows.push(row);
+    }));
+  }
+  const order = { page: 0, service: 1 };
+  rows.sort((a, b) => order[a.kind] - order[b.kind] || a.url.localeCompare(b.url));
+  return { rows, skipped: skipped.map((d) => ({ name: decodeTitle(d.name), url: origin + d.path })).sort((a, b) => a.name.localeCompare(b.name)) };
+}
+
+// ---- clickable phone numbers and emails: report only -------------------------
+// Read off the pages visitors see: every website page, service page, blog post
+// and product, plus the header, footer, pop-ups and Call Now button once each
+// (they print on every page). Three things need a person:
+//   plain    - a phone number or email shown as text, not a link;
+//   mismatch - a call or email link whose words show a different number/email
+//              from the one it actually dials or writes to;
+//   broken   - a call link without a whole phone number, or an email link that
+//              is not one email address (a stray space, nothing after mailto:).
+// Nothing is changed. The old fix rewrote page files from the repository copy,
+// which cannot see an icon-list item's own link, so it could wrap a link in a link.
+const telDigits = (href) => digits(decodeURIComponent(String(href).replace(/^tel:/i, "")));
+// A US number dials with 10 digits, or 11 starting with 1.
+const telOk = (d) => d.length === 10 || (d.length === 11 && d[0] === "1");
+const mailOf = (href) => { try { return decodeURIComponent(String(href).replace(/^mailto:/i, "").split("?")[0]); } catch (_) { return String(href).replace(/^mailto:/i, "").split("?")[0]; } };
+const MAIL_ONE = /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/i;
+const fmtPhone = (d) => { const t = d.slice(-10); return `(${t.slice(0, 3)}) ${t.slice(3, 6)}-${t.slice(6)}`; };
+// One stretch of HTML: every problem in it, and how many links in it work.
+function clickableIn(html) {
+  const out = { issues: [], tel: 0, mail: 0 };
+  const src = String(html || "").replace(/<(script|style|noscript|template|svg|textarea)\b[\s\S]*?<\/\1>/gi, " ").replace(/<!--[\s\S]*?-->/g, " ");
+  // The text a visitor reads, with where each piece came from, so a match can be
+  // quoted with the words around it and placed inside or outside a link.
+  const parts = src.split(/(<[^>]+>)/);
+  let text = "", depth = 0;
+  const plainSpans = [];
+  const anchors = [];
+  for (const part of parts) {
+    if (part.startsWith("<")) {
+      if (/^<a\b/i.test(part)) { depth++; anchors.push({ href: (part.match(/\bhref\s*=\s*["']([^"']*)["']/i) || [])[1], start: text.length }); }
+      else if (/^<\/a>/i.test(part)) { depth = Math.max(0, depth - 1); const a = [...anchors].reverse().find((x) => x.end == null); if (a) a.end = text.length; }
+      else if (/^<(br|\/?(p|div|li|h\d|td|tr|section|span|button))\b/i.test(part)) text += " ";
+      continue;
+    }
+    const t = visibleText(part).replace(/\s+/g, " ");
+    if (!t.trim()) { text += t; continue; }
+    if (depth === 0) plainSpans.push([text.length, text.length + t.length]);
+    text += t;
+  }
+  const inPlain = (at) => plainSpans.some(([s, e]) => at >= s && at < e);
+  const emailOk = (e) => !/\.(png|jpe?g|webp|gif|svg|css|js)$/i.test(e);
+  for (const m of text.matchAll(PHONE_RE)) {
+    if (!inPlain(m.index)) continue;
+    out.issues.push({ kind: "plain", what: "phone", shown: m[0].trim(), near: around(text, m.index, m[0].length) });
+  }
+  for (const m of text.matchAll(EMAIL_RE)) {
+    if (!inPlain(m.index) || !emailOk(m[0])) continue;
+    out.issues.push({ kind: "plain", what: "email", shown: m[0].trim(), near: around(text, m.index, m[0].length) });
+  }
+  for (const a of anchors) {
+    const href = String(a.href || "").trim();
+    const words = text.slice(a.start, a.end == null ? a.start : a.end).replace(/\s+/g, " ").trim();
+    const near = words || around(text, a.start, 0);
+    if (/^tel:/i.test(href)) {
+      const d = telDigits(href);
+      if (!telOk(d)) { out.issues.push({ kind: "broken", what: "phone", href, shown: words, near }); continue; }
+      const shown = (words.match(PHONE_RE) || [])[0];
+      if (shown && digits(shown).slice(-10) !== d.slice(-10)) out.issues.push({ kind: "mismatch", what: "phone", href, shown: shown.trim(), dials: fmtPhone(d), near });
+      else out.tel++;
+    } else if (/^mailto:/i.test(href)) {
+      const to = mailOf(href);
+      // Shown decoded: the site stores the stray space as %20, which nobody reading the comment would recognise.
+      if (!MAIL_ONE.test(to)) { out.issues.push({ kind: "broken", what: "email", href: "mailto:" + to, shown: words, near, should: (to.trim().match(EMAIL_RE) || [])[0] || "" }); continue; }
+      const shown = (words.match(EMAIL_RE) || [])[0];
+      if (shown && shown.toLowerCase() !== to.toLowerCase()) out.issues.push({ kind: "mismatch", what: "email", href, shown, dials: to, near });
+      else out.mail++;
+    }
+  }
+  return out;
+}
+// docs: GP.publishedDocs(). Resolves to { groups, counts, pagesChecked, unread, links }:
+// one group per distinct problem ({ kind, what, shown, href, dials, should, near,
+// at: [{ label, url, siteWide }] }), so a footer problem is listed once and a
+// problem repeated on many pages is one item with every page under it.
+// Every published page as visitors see it, split into what a person would fix
+// in one place: each page's own content, and — once each — the header, footer,
+// pop-ups, Call Now button and the shared blog-post/product template. Resolves to
+// { parts: [{ label, url, kind, siteWide, html, title }], counts, unread, pagesChecked }.
+async function readRenderedSite(docs, betaUrl, getPage) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const fetchPage = getPage || (async (url) => {
+    try {
+      const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      // The site's own "page not found" page answers 404 by design, and visitors still read it.
+      return r.ok || (r.status === 404 && /\/(custom-404|404|page-not-found|not-found)\/?$/i.test(url)) ? await r.text() : null;
+    } catch (_) { return null; }
+  });
+  const ordered = [...(docs || [])].sort((a, b) => (a.path === "/" ? -1 : b.path === "/" ? 1 : 0));
+  const html = new Map();
+  for (let i = 0; i < ordered.length; i += 8) {
+    await Promise.all(ordered.slice(i, i + 8).map(async (d) => html.set(d.path, await fetchPage(origin + d.path))));
+  }
+  const parts = [], counts = {}, unread = [];
+  const seenRegions = new Set();
+  let checked = 0;
+  for (const d of ordered) {
+    let page = html.get(d.path);
+    const url = origin + d.path;
+    if (!page) { unread.push({ name: decodeTitle(d.name), url }); continue; }
+    checked++;
+    counts[d.kind] = (counts[d.kind] || 0) + 1;
+    const title = visibleText((String(page).match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || "").replace(/\s+/g, " ").trim();
+    // Elementor writes section backgrounds into per-document style files linked
+    // from <head>; the image check reads them (104 backgrounds on prodteam, 66 only there).
+    const css = [...String(page).matchAll(/<link\b[^>]*href=["']([^"']*\/elementor\/css\/[^"']+\.css[^"']*)["']/gi)].map((m) => m[1].replace(/&amp;/g, "&"));
+    // The browser-tab icons this page declares: WordPress's Site Icon (rel="icon")
+    // and the SOP's Custom Code line (rel="shortcut icon"). See checkFavicon.
+    const linkHref = (t) => ((t.match(/\shref=["']([^"']+)["']/i) || [])[1] || "").replace(/&amp;/g, "&");
+    const iconTags = [...String(page).matchAll(/<link\b[^>]*\brel=["']([^"']*)["'][^>]*>/gi)];
+    const icons = {
+      icon: iconTags.filter((m) => /^\s*icon\s*$/i.test(m[1])).map((m) => linkHref(m[0])).filter(Boolean),
+      shortcut: iconTags.filter((m) => /^\s*shortcut icon\s*$/i.test(m[1])).map((m) => linkHref(m[0])).filter(Boolean),
+    };
+    page = String(page).replace(/<head\b[\s\S]*?<\/head>/i, " ");
+    // Header, footer, pop-ups, Call Now button: on every page, listed once by name.
+    for (const c of siteWideRegions(page)) {
+      if (c.keep) continue;
+      page = page.replace(c.html, " ");
+      const label = c.label.replace(/ \(e\.g\. [^)]*\)$/, "");
+      if (seenRegions.has(label)) continue;
+      seenRegions.add(label);
+      parts.push({ label, url, kind: "chrome", siteWide: true, html: c.html, title: "" });
+    }
+    // The page with its template still in: a post's featured image and a
+    // product's photos sit in the shared template but differ on every page.
+    const body = page;
+    // Blog posts and products share a Theme Builder template; its own parts
+    // (sidebar, author box) are listed once, and only the post's content is the page.
+    const tpl = page.match(/<div\b[^>]*data-elementor-type=["'](single-post|single-page|single|product)["'][^>]*data-elementor-id=["'](\d+)["']/i);
+    if (tpl) {
+      const block = elementorRegion(page.slice(tpl.index), "elementor-location-single") || elementorRegion(page.slice(tpl.index), `elementor-${tpl[2]}`);
+      const own = ["elementor-widget-theme-post-content", "elementor-widget-woocommerce-product-content", "elementor-widget-woocommerce-product-short-description"]
+        .map((c) => elementorRegion(block, c)).filter(Boolean);
+      if (block && own.length) {
+        const label = `${{ "single-post": "Blog post template", product: "Product template", "single-page": "Page template", single: "Post template" }[tpl[1].toLowerCase()]} ${tpl[2]}`;
+        if (!seenRegions.has(label)) {
+          seenRegions.add(label);
+          let rest = block;
+          for (const o of own) rest = rest.replace(o, " ");
+          parts.push({ label, url, kind: "chrome", siteWide: true, html: rest, title: "" });
+        }
+        page = page.replace(block, " " + own.join(" ") + " ");
+      }
+    }
+    parts.push({ label: decodeTitle(d.name), url, kind: d.kind, siteWide: false, html: page, body, title, css, icons });
+  }
+  return { parts, counts, unread, pagesChecked: checked };
+}
+async function checkClickableContact(docs, betaUrl, getPage) {
+  const site = await readRenderedSite(docs, betaUrl, getPage);
+  const groups = new Map();
+  const links = { tel: 0, mail: 0 };
+  for (const p of site.parts) {
+    const found = clickableIn(p.html);
+    links.tel += found.tel; links.mail += found.mail;
+    for (const v of found.issues) {
+      const key = [v.kind, v.what, v.shown, v.href || "", v.near].join("|");
+      if (!groups.has(key)) groups.set(key, { ...v, at: [] });
+      const g = groups.get(key);
+      if (!g.at.some((x) => x.label === p.label)) g.at.push({ label: p.label, url: p.url, siteWide: p.siteWide });
+    }
+  }
+  const { counts, unread, pagesChecked: checked } = site;
+  const order = { broken: 0, mismatch: 1, plain: 2 };
+  const list = [...groups.values()].sort((a, b) => order[a.kind] - order[b.kind] || Number(b.at.some((x) => x.siteWide)) - Number(a.at.some((x) => x.siteWide)) || b.at.length - a.at.length);
+  return { groups: list, counts, pagesChecked: checked, unread, links, docs: (docs || []).length };
+}
+
+// ---- spelling & content: report only -----------------------------------------
+// Every word visitors can read — each page in full, header/footer/pop-ups once,
+// page titles and page addresses. Found by plain rules: empty pages, placeholder
+// text, dashes, a word typed twice. Found by AI, page by page with nothing cut:
+// spelling (US), grammar, punctuation, capitals, misspelt brand/treatment names,
+// content that belongs to another page, and another business's name or city.
+// A name spelled two ways across the site is found by comparing every page.
+// Nothing is changed: the old fix turned "micropenning" (a real treatment) into
+// "microneedling" on two pages.
+const PLACEHOLDER_RE = /lorem ipsum|dolor sit amet|add your (heading|title|text)( text)? here|click (the )?edit button to change this text|(your|the) (heading|title|text|content) (goes )?here|this is (some )?(sample|dummy|placeholder) text|\[(business|client|company|city|insert|your|name)[^\]]{0,30}\]|\{\{[^}]{1,30}\}\}|\bX{3,}\b|\(?555\)?[\s.-]555[\s.-]\d{4}|\bexample\.com\b/gi;
+const DASH_RE = /[—–]/g;
+// "had had" and "that that" are English.
+const REPEAT_OK = new Set(["had", "that"]);
+// Inline tags are dropped before the text is read: visibleText breaks the line
+// after every </a> and </span>, which turned "<a>Beauty Co</a>." into "Beauty Co ."
+// and gave the proofreader 40-odd spaces before full stops that are not there.
+const contentText = (html) => visibleText(String(html || "").replace(/<\/?(a|span|strong|em|b|i|u|sup|sub|small|mark|abbr|font)\b[^>]*>/gi, ""))
+  .replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").replace(/\n{2,}/g, "\n").trim();
+const squash = (s) => String(s || "").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
+const editDistance = (a, b) => {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  }
+  return d[a.length][b.length];
+};
+// Two capitalised words that are probably one name typed two ways: close, same
+// first letter, and not just a plural or an ending (Facial/Facials, Treat/Treated).
+function nameVariantPairs(wordPages) {
+  const words = [...wordPages.keys()].filter((w) => w.length >= 4);
+  const out = [];
+  for (let i = 0; i < words.length; i++) for (let j = i + 1; j < words.length; j++) {
+    const a = words[i], b = words[j];
+    if (a[0] !== b[0] || Math.abs(a.length - b.length) > 1) continue;
+    const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+    if (l.startsWith(s) || /^(.*?)(s|es|ed|er|ly|ing)$/.test(l) && l.replace(/(s|es|ed|er|ly|ing)$/, "") === s.replace(/e$/, "")) continue;
+    if (editDistance(a.toLowerCase(), b.toLowerCase()) <= (Math.min(a.length, b.length) >= 8 ? 2 : 1)) out.push([a, b]);
+  }
+  return out;
+}
+// A content finding. Built through this rather than a `{ type: ... }` literal, which
+// test-client-pool reads as a new job type.
+const finding = (kind, rest) => Object.assign({ type: kind }, rest);
+function contentRuleIssues(part) {
+  const text = contentText(part.html);
+  const out = [];
+  // Matches close together are one sentence ("Lorem ipsum dolor sit amet" hits
+  // two patterns): quoted once.
+  const spaced = (ms) => ms.filter((m, i) => !i || m.index - ms[i - 1].index > 60);
+  // Quoted from the placeholder itself, so the same filler on thirty pages
+  // reads the same everywhere and is listed once (contentItemReport).
+  for (const m of spaced([...text.matchAll(PLACEHOLDER_RE)])) out.push(finding("placeholder", { quote: clipWords(text.slice(m.index).split("\n")[0], 60).trim(), found: m[0] }));
+  const dashes = [...text.matchAll(DASH_RE)];
+  if (dashes.length) out.push(finding("dash", { count: dashes.length, quotes: [...new Set(spaced(dashes).map((m) => around(text, m.index, 1)))] }));
+  // Letter-aware edges: with a plain \b, "all Allē" read as "all All" + "ē".
+  for (const m of text.matchAll(/(?<!\p{L})(\p{L}+)[ ]+\1(?!\p{L})/giu)) {
+    if (REPEAT_OK.has(m[1].toLowerCase()) || m[1].length < 2) continue;
+    const quote = around(text, m.index, m[0].length);
+    out.push(finding("repeated", { quote, fix: quote.replace(m[0], m[1]), found: m[0] }));
+  }
+  return { text, issues: out };
+}
+const CONTENT_TYPES = ["spelling", "us-spelling", "grammar", "punctuation", "capitalization", "name", "wrong-content", "other-business"];
+async function contentAiPass(chunk, ctx, ai) {
+  const pages = chunk.map((p) => `### ${p.id} | ${p.kindWord} | ${p.label} | ${p.path}\n${p.text}`).join("\n\n");
+  const raw = await aiCall([{ text: [
+    `You proofread the website of ${ctx.name}, a medical spa${ctx.places.length ? ` in ${ctx.places.join("; ")}` : ""}. Its service pages: ${ctx.services.join(", ") || "(none listed)"}.`,
+    "Read every page below in full and report real problems only, each as one of these types:",
+    "- spelling: a misspelt word (American English).",
+    "- us-spelling: British spelling where American is wanted (colour -> color, centre -> center, specialise -> specialize).",
+    "- grammar: a grammar mistake (wrong verb form, missing or extra word, a/an).",
+    "- punctuation: missing, extra or wrong punctuation, a space before a comma or full stop, no space after one.",
+    "- capitalization: a sentence that starts lower case, a proper name in lower case, or a random capital in the middle of a sentence. Title Case headings, buttons and menu items are fine.",
+    "- name: a brand, treatment, product, device, person or place name spelt wrongly (Juvaderm -> Juvederm, Botx -> Botox, Hydrafacial written as Hydra-facial is fine).",
+    "- wrong-content: only on a service page or product: a paragraph, FAQ answer or section that is about a DIFFERENT treatment or product than the page itself (an FAQ about fillers on the Botox page). Not a passing mention, a comparison, or a list of related treatments.",
+    `- other-business: a business name, or a city or state, that is not ${ctx.name}${ctx.places.length ? ` or ${ctx.places.join(" / ")}` : ""} and reads as left over from another clinic's website. Not product brands, device makers, or manufacturers.`,
+    `${ctx.name} written another way (joined up, with a full stop, with "Raleigh" after it) is checked elsewhere: do not report it under any type.`,
+    "Placeholder text such as Lorem ipsum is checked elsewhere: do not report it under any type.",
+    "A scrolling banner repeats one phrase several times on purpose (\"Medical Clinic in Raleigh Medical Clinic in Raleigh\"): not a problem.",
+    "Keep official brand and product spellings exactly as the maker writes them, accents and symbols included (Juvéderm, Allē, ÂN-GLOSS, eye crème in a product name): they are not mistakes.",
+    "Rules: quote is copied EXACTLY from the page (5 to 15 words, containing the problem). For spelling, us-spelling, grammar, punctuation, capitalization and name, fix is the same quote with only that correction made. For wrong-content and other-business, fix says what to do in a few words.",
+    "Do not report em or en dashes, ALL CAPS styling, line breaks, missing headings, or anything that is a style choice. If you are not sure, leave it out.",
+    "Report clear mistakes only, never a rewording that merely reads better. A fix never adds an em or en dash: use a hyphen, comma or full stop.",
+    "", pages, "",
+    'Set "meaning": true only when the mistake changes or reverses what the sentence says ("for those who do want to undergo surgery" meant "do not want"), otherwise false.',
+    'Return ONLY minified JSON: {"items":[{"page":"P1","type":"spelling","quote":"","fix":"","note":"a few words","meaning":false}]}',
+  ].join("\n") }], { ...(ai || {}), temperature: 0, maxOutputTokens: 8000, timeoutMs: 180000, json: true });
+  const parsed = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
+  return (parsed.items || []).filter((it) => it && CONTENT_TYPES.includes(it.type) && it.quote);
+}
+async function contentTitlePass(rows, ctx, ai) {
+  if (!rows.length) return [];
+  const list = rows.map((r) => `${r.id} | title: ${r.title} | address: ${r.path}`).join("\n");
+  const raw = await aiCall([{ text: [
+    `These are the browser titles and page addresses of ${ctx.name}'s website. Report spelling mistakes only (American English), including misspelt treatment or brand names.`,
+    "A page address uses hyphens between words; that is correct. Do not report style, length or SEO choices. If you are not sure, leave it out.",
+    "", list, "",
+    'Return ONLY minified JSON: {"items":[{"page":"P1","where":"title|address","quote":"the misspelt word","fix":"the right word"}]}',
+  ].join("\n") }], { ...(ai || {}), temperature: 0, maxOutputTokens: 3000, timeoutMs: 120000, json: true });
+  const parsed = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
+  return (parsed.items || []).filter((it) => it && it.quote && it.fix && it.quote !== it.fix);
+}
+async function contentNamePass(pairs, ai) {
+  if (!pairs.length) return [];
+  const raw = await aiCall([{ text: [
+    "Each line is two words found capitalised on one website. Which pairs are the SAME name (a person, place, business, treatment or product) spelt two different ways, so one of them is a typo?",
+    "Not a pair: two different real words or names (Botox/Detox, Laser/Later), or the singular and plural of one word (Gentleman/Gentlemen).",
+    "", pairs.map(([a, b], i) => `${i + 1}. ${a} / ${b}`).join("\n"), "",
+    'Return ONLY minified JSON: {"pairs":[1,4]}',
+  ].join("\n") }], { ...(ai || {}), temperature: 0, maxOutputTokens: 600, timeoutMs: 60000, json: true });
+  const parsed = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
+  return (parsed.pairs || []).map((n) => pairs[Number(n) - 1]).filter(Boolean);
+}
+// ---- the dictionary pass ---------------------------------------------------------
+// The AI reads miss a typo now and then ("incontrollable", "tosupport" - one run of
+// three each). A dictionary never skips a word, but on its own it flags every
+// treatment term it does not know (keloid, perioral, parabens) and Lorem ipsum. So
+// it only finds candidates: words not in the US English dictionary, used fewer
+// than three times on the whole site (a real term repeats; a typo rarely does);
+// one short AI question then says which are misspellings in their sentence.
+let SPELL = null;
+function spellChecker() {
+  if (!SPELL) SPELL = new Promise((resolve) => {
+    try { require("dictionary-en")((e, d) => resolve(e ? null : require("nspell")(d))); } catch (_) { resolve(null); }
+  });
+  return SPELL;
+}
+const LOREM_WORDS = new Set("lorem ipsum dolor amet consectetur adipiscing elit eiusmod tempor incididunt labore dolore magna aliqua enim minim veniam quis nostrud exercitation ullamco laboris nisi aliquip commodo consequat duis aute irure reprehenderit voluptate velit esse cillum fugiat nulla pariatur excepteur sint occaecat cupidatat proident sunt culpa officia deserunt mollit anim laborum".split(" "));
+const WORD_RE = /(?<![\p{L}'’&-])\p{L}{4,}(?![\p{L}'’-])/gu;
+async function dictionaryCandidates(entries, businessName) {
+  const bizFlat = String(businessName || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const sp = await spellChecker();
+  if (!sp) return [];
+  const count = new Map();
+  for (const e of entries) for (const m of e.text.matchAll(WORD_RE)) { const w = m[0].toLowerCase(); count.set(w, (count.get(w) || 0) + 1); }
+  const out = new Map();
+  for (const e of entries) {
+    for (const m of e.text.matchAll(WORD_RE)) {
+      const w = m[0];
+      const lw = w.toLowerCase();
+      if (LOREM_WORDS.has(lw) || (count.get(lw) || 0) >= 3 || /^[A-Z]{2,}$/.test(w)) continue;
+      if (sp.correct(w) || sp.correct(lw)) continue;
+      // A capitalised word is usually a name or brand; only one whose close spelling is
+      // used elsewhere on the site is a candidate ("Demaplane" next to "Dermaplane").
+      const sug = sp.suggest(w).find((s) => editDistance(s.toLowerCase(), lw) <= 2) || "";
+      // So is a long capitalised word the dictionary cannot place at all and the site
+      // uses once - a run-together scramble ("Hcessentialkdown"), not a brand.
+      // Not one with capitals inside ("PrevPreviousWhy" is the previous/next post
+      // links read as one word), and not the business name run together.
+      const scrambled = !sug && w.length >= 12 && (count.get(lw) || 0) === 1 && !/\p{Lu}/u.test(w.slice(1))
+        && !(bizFlat && lw.includes(bizFlat));
+      if (/^\p{Lu}/u.test(w) && !(sug && (count.get(sug.toLowerCase()) || 0) > 0) && !scrambled) continue;
+      const key = e.url + "|" + lw;
+      if (!out.has(key)) out.set(key, { page: e, word: w, suggestion: sug, quote: around(e.text, m.index, w.length) });
+    }
+  }
+  return [...out.values()];
+}
+async function contentDictPass(cands, ctx, ai) {
+  if (!cands.length) return [];
+  const list = cands.map((c, i) => `${i + 1}. "${c.word}"${c.suggestion ? ` (dictionary suggests "${c.suggestion}")` : ""} in: "${c.quote}"`).join("\n");
+  const raw = await aiCall([{ text: [
+    `These words on the website of ${ctx.name || "a medical spa"} are not in the US English dictionary. For each, decide in its sentence whether it is a misspelling (a typo, a British spelling where American is wanted, two words run together) or a correct word the dictionary does not know (a treatment, ingredient, medical term, brand, name or accepted informal word).`,
+    "Report only the misspellings, with the correct spelling. If unsure, leave it out.",
+    "", list, "",
+    'Return ONLY minified JSON: {"typos":[{"n":1,"fix":"correct word"}]}',
+  ].join("\n") }], { ...(ai || {}), temperature: 0, maxOutputTokens: 2000, timeoutMs: 120000, json: true });
+  const parsed = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
+  return (parsed.typos || []).map((t) => ({ c: cands[Number(t.n) - 1], fix: String(t.fix || "").trim() })).filter((x) => x.c && x.fix && x.fix.toLowerCase() !== x.c.word.toLowerCase());
+}
+
+// docs: GP.publishedDocs(). ctx: { name, places: ["Raleigh, NC"] }. Resolves to
+// { items, counts, unread, pagesChecked, failed } where each item is
+// { type, label, url, siteWide, quote, fix, note, count, quotes }.
+async function checkContent(docs, betaUrl, ctx, ai, opts = {}) {
+  const site = await readRenderedSite(docs, betaUrl, opts.getPage);
+  const call = opts.aiPass || contentAiPass;
+  const items = [], failed = [];
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const services = site.parts.filter((p) => p.kind === "service").map((p) => p.label);
+  const KIND_WORD = { page: "website page", service: "service page", blog: "blog post", product: "product", chrome: "shown on every page" };
+  const entries = [];
+  const wordPages = new Map();
+  site.parts.forEach((p, i) => {
+    const { text, issues } = contentRuleIssues(p);
+    for (const it of issues) items.push({ ...it, label: p.label, url: p.url, siteWide: p.siteWide, kind: p.kind });
+    const words = text.split(/\s+/).filter(Boolean).length;
+    const slug = p.url.replace(origin, "").replace(/^\/+|\/+$/g, "").split("/").pop();
+    // A product's own text is its description, and a two-line description is
+    // normal; a page with under 30 words of its own is not.
+    if (!p.siteWide && words < (p.kind === "product" ? 5 : 30) && !(slug && CTA_SKIP.test(slug))) items.push(finding("empty", { label: p.label, url: p.url, siteWide: false, count: words }));
+    // Demo products the theme ships with ("Product One") are placeholders too.
+    if (p.kind === "product" && /^(product|sample product|test product)\s+(one|two|three|four|five|six|\d+)$/i.test(p.label)) items.push(finding("placeholder", { label: p.label, url: p.url, siteWide: false, quote: `Demo product: ${p.label}` }));
+    for (const m of text.matchAll(/\b[A-Z][a-z]{3,}\b/g)) {
+      if (!wordPages.has(m[0])) wordPages.set(m[0], new Map());
+      wordPages.get(m[0]).set(p.label, { url: p.url, siteWide: p.siteWide, quote: around(text, m.index, m[0].length) });
+    }
+    if (words) entries.push({ id: `P${i + 1}`, label: p.label, url: p.url, siteWide: p.siteWide, kind: p.kind, path: p.url.replace(origin, "") || "/",
+      kindWord: KIND_WORD[p.kind] || p.kind, text, title: p.title });
+  });
+  // Whole pages per request, nothing cut; a page longer than one request is split
+  // at line breaks, so the model still reads every line of it.
+  const LIMIT = 24000;
+  const pieces = [];
+  for (const e of entries) {
+    if (e.text.length <= LIMIT) { pieces.push(e); continue; }
+    let buf = "";
+    for (const line of e.text.split("\n")) {
+      if (buf && buf.length + line.length > LIMIT) { pieces.push({ ...e, text: buf }); buf = ""; }
+      buf += (buf ? "\n" : "") + line;
+    }
+    if (buf) pieces.push({ ...e, text: buf });
+  }
+  const group = (list) => {
+    const out = [];
+    let cur = [], size = 0;
+    for (const p of list) {
+      if (cur.length && size + p.text.length > LIMIT) { out.push(cur); cur = []; size = 0; }
+      cur.push(p); size += p.text.length;
+    }
+    if (cur.length) out.push(cur);
+    return out;
+  };
+  // Two reads, the pages grouped differently the second time (reversed), and
+  // anything either read finds is kept. One read missed a real typo in one run of
+  // three ("incontrollable"); a second, differently grouped read catches most of
+  // what the first missed. Quotes are still checked against the page, so a second
+  // read cannot add an invented item. opts.passes: 1 for the old single read.
+  const passes = Math.max(1, opts.passes == null ? 2 : opts.passes);
+  const rounds = [group(pieces)];
+  if (passes > 1) rounds.push(group([...pieces].reverse()));
+  const chunks = rounds[0];
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  const seen = new Set();
+  const failedIn = new Map();
+  const nameRe = ctx.name ? nameVariantRe(ctx.name) : null;
+  // "Beauty Co." with or without its full stop is the same name.
+  const bizRe = nameRe ? new RegExp(nameRe.source + "\\.?", "gi") : null;
+  // One mistake, however each read quoted it: the words the fix takes out.
+  const wrongWords = (q, f) => { const fx = new Set(squash(f).toLowerCase().split(/[^\p{L}\p{N}']+/u)); return squash(q).toLowerCase().split(/[^\p{L}\p{N}']+/u).filter((w) => w && !fx.has(w)).join(" "); };
+  // Text with accents, capitals, spaces and symbols taken out, to see whether a fix changes any letter.
+  const fold = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+  // Two forms of one word: "reduce"/"reduces", "multiple"/"multiples", "stimulation"/"stimulating".
+  const sameStem = (a, b) => { const [s, l] = a.length <= b.length ? [a, b] : [b, a]; return l.startsWith(s.slice(0, Math.max(3, s.length - 2))) && Math.abs(a.length - b.length) <= 3; };
+  const dict = opts.dictionary === false ? null : await spellChecker();
+  for (const round of rounds) for (let i = 0; i < round.length; i += 4) {
+    await Promise.all(round.slice(i, i + 4).map(async (chunk) => {
+      let found;
+      // Gemini answers 503 when busy; one more try a little later recovers most of them.
+      try { found = await call(chunk, { ...ctx, services }, ai).catch(async () => { await sleep(opts.retryMs == null ? 15000 : opts.retryMs); return call(chunk, { ...ctx, services }, ai); }); }
+      catch (e) { for (const p of chunk) { const f = failedIn.get(p.url) || { name: p.label, url: p.url, why: String(e.message).slice(0, 80), n: 0 }; f.n++; failedIn.set(p.url, f); } return; }
+      for (const it of found) {
+        const e = byId.get(String(it.page));
+        // A quote the page does not contain is the model's invention: dropped.
+        if (!e || !squash(e.text).toLowerCase().includes(squash(it.quote).toLowerCase())) continue;
+        // Placeholder text is the rule-based check's: listed once, there.
+        if (new RegExp(PLACEHOLDER_RE.source, "i").test(it.quote)) continue;
+        // The business name's own spelling ("Beauty CO", "BeautyCo") is check #4's;
+        // a fix that only respells it is dropped, one that also fixes "Raliegh" stays.
+        if (bizRe && squash(it.quote).replace(bizRe, "\u0000") === squash(it.fix).replace(bizRe, "\u0000")) continue;
+        if (!["wrong-content", "other-business"].includes(it.type) && squash(it.fix) === squash(it.quote)) continue;
+        // One quote, one item: "Botox ®" came back as both a name and a punctuation slip.
+        // And one mistake, one item: the two reads quote "contactl" with different words around it.
+        const key = [e.url, e.label, squash(it.quote).toLowerCase()].join("|");
+        const ww = ["wrong-content", "other-business"].includes(it.type) ? "" : wrongWords(it.quote, it.fix);
+        const key2 = ww ? [e.url, e.label, "w:" + ww].join("|") : "";
+        if (seen.has(key) || (key2 && seen.has(key2))) continue;
+        seen.add(key); if (key2) seen.add(key2);
+        // A "grammar" or "punctuation" item whose fix only corrects one word's letters
+        // ("contactl" -> "contact") is a spelling mistake: listed, not counted as minor.
+        // The reads called the same typo grammar on some posts and spelling on others.
+        let type = it.type;
+        const fixWords = squash(it.fix).toLowerCase().split(/[^\p{L}]+/u).filter(Boolean);
+        const realWord = (w) => !!(dict && (dict.correct(w) || dict.correct(w[0].toUpperCase() + w.slice(1))));
+        // Only accents, capitals, spaces or symbols differ ("Juvederm" -> "Juvéderm",
+        // "Botox ®" -> "BOTOX®", "12 PM" -> "12 p.m."): polish, counted, not listed.
+        if (!["wrong-content", "other-business"].includes(type) && fold(it.quote) === fold(it.fix)) type = "capitalization";
+        // A "grammar" item whose fix only corrects the letters of one non-word
+        // ("contactl" -> "contact") is a spelling mistake: listed, not counted as
+        // minor. A real word swapped for another form of itself is not.
+        else if (["grammar", "punctuation", "capitalization"].includes(type) && ww && !/\s/.test(ww) && /^\p{L}+$/u.test(ww) && !realWord(ww)) {
+          if (fixWords.some((w) => w !== ww && editDistance(w, ww) <= 2)) type = "spelling";
+        }
+        // ...and a "spelling" or "name" item that only changes a real word's form
+        // ("reduces" -> "reduce", "FAQ" -> "FAQs", "multiples" -> "multiple") is
+        // small grammar: counted, not listed. "dental" -> "dermal" stays listed.
+        else if (["spelling", "name"].includes(type) && ww && !/\s/.test(ww) && realWord(ww) && !it.meaning) {
+          const form = fixWords.find((w) => w !== ww && realWord(w) && sameStem(w, ww));
+          if (form) type = "grammar";
+        }
+        items.push({ type, label: e.label, url: e.url, siteWide: e.siteWide, kind: e.kind, quote: squash(it.quote), fix: squash(it.fix), note: String(it.note || "").slice(0, 120), meaning: it.meaning === true });
+      }
+    }));
+  }
+  // A page is unread only when every read of it failed.
+  for (const f of failedIn.values()) if (f.n >= rounds.length) failed.push({ name: f.name, url: f.url, why: f.why });
+  // The dictionary pass: what the reads missed (see dictionaryCandidates).
+  if (opts.dictionary !== false) {
+    try {
+      const cands = await dictionaryCandidates(entries, ctx.name);
+      const typos = await (opts.dictPass || contentDictPass)(cands, ctx, ai);
+      for (const { c, fix } of typos) {
+        const e = c.page;
+        const ww = c.word.toLowerCase();
+        const key2 = [e.url, e.label, "w:" + ww].join("|");
+        if (seen.has(key2) || items.some((x) => x.url === e.url && x.label === e.label && String(x.quote || "").toLowerCase().includes(ww))) continue;
+        seen.add(key2);
+        items.push(finding("spelling", { label: e.label, url: e.url, siteWide: e.siteWide, kind: e.kind, quote: c.quote, fix: c.quote.replace(c.word, fix), note: "dictionary", meaning: false }));
+      }
+    } catch (_) { /* the reads above stand on their own */ }
+  }
+  // Titles and addresses: one list, so the model sees them all at once.
+  const titled = entries.filter((e) => !e.siteWide);
+  try {
+    const t = await (opts.titlePass || contentTitlePass)(titled, ctx, ai);
+    for (const it of t) {
+      const e = byId.get(String(it.page));
+      if (!e) continue;
+      const where = it.where === "address" ? "address" : "title";
+      const hay = where === "address" ? e.path : e.title;
+      if (!hay.toLowerCase().includes(String(it.quote).toLowerCase())) continue;
+      items.push({ type: where === "address" ? "address" : "title", label: e.label, url: e.url, siteWide: false, quote: where === "address" ? e.path : e.title, found: it.quote, fix: it.fix });
+    }
+  } catch (e) { failed.push({ name: "Page titles and addresses", url: "", why: String(e.message).slice(0, 80) }); }
+  // One name, two spellings: only visible by comparing every page.
+  try {
+    const pairs = nameVariantPairs(wordPages).slice(0, 80);
+    for (const [a, b] of await (opts.namePass || contentNamePass)(pairs, ai)) {
+      items.push(finding("two-spellings", { spellings: [a, b].map((w) => ({ word: w, at: [...wordPages.get(w).entries()].map(([label, v]) => ({ label, ...v })) })) }));
+    }
+  } catch (_) { /* a missed pair is not worth failing the check over */ }
+  return { items, counts: site.counts, unread: site.unread, pagesChecked: site.pagesChecked, failed, chunks: chunks.length };
+}
+
+// ---- images: report only -----------------------------------------------------
+// Every image visitors see — <img> tags and section backgrounds (inline and in
+// Elementor's style files) on every page, header/footer/pop-ups once. The team's
+// rules (user, 2026-10-03): at most 150 KB; .webp (an .svg only for a logo or
+// icon); at most 2200 px on either side; a name that says what it is — never a
+// camera name (IMG_4823), gibberish, only numbers, or an a/b/c/d or 1/2/3/4
+// suffix; lowercase with hyphens; and per the SOP the subject, the business and
+// (on service pages) the location, in any order. Also: broken images, images
+// served from another website, placeholders, and another client's name or city
+// in a file name. Nothing is renamed or recompressed: the old fix "renamed" 78
+// files by lowercasing them.
+const IMG_LIMIT_KB = 150, IMG_LIMIT_PX = 2200;
+const US_STATES = new Set("al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc".split(" "));
+// The Growth99 credit in the footer is a logo too, whatever its file is called.
+const ICONISH = /(logo|g99|growth99|icon|favicon|badge|arrow|chevron|symbol|check|star|quote|social|facebook|instagram|twitter|tiktok|youtube|linkedin|google|yelp|pinterest|whatsapp|phone|email|mail|map|pin|location|close|menu|bullet|divider|shape|wave|seal|award|cert)/i;
+const IMG_PLACEHOLDER = /(placeholder|dummy|sample-?image|default-?image|no-?image|image-?coming-?soon|demo-?image)/i;
+const imgFileName = (src) => { try { return decodeURIComponent(new URL(src, "https://x.invalid").pathname.split("/").pop() || ""); } catch (_) { return String(src).split("/").pop() || ""; } };
+// The name a person gave the file: WordPress's size copy (-300x300), "-scaled"
+// and edit suffix (-e1712345678901) are WordPress's, not theirs.
+// "-scaled-1" is WordPress re-uploading a big file, not a designer's 1/2/3.
+const imgBaseName = (file) => String(file).replace(/\.[a-z0-9]+$/i, "").replace(/-e\d{10,}$/i, "").replace(/-\d{2,5}x\d{2,5}$/i, "").replace(/-scaled(-\d{1,2})?$/i, "");
+// What is wrong with a name, if anything: [{ rule, why }].
+function imageNameProblems(file, ctx) {
+  const base = imgBaseName(file);
+  const out = [];
+  const words = base.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (/^[\d\s_.-]+$/.test(base)) out.push({ rule: "numbers", why: "the name is only numbers" });
+  else if (/^(img|dsc|dscn|dcim|pxl|mvimg|gopr|screenshot|screen[-_ ]?shot|untitled|whatsapp[-_ ]image|pexels[-_ ]photo|photo|image)[-_ ]?\d/i.test(base)) out.push({ rule: "camera", why: "a camera or phone name, not what the picture shows" });
+  else if (/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}/i.test(base) || words.some((w) => w.length >= 10 && /\d/.test(w) && /[a-z]/.test(w)) || words.some((w) => /[bcdfghjklmnpqrstvwxz]{6,}/.test(w)))
+    out.push({ rule: "gibberish", why: "contains a random code, not words" });
+  if (/[-_ ]([a-d]|[1-9])$/i.test(base)) out.push({ rule: "suffix", why: `ends in "${base.match(/([a-d]|[1-9])$/i)[1]}" (the SOP says no a, b, c, d or 1, 2, 3, 4)` });
+  // Another client's business or city: "…-at-<business>-in-<city>-<st>".
+  const flat = base.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const city = (ctx.cities || []);
+  for (const m of flat.matchAll(/(?:^|-)in-([a-z]+(?:-[a-z]+)?)-([a-z]{2})(?=-|$)/g)) {
+    if (!US_STATES.has(m[2])) continue;
+    if (city.length && !city.some((c) => m[1].replace(/-/g, "") === c.replace(/-/g, "") || m[1].endsWith(c))) out.push({ rule: "other-client", why: `names the location "${m[1].replace(/-/g, " ")}, ${m[2].toUpperCase()}" - not this client's` });
+  }
+  const at = flat.match(/(?:^|-)at-([a-z0-9-]+?)-in-/);
+  if (at && ctx.bizFlat && at[1].replace(/-/g, "") !== ctx.bizFlat) out.push({ rule: "other-client", why: `names the business "${at[1].replace(/-/g, " ")}" - not ${ctx.name}` });
+  // "<treatment>-by-<business>-in-<city>": a business named where only the client's
+  // should be. A maker's name ("RetaXome-by-Hydrinity") has no "-in-<city>" and is
+  // left alone; "Kybella-by-Midtown-Skin-DBA-Beauty-Co-in-…" names another business
+  // before the client's, and that part is what gets reported.
+  const by = !at && flat.match(/(?:^|-)by-([a-z0-9-]+?)-in-[a-z]/);
+  if (by && ctx.bizFlat) {
+    const seg = by[1];
+    const words = seg.split("-");
+    let cut = -1;
+    for (let i = 0; i < words.length && cut < 0; i++) if (words.slice(i).join("").startsWith(ctx.bizFlat)) cut = i;
+    const other = (cut < 0 ? words : words.slice(0, cut)).filter((w) => w && w !== "dba");
+    const shown = other.map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+    if (other.length && seg.replace(/-/g, "") !== ctx.bizFlat) out.push({ rule: "other-client", why: cut >= 0 ? `names another business, "${shown}", alongside ${ctx.name}` : `names the business "${shown}" - not ${ctx.name}` });
+  }
+  // The SOP name format and name style (capitals, underscores, symbols) are not
+  // checked (user, 2026-10-03): visitors never see a file name, and on prodteam
+  // they were 127 + 268 lines of housekeeping.
+  return out;
+}
+// One image's bytes, pixel size and whether it loads, from its first 64 KB.
+async function probeImage(url) {
+  try {
+    const r = await fetch(url, { headers: { Range: "bytes=0-65535", "User-Agent": "G99PerformPR/1.0" }, redirect: "follow", signal: AbortSignal.timeout(20000) });
+    if (!r.ok && r.status !== 206) return { ok: false, status: r.status };
+    const buf = Buffer.from(await r.arrayBuffer());
+    const total = Number(((r.headers.get("content-range") || "").match(/\/(\d+)$/) || [])[1] || r.headers.get("content-length") || buf.length);
+    let dims = dimsFromBuffer(buf);
+    // A JPEG whose size marker sits past 64 KB (a big EXIF block): read it whole.
+    if (!dims && total > buf.length && /^\xff\xd8/.test(buf.slice(0, 2).toString("latin1"))) {
+      const full = await fetch(url, { signal: AbortSignal.timeout(30000) }).then((x) => x.arrayBuffer()).catch(() => null);
+      if (full) dims = dimsFromBuffer(Buffer.from(full));
+    }
+    return { ok: true, status: r.status, bytes: total, w: dims && dims.w, h: dims && dims.h };
+  } catch (e) { return { ok: false, status: 0, why: String(e.message).slice(0, 60) }; }
+}
+// docs: GP.publishedDocs(). ctx: { name, cities: ["raleigh"], liveHost }.
+// Resolves to { images, counts, unread, pagesChecked } where each image is
+// { src, file, kind: "image"|"background", uses: [{ label, url, siteWide, page }], probe, problems: [{ rule, why }] }.
+async function checkImages(docs, betaUrl, ctx, opts = {}) {
+  const site = await readRenderedSite(docs, betaUrl, opts.getPage);
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const betaHost = (() => { try { return new URL(origin).host; } catch (_) { return ""; } })();
+  const images = new Map();
+  const use = (src, kind, p) => {
+    src = String(src || "").trim().replace(/&amp;/g, "&");
+    if (!src || /^data:/i.test(src) || /^\{\{|^var\(/.test(src)) return;
+    let abs; try { abs = new URL(src, origin + "/").href; } catch (_) { return; }
+    if (!images.has(abs)) images.set(abs, { src: abs, file: imgFileName(abs), kind, uses: [] });
+    const im = images.get(abs);
+    if (!im.uses.some((u) => u.label === p.label)) im.uses.push({ label: p.label, url: p.url, siteWide: p.siteWide, page: p.kind });
+  };
+  const cssOwners = new Map();
+  for (const p of site.parts) {
+    // Template parts are read through each page's body instead (see readRenderedSite).
+    if (p.siteWide && /template \d+$/.test(p.label)) continue;
+    const h = String(p.body || p.html || "");
+    for (const m of h.matchAll(/<img\b[^>]*>/gi)) {
+      const src = (m[0].match(/\sdata-(?:lazy-)?src=["']([^"']+)["']/i) || m[0].match(/\ssrc=["']([^"']+)["']/i) || [])[1];
+      use(src, "image", p);
+    }
+    for (const m of h.matchAll(/background(?:-image)?\s*:[^;"']*url\(\s*(?:&quot;|["'])?([^"')&]+)/gi)) use(m[1], "background", p);
+    for (const c of p.css || []) { if (!cssOwners.has(c)) cssOwners.set(c, []); cssOwners.get(c).push(p); }
+  }
+  // A style file linked from (nearly) every page is the header, footer or the
+  // site kit: its backgrounds are listed once, as shown on every page.
+  const pageCount = site.parts.filter((p) => !p.siteWide).length || 1;
+  const fetchText = opts.getPage || (async (u) => { try { const r = await fetch(u, { signal: AbortSignal.timeout(20000) }); return r.ok ? await r.text() : null; } catch (_) { return null; } });
+  const cssList = [...cssOwners.entries()];
+  for (let i = 0; i < cssList.length; i += 8) {
+    await Promise.all(cssList.slice(i, i + 8).map(async ([c, owners]) => {
+      const href = new URL(c, origin + "/").href;
+      const text = await fetchText(href);
+      if (!text) return;
+      const everywhere = owners.length >= Math.max(3, pageCount * 0.8);
+      for (const m of String(text).matchAll(/background(?:-image)?\s*:[^;}]*url\(\s*["']?([^"')]+)/gi)) {
+        let abs; try { abs = new URL(m[1], href).href; } catch (_) { continue; }
+        if (everywhere) use(abs, "background", { label: "Site-wide styles", url: origin + "/", siteWide: true, kind: "chrome" });
+        else for (const p of owners) use(abs, "background", p);
+      }
+    }));
+  }
+  const all = [...images.values()];
+  const probe = opts.probe || probeImage;
+  for (let i = 0; i < all.length; i += 12) {
+    await Promise.all(all.slice(i, i + 12).map(async (im) => { im.probe = await probe(im.src); }));
+  }
+  const bizWords = String(ctx.name || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const nameCtx = { name: ctx.name, bizWords, bizFlat: bizWords.join(""), cities: (ctx.cities || []).map((c) => String(c).toLowerCase().replace(/[^a-z0-9]+/g, "-")) };
+  const seenNames = new Set();
+  for (const im of all) {
+    const P = [];
+    const pr = im.probe || {};
+    let host = ""; try { host = new URL(im.src).host; } catch (_) { /* relative */ }
+    const ext = (im.file.match(/\.([a-z0-9]+)$/i) || [])[1] ? im.file.match(/\.([a-z0-9]+)$/i)[1].toLowerCase() : "";
+    if (!pr.ok) P.push({ rule: "broken", why: pr.status ? `does not load (${pr.status})` : "does not load" });
+    if (host && betaHost && host !== betaHost) P.push({ rule: "external", why: ctx.liveHost && host.replace(/^www\./, "") === String(ctx.liveHost).replace(/^www\./, "") ? `loads from the client's current website (${host}) - it breaks when that site is switched off` : `loads from another website (${host})` });
+    if (IMG_PLACEHOLDER.test(im.file) || /elementor\/assets\/images\/placeholder/i.test(im.src)) P.push({ rule: "placeholder", why: "a placeholder image" });
+    if (pr.ok && pr.bytes > IMG_LIMIT_KB * 1024) P.push({ rule: "size", why: `${Math.round(pr.bytes / 1024)} KB (limit ${IMG_LIMIT_KB} KB)` });
+    if (pr.ok && (pr.w > IMG_LIMIT_PX || pr.h > IMG_LIMIT_PX)) P.push({ rule: "pixels", why: `${pr.w} x ${pr.h} px (limit ${IMG_LIMIT_PX} px on either side)` });
+    if (ext && ext !== "webp" && !(ext === "svg" && ICONISH.test(im.file))) P.push({ rule: "format", why: ext === "svg" ? ".svg used for a picture that is not a logo or icon - should be .webp" : `.${ext} - should be .webp` });
+    // A name is judged once, however many size copies of the file a page uses.
+    const nameKey = imgBaseName(im.file).toLowerCase();
+    if (ext !== "svg" || !ICONISH.test(im.file)) {
+      if (!seenNames.has(nameKey)) {
+        seenNames.add(nameKey);
+        const service = im.uses.some((u) => u.page === "service");
+        P.push(...imageNameProblems(im.file, { ...nameCtx, service }));
+      }
+    }
+    im.problems = P;
+  }
+  return { images: all, counts: site.counts, unread: site.unread, pagesChecked: site.pagesChecked };
+}
+
+// ---- favicon: the SOP's two steps, read off every page -----------------------
+// SOP "Onboarding - Add Favicon": 1) a 48 x 48 Site Icon (Appearance > Site
+// Identity), which WordPress prints as rel="icon"; 2) an Elementor Custom Code
+// snippet in <head>, priority 10, Entire Website, carrying
+// <link rel="shortcut icon" href="/wp-content/uploads/..."> — the line that gets
+// the icon into Google's results. The old check only read site.json, so prodteam
+// "Passed" with step 2 never done.
+const FAVICON_MIN_PX = 48;
+async function checkFavicon(docs, betaUrl, opts = {}) {
+  const site = await readRenderedSite(docs, betaUrl, opts.getPage);
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const pages = site.parts.filter((p) => !p.siteWide);
+  const pathOf = (h) => { try { return new URL(h, origin + "/").pathname; } catch (_) { return String(h || ""); } };
+  // The Site Icon: the rel="icon" most pages print (WordPress prints one file at
+  // 32 and 192; with no crop they are the same file).
+  const tally = new Map();
+  for (const p of pages) for (const h of (p.icons || {}).icon || []) tally.set(h, (tally.get(h) || 0) + 1);
+  const iconHref = [...tally.entries()].sort((a, b) => b[1] - a[1]).map(([h]) => h)[0] || "";
+  const probe = opts.probe || probeImage;
+  const siteIcon = { href: iconHref, path: iconHref ? pathOf(iconHref) : "", problems: [] };
+  if (!iconHref) siteIcon.problems.push("No Site Icon is set - WordPress prints no icon on the pages.");
+  else {
+    const pr = await probe(new URL(iconHref, origin + "/").href);
+    Object.assign(siteIcon, { ok: !!pr.ok, w: pr.w, h: pr.h, bytes: pr.bytes });
+    if (/\/wp-includes\//.test(iconHref)) siteIcon.problems.push("It is the WordPress default icon, not the client's.");
+    if (!pr.ok) siteIcon.problems.push(`The icon file does not load (${pr.status || "no answer"}).`);
+    else if (pr.w && pr.h && pr.w !== pr.h) siteIcon.problems.push(`It is ${pr.w} x ${pr.h} px - not square, so browsers squash it.`);
+    else if (pr.w && pr.w < FAVICON_MIN_PX) siteIcon.problems.push(`It is ${pr.w} x ${pr.h} px - smaller than ${FAVICON_MIN_PX} x ${FAVICON_MIN_PX}.`);
+  }
+  const noIcon = pages.filter((p) => !((p.icons || {}).icon || []).length).map((p) => ({ name: p.label, url: p.url }));
+  // Step 2: the shortcut-icon line on every page, pointing at the Site Icon file.
+  const withShortcut = [], without = [], wrong = [];
+  for (const p of pages) {
+    const s = ((p.icons || {}).shortcut || [])[0];
+    if (!s) { without.push({ name: p.label, url: p.url }); continue; }
+    withShortcut.push(p);
+    if (siteIcon.path && pathOf(s) !== siteIcon.path) wrong.push({ name: p.label, url: p.url, href: s });
+  }
+  const get = opts.getRaw || (async (u) => { try { const r = await fetch(u, { redirect: "manual", signal: AbortSignal.timeout(15000) }); return { status: r.status, location: r.headers.get("location") || "" }; } catch (_) { return { status: 0, location: "" }; } });
+  const ico = await get(origin + "/favicon.ico");
+  return {
+    pagesChecked: site.pagesChecked, counts: site.counts, unread: site.unread,
+    siteIcon, noIcon,
+    shortcut: { on: withShortcut.length, missing: without, wrong, href: withShortcut.length ? ((withShortcut[0].icons || {}).shortcut || [])[0] : "" },
+    ico: { status: ico.status, location: ico.location, ok: ico.status === 200 || (ico.status >= 300 && ico.status < 400 && !!ico.location) },
+  };
+}
+// ---- social sharing image: the home page, as Facebook and LinkedIn read it ----
+// Decided with the user (2026-10-03): the home page only, and it shares the
+// site's logo. Read off the live page: og:image present, loads, a format the
+// networks show (not SVG/GIF), at least 600 x 315 (1200 x 630 is the card size).
+const SHARE_MIN = { w: 600, h: 315 };
+async function checkSocialImage(betaUrl, opts = {}) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const fetchPage = opts.getPage || (async (u) => { try { const r = await fetch(u, { headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) }); return r.ok ? await r.text() : null; } catch (_) { return null; } });
+  const html = await fetchPage(origin + "/");
+  if (html == null) return { home: origin + "/", unread: true, problems: ["The home page could not be opened."] };
+  const meta = (attr, name) => { const m = String(html).match(new RegExp(`<meta\\b[^>]*${attr}=["']${name}["'][^>]*>`, "i")); return m ? ((m[0].match(/\scontent=["']([^"']*)["']/i) || [])[1] || "").replace(/&amp;/g, "&") : ""; };
+  const og = meta("property", "og:image"), tw = meta("name", "twitter:image");
+  const out = { home: origin + "/", og, twitter: tw, problems: [] };
+  if (!og) { out.problems.push("The home page has no sharing image (og:image) - a shared link shows a blank card."); return out; }
+  const pr = await (opts.probe || probeImage)(new URL(og, origin + "/").href);
+  Object.assign(out, { ok: !!pr.ok, w: pr.w, h: pr.h, bytes: pr.bytes, logo: /logo/i.test(imgFileName(og)) });
+  if (!pr.ok) out.problems.push(`The sharing image does not load (${pr.status || "no answer"}).`);
+  else if (/\.(svg|gif)(\?|$)/i.test(og)) out.problems.push("The sharing image is an SVG or GIF, which Facebook and LinkedIn do not show.");
+  else if (pr.w && pr.h && (pr.w < SHARE_MIN.w || pr.h < SHARE_MIN.h)) out.problems.push(`The sharing image is ${pr.w} x ${pr.h} px - smaller than ${SHARE_MIN.w} x ${SHARE_MIN.h}, so it shows as a small thumbnail.`);
+  return out;
+}
+
+// ---- custom 404: what a wrong link actually shows ------------------------------
+// SOP "Onboarding - Configure 404": a page "Custom 404" at /custom-404, built in
+// Elementor, served by the Smart Custom 404 Error Page plugin. Developers also
+// use a Theme Builder 404 template or another plugin, so the check reads
+// behaviour, not settings: a few addresses that cannot exist are opened, and
+// each must answer 404 (not 200, not a redirect to the home page) with a branded
+// page - the site's header and footer, a way back home, no placeholder text.
+// Report only (user, 2026-10-04): the old auto-created template replaced real
+// pages on prodteam on 30 Sep.
+const HOME_RE = (origin) => new RegExp(`<a\\b[^>]*href=["'](?:${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})?/?["']`, "i");
+async function checkNotFound(betaUrl, opts = {}) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const tag = opts.tag || Date.now().toString(36);
+  const probes = [`/g99-missing-${tag}/`, `/services/g99-missing-${tag}/`, `/g99-missing-${tag}/deeper/page/`];
+  const get = opts.get || (async (u) => {
+    try {
+      const r = await fetch(u, { redirect: "manual", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      return { status: r.status, location: r.headers.get("location") || "", html: r.status >= 300 && r.status < 400 ? "" : await r.text() };
+    } catch (e) { return { status: 0, location: "", html: "" }; }
+  });
+  const rows = [];
+  for (const p of probes) {
+    const r = await get(origin + p);
+    const h = String(r.html || "");
+    const body = h.replace(/<head\b[\s\S]*?<\/head>/i, " ");
+    let main = body;
+    for (const c of siteWideRegions(body)) if (!c.keep) main = main.replace(c.html, " ");
+    const how = /data-elementor-type=["']error-404["']/i.test(h) ? "an Elementor Theme Builder 404 template"
+      : /class=["'][^"']*\berror404\b/i.test(h) && /data-elementor-type=["']wp-page["']/i.test(h) ? "a page built in Elementor (served by a 404 plugin)"
+      : /class=["'][^"']*\berror404\b/i.test(h) ? "the theme's own 404 page" : r.status === 200 ? "a normal page" : "";
+    const pageId = (h.match(/data-elementor-type=["']wp-page["'][^>]*data-elementor-id=["'](\d+)["']/i) || [])[1] || "";
+    const text = contentText(main);
+    rows.push({
+      path: p, url: origin + p, status: r.status, location: r.location, how, pageId,
+      title: visibleText((h.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || "").trim(),
+      header: /elementor-location-header|<header\b/i.test(body), footer: /elementor-location-footer|<footer\b/i.test(body),
+      home: HOME_RE(origin).test(main), homeInHeader: HOME_RE(origin).test(body),
+      themeDefault: /it looks like nothing was found at this location|the page can(?:&#8217;|’|')t be found/i.test(text),
+      // One sentence once: "Lorem ipsum dolor sit amet" hits two patterns.
+      placeholders: [...new Set([...text.matchAll(PLACEHOLDER_RE)].filter((m, i, all) => !i || m.index - all[i - 1].index > 60).map((m) => clipWords(text.slice(m.index).split("\n")[0], 60).trim()))],
+      words: text.split(/\s+/).filter(Boolean).length,
+    });
+  }
+  // The page the SOP names, if it exists: /custom-404/ answers with its own content.
+  const sop = await get(origin + "/custom-404/");
+  return { rows, sopPage: { url: origin + "/custom-404/", status: sop.status, exists: sop.status === 200 || (sop.status === 404 && /data-elementor-type=["']wp-page["']/i.test(String(sop.html || ""))) } };
+}
+// What is wrong, from the rows: [{ rule, why }]. Shared by the task line and the comment.
+function notFoundProblems(nf) {
+  const out = [];
+  const rows = nf.rows || [];
+  const r0 = rows.find((r) => r.status === 404) || rows[0] || {};
+  const redirects = rows.filter((r) => r.status >= 300 && r.status < 400);
+  const soft = rows.filter((r) => r.status === 200);
+  if (redirects.length) out.push({ rule: "status", why: `${plural(redirects.length, "wrong address", "wrong addresses")} redirect${redirects.length === 1 ? "s" : ""} (${redirects[0].status} to ${redirects[0].location || "another page"}) instead of showing the 404 page - Google cannot see the link is broken.` });
+  if (soft.length) out.push({ rule: "status", why: `${plural(soft.length, "wrong address", "wrong addresses")} answer${soft.length === 1 ? "s" : ""} 200 (a normal page) instead of 404 - Google treats the broken link as a real page.` });
+  if (!rows.some((r) => r.status === 404)) { if (!out.length) out.push({ rule: "status", why: "No wrong address answered 404." }); return out; }
+  if (r0.themeDefault || r0.how === "the theme's own 404 page") out.push({ rule: "custom", why: "The 404 is the theme's plain default page, not a custom 404 page." });
+  if (!r0.header || !r0.footer) out.push({ rule: "brand", why: `The 404 page has no ${!r0.header && !r0.footer ? "header or footer" : !r0.header ? "header" : "footer"}, so it does not look like the rest of the site.` });
+  if (!r0.home) out.push({ rule: "home", why: r0.homeInHeader ? "The 404 page has no button or link back to the home page in the page itself (only the logo in the header)." : "The 404 page has no link back to the home page." });
+  if ((r0.placeholders || []).length) out.push({ rule: "placeholder", why: `The 404 page shows placeholder text: "${r0.placeholders[0]}".` });
+  return out;
+}
+
+// ---- Growth99 theme conventions: Call Now, booking ID, blog link colour --------
+// Three SOP checks, read off the live site (the blog sidebar was dropped, user
+// 2026-10-04). Report only.
+//  - Call Now: the Call Now Button shows on phones and dials the site's main
+//    number (SOP "Onboarding - Configure & Verify Call Now Plugin is going to the
+//    right number").
+//  - Booking: which provider the booking links go to; on a Boulevard site every
+//    Boulevard button carries id="blvd_booking" (SOP "Onboarding - Booking Link").
+//    Not Boulevard -> "No Boulevard.", as the SOP has it.
+//  - Blog links: the colour links in blog posts get is one of the site's brand
+//    colours (Elementor Primary, Secondary or Accent), not the theme default
+//    (SOP "Onboarding - Primary Color for the links in blogs"; any brand colour
+//    passes, user 2026-10-04). Followed through the same CSS a browser applies:
+//    theme default -> Elementor site settings (".elementor-kit-N a") -> the blog
+//    template -> Additional CSS.
+const BOOKING_HOSTS = [["Boulevard", /joinblvd\.com|blvd\.co|boulevard\.io|dashboard\.boulevard/i], ["Aesthetic Record", /myaestheticrecord\.com/i],
+  ["Vagaro", /vagaro\.com/i], ["Mindbody", /mindbodyonline\.com|mindbody\.io/i], ["Zenoti", /zenoti\.com/i], ["Jane", /janeapp\.com/i],
+  ["Mangomint", /mangomint\.com/i], ["GlossGenius", /glossgenius\.com/i], ["Calendly", /calendly\.com/i], ["Square", /square\.site|squareup\.com\/appointments/i],
+  ["Acuity", /acuityscheduling\.com/i], ["Fresha", /fresha\.com/i], ["PatientNow", /patientnow\.com/i], ["Nextech", /nextech\.com/i]];
+const THEME_DEFAULT_LINK = /^#?(c36|cc3366)$/i;
+const hexOf = (v) => { const s = String(v || "").trim(); const m = s.match(/^#([0-9a-f]{3,8})$/i); if (m) { let h = m[1]; if (h.length === 3) h = h.split("").map((c) => c + c).join(""); return "#" + h.slice(0, 6).toUpperCase(); } const r = s.match(/rgba?\((\d+)[ ,]+(\d+)[ ,]+(\d+)/i); return r ? "#" + [r[1], r[2], r[3]].map((n) => (+n).toString(16).padStart(2, "0")).join("").toUpperCase() : ""; };
+async function checkThemeConventions(docs, betaUrl, opts = {}) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const fetchRaw = opts.getPage || (async (u, ua) => { try { const r = await fetch(u, { headers: { "User-Agent": ua || "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) }); return r.ok ? await r.text() : null; } catch (_) { return null; } });
+  const out = {};
+  // 1. Call Now, as a phone sees the home page.
+  {
+    const html = String(await fetchRaw(origin + "/", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148") || "");
+    const btn = html.match(/<a\b[^>]*id=["']callnowbutton["'][^>]*>/i) || html.match(/<a\b[^>]*class=["'][^"']*(?:call-now|g99-call-now)[^"']*["'][^>]*href=["']tel:[^"']+["'][^>]*>/i);
+    const dials = btn ? telDigits((btn[0].match(/href=["'](tel:[^"']+)["']/i) || [])[1] || "") : "";
+    // The site's main number: the one the page's other call links use most.
+    const tally = new Map();
+    for (const m of html.matchAll(/<a\b[^>]*href=["'](tel:[^"']+)["'][^>]*>/gi)) {
+      if (btn && m[0] === btn[0]) continue;
+      const d = telDigits(m[1]).slice(-10);
+      if (d.length === 10) tally.set(d, (tally.get(d) || 0) + 1);
+    }
+    const main = [...tally.entries()].sort((a, b) => b[1] - a[1]).map(([d]) => d)[0] || "";
+    out.callNow = { present: !!btn, plugin: btn ? /callnowbutton/i.test(btn[0]) : false, dials: dials ? fmtPhone(dials) : "", main: main ? fmtPhone(main) : "",
+      ok: !!btn && telOk(dials) && (!main || dials.slice(-10) === main),
+      // The plugin's own settings from the repository (GP.callNowSettings): what it is
+      // set to do, next to what the phone actually got.
+      palette: opts.cnb ? await brandColours(betaUrl, fetchRaw).then((b) => ({ brand: b.brand, all: b.all })).catch(() => null) : null,
+      settings: opts.cnb ? { ...opts.cnb, number: opts.cnb.number && telOk(telDigits(opts.cnb.number)) ? fmtPhone(telDigits(opts.cnb.number)) : opts.cnb.number } : null };
+  }
+  // 2. Booking links, every page.
+  {
+    const site = await readRenderedSite(docs, betaUrl, opts.getRendered);
+    const providers = new Map();
+    const blvd = [];
+    for (const p of site.parts) {
+      const h = String(p.body || p.html || "");
+      for (const m of h.matchAll(/<a\b[^>]*>/gi)) {
+        const tagHtml = m[0];
+        const href = (tagHtml.match(/\shref=["']([^"']*)["']/i) || [])[1] || "";
+        // A Boulevard popup is a button with no Boulevard address that opens Boulevard's widget.
+        const popup = /blvd|boulevard/i.test(tagHtml) && !/href=["'][^"']*(joinblvd|boulevard)/i.test(tagHtml);
+        const prov = (BOOKING_HOSTS.find(([, re]) => re.test(href)) || [])[0] || (popup ? "Boulevard" : "");
+        if (!prov) continue;
+        if (!providers.has(prov)) providers.set(prov, { links: 0, pages: new Set(), sample: href });
+        const e = providers.get(prov); e.links++; e.pages.add(p.label);
+        if (prov === "Boulevard") {
+          const id = (tagHtml.match(/\sid=["']([^"']*)["']/i) || [])[1] || "";
+          if (!blvd.some((b) => b.label === p.label && b.href === href && b.id === id)) blvd.push({ label: p.label, url: p.url, siteWide: p.siteWide, href, id });
+        }
+      }
+    }
+    out.booking = { providers: [...providers.entries()].map(([name, v]) => ({ name, links: v.links, pages: v.pages.size, sample: v.sample })), boulevard: blvd, missingId: blvd.filter((b) => b.id !== "blvd_booking"), pagesChecked: site.pagesChecked };
+  }
+  // 3. Blog link colour, through the CSS a browser applies.
+  {
+    const postDoc = (docs || []).find((d) => d.kind === "blog");
+    const res3 = { checked: !!postDoc };
+    if (postDoc) {
+      const url = origin + postDoc.path;
+      const html = String(await fetchRaw(url) || "");
+      const kitId = (html.match(/class=["'][^"']*\belementor-kit-(\d+)/i) || [])[1] || "";
+      const cssHref = (id) => (html.match(new RegExp(`href=["']([^"']*/elementor/css/post-${id}\\.css[^"']*)["']`, "i")) || [])[1];
+      const kitCss = kitId && cssHref(kitId) ? String(await fetchRaw(new URL(cssHref(kitId).replace(/&amp;/g, "&"), url).href) || "") : "";
+      const vars = {};
+      for (const m of kitCss.matchAll(/--e-global-color-([a-z0-9]+)\s*:\s*([^;}]+)/gi)) vars[m[1]] = m[2].trim();
+      const resolve = (v) => { const m = String(v || "").match(/var\(\s*--e-global-color-([a-z0-9]+)\s*\)/i); return m ? (vars[m[1]] || "") : String(v || "").trim(); };
+      const brand = { Primary: hexOf(vars.primary), Secondary: hexOf(vars.secondary), Accent: hexOf(vars.accent) };
+      let colour = "#CC3366", from = "the theme's default link colour";
+      const kitRule = kitCss.match(new RegExp(`\\.elementor-kit-${kitId}\\s+a\\s*\\{[^}]*?color\\s*:\\s*([^;}]+)`, "i"));
+      if (kitRule) { colour = hexOf(resolve(kitRule[1])) || colour; from = "Elementor Site Settings (links)"; }
+      // The blog template's own rule for links in the post content, if it has one.
+      const tplId = (html.match(/data-elementor-type=["']single-post["'][^>]*data-elementor-id=["'](\d+)["']/i) || [])[1];
+      const tplCss = tplId && cssHref(tplId) ? String(await fetchRaw(new URL(cssHref(tplId).replace(/&amp;/g, "&"), url).href) || "") : "";
+      const tplRule = tplCss.match(/[^{}]*theme-post-content[^{}]*\ba\b[^{}]*\{[^}]*?color\s*:\s*([^;}]+)/i);
+      if (tplRule) { colour = hexOf(resolve(tplRule[1])) || colour; from = `the blog template (${tplId})`; }
+      const custom = (html.match(/<style[^>]*id=["']wp-custom-css["'][^>]*>([\s\S]*?)<\/style>/i) || [])[1] || "";
+      const customRule = custom.match(/(?:entry-content|theme-post-content|single-post)[^{}]*\ba\b[^{}]*\{[^}]*?color\s*:\s*([^;}]+)/i);
+      if (customRule) { colour = hexOf(resolve(customRule[1])) || colour; from = "Additional CSS"; }
+      const match = Object.entries(brand).find(([, h]) => h && h === colour);
+      Object.assign(res3, { url, colour, from, brand, brandName: match ? match[0] : "", themeDefault: THEME_DEFAULT_LINK.test(colour.replace("#", "")), ok: !!match });
+    }
+    out.blogLinks = res3;
+  }
+  return out;
+}
+function themeProblems(tc) {
+  const out = [];
+  const c = tc.callNow;
+  const cs = c.settings;
+  if (cs && !cs.active) out.push({ part: "callnow", why: "The Call Now Button plugin is switched off in its settings." });
+  if (cs && /DESKTOP_ONLY/i.test(cs.display)) out.push({ part: "callnow", why: "The Call Now Button is set to show on computers only, not on phones." });
+  // SOP "Onboarding - Configure/Verify - Call Now Plugin": brand colours, left corner.
+  if (cs && c.palette) {
+    const brandSet = Object.values(c.palette.brand || {}).filter(Boolean);
+    const btn = hexOf(cs.colour), icon = hexOf(cs.iconColour);
+    if (btn && brandSet.length && !brandSet.includes(btn)) out.push({ part: "callnow", why: `The Call Now button colour is ${btn}, not a brand colour (${brandSet.join(", ")}).` });
+    if (icon && !(c.palette.all || []).includes(icon) && !/^#(FFFFFF|000000)$/.test(icon)) out.push({ part: "callnow", why: `The Call Now icon colour is ${icon}, not one of the site's colours.` });
+  }
+  if (cs && cs.position && !/left/i.test(cs.position)) out.push({ part: "callnow", why: `The Call Now button sits on the ${cs.position} - the SOP puts it in the left corner.` });
+  if (!c.present) out.push({ part: "callnow", why: "Phones do not show a Call Now button on the home page." });
+  else if (!c.dials) out.push({ part: "callnow", why: "The Call Now button has no phone number." });
+  else if (c.main && c.dials.replace(/\D/g, "") !== c.main.replace(/\D/g, "")) out.push({ part: "callnow", why: `The Call Now button dials ${c.dials}, but the site's phone number is ${c.main}.` });
+  for (const b of tc.booking.missingId) out.push({ part: "booking", why: `A Boulevard booking button has no id="blvd_booking"${b.id ? ` (its id is "${b.id}")` : ""} - ${b.siteWide ? b.label : `${b.label} - ${b.url}`}` });
+  const l = tc.blogLinks;
+  if (l.checked && !l.ok) out.push({ part: "bloglinks", why: l.themeDefault ? `Links in blog posts use the theme's default colour (${l.colour}), not a brand colour.` : `Links in blog posts are ${l.colour} (from ${l.from}), which is not one of the brand colours (${Object.entries(l.brand).filter(([, h]) => h).map(([k, h]) => `${k} ${h}`).join(", ")}).` });
+  return out;
+}
+
+// ---- WooCommerce: store setup and order emails (WooCommerce sites only) --------
+// SOPs "Onboarding - WooCommerce Setup" and "Onboarding - Test Woo-commerce Emails
+// Settings". Report only, and "report what is set" for the choices that are the
+// client's (taxes, shipping, selling countries; user 2026-10-04). Settings come
+// from the repository (GP.wooState); tax, shipping and payment methods from a
+// test cart on the live store - the WooCommerce Store API the checkout page itself
+// uses: one product in a throwaway cart, the store's own address, totals read back,
+// the item removed. No order is placed.
+const WOO_DEFAULT_EMAIL_BASE = /^#?(8526ff|7f54b3|96588a|720eec|674399)$/i;
+async function brandColours(betaUrl, fetchRaw) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const html = String(await fetchRaw(origin + "/") || "");
+  const kitId = (html.match(/class=["'][^"']*\belementor-kit-(\d+)/i) || [])[1] || "";
+  const href = kitId && (html.match(new RegExp(`href=["']([^"']*/elementor/css/post-${kitId}\\.css[^"']*)["']`, "i")) || [])[1];
+  const css = href ? String(await fetchRaw(new URL(href.replace(/&amp;/g, "&"), origin + "/").href) || "") : "";
+  const vars = {};
+  for (const m of css.matchAll(/--e-global-color-([a-z0-9]+)\s*:\s*([^;}]+)/gi)) vars[m[1]] = m[2].trim();
+  return { html, brand: { Primary: hexOf(vars.primary), Secondary: hexOf(vars.secondary), Accent: hexOf(vars.accent), Text: hexOf(vars.text) }, all: [...new Set(Object.values(vars).map(hexOf).filter(Boolean))] };
+}
+async function wooTestCart(betaUrl, address, opts = {}) {
+  const B = String(betaUrl || "").replace(/\/+$/, "") + "/wp-json/wc/store/v1";
+  const go = opts.fetch || fetch;
+  const J = async (r) => { try { return await r.json(); } catch (_) { return null; } };
+  try {
+    const list = await J(await go(B + "/products?per_page=50", { signal: AbortSignal.timeout(20000) }));
+    if (!Array.isArray(list)) return { ok: false, why: "the store's product list could not be read" };
+    const p = list.find((x) => x.is_purchasable && x.is_in_stock && x.type === "simple" && Number((x.prices || {}).price) > 0);
+    if (!p) return { ok: false, why: "no product can be added to a cart (every product is an external link, out of stock or has no price)" };
+    const c0 = await go(B + "/cart", { signal: AbortSignal.timeout(20000) });
+    const H = { "content-type": "application/json", Nonce: c0.headers.get("nonce") || "", "Cart-Token": c0.headers.get("cart-token") || "" };
+    const add = await go(B + "/cart/add-item", { method: "POST", headers: H, body: JSON.stringify({ id: p.id, quantity: 1 }), signal: AbortSignal.timeout(20000) });
+    if (!add.ok) return { ok: false, why: `the test product could not be added to a cart (${add.status})` };
+    const addr = { first_name: "Pre-release", last_name: "Check", address_1: address.street || "", city: address.city || "", state: address.state || "", postcode: address.postcode || "", country: address.country || "US" };
+    const up = await go(B + "/cart/update-customer", { method: "POST", headers: H, body: JSON.stringify({ billing_address: { ...addr, email: "prerelease-check@example.com", phone: "" }, shipping_address: addr }), signal: AbortSignal.timeout(20000) });
+    const cart = await J(up) || {};
+    const t = cart.totals || {};
+    const money = (v) => v == null ? "" : `${t.currency_prefix || "$"}${(Number(v) / Math.pow(10, t.currency_minor_unit ?? 2)).toFixed(t.currency_minor_unit ?? 2)}${t.currency_suffix || ""}`;
+    const out = {
+      ok: true, product: p.name, productUrl: p.permalink, price: money((p.prices || {}).price), total: money(t.total_price), tax: money(t.total_tax),
+      taxLines: (t.tax_lines || []).map((l) => `${l.name} ${l.rate || ""} ${money(l.price)}`.replace(/\s+/g, " ").trim()),
+      needsShipping: !!cart.needs_shipping,
+      shipping: (cart.shipping_rates || []).flatMap((pk) => (pk.shipping_rates || []).map((s) => `${s.name} ${money(s.price)}`)),
+      payments: cart.payment_methods || [],
+      address: `${addr.city}${addr.state ? ", " + addr.state : ""} ${addr.postcode} ${addr.country}`.replace(/\s+/g, " ").trim(),
+    };
+    // Leave nothing behind: the item comes out of the throwaway cart.
+    const key = ((cart.items || [])[0] || {}).key;
+    if (key) await go(B + "/cart/remove-item", { method: "POST", headers: H, body: JSON.stringify({ key }), signal: AbortSignal.timeout(20000) }).catch(() => {});
+    return out;
+  } catch (e) { return { ok: false, why: String(e.message || e).slice(0, 100) }; }
+}
+// The client's address as the site prints it, split into the parts WooCommerce asks for.
+function siteAddressParts(html) {
+  const found = identityIn(String(html || "").replace(/<head\b[\s\S]*?<\/head>/i, " "), null).addresses[0];
+  if (!found) return null;
+  const s = found.shown;
+  const m = s.match(/^(.*?),?\s*(?:(?:Suite|Ste|Unit|#)\.?\s*[\w-]+,?\s*)?([A-Z][A-Za-z .]+?),?\s+([A-Z]{2})\s*,?\s*(\d{5})(?:-\d{4})?$/);
+  return { shown: s, street: m ? m[1].replace(/,\s*$/, "").trim() : s, city: m ? m[2].trim() : "", state: m ? m[3] : "", postcode: m ? m[4] : (s.match(/\b(\d{5})\b(?!.*\b\d{5}\b)/) || [])[1] || "" };
+}
+async function checkWooStore(state, betaUrl, opts = {}) {
+  const o = state.options || {};
+  const fetchRaw = opts.getPage || (async (u) => { try { const r = await fetch(u, { signal: AbortSignal.timeout(20000) }); return r.ok ? await r.text() : null; } catch (_) { return null; } });
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const site = siteAddressParts(await fetchRaw(origin + "/"));
+  const [country, st] = String(o.woocommerce_default_country || "").split(":");
+  const store = { street: o.woocommerce_store_address || "", street2: o.woocommerce_store_address_2 || "", city: o.woocommerce_store_city || "", postcode: o.woocommerce_store_postcode || "", country: country || "", state: st || "" };
+  const problems = [];
+  const missing = ["street", "city", "postcode"].filter((k) => !String(store[k]).trim());
+  if (missing.length) problems.push(`The store address is incomplete in WooCommerce > Settings > General: ${missing.map((k) => ({ street: "address", city: "city", postcode: "postcode" }[k])).join(", ")} ${missing.length === 1 ? "is" : "are"} empty.`);
+  if (site) {
+    const num = (x) => (String(x).match(/^\s*(\d+)/) || [])[1] || "";
+    const diff = [];
+    if (store.street && num(store.street) && num(site.street) && num(store.street) !== num(site.street)) diff.push("street");
+    if (store.postcode && site.postcode && store.postcode !== site.postcode) diff.push("postcode");
+    if (store.city && site.city && store.city.toLowerCase() !== site.city.toLowerCase()) diff.push("city");
+    if (store.state && site.state && store.state !== site.state) diff.push("state");
+    if (diff.length) problems.push(`The store address does not match the address on the site (${diff.join(", ")} differ${diff.length === 1 ? "s" : ""}).`);
+  }
+  const accounts = { atCheckout: o.woocommerce_enable_signup_and_login_from_checkout === "yes", passwordLink: o.woocommerce_registration_generate_password === "yes", guest: o.woocommerce_enable_guest_checkout === "yes" };
+  if (!accounts.atCheckout) problems.push("Customers cannot create an account during checkout (WooCommerce > Settings > Accounts & Privacy).");
+  else if (!accounts.passwordLink) problems.push("\"Send password setup link\" is off, so new accounts get no way to set a password.");
+  const cart = await (opts.cart || wooTestCart)(betaUrl, { street: store.street || (site && site.street) || "", city: store.city || (site && site.city) || "", state: store.state || (site && site.state) || "", postcode: store.postcode || (site && site.postcode) || "", country: store.country || "US" });
+  if (cart.ok && !cart.payments.length) problems.push("Checkout offers no way to pay: no payment method is enabled.");
+  return {
+    store, site, accounts, cart, problems,
+    selling: o.woocommerce_allowed_countries || "all", sellingList: o.woocommerce_specific_allowed_countries || o.woocommerce_all_except_countries || "",
+    shippingTo: o.woocommerce_ship_to_countries || "", taxes: { on: o.woocommerce_calc_taxes === "yes", inclusive: o.woocommerce_prices_include_tax === "yes" },
+    paymentPlugins: state.paymentPlugins || [], products: state.products, virtualProducts: state.virtualProducts || 0,
+  };
+}
+async function checkWooEmails(state, betaUrl, ctx = {}, opts = {}) {
+  const o = state.options || {};
+  const fetchRaw = opts.getPage || (async (u) => { try { const r = await fetch(u, { signal: AbortSignal.timeout(20000) }); return r.ok ? await r.text() : null; } catch (_) { return null; } });
+  const { brand } = await brandColours(betaUrl, fetchRaw);
+  const from = String(o.woocommerce_email_from_address || "");
+  const domain = String(ctx.clientDomain || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+  const problems = [];
+  if (!from) problems.push("No \"From\" address is set for order emails.");
+  else if (/growth99|gogroth/i.test(from)) problems.push(`Order emails are sent from ${from}, a Growth99 address - customers would see it. It should be info@${domain || "<client's domain>"}.`);
+  else if (domain && !from.toLowerCase().endsWith("@" + domain.toLowerCase())) problems.push(`Order emails are sent from ${from}, not from the client's domain (info@${domain}).`);
+  // The "From" name and the store-owner notifications. An option WooCommerce never
+  // saved is not exported, and then WooCommerce uses its default: the site title
+  // for the name, the WordPress admin email for the recipients (prodteam, checked
+  // in WordPress 2026-10-04: all three unset, so they went to a growth99.com address).
+  const fromName = String(o.woocommerce_email_from_name || state.siteName || "");
+  const fromNameSource = o.woocommerce_email_from_name ? "set in WooCommerce" : "not set, so WooCommerce uses the site title";
+  if (ctx.businessName && fromName) {
+    const re = nameVariantRe(ctx.businessName);
+    if (!(re && new RegExp(`^\\s*${re.source}\\s*$`, "i").test(fromName))) problems.push(`Order emails show the sender name "${fromName}" (${fromNameSource}), not the business name "${ctx.businessName}".`);
+  }
+  const recipients = [["new_order", "New order"], ["cancelled_order", "Cancelled order"], ["failed_order", "Failed order"]].map(([k, label]) => {
+    const s = o[`woocommerce_${k}_settings`];
+    const to = s && typeof s === "object" ? String(s.recipient || "") : "";
+    return { label, set: !!(s && typeof s === "object"), to, enabled: !(s && s.enabled === "no") };
+  });
+  for (const r of recipients) {
+    if (!r.set || !r.to) problems.push(`"${r.label}" emails have no recipient set, so they go to the WordPress admin email (normally a Growth99 address), not the client.`);
+    else if (/growth99|gogroth/i.test(r.to)) problems.push(`"${r.label}" emails go to ${r.to}, a Growth99 address, not the client.`);
+    else if (domain && !r.to.toLowerCase().split(/[\s,]+/).some((x) => x.endsWith("@" + domain.toLowerCase()))) problems.push(`"${r.label}" emails go to ${r.to}, not an address at the client's domain (${domain}).`);
+    if (r.set && !r.enabled) problems.push(`"${r.label}" emails are turned off.`);
+  }
+  const colours = { base: hexOf(o.woocommerce_email_base_color), background: hexOf(o.woocommerce_email_background_color), body: hexOf(o.woocommerce_email_body_background_color), text: hexOf(o.woocommerce_email_text_color) };
+  const palette = Object.values(brand).filter(Boolean);
+  if (colours.base && !palette.includes(colours.base)) problems.push(WOO_DEFAULT_EMAIL_BASE.test(colours.base.replace("#", ""))
+    ? `The email base colour is ${colours.base}, WooCommerce's default purple - not the brand.` : `The email base colour ${colours.base} is not one of the brand colours.`);
+  return { from, fromName, fromNameSource, recipients, domain, colours, brand, headerImage: o.woocommerce_email_header_image || "", footer: o.woocommerce_email_footer_text || "", problems };
+}
+
+// The snippet line the SOP asks for, for a Site Icon at `path`.
+const faviconSnippetCode = (path) => `<link rel="shortcut icon" href="${path}">`;
+
 function findingsFavicon(themeAbs, pages, siteHost) {
   const src = ["header.php", "functions.php"].map((f) => {
     const abs = path.join(themeAbs, f);
@@ -18628,6 +20214,97 @@ function findingsInternalLinks(pages, muPages, knownPaths) {
   }
   return out;
 }
+// See checkSiteLinks: keeps the links a visitor can actually click, as WordPress
+// printed them.
+async function linksOnRenderedPages(links, origin, getPage) {
+  const fetchPage = getPage || (async (url) => {
+    try {
+      const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      return r.ok ? await r.text() : null;
+    } catch (_) { return null; }
+  });
+  const key = (u) => {
+    try { const x = new URL(String(u).replace(/^\{\{SITE_URL\}\}/, origin), origin + "/"); return (x.hostname.replace(/^www\./, "") + "/" + x.pathname.replace(/^\/+|\/+$/g, "")).toLowerCase(); }
+    catch (_) { return String(u).toLowerCase(); }
+  };
+  const words = (s) => String(s || "").replace(/<[^>]*>/g, " ").replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/&#0*39;|&#8217;/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
+  const pageOf = (l) => l.from.kind === "menu" ? origin + "/" : l.from.path ? origin + l.from.path : "";
+  const urls = [...new Set(links.filter((l) => l.from.kind !== "template").map(pageOf).filter(Boolean))];
+  const anchors = new Map();
+  for (let i = 0; i < urls.length; i += 8) {
+    await Promise.all(urls.slice(i, i + 8).map(async (u) => {
+      const html = await fetchPage(u);
+      anchors.set(u, html == null ? null : [...String(html).matchAll(/<a\b([^>]*?)\shref\s*=\s*["']([^"']+)["']([^>]*)>([\s\S]*?)<\/a>/gi)]
+        .map((m) => ({ href: m[2], key: key(m[2]), text: words(m[4]) })));
+    }));
+  }
+  const out = [];
+  for (const l of links) {
+    const page = pageOf(l);
+    const list = page ? anchors.get(page) : null;
+    if (!list) { out.push(l); continue; }                       // a template, or a page we could not read
+    if (list.some((a) => a.key === key(l.href))) { out.push(l); continue; }
+    const t = words(l.text);
+    const same = t && list.find((a) => a.text && (a.text === t || a.text.includes(t)) && /^(\/|https?:)/i.test(a.href));
+    if (!same) continue;                                         // not on the page a visitor sees
+    let u; try { u = new URL(same.href, origin + "/"); } catch (_) { continue; }
+    const onBeta = u.origin === origin;
+    if (!onBeta && !l.live) continue;                           // rendered as a link to another website
+    out.push({ ...l, href: same.href, path: u.pathname + u.search, live: !onBeta && l.live, rendered: true });
+  }
+  return out;
+}
+
+// Every link GP.siteLinks found, asked of the beta site once per address, and
+// given one of four states — the check only reports, it changes nothing:
+//   ok        the page opens at that address;
+//   broken    404/410 or any error status (0: the site could not be asked);
+//   redirect  it opens, but only after being sent to another address;
+//   live      it points at the client's current domain, so it leaves the new
+//             site; `newUrl` is the same page on the beta when it has one —
+//             when it does not, the link breaks once the new site goes live.
+// `ask(url)` resolves to { status, url } and exists so tests need no network.
+//
+// The repository is not what visitors see, so every link is first looked for on
+// the page WordPress actually renders. Two false reports on prodteam came from
+// trusting the repository: a hidden duplicate page (11100) claimed the same
+// address as the real glossary (11500), so its links were reported on a page
+// that has none; and Permalink Manager rewrites /portfolio/… to /services/… as
+// it renders, so a "redirect" no visitor ever meets was reported. Now:
+//   - a link found on the rendered page is kept;
+//   - a link whose words are on the page under another address is judged by the
+//     address WordPress printed (the rewrite);
+//   - a link that is not on the rendered page is dropped — nobody can click it.
+// Menu links are looked for on the home page, where the menus render. Template
+// links and pages that cannot be fetched are kept as they are (no evidence
+// either way). `getPage(url)` resolves to HTML or null; false skips the step.
+async function checkSiteLinks(links, betaUrl, ask, getPage) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const probe = ask || (async (url) => {
+    try {
+      const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      return { status: r.status, url: r.url || url };
+    } catch (_) { return { status: 0, url }; }
+  });
+  const norm = (p) => { const [a, q] = String(p || "/").split("?"); return ("/" + a.replace(/^\/+|\/+$/g, "") + "/").replace(/^\/\/$/, "/") + (q ? "?" + q : ""); };
+  if (getPage !== false) links = await linksOnRenderedPages(links, origin, getPage);
+  const targets = [...new Set(links.map((l) => norm(l.path)))];
+  const answers = new Map();
+  for (let i = 0; i < targets.length; i += 8) {
+    await Promise.all(targets.slice(i, i + 8).map(async (p) => answers.set(p, await probe(origin + p))));
+  }
+  return links.map((l) => {
+    const p = norm(l.path), a = answers.get(p) || { status: 0, url: origin + p };
+    const opens = a.status >= 200 && a.status < 400;
+    let landed = p; try { const u = new URL(a.url); landed = norm(u.pathname + u.search); } catch (_) { /* keep */ }
+    const row = { ...l, url: l.live ? l.href : origin + p, httpStatus: a.status };
+    if (l.live) return { ...row, state: "live", newUrl: opens ? a.url : "" };
+    if (!opens) return { ...row, state: "broken" };
+    if (landed !== p) return { ...row, state: "redirect", finalUrl: a.url };
+    return { ...row, state: "ok" };
+  });
+}
+
 // The repository is not the whole site. A link it cannot account for is only
 // dead if the site says so: prodteam's menu linked /services/deka-consultation/,
 // a page WordPress serves perfectly well, and the run "fixed" it with a redirect
@@ -19652,8 +21329,62 @@ async function awaitRevisionDeploy(job, stepIdx, liveUrl, branch) {
   } catch (e) {
     throw new Error(`merged into ${branch}, but WordPress did not deploy it: ${e.message} — ${job.prUrl}`);
   }
-  jobStep(job, stepIdx, "done", `Merged into ${branch} · deployed ${sha.slice(0, 8)}`);
+  // Deployed is not the same as looking right: see checkPageStyles.
+  jobStep(job, stepIdx, "running", `Deployed ${sha.slice(0, 8)} — checking the pages still have their styling…`);
+  job.styleMissing = await checkPageStyles(liveUrl, stylePathsFor(job.editPlan));
+  jobStep(job, stepIdx, "done", `Merged into ${branch} · deployed ${sha.slice(0, 8)}`
+    + (job.styleMissing.length ? ` · styling missing on ${[...new Set(job.styleMissing.map((m) => m.page))].join(", ")}` : ""));
 }
+
+// ---- page styling, after a deploy -------------------------------------------
+// Elementor prints each page's CSS as a file in uploads/elementor/css/ and keeps
+// a record (_elementor_css) saying the file is there. A deploy empties that
+// folder on purpose and the files are rebuilt on the next visit — but when the
+// record says "file" and the file is gone, Elementor never rebuilds it and the
+// page renders unstyled. prodteam's home page did exactly that on 3 Oct
+// (post-34.css 404 under a record claiming it existed), and only a person
+// looking at the page noticed. So every deploy this tool makes is followed by
+// a look at the stylesheets the changed pages actually load.
+//
+// The pages: the home page always (header, footer and kit CSS show there),
+// plus each page whose resource the job changed — resources/pages/<dir>/ is
+// served at /<dir>/, the front page at /. A guessed address that does not load
+// is skipped, not reported: this checks styling, not addresses.
+function stylePathsFor(editPlan) {
+  const out = new Set(["/"]);
+  for (const f of editPlan || []) {
+    const m = String((f && f.path) || f || "").match(/resources\/(pages|posts|astra-portfolios)\/([^/]+)\//);
+    if (m) out.add(m[2] === "home" ? "/" : `/${m[2]}/`);
+  }
+  return [...out].slice(0, 12);
+}
+// [{ page, file, status }] for each Elementor stylesheet that does not load.
+// `fetchFn(url)` resolves to { status, text } and exists so tests need no network.
+async function checkPageStyles(origin, paths, fetchFn) {
+  const root = String(origin || "").replace(/\/+$/, "");
+  if (!root) return [];
+  const get = fetchFn || (async (url) => {
+    try {
+      const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+      return { status: r.status, text: /html/i.test(r.headers.get("content-type") || "") ? await r.text() : "" };
+    } catch (_) { return { status: 0, text: "" }; }
+  });
+  const missing = [];
+  const asked = new Map();
+  for (const p of paths || ["/"]) {
+    const page = await get(root + p + (p.includes("?") ? "&" : "?") + "g99-style-check=" + Date.now());
+    if (!(page.status >= 200 && page.status < 300) || !page.text) continue;
+    const sheets = [...new Set([...page.text.matchAll(/<link\b[^>]*href=["']([^"']*\/uploads\/elementor\/css\/[^"']+\.css[^"']*)["']/gi)].map((m) => m[1]))];
+    for (const href of sheets) {
+      let url; try { url = new URL(href, root + "/").toString(); } catch (_) { continue; }
+      if (!asked.has(url)) asked.set(url, (await get(url)).status);
+      const status = asked.get(url);
+      if (status !== 200) missing.push({ page: p, file: url.split("?")[0].split("/").pop(), status });
+    }
+  }
+  return missing;
+}
+const STYLE_FIX = "To fix it: in WordPress, Elementor > Tools > Regenerate Files & Data (or open the page in Elementor and click Update).";
 
 // Runs after merge because renaming or relinking anything above changes URLs —
 // a link check against pre-merge source would be checking the wrong site.
@@ -19726,13 +21457,33 @@ async function verifyFixesLive(job, siteUrl) {
   };
   const home = await get("/");
 
+  // The favicon snippet this run added: on the deployed pages, or not "Fixed".
+  const fav = taskOf("Favicon");
+  if (fav && fav.status === "fixed" && job.faviconFix) {
+    const samples = ["/", ...((job.faviconCheck && job.faviconCheck.shortcut.missing) || []).slice(0, 4).map((m) => { try { return new URL(m.url).pathname; } catch (_) { return ""; } }).filter(Boolean)];
+    const missing = [];
+    const iconPath = String((job.faviconCheck && job.faviconCheck.siteIcon.path) || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const line = new RegExp(`<link\\b[^>]*rel=["']shortcut icon["'][^>]*href=["'](?:https?://[^/"']+)?${iconPath}["']`, "i");
+    for (const p of [...new Set(samples)]) {
+      const r = p === "/" ? home : await get(p);
+      if (!line.test(String(r.html))) missing.push(p);
+    }
+    job.faviconFix.checked = samples.length;
+    job.faviconFix.missing = missing;
+    if (missing.length) downgrade("Favicon", `the favicon snippet was added, but ${missing.length} of ${samples.length} page(s) checked after the deploy do not show it yet`);
+    else results.push({ label: "Favicon", ok: true });
+  }
+
   const social = taskOf("Social sharing image");
   if (social && social.status !== "skipped") {
     const tag = (home.html.match(/<meta[^>]+property\s*=\s*["']og:image["'][^>]*>/i) || [])[0] || "";
     const url = (tag.match(/content\s*=\s*["']([^"']+)["']/i) || [])[1] || "";
+    if (job.socialFix) job.socialFix.seen = url;
     if (!url) downgrade("Social sharing image", "the home page has no sharing image — links shared on Facebook or LinkedIn show no picture");
     else if (/\.(svg|gif)(\?|$)/i.test(url)) downgrade("Social sharing image", "the sharing image is an SVG or GIF, which Facebook and LinkedIn do not show");
-    else results.push({ label: "Social sharing image", ok: true });
+    // The card this run added, by name: another image there means it did not apply.
+    else if (job.socialFix && job.socialFix.ref && !imgFileName(url).toLowerCase().startsWith(job.socialFix.ref.toLowerCase())) downgrade("Social sharing image", `the logo card was added, but the home page still shares ${imgFileName(url)}`);
+    else { if (job.socialFix) job.socialFix.confirmed = true; results.push({ label: "Social sharing image", ok: true }); }
   }
   const nf = taskOf("Custom 404");
   if (nf && nf.status === "fixed") {
@@ -20010,8 +21761,20 @@ function reusableChecklistSubtasks(list) {
   return out;
 }
 
-async function createPreReleaseSubtasks(job, parentTaskId) {
-  const made = {};
+// The existing subtask a run should reuse for one checklist item: the one with
+// its current title, else one an older run made under a former title — which
+// then gets renamed rather than duplicated.
+function checklistReuse(item, existing) {
+  const title = `Pre-Release: ${item.title}`;
+  if (existing.has(title)) return { id: existing.get(title), title, rename: false };
+  const former = (item.formerTitles || []).map((t) => `Pre-Release: ${t}`).find((t) => existing.has(t));
+  return former ? { id: existing.get(former), title, rename: true } : { id: "", title, rename: false };
+}
+// `opts.woo`: false (the default) creates every check that applies to any site;
+// true creates only the WooCommerce ones, once the run knows the site is a shop.
+async function createPreReleaseSubtasks(job, parentTaskId, opts = {}) {
+  const made = { ...(job.checklistSubtasks || {}) };
+  const wanted = PRE_RELEASE_CHECKLIST.filter((i) => !!i.woo === !!opts.woo);
   let clientName, dueDate;
   try {
     const parent = await tedFetchJson(`/api/tasks/${parentTaskId}`);
@@ -20033,14 +21796,16 @@ async function createPreReleaseSubtasks(job, parentTaskId) {
     console.warn(`pre-release: could not list subtasks of ${parentTaskId} (${e.message}) - assuming none exist`);
   }
 
-  for (const item of PRE_RELEASE_CHECKLIST) {
-    const title = `Pre-Release: ${item.title}`;
-    const reuse = existing.get(title);
+  for (const item of wanted) {
+    const { id: reuse, title, rename } = checklistReuse(item, existing);
     if (reuse) {
       made[item.key] = reuse;
-      // A subtask made by an earlier run carries that run's wording. Bring it up
-      // to date so every subtask on the board explains itself the same way.
-      const r = await tedUpdateTask(reuse, { description: tedAscii(checklistDescription(item)) });
+      // A subtask made by an earlier run carries that run's wording — and maybe
+      // its old name. Bring it up to date so every subtask on the board explains
+      // itself the same way.
+      const fields = { description: tedAscii(checklistDescription(item)) };
+      if (rename) fields.title = title;
+      const r = await tedUpdateTask(reuse, fields);
       if (!r.ok) console.warn(`pre-release: description of ${reuse} not refreshed (${r.reason})`);
       continue;
     }
@@ -20054,8 +21819,8 @@ async function createPreReleaseSubtasks(job, parentTaskId) {
   }
   job.checklistSubtasks = made;
   saveJobs();
-  const n = Object.values(made).filter(Boolean).length;
-  console.log(`pre-release: ${n}/${PRE_RELEASE_CHECKLIST.length} checklist subtask(s) created under ${parentTaskId}`);
+  const n = wanted.filter((i) => made[i.key]).length;
+  console.log(`pre-release: ${n}/${wanted.length} ${opts.woo ? "WooCommerce " : ""}checklist subtask(s) created under ${parentTaskId}`);
   return made;
 }
 
@@ -20158,6 +21923,7 @@ function plainResult(job, t, findings) {
         + (/no existing CTA section/i.test(note) ? " None could be added automatically, because the site has no existing contact section to copy." : "");
     case "Clickable contact":
       if (t.status === "fixed") return `${plural(n, "phone number or email", "phone numbers and emails")} ${n === 1 ? "was" : "were"} made tappable.`;
+      if (t.status === "fail") return `${plural(n, "phone number or email", "phone numbers and emails")} ${n === 1 ? "is" : "are"} not tappable — listed below.`;
       return "Every phone number and email address is already tappable.";
     case "Spelling":
       if (t.status === "fixed") return sentence(`Spelling corrected: ${note}`);
@@ -20283,6 +22049,875 @@ function imageItemReport(job, item, verdict) {
   return L.join("\n");
 }
 
+// The page check, in the onboarding team's own format: every page and service
+// page, each as its name, its address on the current site and on the dev site,
+// "Not Found" on the side that does not have it. All of them, always — the list
+// is the deliverable, so nothing is cut to "…and N more", and there is no
+// "what happens next": the Not Found lines say it.
+//
+// With no live site to compare with, it says so first and lists every dev-site
+// page on its own ("Dev Site:" lines only), so the person comparing by hand has
+// the whole new site in front of them.
+function sitemapItemReport(job, item, verdict) {
+  const rows = job.pageRows || [];
+  const host = (u) => String(u || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const dev = (job.payload && job.payload.liveUrl) || "";
+  const live = job.liveSite || {};
+  const head = (word) => `${item.title}: ${word}`;
+  let title, intro;
+  if (live.ok) {
+    const missing = rows.filter((r) => !r.dev).length;
+    const devOnly = rows.filter((r) => !r.current).length;
+    const both = rows.length - missing - devOnly;
+    title = head(VERDICT_WORDS[verdict] || verdict);
+    intro = [`We compared every page and service page on ${host(live.url)} (current site) with ${host(dev) || "the dev site"} (dev site).`, [
+      missing ? `${plural(missing, "page")} ${missing === 1 ? "is" : "are"} missing on the dev site` : "No page is missing on the dev site",
+      devOnly ? `${plural(devOnly, "page")} ${devOnly === 1 ? "is" : "are"} only on the dev site` : "",
+      `${plural(both, "page")} ${both === 1 ? "is" : "are"} on both`,
+    ].filter(Boolean).join(", ") + "."];
+  } else {
+    // A live site that answered but had no readable sitemap is not "no live site".
+    const why = /no readable sitemap|no sitemap/i.test(live.reason || "")
+      ? `Live site found (${host(live.url)}), but its page list (sitemap) could not be read, so the pages could not be compared.`
+      : live.url ? `No Live Site Found: ${host(live.url)} could not be used as the client's current site.` : "No Live Site Found";
+    title = head(/^Live site found/.test(why) ? "Not compared" : "No Live Site Found");
+    intro = [why, `Beta Site URLs Added Below - ${plural(rows.length, "page")}:`];
+  }
+  const stamp = runStamp(job);
+
+  // One block per page: its name, then Current Site and Dev Site. A multi-location
+  // service (see groupServiceLocations) lists each location page under Dev Site,
+  // and every live page that matched it under Current Site.
+  const blockLines = (r, url) => {
+    const L = [];
+    if (live.ok) {
+      const cur = (r.currents && r.currents.length > 1) ? r.currents : [r.current];
+      if (cur.length > 1) L.push("Current Site:", ...cur.map((u) => url(u)));
+      else L.push(`Current Site: ${url(cur[0])}`);
+    }
+    if (r.locations) L.push("Dev Site:", ...r.locations.map((x) => `${x.label} - ${url(x.url)}`));
+    else L.push(`Dev Site: ${url(r.dev)}`);
+    return L;
+  };
+  const T = [title, "", ...intro];
+  for (const r of rows) T.push("", r.name, ...blockLines(r, (u) => u || "Not Found"));
+  T.push("", stamp);
+
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const link = (u) => u ? `<a href="${esc(u)}">${esc(u)}</a>` : "Not Found";
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  // The labels are fixed words ("Current Site:", "Location 2 -"); link() returns HTML.
+  for (const r of rows) H.push(`<p><strong>${esc(r.name)}</strong><br>${blockLines(r, link).join("<br>")}</p>`);
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The URL check, in the same shape as the page check: every service page, each
+// as its name and its address, then either "Correct" or the address it should
+// have. Multi-location sites get one block per service — its plain page, then
+// one line per location, "Not Found" where that page does not exist. All of
+// them, always, and the location used is stated with where it came from, so a
+// wrong location is visible instead of silently renaming everything.
+function urlItemReport(job, item, verdict) {
+  const c = job.urlCheck || {};
+  const rows = c.rows || [];
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const full = (p) => (p === undefined || p === null) ? "" : `${origin}/${p ? p + "/" : ""}`;
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const where = c.source ? ` - taken from the ${c.source}` : "";
+  const intro = [];
+  // Each block is { name, lines: [[label, url-or-text, isUrl]] }.
+  const blocks = [];
+  if (c.mode === "multi") {
+    const labels = (c.locations || []).map((l) => l.label);
+    const incomplete = rows.filter((r) => !r.main || r.locations.some((l) => !l.path));
+    intro.push(`Locations: ${labels.join(", ")} (multi-location, ${plural(labels.length, "location")})${where}.`);
+    intro.push(`We checked ${plural(rows.length, "service")} on ${host}: ${incomplete.length} ${incomplete.length === 1 ? "has" : "have"} pages missing, ${rows.length - incomplete.length} ${rows.length - incomplete.length === 1 ? "is" : "are"} complete.`);
+    const sorted = [...incomplete.sort((a, b) => a.name.localeCompare(b.name)), ...rows.filter((r) => !incomplete.includes(r)).sort((a, b) => a.name.localeCompare(b.name))];
+    for (const r of sorted) {
+      blocks.push({ name: r.name, lines: [
+        ["Main Page", r.main ? full(r.main) : "Not Found", !!r.main],
+        ...r.locations.map((l, i) => [`Location ${i + 1} (${l.label})`, l.path ? full(l.path) : "Not Found", !!l.path]),
+        ...(r.other || []).map((o) => [`Other page (${o.label})`, full(o.path), true]),
+      ] });
+    }
+  } else if (c.mode === "single") {
+    const loc = (c.locations || [])[0];
+    intro.push(loc ? `Location: ${loc.label} (single location)${where}.`
+      : "Location: not found on the site - each address below needs the business's city and state added at the end.");
+    if (c.note) intro.push(c.note);
+    const bad = rows.filter((r) => !r.ok), good = rows.filter((r) => r.ok);
+    intro.push(`We checked ${plural(rows.length, "service page")} on ${host}: ${bad.length} ${bad.length === 1 ? "needs" : "need"} a new address, ${good.length} ${good.length === 1 ? "is" : "are"} correct.`);
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    for (const r of bad.sort(byName)) {
+      blocks.push({ name: r.name, lines: [["Current URL", full(r.path), true],
+        r.shouldBe ? ["Should Be", full(r.shouldBe), true] : ["Should Be", "add the city and state to the end of this address", false]] });
+    }
+    for (const r of good.sort(byName)) blocks.push({ name: r.name, lines: [["Current URL", full(r.path), true], ["", "Correct", false]] });
+  } else {
+    intro.push("No service pages were found on this site, so there was nothing to check.");
+  }
+  const stamp = runStamp(job);
+
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines.map(([k, v]) => k ? `${k}: ${v}` : v));
+  T.push("", stamp);
+
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const val = (v, isUrl) => isUrl ? `<a href="${esc(v)}">${esc(v)}</a>` : esc(v);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) {
+    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(([k, v, u]) => (k ? `${esc(k)}: ` : "") + val(v, u)).join("<br>")}</p>`);
+  }
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The link check: every link that needs attention as its own block — the page
+// it is on, the link, where on the page it sits, and what is wrong — broken
+// first, then live-site links, then redirects. Links that work are counted per
+// area rather than listed: there are hundreds and none needs anything.
+function linksItemReport(job, item, verdict) {
+  const rows = (job.linkCheck && job.linkCheck.rows) || [];
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const count = (s) => rows.filter((r) => r.state === s).length;
+  const AREAS = [["menu", "menus"], ["template", "header, footer and templates"], ["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  // Every area is named, with 0 where it has no links: "service pages (0)" says
+  // they were checked, which leaving them out would not.
+  const where = AREAS.map(([k, label]) => `${label} (${rows.filter((r) => r.from.kind === k).length})`).join(", ");
+  const intro = [
+    `We checked ${plural(rows.length, "link")} on ${host}: ${where}.`,
+    `${count("broken")} broken, ${count("live")} ${count("live") === 1 ? "points" : "point"} to the live site, ${count("redirect")} ${count("redirect") === 1 ? "redirects" : "redirect"}, ${count("ok")} ${count("ok") === 1 ? "works" : "work"}.`,
+  ];
+  // One block per page + link + place: the same wrong link in two places is two edits.
+  const seen = new Set(), blocks = [];
+  const ORDER = { broken: 0, live: 1, redirect: 2 };
+  const problems = rows.filter((r) => r.state !== "ok")
+    .sort((a, b) => ORDER[a.state] - ORDER[b.state] || a.from.name.localeCompare(b.from.name) || a.url.localeCompare(b.url));
+  for (const r of problems) {
+    const key = `${r.from.name}|${r.url}|${r.place}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // What to do, with the reason in a few words: the reader came to fix it.
+    const action = r.state === "broken"
+      ? (r.httpStatus ? `This page does not exist (${r.httpStatus}). Change the link to the right page, or remove it.`
+        : "The site did not answer, so this link could not be checked. Open it by hand.")
+      : r.state === "live"
+        ? (r.newUrl ? ["This link goes to the live site. Change it to", r.newUrl, "(the same page on the new site)."]
+          : "This link goes to the live site, and the new site has no such page. Add the page, or link to another one - otherwise it breaks after launch.")
+        : ["This address forwards to another one. Change the link to", r.finalUrl, "(where it ends up)."];
+    const text = decodeTitle(r.text || "");
+    blocks.push({ name: decodeTitle(r.from.name), lines: [
+      ...(r.from.path ? [["Page", origin + r.from.path, true]] : []),
+      ["Link", r.url, true],
+      ["Where", text ? `${r.place} "${text}"` : r.place, false],
+      ["Action", action, false],
+    ] });
+  }
+  const stamp = runStamp(job);
+  const textOf = (v) => Array.isArray(v) ? v.join(" ") : v;
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines.map(([k, v]) => `${k}: ${textOf(v)}`));
+  if (!problems.length && rows.length) T.push("", "Every link opens a page on the new site.");
+  T.push("", stamp);
+
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const a = (u) => `<a href="${esc(u)}">${esc(u)}</a>`;
+  // Inside a status, the URL parts become links and the words stay words.
+  const val = (v, isUrl) => isUrl ? a(v) : Array.isArray(v) ? v.map((x) => /^https?:\/\//.test(x) ? a(x) : esc(x)).join(" ") : esc(v);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(([k, v, u]) => `${esc(k)}: ${val(v, u)}`).join("<br>")}</p>`);
+  if (!problems.length && rows.length) H.push("<p>Every link opens a page on the new site.</p>");
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// Business name, phone, email and address: one block each. A value that is the
+// same everywhere is one line ("the only email on the site"); two values list
+// both, the most-used first, with every place the other one appears and what to
+// do. Header and footer stand in for "every page".
+function identityItemReport(job, item, verdict) {
+  const id = job.identityCheck || { values: {}, counts: {} };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  const where = AREAS.map(([k, l]) => `${l} (${id.counts[k] || 0})`).join(", ");
+  const intro = [`We checked the header, footer and ${plural(id.pagesChecked || 0, "page")} on ${host} - ${where} - for the business name, phone number, email and address.`];
+  // "header, footer and 7 pages" — how widely a value is used.
+  const spread = (e) => {
+    const labels = [...e.at.keys()];
+    const chrome = labels.filter((l) => /^(Header|Footer|Popup |Call Now button|Google business details|Blog post template|Product template|Page template|Post template)/.test(l))
+      .map((l) => l.replace(/ \(e\.g\. [^)]*\)$/, "").replace(/ \d+$/, "").replace(/^(Header|Footer|Popup|Blog|Product|Page|Post)/, (w) => w.toLowerCase()));
+    const pages = labels.length - chrome.length;
+    const parts = [...chrome, pages ? plural(pages, "page") : ""].filter(Boolean);
+    return parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0] || "";
+  };
+  const SITE_WIDE = /^(Header|Footer|Popup |Call Now button|Google business details|Blog post template|Product template|Page template|Post template)/;
+  const siteWide = (l) => SITE_WIDE.test(l);
+  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
+  // Rank Math's business details are data fields, not a sentence: no quote.
+  const quote = (e, label) => (e.near && e.near.get(label) && !/^Google business details/.test(label)) ? ` - "${e.near.get(label)}"` : "";
+  const places = (e) => [...e.at.entries()].map(([label, url]) => (siteWide(label) ? `${label} (${everyWhat(label)})` : `${label} - ${url}`) + quote(e, label));
+  const byUse = (m) => [...m.values()].sort((a, b) => b.at.size - a.at.size || b.count - a.count);
+  const blocks = [];
+  // Business name: the TED name is the expected spelling; every other spelling is listed.
+  {
+    const exp = String(id.expectedName || "");
+    const names = id.values.names || new Map();
+    const expEntry = names.get(exp.toLowerCase());
+    const others = byUse(new Map([...names].filter(([k]) => k !== exp.toLowerCase())));
+    const L = [`Expected: ${exp} (the client name in TED)${expEntry ? ` - used in ${spread(expEntry)}` : " - not found on the site"}`];
+    for (const o of others) {
+      L.push(`Also spelled "${o.shown}" - ${spread(o)}:`, ...places(o).map((p) => `  ${p}`));
+    }
+    // Browser titles: one setting prints them all, so a spelling in (nearly) every
+    // title is one line, not a list of every page on the site.
+    const titleOthers = byUse(new Map([...(id.values.titleNames || new Map())].filter(([k]) => k !== exp.toLowerCase())));
+    let siteWideTitle = false;
+    const AREA_WORDS = { page: "website pages", service: "service pages", blog: "blog posts", product: "products" };
+    for (const o of titleOthers) {
+      // Many pages sharing one spelling in the title is a title format, not a
+      // page-by-page problem: say where it comes from, by page type.
+      if (o.at.size >= Math.min(20, Math.max(3, 0.5 * (id.pagesChecked || 0)))) {
+        siteWideTitle = true;
+        const byType = Object.entries(o.areas || {}).map(([k, n]) => `${AREA_WORDS[k] || k} ${n}`).join(", ");
+        L.push(`Browser title says "${o.shown}" on ${plural(o.at.size, "page")} (${byType}) - this comes from one setting: the WordPress Site Title (Settings > General) or Rank Math's title format (Rank Math > Titles & Meta).`);
+      } else {
+        L.push(`Browser title says "${o.shown}" on ${plural(o.at.size, "page")}:`, ...places(o).map((p) => `  ${p}`));
+      }
+    }
+    for (const s of byUse(id.values.staging || new Map())) L.push(`Staging address printed: ${s.shown} - ${spread(s)}:`, ...places(s).map((p) => `  ${p}`));
+    const problems = others.length || titleOthers.length || (id.values.staging || new Map()).size;
+    L.push(problems
+      ? `Action: Decide which spelling is right and make the others match${siteWideTitle ? " (the browser titles change with the one setting above)" : ""}${(id.values.staging || new Map()).size ? ", and replace the staging address with the real one" : ""}.`
+      : "Action: None - the name is spelled the same way everywhere.");
+    blocks.push({ name: "Business name", lines: L });
+  }
+  for (const [kind, label, noun] of [["phones", "Phone number", "number"], ["emails", "Email", "email"], ["addresses", "Address", "address"]]) {
+    const list = byUse(id.values[kind] || new Map());
+    let L;
+    if (!list.length) L = kind === "phones" ? ["None found on the site.", "Action: Add the business phone number - visitors have no way to call."] : [`No ${noun} found on the site.`, "Action: None, unless the site should show one."];
+    else if (list.length === 1) L = [`${list[0].shown} - the only ${noun} on the site, used in ${spread(list[0])}.`, "Action: None."];
+    else {
+      L = [`Most used: ${list[0].shown} - ${spread(list[0])}`];
+      for (const o of list.slice(1)) L.push(`Different: ${o.shown} - ${spread(o)}:`, ...places(o).map((p) => `  ${p}`));
+      L.push(`Action: Confirm which ${noun} is right and update the pages that show a different one.`);
+    }
+    blocks.push({ name: label, lines: L });
+  }
+  const stamp = runStamp(job);
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The CTA check: every page without a CTA section as its own block (Page,
+// Action); pages that have one are only counted. Skipped pages are named.
+function ctaItemReport(job, item, verdict) {
+  const c = job.ctaCheck || { rows: [], skipped: [] };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const missing = c.rows.filter((r) => !r.has), present = c.rows.filter((r) => r.has);
+  const pages = c.rows.filter((r) => r.kind === "page").length, services = c.rows.length - pages;
+  const intro = [
+    `We checked ${plural(c.rows.length, "page")} on ${host} - website pages (${pages}), service pages (${services}) - for a CTA section: a section in the page itself (not the header or footer) with a heading that invites the visitor to book, call or get in touch, and a button that does it.`,
+    `Blog posts and products are not checked.${c.skipped.length ? ` Skipped (shop, thank-you and 404 pages): ${c.skipped.map((s) => s.name).join(", ")}.` : ""}`,
+    missing.length ? `${plural(missing.length, "page")} ${missing.length === 1 ? "has" : "have"} no CTA section, ${present.length} ${present.length === 1 ? "has" : "have"} one.` : `Every checked page has a CTA section.`,
+  ];
+  const blocks = [];
+  for (const r of missing) {
+    blocks.push({ name: r.name, lines: [`Page: ${r.url}`, r.unread
+      ? "Action: The page could not be opened to check it. Open it and confirm it has a CTA section above the footer."
+      : "Action: Add a CTA section above the footer - a heading such as \"Book an Appointment Today\", a short line, and a button to call or book."] });
+  }
+  // Only the pages that need something: the ones that pass are a count, not a list.
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  const stamp = runStamp(job);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The clickable-contact check: one block per problem (what is wrong, every place
+// it appears with its link and the words around it, then an Action). Links that
+// work are only counted.
+function clickableItemReport(job, item, verdict) {
+  const c = job.clickableCheck || { groups: [], counts: {}, unread: [], links: { tel: 0, mail: 0 } };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  const where = AREAS.map(([k, l]) => `${l} (${c.counts[k] || 0})`).join(", ");
+  const n = c.groups.length;
+  const intro = [
+    `We checked the header, footer, pop-ups and ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - for phone numbers and email addresses. Each one should be a link: tapping a phone number calls that number, and tapping an email opens a new email to that address.`,
+    `${plural(c.links.tel, "call link")} and ${plural(c.links.mail, "email link")} work.${n ? ` ${plural(n, "item")} need${n === 1 ? "s" : ""} attention:` : " Nothing needs attention."}`,
+  ];
+  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
+  const blocks = [];
+  for (const g of c.groups) {
+    const noun = g.what === "phone" ? "Phone number" : "Email";
+    const name = g.kind === "plain" ? `${noun} not clickable: ${g.shown}`
+      : g.kind === "mismatch" ? `${g.what === "phone" ? "Call" : "Email"} link goes to a different ${g.what === "phone" ? "number" : "address"}: shows ${g.shown}, ${g.what === "phone" ? "dials" : "writes to"} ${g.dials}`
+      : `${g.what === "phone" ? "Call" : "Email"} link does not work: ${g.href || "(empty)"}`;
+    const L = g.at.map((p) => p.siteWide ? `${p.label} (${everyWhat(p.label)}) - "${g.near}"` : `${p.label} - ${p.url} - "${g.near}"`);
+    const tel = g.what === "phone" && g.kind === "plain" ? `tel:+1${digits(g.shown).slice(-10)}` : "";
+    L.push(g.kind === "plain"
+      ? (g.what === "phone" ? `Action: Make ${g.shown} a call link (${tel}).` : `Action: Make ${g.shown} an email link (mailto:${g.shown}).`)
+      : g.kind === "mismatch"
+        ? `Action: Confirm which ${g.what === "phone" ? "number" : "address"} is right and make the words and the link match.`
+        : g.what === "phone"
+          ? `Action: Set the link to the full phone number${g.shown && digits(g.shown).length >= 10 ? ` (tel:+1${digits(g.shown).slice(-10)})` : ""}.`
+          : `Action: Set the link to ${g.should ? `mailto:${g.should}` : "the email address"}${/\s/.test(g.href || "") ? " (remove the space)" : ""}.`);
+    blocks.push({ name, lines: L });
+  }
+  if (c.unread.length) {
+    blocks.push({ name: `Could not be opened (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: Open these pages and check their phone numbers and emails by hand."] });
+  }
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  const stamp = runStamp(job);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The spelling & content check: one section per kind of problem, most serious
+// first; inside a section, one block per page with every item quoted and its fix.
+function contentItemReport(job, item, verdict) {
+  const c = job.contentCheck || { items: [], counts: {}, unread: [], failed: [] };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  const where = AREAS.map(([k, l]) => `${l} (${c.counts[k] || 0})`).join(", ");
+  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
+  const place = (x) => x.siteWide ? `${x.label} (${everyWhat(x.label)})` : `${x.label} - ${x.url}`;
+  const of = (...types) => c.items.filter((x) => types.includes(x.type));
+  // Items grouped by page, in the order the pages were read.
+  const perPage = (list, line) => {
+    const by = new Map();
+    for (const x of list) { const k = x.label + "|" + x.url; if (!by.has(k)) by.set(k, []); by.get(k).push(x); }
+    return [...by.values()].map((xs) => ({ name: xs[0].siteWide ? `${xs[0].label} (${everyWhat(xs[0].label)})` : xs[0].label, lines: [...(xs[0].siteWide ? [] : [`Page: ${xs[0].url}`]), ...xs.map(line)] }));
+  };
+  const TYPE_WORD = { spelling: "spelling", grammar: "changes the meaning", name: "name spelling" };
+  // Three levels (user, 2026-10-03): 1 must fix before launch, 2 clear mistakes a
+  // patient would notice — both listed in full; 3 minor polish, counted only.
+  const minor = (x) => ["punctuation", "capitalization", "us-spelling", "repeated", "dash"].includes(x.type) || (x.type === "grammar" && !x.meaning);
+  const sections = [
+    { level: 1, head: "Empty pages", list: of("empty"), blocks: (l) => l.map((x) => ({ name: x.label, lines: [`Page: ${x.url}`, `Shows ${plural(x.count, "word")} of its own.`, "Action: Add the page's content, or unpublish the page."] })) },
+    { level: 1, head: "Placeholder text", list: of("placeholder"), blocks: (l) => {
+      // The same filler on many pages is one shared section: one item, every page under it.
+      // Demo products are one job ("delete the demo products"), however many there are.
+      const by = new Map();
+      for (const x of l) { const k = /^Demo product: /.test(x.quote) ? "Demo products" : x.quote; if (!by.has(k)) by.set(k, []); by.get(k).push(x); }
+      return [...by.entries()].map(([q, xs]) => ({ name: /^Demo product/.test(q) ? (xs.length > 1 ? `Demo products (${xs.length})` : xs[0].quote) : `"${q}"`,
+        lines: [...(xs.length > 1 ? [`On ${plural(xs.length, "page")}:`] : []), ...xs.map((x) => `${xs.length > 1 ? "  " : ""}${place(x)}`),
+          /^Demo product/.test(q) ? `Action: Delete the demo ${xs.length > 1 ? "products" : "product"}, or replace with real ones.` : "Action: Replace the placeholder with the real text, or remove it."] }));
+    } },
+    { level: 1, head: "Another business's name or city", list: of("other-business"), blocks: (l) => perPage(l, (x) => `"${x.quote}"${x.note ? ` - ${x.note}` : ""}`).map((b) => ({ ...b, lines: [...b.lines, `Action: Replace with ${job.contentCheck && job.contentCheck.name ? job.contentCheck.name : "this client's"} details, or remove it.`] })) },
+    { level: 1, head: "Content that belongs on another page", list: of("wrong-content"), blocks: (l) => perPage(l, (x) => `"${x.quote}"${x.note ? ` - ${x.note}` : ""}`).map((b) => ({ ...b, lines: [...b.lines, "Action: Replace it with content about this page's own treatment, or remove it."] })) },
+    { level: 2, head: "Spelling mistakes", list: c.items.filter((x) => ["spelling", "name"].includes(x.type) || (x.type === "grammar" && x.meaning)), blocks: (l) => perPage(l, (x) => `"${x.quote}" → "${x.fix}" (${TYPE_WORD[x.type]})`).map((b) => ({ ...b, lines: [...b.lines, "Action: Correct the text as shown."] })) },
+    // A pair whose rarer spelling is already a spelling mistake above (Moxy, Allegran)
+    // would only say it twice. The usual spelling is a count; the rarer one is listed.
+    { level: 2, head: "One name spelled two ways", list: of("two-spellings").filter((x) => {
+      const rare = [...x.spellings].sort((a, b) => a.at.length - b.at.length)[0].word;
+      return !c.items.some((y) => ["spelling", "name"].includes(y.type) && new RegExp(`\\b${rare}\\b`).test(y.quote || ""));
+    }), blocks: (l) => l.map((x) => {
+      const [rare, usual] = [...x.spellings].sort((a, b) => a.at.length - b.at.length);
+      return { name: `"${usual.word}" / "${rare.word}"`, lines: [`"${usual.word}" - used in ${plural(usual.at.length, "place")}.`, `"${rare.word}" - ${plural(rare.at.length, "place")}:`,
+        ...rare.at.map((a) => `  ${place(a)} - "${a.quote}"`), `Action: If "${usual.word}" is right, correct "${rare.word}" where it appears above.`] };
+    }) },
+    { level: 2, head: "Page titles and page addresses", list: of("title", "address"), blocks: (l) => l.map((x) => ({ name: x.label, lines: [`Page: ${x.url}`, `${x.type === "address" ? "Page address" : "Browser title"}: ${x.quote} - "${x.found}" → "${x.fix}"`,
+      x.type === "address" ? "Action: Rename the page address and send the old address to the new one." : "Action: Correct the page title (or its SEO title in Rank Math)."] })) },
+  ];
+  // Level 3: one line per kind of page, counts only.
+  const minors = c.items.filter(minor);
+  const MINOR_WORD = { punctuation: ["punctuation slip", "punctuation slips"], capitalization: ["capital-letter slip", "capital-letter slips"], "us-spelling": ["British spelling", "British spellings"],
+    repeated: ["word typed twice", "words typed twice"], grammar: ["small grammar slip", "small grammar slips"], dash: ["dash", "dashes"] };
+  const AREA_LINE = [["chrome", "Header, footer and pop-ups"], ["page", "Website pages"], ["service", "Service pages"], ["blog", "Blog posts"], ["product", "Products"]];
+  const minorLines = AREA_LINE.map(([k, l]) => {
+    const xs = minors.filter((x) => (x.kind || (x.siteWide ? "chrome" : "page")) === k);
+    if (!xs.length) return "";
+    const by = {};
+    for (const x of xs) by[x.type] = (by[x.type] || 0) + (x.type === "dash" ? x.count : 1);
+    const pagesHit = new Set(xs.map((x) => x.label)).size;
+    return `${l}: ${Object.entries(by).map(([t, k2]) => plural(k2, ...MINOR_WORD[t])).join(", ")}${k === "chrome" ? "" : ` (on ${plural(pagesHit, k === "page" || k === "service" ? "page" : k === "blog" ? "post" : "product")})`}`;
+  }).filter(Boolean);
+  // Counted as the blocks a person works through — one shared Lorem ipsum
+  // section on 26 pages is one thing to fix, not 26.
+  for (const s of sections) s.built = s.list.length ? s.blocks(s.list) : [];
+  const lv = (n2) => sections.filter((s) => s.level === n2).reduce((s, x) => s + x.built.length, 0);
+  const intro = [
+    `We read every word on ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - plus the header, footer and pop-ups, every browser title and every page address.`,
+    `Must fix before launch: ${lv(1) ? plural(lv(1), "item") : "nothing"}. Should fix: ${lv(2) ? plural(lv(2), "item") : "nothing"}. Minor polish: ${minors.length ? "counted at the end" : "nothing"}.`,
+  ];
+  const blocks = [];
+  for (const [level, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"]]) {
+    const own = sections.filter((s) => s.level === level && s.list.length);
+    if (!own.length) continue;
+    blocks.push({ head: true, name: `${word} (${lv(level)})`, lines: [] });
+    for (const s of own) {
+      blocks.push({ name: `${s.head} (${s.built.length})`, sub: true, lines: [] });
+      blocks.push(...s.built);
+    }
+  }
+  if (minorLines.length) {
+    blocks.push({ head: true, name: "MINOR POLISH (counts only)", lines: [] });
+    blocks.push({ name: "Small punctuation, capital-letter and grammar slips, and dashes (— –). Not listed one by one: fix them when the page is next edited.", lines: minorLines });
+  }
+  const missed = [...(c.unread || []), ...(c.failed || [])];
+  if (missed.length) blocks.push({ name: `Could not be checked (${missed.length})`, lines: [...missed.map((u) => u.url ? `${u.name} - ${u.url}` : u.name), "Action: These are checked again on the next pre-release run. Read them by hand if the release cannot wait."] });
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  const stamp = runStamp(job);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) {
+    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
+    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
+  }
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The image check: one block per image (fixed once, in the media library), with
+// everything wrong with it and one Action. Must fix: broken, from another
+// website, placeholder, another client's name or city. Should fix: size, pixels,
+// format, a bad name or one missing what the SOP asks for. Name style only
+// (capitals, underscores, symbols) is counted, not listed.
+const IMG_LEVEL1 = new Set(["broken", "external", "placeholder", "other-client"]);
+function imageCheckReport(job, item, verdict) {
+  const c = job.imageCheck || { images: [], counts: {}, unread: [] };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  const where = AREAS.map(([k, l]) => `${l} (${c.counts[k] || 0})`).join(", ");
+  const imgs = c.images;
+  const level = (im) => (im.problems || []).some((p) => IMG_LEVEL1.has(p.rule)) ? 1 : (im.problems || []).length ? 2 : 0;
+  const L1 = imgs.filter((im) => level(im) === 1), L2 = imgs.filter((im) => level(im) === 2);
+  const ok = imgs.filter((im) => level(im) === 0).length;
+  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
+  // One line per image, grouped by what is wrong, each group with one Action:
+  // the same facts as a block per image at a third of the length (prodteam: 80
+  // images to fix, 600 lines as blocks).
+  const GROUPS = [
+    [1, "broken", "Images that do not load", "Replace or remove each one."],
+    [1, "external", "Images loaded from another website", "Upload each to this site's media library and use that copy."],
+    [1, "placeholder", "Placeholder images", "Replace each with a real photo."],
+    [1, "other-client", "Another client's name or city in the file name", "Replace with this client's own image, or rename it."],
+    [2, "size", `Over ${IMG_LIMIT_KB} KB`, `Compress each under ${IMG_LIMIT_KB} KB.`],
+    [2, "pixels", `Over ${IMG_LIMIT_PX} px wide or tall`, `Resize each to ${IMG_LIMIT_PX} px or less on the longest side.`],
+    [2, "format", "Not .webp", "Convert each to .webp (.svg is only for logos and icons)."],
+    [2, "name", "Bad file names", "Rename each to words that say what the image shows."],
+  ];
+  const NAME_BAD = new Set(["camera", "gibberish", "numbers", "suffix"]);
+  const line = (im, why) => {
+    const u = im.uses[0] || {};
+    const where = u.siteWide ? `${u.label} (${everyWhat(u.label)})` : `${u.label} - ${u.url}`;
+    return `${im.file}${im.kind === "background" ? " (background)" : ""} - ${why} - ${where}${im.uses.length > 1 ? ` (+${im.uses.length - 1} more ${im.uses.length === 2 ? "page" : "pages"})` : ""}`;
+  };
+  const grouped = (lvl) => {
+    const out = [];
+    for (const [g, rule, head, action] of GROUPS) {
+      if (g !== lvl) continue;
+      const pool = lvl === 1 ? L1 : L2;
+      const hits = pool.map((im) => [im, (im.problems || []).filter((p) => rule === "name" ? NAME_BAD.has(p.rule) : p.rule === rule)]).filter(([, ps]) => ps.length);
+      if (!hits.length) continue;
+      out.push({ name: `${head} (${hits.length})`, lines: [...hits.map(([im, ps]) => line(im, ps.map((p) => p.why).join("; "))), `Action: ${action}`] });
+    }
+    return out;
+  };
+  const intro = [
+    `We checked every image on ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - plus the header, footer and pop-ups: ${plural(imgs.length, "image")} in all, section backgrounds included.`,
+    `Rules: ${IMG_LIMIT_KB} KB at most, .webp (.svg only for logos and icons), ${IMG_LIMIT_PX} px at most on either side, and no camera names (IMG_4823), random codes, only numbers, or a/b/c - 1/2/3 endings in file names.`,
+    `Must fix before launch: ${L1.length ? plural(L1.length, "image") : "nothing"}. Should fix: ${L2.length ? plural(L2.length, "image") : "nothing"}. ${ok} ${ok === 1 ? "image passes" : "images pass"} every rule.`,
+  ];
+  const blocks = [];
+  if (L1.length) { blocks.push({ head: true, name: `MUST FIX BEFORE LAUNCH (${L1.length})`, lines: [] }); blocks.push(...grouped(1)); }
+  if (L2.length) { blocks.push({ head: true, name: `SHOULD FIX (${L2.length})`, lines: [] }); blocks.push(...grouped(2)); }
+  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: These are checked again on the next pre-release run."] });
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  const stamp = runStamp(job);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) {
+    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
+    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
+  }
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The favicon check: the SOP's two steps, then /favicon.ico — each one either
+// fine, fixed by this run (and seen on the deployed pages), or what to do.
+function faviconItemReport(job, item, verdict) {
+  const fc = job.faviconCheck;
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const dry = !!(job.payload && job.payload.dryRun);
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  const where = AREAS.map(([k, l]) => `${l} (${fc.counts[k] || 0})`).join(", ");
+  const n = fc.pagesChecked || 0;
+  const code = faviconSnippetCode(fc.siteIcon.path || "/wp-content/uploads/…/favicon.png");
+  const pageList = (list) => list.length >= n && n > 1 ? [`Missing on every page (${n}).`] : list.map((p) => `  ${p.name} - ${p.url}`);
+  const blocks = [];
+  // 1. Site Icon.
+  {
+    const s = fc.siteIcon;
+    const L = s.href ? [`Icon: ${new URL(s.href, origin + "/").href}${s.w ? ` - ${s.w} x ${s.h} px` : ""}${s.ok ? ", loads" : ""}.`] : [];
+    if (!s.problems.length) L.push("Correct: square, 48 x 48 px or larger, and it loads.");
+    else L.push(...s.problems, "Action: In WordPress > Appearance > Site Identity, upload a square 48 x 48 px favicon of the client's logo as the Site Icon.");
+    if (s.href && fc.noIcon.length) L.push(`Not printed on ${plural(fc.noIcon.length, "page")}:`, ...fc.noIcon.map((p) => `  ${p.name} - ${p.url}`));
+    blocks.push({ name: "1. Site Icon (Appearance > Site Identity)", lines: L });
+  }
+  // 2. The Custom Code line.
+  {
+    const sc = fc.shortcut;
+    const fx = job.faviconFix;
+    const fav = (job.prTasks || []).find((t) => t.label === "Favicon") || {};
+    const L = [];
+    if (!sc.missing.length && !sc.wrong.length) L.push(`On all ${plural(n, "page")}: ${code}`, "Correct.");
+    else if (fx && dry) L.push(`Missing on ${sc.missing.length} of ${plural(n, "page")}.`, `Ready to add (test run, nothing was changed): the "Favicon Code" snippet - <head>, priority 10, Entire Website - with ${fx.code}`);
+    // Merged but never deployed (the site refused it, or never applied it): nothing is live.
+    else if (fx && job.deployRejected) L.push(`Missing on ${sc.missing.length} of ${plural(n, "page")}. This run added the "Favicon Code" snippet to the beta repository, but the site did not apply the update (${String(job.deployRejected).replace(/^the control plugin rejected [0-9a-f]+: /i, "")}), so it is not live.`,
+      "Action: A developer should look at why the deploy failed; the next pre-release run checks again.")
+    else if (fx && fav.status === "fixed") L.push(`Was missing on ${sc.missing.length} of ${plural(n, "page")}. Added by this run: the "Favicon Code" snippet in Elementor > Custom Code - <head>, priority 10, Entire Website - with ${fx.code}`,
+      `Confirmed after the deploy: the line is on ${plural(fx.checked || 0, "page")} checked${fx.checked ? " (home page included)" : ""}.`);
+    else if (fx) L.push(`Added by this run, but not showing yet: ${fav.detail || "the deployed pages do not carry the line"}.`, ...((fx.missing || []).map((p) => `  ${origin}${p}`)), "Action: Check the last deploy in WordPress > Elementor > Custom Code (\"Favicon Code\" should be published, <head>, Entire Website).");
+    else {
+      if (sc.missing.length) L.push(`Missing on ${sc.missing.length} of ${plural(n, "page")}:`, ...pageList(sc.missing));
+      if (sc.wrong.length) L.push(`Points at a different file than the Site Icon on ${plural(sc.wrong.length, "page")}:`, ...sc.wrong.map((p) => `  ${p.name} - ${p.url} - ${p.href}`));
+      if (job.faviconStuck) L.push("The snippet is already in the beta repository, but the pages do not show it - the last deploy may not have applied it.");
+      L.push(fc.siteIcon.problems.length ? "Not added automatically: fix the Site Icon first." : "",
+        `Action: In WordPress > Elementor > Custom Code > Add New: Location <head>, Priority 10, paste ${code} and Publish with the condition Entire Website.`);
+    }
+    blocks.push({ name: "2. Icon in Google search results (Elementor > Custom Code)", lines: L.filter(Boolean) });
+  }
+  // 3. /favicon.ico — what browsers and crawlers ask for first.
+  blocks.push({ name: "3. /favicon.ico", lines: [fc.ico.ok ? `Opens the icon${fc.ico.location ? ` (redirects to ${fc.ico.location})` : ""}.` : `Answers ${fc.ico.status || "nothing"} - browsers that ask for /favicon.ico get no icon. Action: set the Site Icon (step 1); WordPress then answers /favicon.ico.`] });
+  if ((fc.unread || []).length) blocks.push({ name: `Could not be checked (${fc.unread.length})`, lines: fc.unread.map((u) => `${u.name} - ${u.url}`) });
+  const intro = [`We checked the browser-tab icon on ${plural(n, "page")} on ${host} - ${where} - against the SOP "Onboarding - Add Favicon": a 48 x 48 Site Icon, and the Custom Code line that shows it in Google's search results.`];
+  const stamp = runStamp(job);
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// WooCommerce store setup, in the SOP's order. "What is set" for the client's
+// choices (taxes, shipping, selling countries); Actions only for what the SOP
+// requires (store address, account creation, a way to pay).
+function wooStoreReport(job, item, verdict) {
+  const w = job.wooStore;
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const has = (re) => w.problems.find((p) => re.test(p));
+  const s = w.store;
+  const blocks = [];
+  {
+    const parts = [s.street, s.street2, s.city, [s.state, s.postcode].filter(Boolean).join(" "), s.country].filter((x) => String(x || "").trim());
+    const L = [`WooCommerce: ${parts.length ? parts.join(", ") : "(empty)"}`, `On the site: ${w.site ? w.site.shown : "no address found on the home page"}`];
+    const p1 = w.problems.filter((p) => /store address/.test(p));
+    if (!p1.length) L.push("Correct.");
+    else L.push(...p1, `Action: In WooCommerce > Settings > General, enter the store address${w.site ? ` as the site shows it (${w.site.shown})` : ""} and save.`);
+    blocks.push({ name: "1. Store address", lines: L });
+  }
+  {
+    const sell = { all: "all countries", specific: `only ${w.sellingList || "specific countries"}`, all_except: `all countries except ${w.sellingList}` }[w.selling] || w.selling;
+    const ship = { "": "all countries it sells to", all: "all countries", specific: "specific countries", disabled: "shipping is turned off" }[w.shippingTo] ?? w.shippingTo;
+    blocks.push({ name: "2. Selling and shipping locations (the client's choice)", lines: [`Sells to: ${sell}.`, `Ships to: ${ship}.`] });
+  }
+  {
+    const a = w.accounts;
+    const L = [`Account creation during checkout: ${a.atCheckout ? "on" : "off"}. Password setup link: ${a.passwordLink ? "on" : "off"}. Guest checkout: ${a.guest ? "on" : "off"}.`];
+    if (a.atCheckout && a.passwordLink) L.push("Correct.");
+    else L.push("Action: In WooCommerce > Settings > Accounts & Privacy, turn on \"Allow customers to create an account during checkout\" and keep \"Send password setup link\" on.");
+    blocks.push({ name: "3. Customer accounts", lines: L });
+  }
+  const c = w.cart;
+  blocks.push({ name: "4. Taxes (rates come from the PM)", lines: [
+    `Taxes: ${w.taxes.on ? "on" : "off"}${w.taxes.on ? `; prices are entered ${w.taxes.inclusive ? "including" : "excluding"} tax` : ""}.`,
+    c.ok ? `Test cart: ${c.product} at ${c.price}, delivered to ${c.address} - tax ${c.tax}${c.taxLines.length ? ` (${c.taxLines.join("; ")})` : ""}, total ${c.total}.` : `Test cart not run: ${c.why}.`,
+  ] });
+  blocks.push({ name: "5. Shipping (the client's choice)", lines: [
+    // WooCommerce answers "no shipping needed" for three different reasons; the
+    // repository says which (prodteam: no zones or methods at all, products physical).
+    !c.ok ? "Not checked - no test cart." : !c.needsShipping
+      ? (w.shippingTo === "disabled" ? "Shipping is turned off (WooCommerce > Settings > General > Shipping location(s)), so checkout charges none."
+        : w.products && w.virtualProducts === w.products ? "Every product is virtual (no delivery), so checkout charges no shipping."
+        : "No shipping zones or methods are set up (WooCommerce > Settings > Shipping), so checkout charges no shipping on physical products.")
+      : c.shipping.length ? `Shipping options for ${c.address}: ${c.shipping.join("; ")}.` : `No shipping options for ${c.address} - a customer there could not check out.`,
+  ] });
+  {
+    const L = [`Payment plugin${w.paymentPlugins.length === 1 ? "" : "s"} installed: ${w.paymentPlugins.length ? w.paymentPlugins.map((p) => `${p.name}${p.status === "active" ? "" : " (inactive)"}`).join(", ") : "none"}.`];
+    if (c.ok) L.push(c.payments.length ? `Checkout offers: ${c.payments.join(", ")}. A developer still tests a payment once the client has connected the account.` : "Checkout offers no way to pay - no payment method is enabled.");
+    if (has(/no way to pay/)) L.push(w.paymentPlugins.length ? "Action: Ask the client to connect their account in the payment plugin (WooCommerce > Settings > Payments), then test a payment." : "Action: Install the payment plugin the client asked for; the client connects it, then a developer tests a payment.");
+    blocks.push({ name: "6. Payments", lines: L });
+  }
+  const intro = [`WooCommerce setup on ${String((job.payload && job.payload.liveUrl) || "").replace(/^https?:\/\//, "")} (${plural(w.products || 0, "product")}), against the SOP "Onboarding - WooCommerce Setup". Tax, shipping and payments are read from a test cart on the live store; no order was placed.`];
+  return wooReportOut(job, title, intro, blocks);
+}
+function wooEmailsReport(job, item, verdict) {
+  const e = job.wooEmails;
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const blocks = [];
+  {
+    const p = e.problems.filter((x) => /sent from|"From" address/.test(x));
+    const n = e.problems.filter((x) => /sender name/.test(x));
+    blocks.push({ name: "1. Sender", lines: [
+      `"From" address: ${e.from || "(empty)"}`, ...p, ...(p.length ? [`Action: In WooCommerce > Settings > Emails, set the "From" address to info@${e.domain || "<client's domain>"}.`] : ["Correct."]),
+      `"From" name: ${e.fromName || "(empty)"} (${e.fromNameSource}).`, ...n, ...(n.length ? [`Action: Set the "From" name to ${job.contentName || "the business name"}.`] : ["Correct."]),
+    ] });
+  }
+  {
+    const p = e.problems.filter((x) => /emails (have no recipient|go to|are turned off)/.test(x));
+    blocks.push({ name: "2. Who gets the store's order notifications", lines: [
+      ...e.recipients.map((r) => `  ${r.label}: ${r.set && r.to ? r.to : "not set - goes to the WordPress admin email"}${r.set && !r.enabled ? " (turned off)" : ""}`),
+      ...(p.length ? [`Action: In WooCommerce > Settings > Emails, open New order, Cancelled order and Failed order, and set Recipient(s) to the client's email${e.domain ? ` (at ${e.domain})` : ""}.`] : ["Correct: all three go to the client."]),
+      "The other order emails (processing, completed, refunded...) go to the customer.",
+    ] });
+  }
+  {
+    const c = e.colours;
+    const p = e.problems.filter((x) => /colour/.test(x));
+    blocks.push({ name: "3. Email colours (should match the brand)", lines: [
+      `Base ${c.base || "-"}, background ${c.background || "-"}, body background ${c.body || "-"}, body text ${c.text || "-"}.`,
+      `Brand colours: ${Object.entries(e.brand).filter(([, h]) => h).map(([k, h]) => `${k} ${h}`).join(", ") || "not found"}.`,
+      ...p, ...(p.length ? ["Action: In WooCommerce > Settings > Emails, set the base colour to the brand's main colour, and the background and text colours to match the website."] : ["Correct."]),
+    ] });
+  }
+  const intro = [`WooCommerce order emails on ${String((job.payload && job.payload.liveUrl) || "").replace(/^https?:\/\//, "")}, against the SOP "Onboarding - Test Woo-commerce Emails Settings".`];
+  return wooReportOut(job, title, intro, blocks);
+}
+function wooReportOut(job, title, intro, blocks) {
+  const stamp = runStamp(job);
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The PageSpeed audit, in the SOP's order: scores and report links, then the four
+// review areas, each with what to fix. Items are the heaviest first; the full
+// list is in the linked report.
+const PSI_SHOWN = 6;
+function pageSpeedItemReport(job, item, verdict) {
+  const runs = (job.pageSpeed || []).filter(Boolean);
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const DEV = { mobile: "Phone", desktop: "Computer" };
+  const short = (u) => String(u || "").replace(origin, "").replace(/^https?:\/\//, "").slice(0, 110);
+  const blocks = [];
+  // Scores and links.
+  {
+    const L = [];
+    for (const r of runs) {
+      if (!r.ok) { L.push(`${DEV[r.strategy]}: not measured - ${r.reason}`); continue; }
+      const mark = (k) => { const need = (PSI_PASS[r.strategy] || {})[k] ?? PSI_PASS.default; const v = r.scores[k]; return v == null ? "-" : `${v}${v < need ? ` (below ${need})` : ""}`; };
+      L.push(`${DEV[r.strategy]}: Performance ${mark("performance")}, Accessibility ${mark("accessibility")}, Best Practices ${mark("bestPractices")}, SEO ${r.scores.seo ?? "-"}`);
+      L.push(`  Report: ${r.reportUrl}`);
+    }
+    L.push("Pass mark: phone performance 70 or more, every other score 90 or more. SEO is not judged on the beta site: it is hidden from Google (noindex) until launch, so its SEO score stays low.");
+    blocks.push({ name: "Scores", lines: L });
+  }
+  // The four areas, from the phone run (the SOP's Mobile tab), the computer run if the phone one failed.
+  const base = runs.find((r) => r.ok && r.strategy === "mobile" && r.areas) || runs.find((r) => r.ok && r.areas);
+  if (base) {
+    const a = base.areas;
+    const more = (n) => (n > PSI_SHOWN ? [`  ${n - PSI_SHOWN} smaller one(s) in the report.`] : []);
+    blocks.push({ name: "1. Large images", lines: a.images.length
+      ? [...a.images.slice(0, PSI_SHOWN).map((x) => `  ${short(x.url)} - could save ${x.saving}`), ...more(a.images.length), "Action: Compress or resize these images (see check #8 for the full image list)."]
+      : ["None flagged."] });
+    blocks.push({ name: "2. Third-party scripts", lines: a.third.length
+      ? [...a.third.slice(0, PSI_SHOWN).map((x) => `  ${x.name} - ${Math.round(x.size / 1024)} KB, ${x.ms} ms of the phone's time${x.file ? ` (largest file: ${x.file.length > 110 ? x.file.slice(0, 107) + "..." : x.file})` : ""}`), ...more(a.third.length),
+        "Action: Remove any that are not needed, or load them later. If one is required by the client or a service (booking, chat, analytics, forms), say so in the task comments."]
+      : ["None with a noticeable cost."] });
+    blocks.push({ name: "3. Render-blocking resources", lines: a.blocking.length
+      ? [`These files hold up the first view of the page${a.blockingSaving ? ` (Google estimates: ${a.blockingSaving.replace(/^Est savings of /i, "")} could be saved)` : ""}:`, ...a.blocking.slice(0, PSI_SHOWN).map((x) => `  ${short(x.url)} - ${x.ms} ms`), ...more(a.blocking.length),
+        "Action: Defer or load these files asynchronously, or stop loading the ones the page does not use (for example plugin styles on pages without that plugin's widgets)."]
+      : ["None flagged."] });
+    blocks.push({ name: "4. Other issues a developer can fix", lines: a.other.length
+      ? [...a.other.map((x) => `  ${x.what}${x.detail ? ` - ${x.detail}` : ""}${x.top.length ? ` (e.g. ${x.top.map(short).join(", ")})` : ""}`), "Action: Fix what the platform allows (a caching or optimisation plugin covers most of these); note anything that cannot be fixed in the task comments."]
+      : ["None flagged."] });
+  }
+  const intro = [`Google PageSpeed Insights on ${origin}/ (the home page), for phones and computers, as the SOP "Onboarding - PageSpeed Audit" asks.`];
+  const stamp = runStamp(job);
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/&amp;/g, "&").replace(/[.,)]+$/, "")}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The theme conventions: one numbered block per SOP, each fine or with its Action.
+function themeItemReport(job, item, verdict) {
+  const tc = job.themeCheck;
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const probs = themeProblems(tc);
+  const of = (part) => probs.filter((p) => p.part === part);
+  const blocks = [];
+  {
+    const c = tc.callNow;
+    const L = [c.present ? `On phones the home page shows the Call Now button${c.plugin ? " (Call Now Button plugin)" : ""}, dialling ${c.dials || "no number"}.` : "No Call Now button on phones."];
+    if (c.main) L.push(`The site's phone number: ${c.main}.`);
+    if (c.settings) {
+      const shows = { MOBILE_ONLY: "phones only", DESKTOP_ONLY: "computers only", ALWAYS: "phones and computers" }[String(c.settings.display).toUpperCase()] || c.settings.display || "-";
+      L.push(`Plugin settings: ${c.settings.active ? "active" : "not active"}, number ${c.settings.number || "-"}, shows on ${shows}, ${c.settings.position || "-"} corner, button colour ${hexOf(c.settings.colour) || c.settings.colour || "-"}, icon colour ${hexOf(c.settings.iconColour) || c.settings.iconColour || "-"}.`);
+    }
+    if (!of("callnow").length) L.push("Correct.");
+    else L.push(...of("callnow").map((p) => p.why), `Action: In WordPress > Call Now Button, ${c.present ? "" : "install the plugin, then "}set Phone Number to the client's number${c.main ? ` (${c.main})` : ""} and Button Status to Active; in the Presentation tab set Button color and Icon color to the brand colours and Position to Left corner, then Save Changes.`);
+    blocks.push({ name: "1. Call Now button (phones)", lines: L });
+  }
+  {
+    const b = tc.booking;
+    const L = [b.providers.length ? `Booking provider: ${b.providers.map((p) => `${p.name} (${plural(p.links, "link")} on ${plural(p.pages, "page")})`).join(", ")}.` : "No booking links found."];
+    if (!b.providers.some((p) => p.name === "Boulevard")) L.push("No Boulevard.");
+    else if (!b.missingId.length) L.push(`Every Boulevard button (${b.boulevard.length}) has the ID blvd_booking. Correct.`);
+    else L.push(`${b.missingId.length} of ${plural(b.boulevard.length, "Boulevard button")} have no ID blvd_booking:`, ...b.missingId.map((x) => `  ${x.siteWide ? x.label : `${x.label} - ${x.url}`}${x.id ? ` (id "${x.id}")` : ""}`),
+      "Action: In Elementor, open each page listed, select the Boulevard button, and set its Button ID to blvd_booking.");
+    blocks.push({ name: "2. Booking link", lines: L });
+  }
+  {
+    const l = tc.blogLinks;
+    const L = [];
+    if (!l.checked) L.push("The site has no blog posts - nothing to check.");
+    else {
+      L.push(`Links in blog posts are ${l.colour} (set in ${l.from}) - checked on ${l.url}`, `Brand colours: ${Object.entries(l.brand).filter(([, h]) => h).map(([k, h]) => `${k} ${h}`).join(", ") || "none set"}.`);
+      if (l.ok) L.push(`Correct: the ${l.brandName} brand colour.`);
+      else L.push(...of("bloglinks").map((p) => p.why), "Action: In Elementor > Site Settings > Typography > Link, set the link colour to the website's primary brand colour.");
+    }
+    blocks.push({ name: "3. Link colour in blog posts", lines: L });
+  }
+  const intro = [`We checked ${origin.replace(/^https?:\/\//, "")} against three onboarding SOPs: the Call Now button, the booking link, and the colour of links in blog posts.`];
+  const stamp = runStamp(job);
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The 404 check: how the site answers wrong links, then the page itself.
+function notFoundItemReport(job, item, verdict) {
+  const nf = job.notFoundCheck;
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const probs = notFoundProblems(nf);
+  const r0 = nf.rows.find((r) => r.status === 404) || nf.rows[0] || {};
+  const ACTION = {
+    status: "Set a custom 404 page that answers with a 404 status - per the SOP, the \"Custom 404\" page with the Smart Custom 404 Error Page plugin (Appearance > 404 Error Page). Remove any rule that redirects missing pages to the home page.",
+    custom: "Create the \"Custom 404\" page in Elementor (SOP \"Onboarding - Configure 404\") and select it in Appearance > 404 Error Page.",
+    brand: "Make the 404 page use the site's header and footer.",
+    home: "Add a \"Home\" button to the 404 page.",
+    placeholder: "Replace the placeholder text on the 404 page with real text.",
+  };
+  const blocks = [];
+  blocks.push({ name: "1. Is there a 404 page?", lines: [
+    r0.status === 404 && !r0.themeDefault && r0.how !== "the theme's own 404 page"
+      ? `Yes - ${r0.how || "a custom page"}${r0.pageId ? ` (page ${r0.pageId})` : ""}, titled "${r0.title}".${nf.sopPage.exists ? ` The SOP's Custom 404 page exists: ${nf.sopPage.url}` : ""}`
+      : r0.status === 404 ? "Only the theme's plain default 404 page." : "No - wrong addresses do not reach a 404 page.",
+  ] });
+  blocks.push({ name: "2. Do wrong links go to the 404 page?", lines: [
+    ...nf.rows.map((r) => `${r.url} - ${r.status === 404 ? "404, shows the 404 page" : r.status >= 300 && r.status < 400 ? `${r.status}, redirects to ${r.location || "another page"}` : r.status === 200 ? "200, shows a normal page" : r.status ? `${r.status}` : "no answer"}`),
+  ] });
+  blocks.push({ name: "3. The 404 page itself", lines: r0.status === 404 ? [
+    `Status 404: yes`,
+    `Site header and footer: ${r0.header && r0.footer ? "yes" : !r0.header && !r0.footer ? "no" : !r0.header ? "footer only" : "header only"}`,
+    `Link back to the home page: ${r0.home ? "yes" : r0.homeInHeader ? "only the logo in the header" : "no"}`,
+    `Placeholder text: ${(r0.placeholders || []).length ? r0.placeholders.map((p) => `"${p}"`).join(", ") : "none"}`,
+  ] : ["Not checked - no wrong address reached a 404 page."] });
+  if (probs.length) blocks.push({ name: "What to do", lines: [...new Set(probs.map((p) => ACTION[p.rule]))].map((a) => `Action: ${a}`) });
+  const intro = ["We opened three addresses that cannot exist on the site (top level, under /services/, and a deeper path) to see what a visitor who follows a wrong or broken link gets. Each should answer with a 404 status and show the site's own 404 page - its header and footer, a way back to the home page, no placeholder text."];
+  const stamp = runStamp(job);
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+
+// The social sharing image: what the home page shares today, and what this run did.
+function socialItemReport(job, item, verdict) {
+  const sc = job.socialCheck;
+  const dry = !!(job.payload && job.payload.dryRun);
+  const t = (job.prTasks || []).find((x) => x.label === "Social sharing image") || {};
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const fx = job.socialFix;
+  const L = [`Home page: ${sc.home}`];
+  if (sc.og) L.push(`Shares: ${new URL(sc.og, sc.home).href}${sc.w ? ` - ${sc.w} x ${sc.h} px` : ""}${sc.logo ? " (the logo)" : ""}`);
+  if (!sc.problems.length) L.push(sc.logo ? "Correct: the site's logo is the sharing image." : "Correct: a sharing image is set and Facebook and LinkedIn can show it. It is not the logo card; it was chosen by a person, so it was left as it is.");
+  else {
+    L.push(...sc.problems);
+    if (fx && dry) L.push(`Ready to fix (test run, nothing was changed): the site's logo on a 1200 x 630 card, set as the home page's Facebook and Twitter image in Rank Math.`);
+    // Merged but never deployed: nothing is live.
+    else if (fx && job.deployRejected) L.push(`This run added the logo card to the beta repository, but the site did not apply the update (${String(job.deployRejected).replace(/^the control plugin rejected [0-9a-f]+: /i, "")}), so it is not live.`,
+      "Action: A developer should look at why the deploy failed; the next pre-release run checks again.");
+    else if (fx && t.status === "fixed") L.push("Fixed by this run: the site's logo on a 1200 x 630 card is now the home page's Facebook and Twitter image (Rank Math > the Home page > Social).",
+      `Confirmed after the deploy: the home page shares ${imgFileName(fx.seen || "")}.`);
+    else if (fx) L.push(`Added by this run, but not showing yet: ${t.detail || "the home page does not share the card"}.`, "Action: Check the last deploy, then the Home page's Social tab in Rank Math.");
+    else {
+      if (job.socialStuck) L.push("The logo card is already in the beta repository, but the home page does not share it - the last deploy may not have applied it.");
+      L.push(`Action: In WordPress, open the Home page > Rank Math > Social, and set the site's logo (on a 1200 x 630 image) as the Facebook image.${t.detail && !job.socialStuck ? ` (${t.detail})` : ""}`);
+    }
+  }
+  const intro = ["We checked the picture that shows when the home page is shared on Facebook, LinkedIn or in a message: it should be the site's logo, at least 600 x 315 px (1200 x 630 is ideal), and not an SVG or GIF."];
+  const stamp = runStamp(job);
+  const T = [title, "", ...intro, "", ...L, "", stamp];
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`, `<p>${L.map(linkify).join("<br>")}</p>`, `<p>${esc(stamp)}</p>`];
+  return { text: T.join("\n"), html: H.join("") };
+}
+
 // Which finding slugs belong to which check, so each result line counts its own.
 const CHECK_FINDING_TASKS = {
   "Pages from the live site": ["missing-pages"], "Location + URL structure": ["url-structure"],
@@ -20304,6 +22939,23 @@ function checklistItemReport(job, item) {
   let verdict = checklistVerdict(tasks, dry, findings);
   // Merged but refused by the site: a fix nobody can see is not "Fixed".
   if (job.deployRejected && verdict === "Fixed") verdict = "Not live";
+  if (item.key === "urls" && job.urlCheck) return { verdict, ...urlItemReport(job, item, verdict) };
+  if (item.key === "links" && job.linkCheck) return { verdict, ...linksItemReport(job, item, verdict) };
+  if (item.key === "identity" && job.identityCheck) return { verdict, ...identityItemReport(job, item, verdict) };
+  if (item.key === "cta" && job.ctaCheck) return { verdict, ...ctaItemReport(job, item, verdict) };
+  if (item.key === "clickable" && job.clickableCheck) return { verdict, ...clickableItemReport(job, item, verdict) };
+  if (item.key === "content" && job.contentCheck) return { verdict, ...contentItemReport(job, item, verdict) };
+  if (item.key === "images" && job.imageCheck) return { verdict, ...imageCheckReport(job, item, verdict) };
+  if (item.key === "favicon" && job.faviconCheck) return { verdict, ...faviconItemReport(job, item, verdict) };
+  if (item.key === "social" && job.socialCheck) return { verdict, ...socialItemReport(job, item, verdict) };
+  if (item.key === "notfound" && job.notFoundCheck) return { verdict, ...notFoundItemReport(job, item, verdict) };
+  if (item.key === "theme" && job.themeCheck) return { verdict, ...themeItemReport(job, item, verdict) };
+  if (item.key === "pagespeed" && (job.pageSpeed || []).some((r) => r && r.areas)) return { verdict, ...pageSpeedItemReport(job, item, verdict) };
+  if (item.key === "woo-store" && job.wooStore) return { verdict, ...wooStoreReport(job, item, verdict) };
+  if (item.key === "woo-emails" && job.wooEmails) return { verdict, ...wooEmailsReport(job, item, verdict) };
+  if (item.key === "sitemap" && job.pageRows && job.liveSite) {
+    return { verdict, ...sitemapItemReport(job, item, verdict) };
+  }
   if (item.key === "images" && (job.imageRows || []).length) {
     return { verdict, text: imageItemReport(job, item, verdict) };
   }
@@ -20360,6 +23012,8 @@ async function postChecklistToTed(job) {
   job.checklistResults = {};
   for (const item of PRE_RELEASE_CHECKLIST) {
     if (scope.keys.size && !scope.keys.has(item.key)) continue;
+    // A WooCommerce check says nothing on a site that is not a shop.
+    if (item.woo && !(job.woo && job.woo.isWoo)) continue;
     const report = checklistItemReport(job, item);
     job.checklistResults[item.key] = report.verdict;
     const taskId = subs[item.key];
@@ -20375,10 +23029,11 @@ async function postChecklistToTed(job) {
     // A second comment per run is the lesser problem: a dated duplicate can be
     // read, a stale one cannot be told apart from a current one. Retries inside
     // one run still collapse, because they share the job id.
-    const ai = await tedAiComment(taskId, report.text, `pre-release:${taskId}:${item.key}:${runKey(job)}`);
+    // A report that needs bold page names brings its own HTML.
+    const ai = await tedAiComment(taskId, report.html || report.text, `pre-release:${taskId}:${item.key}:${runKey(job)}`, { rawHtml: !!report.html });
     if (!ai.ok) {
       console.warn(`pre-release: AI comment on ${taskId} failed (${ai.reason}) - falling back`);
-      tedComment(report.text, null, 0, String(taskId));
+      tedComment(report.html || report.text, null, 0, String(taskId));
     }
     // The subtask is "run this check", not "fix everything it finds" — so it closes
     // as soon as its report is on it, whatever the verdict. A check that found
@@ -20449,6 +23104,13 @@ async function postPerformPrToTed(job, extra, phase = "final") {
       ...collapseFindings(deployOnly, 3).slice(0, 8).map((x) => x.rollup
         ? `- …and ${(String(x.message).match(/(\d+) more/) || [])[1] || "more"} more`
         : `- ${String(x.message).replace(/^(\d{3}) → /, "error $1: ")}`));
+  }
+  // Styling that did not load after publishing: the page is live but looks broken.
+  const unstyled = (job.styleMissing || []);
+  if (unstyled.length) {
+    const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+    lines.push("", "After publishing, page styling did not load on these pages:",
+      ...unstyled.slice(0, 10).map((m) => `- ${origin}${m.page} — ${m.file} returns ${m.status || "no answer"}`), STYLE_FIX);
   }
   if (extra) lines.push("", extra);
   // Say what the run is about to do to the ticket, in the comment that does it.
@@ -20628,11 +23290,12 @@ async function runPerformPrJob(job) {
       ? await resolveLiveSite(P.liveUrl, P.businessName, P.existingSiteUrl)
       : { ok: false, url: "", source: "", reason: "out of scope for this run" };
     job.liveSite = { ok: live.ok, url: live.url, source: live.source, reason: live.reason || "" };
-    let liveUrls = [];
+    let liveUrls = [], liveEntries = [];
     if (live.ok) {
       jobStep(job, 1, "running", `Fetching the sitemap from ${live.url}...`);
       const sitemap = await fetchLiveSitemap(live.url);
       liveUrls = sitemap.urls || [];
+      liveEntries = sitemap.entries || [];
       job.liveSite.sitemapUrl = sitemap.url || "";
       job.liveSite.pageCount = liveUrls.length;
       if (!sitemap.ok) {
@@ -20665,16 +23328,36 @@ async function runPerformPrJob(job) {
 
     // ---- phase 1 -------------------------------------------------------------
     jobStep(job, 3, "running", "Pages from the live site, business name, contact, CTAs...");
+    // Pages and service pages only, on both sides — blog posts and products are
+    // not part of this check (see GP.sitePages).
+    // A page is a service page when the site says so (GP.serviceEntries) — that is
+    // what lets a service's location pages be listed together.
+    const servicePaths = gitops ? new Set(GP.serviceEntries(tmp, pages).map((e) => e.path)) : new Set();
+    const devPages = (gitops ? GP.sitePages(tmp)
+      : pages.map((p) => ({ path: p.slug === "home" ? "" : p.slug, title: p.title || slugWords(p.slug), kind: "page" })))
+      .map((d) => servicePaths.has(d.path) ? { ...d, kind: "service" } : d);
+    const pageList = async (live) => sortPageRows(await namePageRows(
+      groupServiceLocations(await comparePages(live, devPages, P.liveUrl), devPages, P.liveUrl)));
     if (job.liveSite.ok) {
-      const known = [...muPages.map((m) => m.slug), ...(gitops ? GP.knownPublicPaths(tmp) : [])];
-      const missingF = await confirmMissingPages(findingsMissingPages(pages, liveUrls, known), P.liveUrl);
+      const rows = await pageList(liveEntries);
+      job.pageRows = rows;
+      const compared = rows.filter((r) => r.current).length;
+      job.liveSite.comparedCount = compared;
+      const missingF = rows.filter((r) => !r.dev).map((r) => prFinding("missing-pages", "high", "(live site)",
+        `"${r.name}" is on the current site but not on the dev site`, { found: r.current.slice(0, 160), expected: "a matching page on the dev site", fix: "proposed" }));
       task("Pages from the live site", missingF.length ? "fail" : "pass",
-        missingF.length ? `${missingF.length} of ${liveUrls.length} live page(s) have no match` : `all ${liveUrls.length} live page(s) have a match`, missingF);
+        missingF.length ? `${missingF.length} of ${compared} live page(s) have no match` : `all ${compared} live page(s) have a match`, missingF);
     } else {
+      // No live site to compare with: the subtask still lists every dev-site page,
+      // so a person comparing by hand starts from the full list. Not for a scoped
+      // run that left this check out — it has nothing to report.
+      if (wants("sitemap")) job.pageRows = await pageList([]);
       task("Pages from the live site", "skipped", job.liveSite.reason);
     }
     // Service pages only, as the site itself identifies them (see GP.serviceEntries).
     const urls = findingsUrlStructure(pages, facts, gitops ? GP.serviceEntries(tmp, pages) : null);
+    // Every service page, right or wrong, for the comment (urlItemReport).
+    job.urlCheck = { mode: urls.mode, rows: urls.rows, locations: urls.locations, source: urls.source || "", note: urls.note || "" };
     task("Location + URL structure", urls.findings.length ? "fail" : "pass",
       `${urls.detail}${urls.findings.length ? ` — ${urls.findings.length} issue(s)` : " — all correct"}`, urls.findings);
     // Checked against the page list first, so a dead internal link can still be
@@ -20682,49 +23365,187 @@ async function runPerformPrJob(job) {
     // does not know every address WordPress answers on.
     // Page templates plus header/footer: a bad link in the chrome is on every page.
     const chrome = gitops ? GP.chromePages(tmp) : themeChromePages(themeAbs);
-    const linkF = await confirmDeadLinks(
-      findingsInternalLinks([...contentPages, ...chrome], muPages, gitops ? GP.knownPublicPaths(tmp) : null), P.liveUrl);
-    task("Internal links", linkF.length ? "fail" : "pass", linkF.length ? `${linkF.length} link(s) point at a missing page` : "every internal link resolves", linkF);
-    const nameF = findingsBusinessName(contentPages, contentName);
-    task("Business name", nameF.length ? "fail" : "pass", nameF.length ? `${nameF.length} inconsistency(ies)` : `"${contentName}" used consistently`, nameF);
-    const contactF = findingsContact(contentPages, facts);
-    task("Contact details", contactF.length ? "fail" : "pass", contactF.length ? `${contactF.length} issue(s)` : "phone, email and address agree across the site", contactF);
+    if (gitops) {
+      // Every link on the site, wherever it sits (menus, pages, service pages,
+      // blog posts, products, templates), checked on the beta. Report only.
+      const liveHost = siteHostOf((job.liveSite && job.liveSite.url) || P.existingSiteUrl || liveSiteCandidate(P.liveUrl));
+      const rows = await checkSiteLinks(GP.siteLinks(tmp, liveHost ? [liveHost] : []), P.liveUrl);
+      job.linkCheck = { rows };
+      const problems = rows.filter((r) => r.state !== "ok");
+      const linkF = problems.map((r) => prFinding("internal-links", r.state === "redirect" ? "low" : "high", r.from.name,
+        r.state === "broken" ? `Links to ${r.url}, which does not open (${r.httpStatus || "no answer"})`
+          : r.state === "live" ? `Links to the live site: ${r.url}` : `Links to ${r.url}, which redirects to ${r.finalUrl}`,
+        { found: r.url, fix: "proposed" }));
+      task("Internal links", problems.length ? "fail" : "pass",
+        `${rows.length} link(s) checked — ${problems.length ? `${problems.length} need attention` : "all open"}`, linkF);
+    } else {
+      const linkF = await confirmDeadLinks(
+        findingsInternalLinks([...contentPages, ...chrome], muPages, null), P.liveUrl);
+      task("Internal links", linkF.length ? "fail" : "pass", linkF.length ? `${linkF.length} link(s) point at a missing page` : "every internal link resolves", linkF);
+    }
+    if (gitops && wants("identity")) {
+      // Report only, read off the rendered pages (see checkIdentity).
+      job.identityCheck = await checkIdentity(GP.publishedDocs(tmp), P.liveUrl, contentName);
+      const idF = identityFindings(job.identityCheck);
+      task("Business name", idF.name.length ? "fail" : "pass", idF.name.length ? `${idF.name.length} issue(s)` : `"${contentName}" used consistently`, idF.name);
+      task("Contact details", idF.contact.length ? "fail" : "pass", idF.contact.length ? `${idF.contact.length} issue(s)` : "phone, email and address agree across the site", idF.contact);
+    } else {
+      const nameF = findingsBusinessName(contentPages, contentName);
+      task("Business name", nameF.length ? "fail" : "pass", nameF.length ? `${nameF.length} inconsistency(ies)` : `"${contentName}" used consistently`, nameF);
+      const contactF = findingsContact(contentPages, facts);
+      task("Contact details", contactF.length ? "fail" : "pass", contactF.length ? `${contactF.length} issue(s)` : "phone, email and address agree across the site", contactF);
+    }
     // An audit never reports "fixed" — it has not fixed anything yet. Phase 2
     // upgrades these to "fixed" only when it actually changes a file, so a fix
     // that declines to run (no site-owned logo, say) stays honest in the report.
-    const clickF = findingsClickable(contentPages, facts);
-    task("Clickable contact", clickF.length ? "fail" : "pass", clickF.length ? `${clickF.length} plain-text mention(s) to link` : "already clickable", clickF);
-    const ctaF = findingsCta(contentPages);
-    task("CTA on every page", ctaF.length ? "fail" : "pass", ctaF.length ? `${ctaF.length} page(s) without a CTA` : `all ${contentPages.length} page(s) have a CTA`, ctaF);
-    jobStep(job, 3, "done", `${nameF.length + contactF.length + clickF.length + ctaF.length} finding(s)`);
+    if (gitops && wants("clickable")) {
+      // Report only, read off the live pages (see checkClickableContact).
+      job.clickableCheck = await checkClickableContact(GP.publishedDocs(tmp), P.liveUrl);
+      const g = job.clickableCheck.groups;
+      const clickF = g.map((x) => prFinding("clickable-contact", x.kind === "plain" ? "medium" : "high", x.at[0].url,
+        x.kind === "plain" ? `${x.what === "phone" ? "Phone" : "Email"} "${x.shown}" is plain text, not a link`
+          : x.kind === "mismatch" ? `Link shows "${x.shown}" but goes to ${x.dials}` : `Link ${x.href || "(empty)"} does not work`,
+        { found: x.shown || x.href, fix: "proposed" }));
+      task("Clickable contact", clickF.length ? "fail" : "pass", clickF.length ? `${clickF.length} item(s) need attention` : "every phone number and email is a working link", clickF);
+    } else {
+      const clickF = findingsClickable(contentPages, facts);
+      task("Clickable contact", clickF.length ? "fail" : "pass", clickF.length ? `${clickF.length} plain-text mention(s) to link` : "already clickable", clickF);
+    }
+    if (gitops && wants("cta")) {
+      // Report only, read off the live pages (see checkCtaSections).
+      job.ctaCheck = await checkCtaSections(GP.publishedDocs(tmp), P.liveUrl);
+      const missing = job.ctaCheck.rows.filter((r) => !r.has);
+      const ctaF = missing.map((r) => prFinding("cta", "high", r.url, r.unread ? "The page could not be opened to check for a CTA section" : "No CTA section on this page", { found: r.url, fix: "proposed" }));
+      task("CTA on every page", ctaF.length ? "fail" : "pass", ctaF.length ? `${ctaF.length} page(s) without a CTA section` : `all ${job.ctaCheck.rows.length} page(s) have a CTA section`, ctaF);
+    } else {
+      const ctaF = findingsCta(contentPages);
+      task("CTA on every page", ctaF.length ? "fail" : "pass", ctaF.length ? `${ctaF.length} page(s) without a CTA` : `all ${contentPages.length} page(s) have a CTA`, ctaF);
+    }
+    // Counted off what was recorded: the checks above keep their findings in their own branches.
+    jobStep(job, 3, "done", `${job.prFindings.filter((f) => ["business-name", "contact-details", "clickable-contact", "cta"].includes(f.task)).length} finding(s)`);
 
     jobStep(job, 4, "running", "Favicon, images, spelling...");
     // WordPress prints the site icon on a GitOps site and site.json is where it
     // is declared, so there is no header.php to check and nothing should add one.
-    const favF = gitops ? findingsGitopsFavicon(tmp) : findingsFavicon(themeAbs, contentPages, siteHost);
-    task("Favicon", favF.length ? "fail" : "pass",
-      favF.length ? (gitops ? "site.json sets no site icon" : "not emitted by the theme") : (gitops ? "site.json sets a site icon" : "already emitted"), favF);
-    const images = imageSources(contentPages);
-    const imgF = findingsImages(images, contentName);
-    const weightF = wants("images") ? await findingsImageWeight(images) : [];
-    task("Image naming", imgF.filter((f) => f.task === "image-naming").length ? "fail" : "pass", `${images.length} image(s) inspected`, imgF);
-    task("Image format + weight", weightF.length ? "fail" : "pass", weightF.length ? `${weightF.length} oversized` : "within budget", weightF);
-    const spellF = wants("content") ? await findingsSpelling(contentPages, ai) : [];
-    task("Spelling", spellF.length ? "fail" : "pass", spellF.length ? `${spellF.length} suspected misspelling(s)` : "no misspellings found", spellF);
+    let favF = [];
+    if (gitops && wants("favicon")) {
+      // Both SOP steps, read off every page (see checkFavicon).
+      job.faviconCheck = await checkFavicon(GP.publishedDocs(tmp), P.liveUrl);
+      const fc = job.faviconCheck;
+      favF = [
+        ...fc.siteIcon.problems.map((m) => prFinding("favicon", "high", "(site-wide)", `Site Icon: ${m}`, { fix: "proposed" })),
+        ...(fc.shortcut.missing.length ? [prFinding("favicon", "medium", "(site-wide)", `The search-results icon line is missing on ${fc.shortcut.missing.length} page(s)`, { fix: "auto" })] : []),
+        ...(fc.shortcut.wrong.length ? [prFinding("favicon", "medium", "(site-wide)", `The search-results icon line points at a different file on ${fc.shortcut.wrong.length} page(s)`, { fix: "auto" })] : []),
+      ];
+      task("Favicon", favF.length ? "fail" : "pass", favF.length ? `${favF.length} issue(s)` : `Site Icon and search-results icon on all ${fc.pagesChecked} page(s)`, favF);
+    } else {
+      favF = gitops ? findingsGitopsFavicon(tmp) : findingsFavicon(themeAbs, contentPages, siteHost);
+      task("Favicon", favF.length ? "fail" : "pass",
+        favF.length ? (gitops ? "site.json sets no site icon" : "not emitted by the theme") : (gitops ? "site.json sets a site icon" : "already emitted"), favF);
+    }
+    if (gitops && wants("social")) {
+      // The home page's sharing image, as the networks read it (see checkSocialImage).
+      job.socialCheck = await checkSocialImage(P.liveUrl);
+      const sc = job.socialCheck;
+      task("Social sharing image", sc.problems.length ? "fail" : "pass", sc.problems.length ? sc.problems[0] : `the home page shares ${imgFileName(sc.og)}`,
+        sc.problems.map((m) => prFinding("social-image", "high", "(home)", m, { fix: "auto" })));
+    }
+    if (gitops && wants("theme")) {
+      // Call Now, booking ID and blog link colour, read off the live site (see checkThemeConventions).
+      job.themeCheck = await checkThemeConventions(GP.publishedDocs(tmp), P.liveUrl, { cnb: GP.callNowSettings(tmp) });
+      const tp = themeProblems(job.themeCheck);
+      const F = (part) => tp.filter((p) => p.part === part).map((p) => prFinding("theme-manual", "medium", "(site-wide)", p.why, { fix: "proposed" }));
+      const tc = job.themeCheck;
+      task("Call Now", F("callnow").length ? "fail" : "pass", tc.callNow.present ? `dials ${tc.callNow.dials}` : "no Call Now button", F("callnow"));
+      task("BLVD button ID", F("booking").length ? "fail" : "pass", tc.booking.boulevard.length ? `${tc.booking.boulevard.length} Boulevard button(s)` : "No Boulevard.", F("booking"));
+      task("Blog link colour", F("bloglinks").length ? "fail" : "pass", tc.blogLinks.checked ? `${tc.blogLinks.colour}${tc.blogLinks.brandName ? ` (${tc.blogLinks.brandName})` : ""}` : "no blog posts", F("bloglinks"));
+    }
+    // WooCommerce: only on a shop. Its two subtasks are added to the board now that
+    // the repository has said so; a site that is not a shop never sees them.
+    if (gitops) {
+      job.woo = GP.wooState(tmp);
+      const wooKeys = PRE_RELEASE_CHECKLIST.filter((i) => i.woo && wants(i.key));
+      if (job.woo.isWoo && wooKeys.length) {
+        if (P.tedTaskId) {
+          try { await createPreReleaseSubtasks(job, P.tedTaskId, { woo: true }); }
+          catch (e) { console.warn(`pre-release: WooCommerce subtasks not created (${e.message})`); }
+        }
+        job.contentName = contentName;
+        if (wants("woo-store")) {
+          job.wooStore = await checkWooStore(job.woo, P.liveUrl);
+          task("WooCommerce store", job.wooStore.problems.length ? "fail" : "pass", job.wooStore.problems[0] || "store set up per the SOP",
+            job.wooStore.problems.map((m) => prFinding("woo-store", "medium", "(store)", m, { fix: "proposed" })));
+        }
+        if (wants("woo-emails")) {
+          const clientDomain = siteHostOf((job.liveSite && job.liveSite.url) || P.existingSiteUrl || liveSiteCandidate(P.liveUrl));
+          job.wooEmails = await checkWooEmails(job.woo, P.liveUrl, { clientDomain, businessName: contentName });
+          task("WooCommerce emails", job.wooEmails.problems.length ? "fail" : "pass", job.wooEmails.problems[0] || "order emails set up per the SOP",
+            job.wooEmails.problems.map((m) => prFinding("woo-emails", "medium", "(emails)", m, { fix: "proposed" })));
+        }
+      }
+    }
+    if (gitops && wants("notfound")) {
+      // What wrong links show, read off the live site (see checkNotFound). Report only.
+      job.notFoundCheck = await checkNotFound(P.liveUrl);
+      const nfp = notFoundProblems(job.notFoundCheck);
+      task("Custom 404", nfp.length ? "fail" : "pass", nfp.length ? nfp[0].why : "wrong links show the site's own 404 page with a 404 status",
+        nfp.map((p) => prFinding("custom-404", p.rule === "status" || p.rule === "custom" ? "high" : "medium", "(site-wide)", p.why, { fix: "proposed" })));
+    }
+    let imgF = [], weightF = [];
+    if (gitops && wants("images")) {
+      // Report only, every image on the rendered site (see checkImages).
+      const cities = ((job.urlCheck && job.urlCheck.locations) || []).map((l) => String(l.label || "").split(",")[0].trim()).filter(Boolean);
+      const liveHost = siteHostOf((job.liveSite && job.liveSite.url) || P.existingSiteUrl || liveSiteCandidate(P.liveUrl));
+      job.imageCheck = await checkImages(GP.publishedDocs(tmp), P.liveUrl, { name: contentName, cities, liveHost });
+      const asF = (task2, im) => prFinding(task2, IMG_LEVEL1.has((im.problems[0] || {}).rule) ? "high" : "medium", (im.uses[0] || {}).url || "(site-wide)",
+        `${im.file}: ${im.problems.map((p) => p.why).join("; ")}`.slice(0, 220), { found: im.file, fix: "proposed" });
+      const NAME_RULES = ["camera", "gibberish", "numbers", "suffix", "sop", "other-client", "placeholder"];
+      const bad = job.imageCheck.images.filter((im) => im.problems.some((p) => p.rule !== "style"));
+      imgF = bad.filter((im) => im.problems.some((p) => NAME_RULES.includes(p.rule))).map((im) => asF("image-naming", im));
+      weightF = bad.filter((im) => !im.problems.some((p) => NAME_RULES.includes(p.rule))).map((im) => asF("image-weight", im));
+      task("Image naming", imgF.length ? "fail" : "pass", `${job.imageCheck.images.length} image(s) checked`, imgF);
+      task("Image format + weight", weightF.length ? "fail" : "pass", weightF.length ? `${weightF.length} image(s) too large, too big or the wrong format` : "within the limits", weightF);
+    } else if (!gitops) {
+      const images = imageSources(contentPages);
+      imgF = findingsImages(images, contentName);
+      weightF = wants("images") ? await findingsImageWeight(images) : [];
+      task("Image naming", imgF.filter((f) => f.task === "image-naming").length ? "fail" : "pass", `${images.length} image(s) inspected`, imgF);
+      task("Image format + weight", weightF.length ? "fail" : "pass", weightF.length ? `${weightF.length} oversized` : "within budget", weightF);
+    }
+    // GitOps: the whole rendered site is read in step 5 (see checkContent); the
+    // old repository pass read the first 14 pages, cut at 2,200 characters.
+    const spellF = wants("content") && !gitops ? await findingsSpelling(contentPages, ai) : [];
+    if (!gitops) task("Spelling", spellF.length ? "fail" : "pass", spellF.length ? `${spellF.length} suspected misspelling(s)` : "no misspellings found", spellF);
     jobStep(job, 4, "done", `${favF.length + imgF.length + weightF.length + spellF.length} finding(s)`);
 
     jobStep(job, 5, "running", wants("content") ? "Reading every page for content problems..." : "Page audit is out of scope for this run");
-    const auditF = wants("content") ? await findingsPageAudit(contentPages, contentName, ai) : [];
-    // The empty pages, said once each. A published page the repository holds no
-    // content for outranks anything a content pass could say about it.
-    for (const pg of emptyPages) {
-      auditF.unshift(prFinding("page-audit", "high", pg.slug,
-        gitops ? "Published page with no content in the repository — elementor.json has no elements and resource.json no body"
-          : "Published page with no content in its template",
-        { expected: "page content, or the page unpublished", fix: "proposed" }));
+    if (gitops && wants("content")) {
+      // Report only, every word of the rendered site (see checkContent).
+      const places = ((job.urlCheck && job.urlCheck.locations) || []).map((l) => l.label).filter(Boolean);
+      job.contentCheck = await checkContent(GP.publishedDocs(tmp), P.liveUrl, { name: contentName, places }, ai);
+      job.contentCheck.name = contentName;
+      const SPELL = ["spelling", "us-spelling", "grammar", "punctuation", "capitalization", "name", "repeated", "two-spellings", "title", "address"];
+      const asFinding = (x) => prFinding(SPELL.includes(x.type) ? "spelling" : "page-audit", x.type === "empty" || x.type === "placeholder" || x.type === "other-business" ? "high" : "medium",
+        x.url || "(site-wide)", `${x.type}: ${x.quote || x.label || ""}`.slice(0, 200), { found: x.quote || "", expected: x.fix || "", fix: "proposed" });
+      const sp = job.contentCheck.items.filter((x) => SPELL.includes(x.type)).map(asFinding);
+      const ct = job.contentCheck.items.filter((x) => !SPELL.includes(x.type)).map(asFinding);
+      task("Spelling", sp.length ? "fail" : "pass", sp.length ? `${sp.length} item(s) to correct` : "no spelling, grammar or punctuation mistakes", sp);
+      task("Page audit", ct.length ? "fail" : "pass", ct.length ? `${ct.length} content item(s) need attention` : "no content problems found", ct);
+      jobStep(job, 5, "done", `${job.contentCheck.items.length} item(s) across ${job.contentCheck.pagesChecked} page(s)`);
     }
-    task("Page audit", auditF.length ? "fail" : "pass", auditF.length ? `${auditF.length} suggestion(s)` : "no content problems found", auditF);
-    jobStep(job, 5, "done", `${auditF.length} suggestion(s)`);
+    if (!(gitops && wants("content"))) {
+      const auditF = wants("content") && !gitops ? await findingsPageAudit(contentPages, contentName, ai) : [];
+      // The empty pages, said once each. A published page the repository holds no
+      // content for outranks anything a content pass could say about it.
+      for (const pg of emptyPages) {
+        auditF.unshift(prFinding("page-audit", "high", pg.slug,
+          gitops ? "Published page with no content in the repository — elementor.json has no elements and resource.json no body"
+            : "Published page with no content in its template",
+          { expected: "page content, or the page unpublished", fix: "proposed" }));
+      }
+      task("Page audit", auditF.length ? "fail" : "pass", auditF.length ? `${auditF.length} suggestion(s)` : "no content problems found", auditF);
+      jobStep(job, 5, "done", `${auditF.length} suggestion(s)`);
+    }
 
     // ---- phase 2 -------------------------------------------------------------
     jobStep(job, 6, "running", "Applying the fixes whose answer is computable...");
@@ -20748,39 +23569,26 @@ async function runPerformPrJob(job) {
       else task(label, settled || "skipped", result.note);
       jobStep(job, 6, "running", label + " — " + result.note);
     };
-    if (wantsLabel("Business name")) {
-      // Model B renames everywhere or nowhere (see fixBusinessNameEverywhere): the
-      // old name as the AI read it off the pages, plus every name the site's own
-      // settings call it by.
-      const nameFix = gitops
-        ? fixBusinessNameEverywhere(tmp, contentName, [facts.name, ...GP.siteNames(tmp)])
-        : fixBusinessName(themeAbs, contentPages, contentName, facts.name, P.themePath);
-      record("Business name", nameFix, "business-name");
-      // What the deploy cannot do, written down for the person who can.
-      if (nameFix.siteTitle) {
-        job.prFindings.push(prFinding("business-name", "medium", "(site title)",
-          `The site title still reads "${nameFix.siteTitle}". Change it to "${contentName}" in WordPress → Settings → General → Site Title`,
-          { found: nameFix.siteTitle, expected: contentName, fix: "proposed", outcome: OUTCOME.DECISION, siteTitle: true }));
-      }
-    }
+    // Business name, phone, email and address only report. The rename this used
+    // to make came from a name an AI read off two pages, and on prodteam it rewrote
+    // another client's content in 164 places; which spelling is right is a person's call.
     // URL Structure only reports. Renaming a page changes its address, which
     // touches links, menus, rankings and whatever has been shared — a decision
     // for a person, so nothing is renamed and no redirect is written here, on
     // either site model and whatever PERFORM_PR_RENAME_SLUGS says.
     job.urlRenames = [];
-    // Where a 301 is written is the only part of the link fix that differs
-    // between the models: a PHP map on one, resources/redirections.json on the other.
-    if (wantsLabel("Internal links")) {
-      const linkFix = fixInternalLinks(themeAbs, P.themePath, job.prFindings, muPages,
-        gitops ? ((pairs) => GP.writeRedirects(tmp, pairs)) : null);
-      job.linkRedirects = linkFix.redirects || [];
-      record("Internal links", linkFix, "internal-links");
-    }
-    record("Spelling", () => fixSpelling(themeAbs, contentPages, job.prFindings, P.themePath), "spelling");
-    record("CTA on every page", () => fixCta(themeAbs, contentPages, job.prFindings, P.themePath), "cta");
+    // Internal Links only reports, like URL Structure: where a link should point
+    // is a person's call, so no redirect is written and no link is rewritten.
+    job.linkRedirects = [];
+    // Spelling only reports (see checkContent): the AI's "correction" can change
+    // meaning — it turned the treatment "micropenning" into "microneedling".
+    // CTA on every page only reports: what a page's CTA section should say is a
+    // content decision, and copying another page's section in was never safe.
+    // Images only report on a GitOps site (see checkImages): run 4's "78 images
+    // renamed" only lowercased them, and a rename touches every page using the file.
     // Images last of the content fixes: it rewrites src attributes across every
     // template, so it should not race the edits above on the same files.
-    if (wantsLabel("Image naming")) {
+    if (wantsLabel("Image naming") && !gitops) {
       const imgFix = await performPrFixImages(themeAbs, contentPages, contentName, facts, P.themePath);
       job.imageSwaps = imgFix.swaps || [];
       job.imageRows = imgFix.rows || [];
@@ -20826,16 +23634,46 @@ async function runPerformPrJob(job) {
         }
       }
     }
-    record("Favicon", () => gitops ? GP.fixFavicon(tmp) : fixFavicon(themeAbs, contentPages, P.themePath, siteHost), "favicon");
+    record("Favicon", () => {
+      if (!gitops) return fixFavicon(themeAbs, contentPages, P.themePath, siteHost);
+      // GitOps: only SOP step 2, and only on a sound Site Icon. A missing or
+      // squashed Site Icon is a person's job — stretching the logo into one is
+      // how a site ends up with an unreadable tab icon.
+      const fc = job.faviconCheck;
+      if (!fc) return { changed: [], skipped: true, note: "favicon not checked this run" };
+      if (fc.siteIcon.problems.length) return { changed: [], note: "the Site Icon needs a person first, so the search-results icon was not added" };
+      if (!fc.shortcut.missing.length && !fc.shortcut.wrong.length) return { changed: [], existing: true, note: "Site Icon and search-results icon already on every page" };
+      const r = GP.fixFaviconSnippet(tmp, faviconSnippetCode(fc.siteIcon.path));
+      if ((r.changed || []).length) job.faviconFix = { code: faviconSnippetCode(fc.siteIcon.path) };
+      // In the repository but not on the pages: a deploy that did not apply it, not a pass.
+      if (r.existing) { job.faviconStuck = true; return { changed: [], note: "the favicon snippet is in the repository, but the pages do not show it - the last deploy may not have applied it" }; }
+      return r;
+    }, "favicon");
     // Drawn first (it is async; record() is not): the logo card the home page shares.
     const shareCard = gitops && wantsLabel("Social sharing image") ? await buildLogoShareCard(tmp, contentName, brand) : null;
-    record("Social sharing image", () => gitops ? GP.fixSocialImage(tmp, pages, shareCard) : fixSocialImage(themeAbs, contentPages, P.themePath, siteHost));
-    record("Custom 404", () => gitops ? fixGitops404(tmp, brand, contentName) : fix404(themeAbs, P.themePath, brand));
-    record("Call Now", () => gitops ? fixGitopsCallNow(tmp, contentPages, chrome, facts.phone, brand) : fixCallNow(themeAbs, P.themePath, facts.phone, brand));
-    record("BLVD button ID", () => fixBlvd(themeAbs, contentPages, P.themePath));
-    record("Blog sidebar widget", () => gitops ? fixGitopsBlogSidebar(tmp) : fixBlogSidebar(themeAbs));
-    record("Blog link colour", () => {
-      const r = gitops ? GP.fixBlogLinkColor(tmp, brand, PR_MARK) : fixBlogLinkColor(themeAbs, P.themePath, brand);
+    record("Social sharing image", () => {
+      if (!gitops) return fixSocialImage(themeAbs, contentPages, P.themePath, siteHost);
+      const sc = job.socialCheck;
+      if (!sc) return GP.fixSocialImage(tmp, pages, shareCard);
+      // A working sharing image is left alone, whoever chose it.
+      if (!sc.problems.length) return { changed: [], existing: true, note: `the home page already shares ${imgFileName(sc.og)}` };
+      const r = GP.fixHomeShareImage(tmp, pages, shareCard);
+      if ((r.changed || []).length) job.socialFix = { ref: r.card };
+      // In the repository but not on the live page: a deploy that did not apply it, not a pass.
+      if (r.existing) { job.socialStuck = true; return { changed: [], note: "the logo card is in the repository, but the home page does not share it - the last deploy may not have applied it" }; }
+      return r;
+    });
+    // Custom 404 only reports on a GitOps site (see checkNotFound): the template
+    // the run used to create replaced real pages on prodteam (30 Sep).
+    if (!gitops) record("Custom 404", () => fix404(themeAbs, P.themePath, brand));
+    // Theme conventions only report on a GitOps site (see checkThemeConventions):
+    // the Call Now bar this used to add never printed, and the blog colour it
+    // proposed came from another client's home page. The blog sidebar is no
+    // longer a convention (user, 2026-10-04).
+    if (!gitops) record("Call Now", () => fixCallNow(themeAbs, P.themePath, facts.phone, brand));
+    if (!gitops) record("BLVD button ID", () => fixBlvd(themeAbs, contentPages, P.themePath));
+    if (!gitops) record("Blog link colour", () => {
+      const r = fixBlogLinkColor(themeAbs, P.themePath, brand);
       // The site keeps its extra CSS in WordPress: a to-do with the CSS to paste,
       // rather than a file that would replace what is already there.
       if (r.manualCss) {
@@ -20847,7 +23685,9 @@ async function runPerformPrJob(job) {
       }
       return r;
     });
-    record("Clickable contact", () => fixClickable(themeAbs, contentPages, P.themePath), "clickable-contact");
+    // Clickable contact only reports (see checkClickableContact): the repository
+    // copy of a page cannot see an icon-list item's own link, so the old fix
+    // could put a link inside a link.
     // Now — and only now — each finding learns what actually happened to it.
     // Kept on the job so the phase-4 findings (links, PageSpeed) get resolved
     // the same way when the report is written.
@@ -20902,7 +23742,9 @@ async function runPerformPrJob(job) {
       // The PageSpeed findings arrive after phase 2 resolved everyone else's, so
       // they need the same treatment or they reach the report with no outcome.
       resolveFindingOutcomes(dryPsiF, new Set(job.prFixedTasks || []), new Set(job.prNotHere || []));
-      jobStep(job, 11, "done", dryLine(dryPsi[0]));
+      // A scoped run without PageSpeed has no result to describe: dryLine(undefined)
+      // crashed every such dry run here, after all the checks had already run.
+      if (dryPsi.length) jobStep(job, 11, "done", dryLine(dryPsi[0]));
 
       fs.rmSync(tmp, { recursive: true, force: true });
       jobStep(job, 12, "running", "Writing the report...");
@@ -21039,6 +23881,12 @@ async function runPerformPrJob(job) {
     jobStep(job, 10, "running", "Checking links on the deployed site...");
     const links = await verifyLinks(P.liveUrl);
     task("Link check", links.findings.length ? "fail" : "pass", `${links.checked} link(s) across ${links.pages} page(s)`, links.findings);
+    // Deployed is not the same as looking right: see checkPageStyles.
+    jobStep(job, 10, "running", "Checking the pages still have their styling...");
+    job.styleMissing = await checkPageStyles(P.liveUrl, stylePathsFor(job.editPlan));
+    task("Page styling", job.styleMissing.length ? "fail" : "pass",
+      job.styleMissing.length ? `${job.styleMissing.length} stylesheet(s) do not load` : "every page loads its styling",
+      job.styleMissing.map((m) => prFinding("page-styles", "high", m.page, `${m.file} returns ${m.status || "no answer"}`, { found: m.file, fix: "proposed" })));
     jobStep(job, 10, "running", "Checking each fix is visible on the deployed site...");
     const seen = await verifyFixesLive(job, P.liveUrl);
     const notSeen = seen.filter((s) => !s.ok);
@@ -23795,7 +26643,11 @@ const server = http.createServer(async (req, res) => {
       // index comment lands. dryRun: audit everything, push nothing.
       // only: run just these checklist keys, e.g. ["images"] to re-run image
       // optimization on its own. Omit for all thirteen.
-      const { siteId, tedTaskId, dryRun, only } = JSON.parse(await readBody(req) || "{}");
+      // tedClientId: look the site up in TED, exactly as the TED webhook does, so a
+      // manual run checks against the client's TED name (prodteam is "Beauty Co"
+      // in TED but "Prodteam Beta" in the site list, and #4, #7 and the
+      // WooCommerce emails compare the site with that name).
+      const { siteId, tedTaskId, dryRun, only, tedClientId } = JSON.parse(await readBody(req) || "{}");
       // Refused rather than ignored: a typo silently widening a one-check re-run
       // into a full clone-and-merge is the failure this endpoint must not have.
       const askedScope = scopedKeys({ only });
@@ -23805,7 +26657,11 @@ const server = http.createServer(async (req, res) => {
           valid: PRE_RELEASE_CHECKLIST.map((i) => i.key),
         });
       }
-      const site = await findWebsite(siteId);
+      let site;
+      if (tedClientId) {
+        try { site = await tedClientSite(String(tedClientId)); }
+        catch (e) { return json(res, 409, { error: `TED client ${tedClientId} not usable: ${e.message}` }); }
+      } else site = await findWebsite(siteId);
       if (!site) return json(res, 404, { error: "unknown siteId - refresh the site list" });
       if (!site.githubRepo) return json(res, 409, { error: site.businessName + " has no repository set" });
       if (!site.liveUrl) return json(res, 409, { error: site.businessName + " has no domain set" });
@@ -25206,11 +28062,11 @@ module.exports = {
   // exercised against a real theme without cloning a repo or opening a PR.
   liveSiteCandidate, nameTokens, textNodesOutsideAnchors, extractSocials, themeBrandColor, themeLogoUrl, siteHostOf,
   findingsBusinessName, findingsContact, findingsClickable, findingsCta, findingsFavicon,
-  fetchLiveSitemap, sitemapLocs, urlSlug, findingsMissingPages, resolveLiveSite,
+  fetchLiveSitemap, sitemapLocs, urlSlug, sitemapKind, comparePages, groupServiceLocations, urlItemReport, checkSiteLinks, linksItemReport, stylePathsFor, checkPageStyles, checkIdentity, identityFindings, identityItemReport, elementorRegion, siteWideRegions, checkCtaSections, ctaItemReport, checkClickableContact, clickableIn, clickableItemReport, readRenderedSite, checkContent, contentItemReport, checkImages, imageCheckReport, imageNameProblems, imgBaseName, checkFavicon, faviconItemReport, faviconSnippetCode, checkSocialImage, socialItemReport, checkNotFound, notFoundProblems, notFoundItemReport, checkThemeConventions, themeProblems, themeItemReport, psiAreas, psiFailing, pageSpeedItemReport, checkWooStore, checkWooEmails, wooTestCart, siteAddressParts, wooStoreReport, wooEmailsReport, createPreReleaseSubtasks, nameVariantPairs, contentRuleIssues, namePageRows, sortPageRows, sitemapItemReport, resolveLiveSite,
   splitLocationSlug, findingsUrlStructure, pageSpeedRun, findingsPageSpeed, psiReportUrl, collapseFindings,
   fixSpelling, fixCta, extractCtaBlock, performPrFixImages, cdnWebpUrl, imageSubject, uniqueImageName,
   writeRedirectMap, readRedirectMap, fixUrlStructure, findingsInternalLinks, bestRedirectTarget, fixInternalLinks, themeChromePages,
-  closeSupersededPerformPrs, reusableChecklistSubtasks, checklistDescription, confirmMissingPages, buildLogoShareCard,
+  closeSupersededPerformPrs, reusableChecklistSubtasks, checklistReuse, checklistDescription, buildLogoShareCard,
   fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,

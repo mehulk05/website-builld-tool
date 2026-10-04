@@ -120,7 +120,8 @@ function serve(routes) {
     const services = GP.serviceEntries(root, pages);
     const slugs = services.map((s) => s.slug).sort();
     await t("services are what the site calls services — under /services/ or in the Treatments menu", () => {
-      assert.deepStrictEqual(slugs, ["botox-in-raleigh-nc", "deka-consultation", "hydrafacial", "injectables"]);
+      // Injectables has Hydrafacial under it in the menu: a category, not a service.
+      assert.deepStrictEqual(slugs, ["botox-in-raleigh-nc", "deka-consultation", "hydrafacial"]);
     });
     await t("membership, glossary and the 404 page are not checked", () => {
       const r = S.findingsUrlStructure(pages, { city: "Raleigh", region: "NC" }, services);
@@ -222,11 +223,11 @@ function serve(routes) {
       assert.match(r.note, /image description/);
       assert.strictEqual(JSON.parse(fs.readFileSync(abs, "utf8")).elements[0].settings.image.alt, "Treatment space at Beauty Co in Georgetown");
     });
-    await t("blog posts and service items count as pages the new site has", () => {
-      const live = ["https://btyco.com/discovering-how-long-dermal-fillers-last/", "https://btyco.com/services/deka-consultation/", "https://btyco.com/gone-page/"];
-      const known = [...GP.knownPublicPaths(root), "discovering-how-long-dermal-fillers-last"];
-      const f = S.findingsMissingPages([{ slug: "home" }], live, known);
-      assert.deepStrictEqual(f.map((x) => x.found), ["https://btyco.com/gone-page/"]);
+    await t("the dev site's page list has its pages and service pages at their real addresses", () => {
+      const list = GP.sitePages(root);
+      assert.ok(list.some((p) => p.path === "services/deka-consultation" && p.kind === "service" && p.title === "DEKA Consultation"));
+      assert.ok(list.some((p) => p.path === "" && p.kind === "page"), "the front page answers on /");
+      assert.ok(!list.some((p) => /^posts?\//.test(p.path)), "blog posts are not part of the page check");
     });
     rmrf(root);
   }
@@ -407,7 +408,7 @@ function serve(routes) {
       const job = { ...base(), deployRejected: "the control plugin rejected d2191f80: Access denied." };
       const r = S.checklistItemReport(job, social);
       assert.strictEqual(r.verdict, "Not live");
-      assert.match(r.text, /^Social Sharing Image: Fixed in the code, not live yet/);
+      assert.match(r.text, /^Social Sharing Image - Home Page Logo Check: Fixed in the code, not live yet/);
       assert.match(r.text, /the website refused the update/);
       assert.ok(!/already fixed on the beta site/.test(r.text), r.text);
     });
@@ -446,15 +447,979 @@ function serve(routes) {
     assert.match(text, /daily limit for PageSpeed tests on our account was used up/);
     assert.match(text, /What happens next: Nothing to do/);
   });
+  console.log("\nthe page check lists every page, current site against dev site");
   {
-    const { srv, url } = await serve({ "/discovering-how-long-dermal-fillers-last/": { status: 200, body: "post" }, "*": { status: 404, body: "" } });
-    await t("a page is only reported missing if the beta site says 404 for it", async () => {
-      const f = [{ found: "https://btyco.com/discovering-how-long-dermal-fillers-last/" }, { found: "https://btyco.com/gone-page/" }];
-      const out = await S.confirmMissingPages(f, url);
-      assert.deepStrictEqual(out.map((x) => x.found), ["https://btyco.com/gone-page/"]);
+    const beta = "https://prodteam.gogroth.com";
+    // What the beta answers when asked for an address the repository does not hold.
+    const answers = {
+      [beta + "/wp-only/"]: { status: 200, url: beta + "/wp-only/" },
+      [beta + "/services/full-face-assessment/"]: { status: 200, url: beta + "/services/full-face-assessment-in-raleigh-nc/" },
+      [beta + "/old-promo/"]: { status: 200, url: beta + "/" },
+    };
+    const ask = async (u) => answers[u] || { status: 404, url: u };
+    const live = [
+      { url: "https://btyco.com/", kind: "page" },
+      { url: "https://btyco.com/about/", kind: "page" },
+      { url: "https://btyco.com/botox/", kind: "page" },
+      { url: "https://btyco.com/gallery/", kind: "page" },
+      { url: "https://btyco.com/fall-beauty-wellness-week/", kind: "page" },
+      { url: "https://btyco.com/services/skin-skincare-consultation/", kind: "page" },
+      { url: "https://btyco.com/wp-only/", kind: "page" },
+      { url: "https://btyco.com/services/full-face-assessment/", kind: "page" },
+      { url: "https://btyco.com/old-promo/", kind: "page" },
+      { url: "https://btyco.com/a-blog-post/", kind: "post" },
+      { url: "https://btyco.com/product/serum/", kind: "product" },
+    ];
+    const dev = [
+      { path: "", title: "Home" }, { path: "about", title: "About" },
+      { path: "services/botox-in-raleigh-nc", title: "Botox" }, { path: "our-gallery", title: "Our Gallery" },
+      { path: "wellness", title: "Wellness" }, { path: "skin", title: "Skin" }, { path: "skincare", title: "Skincare" },
+      { path: "iv-therapy", title: "IV Therapy &#038; Drips" }, { path: "cart", title: "Cart" },
+    ];
+    const rows = await S.comparePages(live, dev, beta, ask);
+    const row = (u) => rows.find((r) => r.current === u);
+    await t("a page at the same address is on both sides", () => {
+      assert.strictEqual(row("https://btyco.com/about/").dev, beta + "/about/");
+      assert.strictEqual(row("https://btyco.com/").dev, beta + "/");
     });
-    srv.close();
+    await t("a renamed page is matched to its new address (botox -> botox-in-raleigh-nc, gallery -> our-gallery)", () => {
+      assert.strictEqual(row("https://btyco.com/botox/").dev, beta + "/services/botox-in-raleigh-nc/");
+      assert.strictEqual(row("https://btyco.com/gallery/").dev, beta + "/our-gallery/");
+    });
+    await t("a short new page name does not hide a missing old page (the prodteam 'wellness' bug)", () => {
+      assert.strictEqual(row("https://btyco.com/fall-beauty-wellness-week/").dev, "");
+      assert.strictEqual(row("https://btyco.com/services/skin-skincare-consultation/").dev, "");
+    });
+    await t("a page WordPress serves, or redirects to, counts — a redirect to the home page does not", () => {
+      assert.strictEqual(row("https://btyco.com/wp-only/").dev, beta + "/wp-only/");
+      assert.strictEqual(row("https://btyco.com/services/full-face-assessment/").dev, beta + "/services/full-face-assessment-in-raleigh-nc/");
+      assert.strictEqual(row("https://btyco.com/old-promo/").dev, "");
+    });
+    await t("blog posts and products are left out; pages only on the dev site are listed", () => {
+      assert.ok(!row("https://btyco.com/a-blog-post/") && !row("https://btyco.com/product/serum/"));
+      const devOnly = rows.filter((r) => !r.current).map((r) => r.name);
+      assert.deepStrictEqual(devOnly, ["Wellness", "Skin", "Skincare", "IV Therapy & Drips"]);
+    });
+    await t("missing pages are named from the live page, and come first", async () => {
+      await S.namePageRows(rows, async (u) => u.includes("fall") ? "Fall Beauty Wellness Week" : "Some Page");
+      const sorted = S.sortPageRows(rows);
+      assert.strictEqual(sorted[0].dev, "");
+      assert.ok(sorted.findIndex((r) => !r.current) > sorted.findIndex((r) => !r.dev));
+      assert.ok(sorted.some((r) => r.name === "Fall Beauty Wellness Week"));
+    });
+    await t("the comment lists every page in the onboarding format, with no '…and N more'", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "sitemap");
+      const many = Array.from({ length: 40 }, (_, i) => ({ name: `Page ${i}`, current: `https://btyco.com/p${i}/`, dev: "" }));
+      const job = { payload: { liveUrl: beta }, draftId: "x", liveSite: { ok: true, url: "https://btyco.com/" },
+        pageRows: [...many, { name: "About", current: "https://btyco.com/about/", dev: beta + "/about/" }, { name: "IV Therapy", current: "", dev: beta + "/iv-therapy/" }],
+        prTasks: [{ label: "Pages from the live site", status: "fail", detail: "40 of 41" }],
+        prFindings: many.map((r) => ({ task: "missing-pages", page: "(live site)", found: r.current, fix: "proposed", message: "x" })) };
+      const r = S.checklistItemReport(job, item);
+      assert.strictEqual(r.verdict, "Needs attention");
+      assert.match(r.text, /Page 39\nCurrent Site: https:\/\/btyco\.com\/p39\/\nDev Site: Not Found/);
+      assert.match(r.text, /IV Therapy\nCurrent Site: Not Found\nDev Site: https:\/\/prodteam\.gogroth\.com\/iv-therapy\//);
+      assert.match(r.text, /40 pages are missing on the dev site, 1 page is only on the dev site, 1 page is on both\./);
+      assert.ok(!/more|What happens next|Changes:/.test(r.text), "nothing folded away, no next-step or PR lines");
+      assert.match(r.html, /<p><strong>About<\/strong><br>Current Site: <a href="https:\/\/btyco\.com\/about\/">/);
+    });
   }
+  await t("a page only the old site has is named from its address, like the onboarding team does", async () => {
+    const r = [{ name: "", current: "https://x.com/services/medical-weight-loss-in-nashville-tn/", dev: "" }, { name: "", current: "https://x.com/iv-therapy-and-drips/", dev: "" }];
+    await S.namePageRows(r);
+    assert.deepStrictEqual(r.map((x) => x.name), ["Medical Weight Loss in Nashville TN", "IV Therapy and Drips"]);
+  });
+  await t("with no live site, the comment says so and lists every beta page", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "sitemap");
+    const job = { payload: { liveUrl: "https://prodteam.gogroth.com" }, draftId: "x",
+      liveSite: { ok: false, url: "", reason: "no existing-site URL set, and none could be derived from the beta domain" },
+      pageRows: [{ name: "About Us", current: "", dev: "https://prodteam.gogroth.com/about-us/" }, { name: "Our Gallery", current: "", dev: "https://prodteam.gogroth.com/our-gallery/" }],
+      prTasks: [{ label: "Pages from the live site", status: "skipped", detail: "no existing-site URL set" }], prFindings: [] };
+    const r = S.checklistItemReport(job, item);
+    assert.ok(r.text.startsWith("Missing Pages Check - Live vs Beta: No Live Site Found\n\nNo Live Site Found\nBeta Site URLs Added Below - 2 pages:"), r.text.slice(0, 160));
+    assert.ok(r.text.includes("About Us\nDev Site: https://prodteam.gogroth.com/about-us/"));
+    assert.ok(!/Current Site/.test(r.text), "no Current Site lines when there is no live site");
+  });
+  await t("a live site with no readable sitemap is not called 'no live site'", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "sitemap");
+    const job = { payload: {}, draftId: "x", liveSite: { ok: false, url: "https://btyco.com", reason: "no readable sitemap found on the live site" },
+      pageRows: [], prTasks: [{ label: "Pages from the live site", status: "skipped", detail: "" }], prFindings: [] };
+    assert.ok(S.checklistItemReport(job, item).text.includes("Live site found (btyco.com), but its page list (sitemap) could not be read"));
+  });
+  await t("a re-run reuses the subtask made under the old title, and renames it", () => {
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "sitemap");
+    const old = S.checklistReuse(item, new Map([["Pre-Release: Sitemap & Page Check", "84975"]]));
+    assert.deepStrictEqual(old, { id: "84975", title: "Pre-Release: Missing Pages Check - Live vs Beta", rename: true });
+    const cur = S.checklistReuse(item, new Map([["Pre-Release: Missing Pages Check - Live vs Beta", "9"], ["Pre-Release: Sitemap & Page Check", "8"]]));
+    assert.deepStrictEqual(cur, { id: "9", title: "Pre-Release: Missing Pages Check - Live vs Beta", rename: false });
+    assert.strictEqual(S.checklistReuse(item, new Map()).id, "");
+  });
+  await t("a service with a page per location is one block, every location listed under Dev Site", async () => {
+    const beta = "https://prodteam.gogroth.com";
+    const dev = [
+      { path: "services/skinpen-in-raleigh-nc", title: "SkinPen® Microneedling in Raleigh, NC", kind: "service" },
+      { path: "services/skinpen-in-utah-la", title: "SkinPen® Microneedling in Utah, LA", kind: "service" },
+      { path: "services/botox-in-raleigh-nc", title: "Botox in Raleigh, NC", kind: "service" },
+      { path: "hydrafacial-in-cary-nc", title: "HydraFacial in Cary, NC", kind: "service" },
+      { path: "hydrafacial-in-durham-nc", title: "HydraFacial in Durham, NC", kind: "service" },
+      { path: "hydrafacial", title: "HydraFacial", kind: "service" },
+      { path: "events-in-may", title: "Events in May", kind: "page" }, { path: "events-in-june", title: "Events in June", kind: "page" },
+    ];
+    const live = [{ url: "https://btyco.com/services/skinpen-in-raleigh-nc/", kind: "page" }, { url: "https://btyco.com/services/botox-in-raleigh-nc/", kind: "page" }];
+    const rows = S.groupServiceLocations(await S.comparePages(live, dev, beta, async (u) => ({ status: 404, url: u })), dev, beta);
+    const skin = rows.find((r) => r.name === "SkinPen® Microneedling");
+    assert.ok(skin, JSON.stringify(rows.map((r) => r.name)));
+    assert.strictEqual(skin.current, "https://btyco.com/services/skinpen-in-raleigh-nc/");
+    assert.deepStrictEqual(skin.locations, [{ label: "Location 1", url: beta + "/services/skinpen-in-raleigh-nc/" }, { label: "Location 2", url: beta + "/services/skinpen-in-utah-la/" }]);
+    assert.ok(!rows.some((r) => /utah/.test(r.dev) && !r.locations), "the second location is not also listed on its own");
+    assert.ok(rows.find((r) => r.current === "https://btyco.com/services/botox-in-raleigh-nc/" && !r.locations), "one location page stays an ordinary block");
+    const hydra = rows.find((r) => r.name === "HydraFacial");
+    assert.deepStrictEqual(hydra.locations.map((x) => x.label), ["Main Page", "Location 1", "Location 2"]);
+    assert.strictEqual(hydra.current, "");
+    assert.ok(rows.some((r) => r.name === "Events in May") && rows.some((r) => r.name === "Events in June"), "only service pages are grouped");
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "sitemap");
+    const job = { payload: { liveUrl: beta }, draftId: "x", liveSite: { ok: true, url: "https://btyco.com/" }, pageRows: rows,
+      prTasks: [{ label: "Pages from the live site", status: "pass", detail: "" }], prFindings: [] };
+    const r = S.checklistItemReport(job, item);
+    assert.ok(r.text.includes(["SkinPen® Microneedling", "Current Site: https://btyco.com/services/skinpen-in-raleigh-nc/", "Dev Site:", "Location 1 - " + beta + "/services/skinpen-in-raleigh-nc/", "Location 2 - " + beta + "/services/skinpen-in-utah-la/"].join(String.fromCharCode(10))), r.text);
+    assert.ok(r.html.includes("Dev Site:<br>Location 1 - <a href="), "each location is a link on its own line");
+  });
+  console.log("\nservice page URLs: location and the full list");
+  {
+    const beta = "https://prodteam.gogroth.com";
+    const svc2 = (...l) => l.map(([slug, title, dir]) => ({ slug, title, path: (dir ? dir + "/" : "") + slug }));
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "urls");
+    const report = (urls) => S.checklistItemReport({ payload: { liveUrl: beta }, draftId: "x",
+      urlCheck: { mode: urls.mode, rows: urls.rows, locations: urls.locations, source: urls.source, note: urls.note },
+      prTasks: [{ label: "Location + URL structure", status: urls.findings.length ? "fail" : "pass", detail: urls.detail }], prFindings: urls.findings }, item);
+    await t("the location comes from the service addresses, not a contact page that disagrees", () => {
+      const r = S.findingsUrlStructure([], { city: "Georgetown", region: "Texas" }, svc2(
+        ["botox-in-raleigh-nc", "Botox in Raleigh, NC", "services"], ["fillers-in-raleigh-nc", "Fillers in Raleigh, NC", "services"], ["deka-consultation", "DEKA Consultation", "services"]));
+      assert.strictEqual(r.mode, "single");
+      assert.deepStrictEqual(r.findings.map((f) => f.expected), ["/deka-consultation-in-raleigh-nc"]);
+      assert.strictEqual(r.source, "service page addresses");
+      assert.match(r.note, /contact page says Georgetown, Texas, but 2 service page addresses say Raleigh, NC/);
+    });
+    await t("one page with an odd location does not make the site multi-location", () => {
+      const r = S.findingsUrlStructure([], {}, svc2(["botox-in-raleigh-nc", "Botox"], ["fillers-in-raleigh-nc", "Fillers"], ["kybella-in-cary-nc", "Kybella"]));
+      assert.strictEqual(r.mode, "single");
+      assert.deepStrictEqual(r.findings.map((f) => f.expected), ["/kybella-in-raleigh-nc"]);
+    });
+    await t("with no location in any address, the contact page's city is used", () => {
+      const r = S.findingsUrlStructure([], { city: "Evans", region: "GA" }, svc2(["botox", "Botox"]));
+      assert.strictEqual(r.source, "contact page");
+      assert.deepStrictEqual(r.findings.map((f) => f.expected), ["/botox-in-evans-ga"]);
+    });
+    await t("the single-location comment lists every service page: Should Be first, then Correct", () => {
+      const r = S.findingsUrlStructure([], {}, svc2(["botox-in-raleigh-nc", "Botox® in Raleigh, NC", "services"], ["fillers-in-raleigh-nc", "Fillers in Raleigh, NC", "services"], ["deka-consultation", "DEKA Consultation", "services"]));
+      const { text, html, verdict } = report(r);
+      assert.strictEqual(verdict, "Needs attention");
+      assert.ok(text.startsWith("Service Page URLs - Location Check: Needs attention"), text.slice(0, 80));
+      assert.ok(text.includes("Location: Raleigh, NC (single location) - taken from the service page addresses."));
+      assert.ok(text.includes("We checked 3 service pages on prodteam.gogroth.com: 1 needs a new address, 2 are correct."));
+      assert.ok(text.includes(["DEKA Consultation", "Current URL: " + beta + "/services/deka-consultation/", "Should Be: " + beta + "/services/deka-consultation-in-raleigh-nc/"].join(String.fromCharCode(10))), text);
+      assert.ok(text.includes(["Botox® in Raleigh, NC", "Current URL: " + beta + "/services/botox-in-raleigh-nc/", "Correct"].join(String.fromCharCode(10))));
+      assert.ok(text.indexOf("DEKA Consultation") < text.indexOf("Botox®"), "pages needing a change come first");
+      assert.ok(!/more|What happens next|Changes:/.test(text));
+      assert.ok(html.includes('Should Be: <a href="' + beta + '/services/deka-consultation-in-raleigh-nc/">'));
+    });
+    await t("the multi-location comment has one block per service, a line per location", () => {
+      const r = S.findingsUrlStructure([], {}, svc2(["botox", "Botox"], ["botox-in-austin-tx", "Botox in Austin, TX"], ["botox-in-dallas-tx", "Botox in Dallas, TX"],
+        ["fillers", "Fillers"], ["fillers-in-austin-tx", "Fillers in Austin, TX"]));
+      assert.strictEqual(r.mode, "multi");
+      const { text } = report(r);
+      assert.ok(text.includes("Locations: Austin, TX, Dallas, TX (multi-location, 2 locations) - taken from the service page addresses."), text);
+      assert.ok(text.includes("We checked 2 services on prodteam.gogroth.com: 1 has pages missing, 1 is complete."));
+      assert.ok(text.includes(["Fillers", "Main Page: " + beta + "/fillers/", "Location 1 (Austin, TX): " + beta + "/fillers-in-austin-tx/", "Location 2 (Dallas, TX): Not Found"].join(String.fromCharCode(10))), text);
+      assert.ok(text.indexOf("Fillers") < text.indexOf("Botox"), "incomplete services come first");
+    });
+    await t("a menu category with services under it is not a service itself", () => {
+      const root = tree({
+        "site.json": { schema_version: 1, source_url: "{{SITE_URL}}" },
+        "menus.json": { menus: [{ name: "Main", items: [
+          { source_id: 1, parent_source_id: 0, title: "Treatments", url: "{{SITE_URL}}/treatments/" },
+          { source_id: 2, parent_source_id: 1, title: "Injectables", url: "{{SITE_URL}}/injectables/" },
+          { source_id: 3, parent_source_id: 2, title: "Botox", url: "{{SITE_URL}}/botox/" },
+          { source_id: 4, parent_source_id: 1, title: "Facials", url: "{{SITE_URL}}/facials/" } ] }] },
+        "pages/injectables/resource.json": { slug: "injectables", title: "Injectables", status: "publish", public_url: "{{SITE_URL}}/injectables/" },
+        "pages/botox/resource.json": { slug: "botox", title: "Botox", status: "publish", public_url: "{{SITE_URL}}/botox/" },
+        "pages/facials/resource.json": { slug: "facials", title: "Facials", status: "publish", public_url: "{{SITE_URL}}/facials/" },
+      });
+      assert.deepStrictEqual(GP.serviceEntries(root, []).map((e) => e.slug).sort(), ["botox", "facials"]);
+      rmrf(root);
+    });
+    await t("a re-run renames the old URL Structure subtask instead of adding one", () => {
+      assert.deepStrictEqual(S.checklistReuse(item, new Map([["Pre-Release: URL Structure", "84976"]])),
+        { id: "84976", title: "Pre-Release: Service Page URLs - Location Check", rename: true });
+    });
+  }
+  console.log("\ninternal links: every area, report only");
+  {
+    const el = (widgetType, settings, elements = []) => ({ id: "x", elType: widgetType ? "widget" : "container", widgetType, settings, elements });
+    const root = tree({
+      "site.json": { schema_version: 1, source_url: "{{SITE_URL}}" },
+      "menus.json": { menus: [{ name: "Main Menu", items: [{ source_id: 1, parent_source_id: 0, title: "About Us", url: "{{SITE_URL}}/about-us/" }, { source_id: 2, parent_source_id: 0, title: "Gift Cards", url: "https://giftcards.example.com/x" }] }] },
+      "pages/home/resource.json": { slug: "home", title: "Home", status: "publish", public_url: "{{SITE_URL}}/" },
+      "pages/home/elementor.json": { elements: [el(null, {}, [
+        el("flip-box", { link: { url: "{{SITE_URL}}/services/botox-in-raleigh-nc/" } }),
+        el("text-editor", { editor: '<p>See <a href="https://btyco.com/membership/">membership</a> or <a href="tel:555">call</a></p>' }),
+        el("image", { image: { url: "{{SITE_URL}}/wp-content/uploads/a.jpg" }, link_to: "custom", link: { url: "{{SITE_URL}}/gone/" } }),
+        el("icon-list", { icon_list: [{ text: "x", link: { url: "{{SITE_URL}}/old-page/" } }] }),
+      ])] },
+      "pages/draft-page/resource.json": { slug: "draft-page", title: "Draft", status: "draft", public_url: "{{SITE_URL}}/draft-page/" },
+      "pages/draft-page/elementor.json": { elements: [el("button", { link: { url: "{{SITE_URL}}/nowhere/" } })] },
+      "posts/a-post/resource.json": { slug: "a-post", title: "A &amp; B Post", status: "publish", public_url: "{{SITE_URL}}/a-post/" },
+      "posts/a-post/elementor.json": { elements: [el("text-editor", { editor: '<a href="https://www.btyco.com/careers/">x</a>' })] },
+      "products/serum/resource.json": { slug: "serum", title: "Serum", status: "publish", public_url: "{{SITE_URL}}/product/serum/", content: '<a href="/shop/">shop</a>' },
+      "templates/footer/elementor.json": { elements: [el("button", { link: { url: "{{SITE_URL}}/contact-us/" } })] },
+    });
+    const links = GP.siteLinks(root, ["btyco.com"]);
+    await t("links are collected from menus, pages, blog posts, products and templates", () => {
+      const kinds = [...new Set(links.map((l) => l.from.kind))].sort();
+      assert.deepStrictEqual(kinds, ["blog", "menu", "page", "product", "template"]);
+      assert.ok(links.some((l) => l.place === "Flip box" && l.path === "/services/botox-in-raleigh-nc/"), "a flip box link");
+      assert.ok(links.some((l) => l.place === "Image" && l.path === "/gone/"), "an image link");
+      assert.ok(links.some((l) => l.place === "List item" && l.path === "/old-page/"), "a list item link");
+      assert.ok(links.some((l) => l.from.kind === "product" && l.path === "/shop/"), "a link in a product description");
+      assert.ok(links.find((l) => l.from.name === "Home").from.path === "/", "the front page is /");
+    });
+    await t("live-site links are kept, other websites, phone links, images and drafts are not", () => {
+      assert.deepStrictEqual(links.filter((l) => l.live).map((l) => l.href).sort(), ["https://btyco.com/membership/", "https://www.btyco.com/careers/"]);
+      assert.ok(!links.some((l) => /giftcards|tel:|wp-content/.test(l.href)));
+      assert.ok(!links.some((l) => l.path === "/nowhere/"), "a draft page is not on the site");
+    });
+    const beta = "https://prodteam.gogroth.com";
+    const answers = { "/about-us/": [200], "/services/botox-in-raleigh-nc/": [200], "/membership/": [200], "/careers/": [404], "/gone/": [404],
+      "/old-page/": [200, "/new-page/"], "/shop/": [200], "/contact-us/": [200] };
+    const ask = async (u) => { const p = new URL(u).pathname; const a = answers[p] || [404]; return { status: a[0], url: beta + (a[1] || p) }; };
+    // The rendered pages: every link is where the editor says, except that the
+    // footer template is not checked against a page at all.
+    const rendered = {
+      [beta + "/"]: '<a href="' + beta + '/about-us/">About Us</a><a href="' + beta + '/services/botox-in-raleigh-nc/">Botox</a><a href="https://btyco.com/membership/">membership</a><a href="' + beta + '/gone/"><img></a><a href="' + beta + '/old-page/">x</a>',
+      [beta + "/a-post/"]: '<a href="https://www.btyco.com/careers/">x</a>',
+      [beta + "/product/serum/"]: '<a href="/shop/">shop</a>',
+    };
+    const rows = await S.checkSiteLinks(links, beta, ask, async (u) => rendered[u] ?? null);
+    const st = (path) => rows.find((r) => r.path === path).state;
+    await t("each link gets one state: ok, broken, redirect or live", () => {
+      assert.strictEqual(st("/about-us/"), "ok");
+      assert.strictEqual(st("/gone/"), "broken");
+      assert.strictEqual(st("/old-page/"), "redirect");
+      assert.strictEqual(rows.find((r) => r.href === "https://btyco.com/membership/").newUrl, beta + "/membership/");
+      assert.strictEqual(rows.find((r) => /careers/.test(r.href)).newUrl, "", "a live-site page the new site lacks");
+    });
+    await t("the comment lists every problem link with its page, place and status", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "links");
+      const problems = rows.filter((r) => r.state !== "ok");
+      const job = { payload: { liveUrl: beta }, draftId: "x", linkCheck: { rows },
+        prTasks: [{ label: "Internal links", status: "fail", detail: "" }], prFindings: problems.map((r) => ({ task: "internal-links", page: r.from.name, found: r.url, fix: "proposed", message: "x" })) };
+      const { text, html, verdict } = S.checklistItemReport(job, item);
+      assert.strictEqual(verdict, "Needs attention");
+      assert.ok(text.startsWith("Internal Links - Broken, Redirect & Live-Site Check: Needs attention"));
+      assert.ok(text.includes("menus (1), header, footer and templates (1), website pages (4), service pages (0), blog posts (1), products (1)"), text);
+      assert.ok(text.includes("1 broken, 2 point to the live site, 1 redirects, 4 work."), text);
+      const NL = String.fromCharCode(10);
+      assert.ok(text.includes(["Home", "Page: " + beta + "/", "Link: " + beta + "/gone/", "Where: Image", "Action: This page does not exist (404). Change the link to the right page, or remove it."].join(NL)), text);
+      assert.ok(text.includes("A & B Post" + NL + "Page: " + beta + "/a-post/"), "names are decoded");
+      assert.ok(text.includes("Action: This link goes to the live site, and the new site has no such page. Add the page, or link to another one - otherwise it breaks after launch."));
+      assert.ok(text.includes("Where: Text link \"membership\""), "the words a visitor clicks");
+      assert.ok(text.includes("Action: This link goes to the live site. Change it to " + beta + "/membership/ (the same page on the new site)."));
+      assert.ok(text.includes("Action: This address forwards to another one. Change the link to " + beta + "/new-page/ (where it ends up)."));
+      assert.ok(text.includes("Where: List item \"x\""));
+      assert.ok(text.indexOf("does not exist") < text.indexOf("goes to the live site") && text.indexOf("goes to the live site") < text.indexOf("forwards to"), "broken, then live, then redirects");
+      assert.ok(!/Status:/.test(text));
+      assert.ok(!/What happens next|Changes:/.test(text));
+      assert.ok(html.includes('Action: This address forwards to another one. Change the link to <a href="' + beta + '/new-page/">'));
+    });
+    await t("a link the visitor cannot see is dropped; one WordPress rewrites is judged by the printed address", async () => {
+      const page = { kind: "page", name: "Treatments", path: "/treatments/" };
+      const ls = [
+        { from: page, place: "Flip box", text: "IV Hydration Therapy", href: "{{SITE_URL}}/portfolio/iv/", path: "/portfolio/iv/", live: false },
+        { from: page, place: "Text link", text: "Skin Consultation", href: "https://btyco.com/services/skin/", path: "/services/skin/", live: true },
+      ];
+      const html = '<a class="flip" href="' + beta + '/services/iv/"><h3>IV Hydration Therapy</h3><p>Hydrate</p></a><span>Skin Consultation</span>';
+      const out = await S.checkSiteLinks(ls, beta, async (u) => ({ status: 200, url: u }), async () => html);
+      assert.strictEqual(out.length, 1, "the unlinked Skin Consultation is not reported");
+      assert.strictEqual(out[0].path, "/services/iv/");
+      assert.strictEqual(out[0].state, "ok", "no redirect: WordPress printed the final address");
+    });
+    await t("Internal Links is report only and renames its old subtask", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "links");
+      assert.match(item.fix, /^Nothing is changed automatically\./);
+      assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Internal Links", "84977"]])).rename, true);
+    });
+    rmrf(root);
+  }
+  console.log("\npage styling after a deploy");
+  {
+    await t("the pages to look at: home always, plus each changed page at its address", () => {
+      assert.deepStrictEqual(S.stylePathsFor([{ path: "resources/pages/membership/elementor.json" }, { path: "resources/pages/home/resource.json" },
+        { path: "resources/templates/header/elementor.json" }, { path: "resources/posts/a-post/elementor.json::audit" }]), ["/", "/membership/", "/a-post/"]);
+      assert.deepStrictEqual(S.stylePathsFor(null), ["/"]);
+    });
+    const site = "https://prodteam.gogroth.com";
+    const pages = {
+      "/": '<link rel="stylesheet" href="https://prodteam.gogroth.com/wp-content/uploads/elementor/css/post-4.css?ver=1"><link rel=\'stylesheet\' href=\'https://prodteam.gogroth.com/wp-content/uploads/elementor/css/post-34.css?ver=2\'>',
+      "/membership/": '<link rel="stylesheet" href="https://prodteam.gogroth.com/wp-content/uploads/elementor/css/post-4.css?ver=1">',
+    };
+    const files = { "post-4.css": 200, "post-34.css": 404 };
+    const fetchFn = async (u) => {
+      const x = new URL(u);
+      if (x.pathname.includes("/elementor/css/")) return { status: files[x.pathname.split("/").pop()] || 404, text: "" };
+      return pages[x.pathname] ? { status: 200, text: pages[x.pathname] } : { status: 404, text: "" };
+    };
+    await t("a stylesheet a page loads that returns 404 is reported, once per page", async () => {
+      const missing = await S.checkPageStyles(site, ["/", "/membership/", "/gone/"], fetchFn);
+      assert.deepStrictEqual(missing, [{ page: "/", file: "post-34.css", status: 404 }]);
+    });
+    await t("a revision whose page lost its styling is never reported as 'Change is live'", () => {
+      const job = { draftId: "edit-1", payload: { businessName: "Beauty Co", liveUrl: site + "/" }, styleMissing: [{ page: "/", file: "post-34.css", status: 404 }] };
+      const text = S.tedOutcomeComment(job, { ok: true, detail: "Updated the heading." });
+      assert.match(text, /^Change deployed, but page styling is missing — please check — Beauty Co/);
+      assert.match(text, /https:\/\/prodteam\.gogroth\.com\/ — post-34\.css returns 404/);
+      assert.match(text, /Elementor > Tools > Regenerate Files & Data/);
+      assert.match(S.tedOutcomeComment({ ...job, styleMissing: [] }, { ok: true, detail: "x" }), /^Change is live — Beauty Co/);
+    });
+  }
+  console.log("\nbusiness name, phone, email and address: report only");
+  {
+    const site = "https://prodteam.gogroth.com";
+    const chrome = (title) => `<html><head><title>${title} | BeautyCo</title></head><body>`
+      + `<header class="elementor elementor-47 elementor-location-header"><div><a href="tel:984-222-0026">Call</a> BeautyCo</div></header>`;
+    const foot = `<footer class="elementor elementor-430 elementor-location-footer"><div>1110 Mercantile Dr., Suite 100 Raleigh, NC 27609 (984) 222-0026</div></footer>`
+      + `<div data-elementor-type="popup" data-elementor-id="782" class="elementor"><div>(984) 222-0026</div></div>`
+      + `<a aria-label="Call Now Button" href="tel:984-222-0026" id="callnowbutton" class="call-now-button"><span>Call</span></a></body></html>`;
+    const pages = {
+      "/": chrome("Home") + `<main><p>Welcome to Beauty Co in Raleigh.</p></main>` + foot,
+      "/refund/": chrome("Refund") + `<main><p>Questions? Email hello@beautycoraleigh.com, or text message (984) 833-2893 today.</p><p>See prodteam.gogroth.com/terms for more.</p></main>` + foot,
+      "/a-post/": chrome("A Post") + `<div data-elementor-type="single-post" data-elementor-id="738" class="elementor elementor-738 elementor-location-single"><div class="elementor-widget-theme-post-content"><p>At BeautyCo we care.</p></div><div class="sidebar">Call (984) 222-0026</div></div>` + foot,
+      "/b-post/": chrome("B Post") + `<div data-elementor-type="single-post" data-elementor-id="738" class="elementor elementor-738 elementor-location-single"><div class="elementor-widget-theme-post-content"><p>Beauty Co is here.</p></div><div class="sidebar">Call (984) 222-0026</div></div>` + foot,
+    };
+    const docs = [{ kind: "page", name: "Home", path: "/" }, { kind: "page", name: "Refund &amp; Returns", path: "/refund/" }, { kind: "blog", name: "A Post", path: "/a-post/" }, { kind: "blog", name: "B Post", path: "/b-post/" }];
+    const id = await S.checkIdentity(docs, site, "Beauty Co", async (u) => pages[new URL(u).pathname] ?? null);
+    const v = (kind, key) => id.values[kind].get(key);
+    await t("header, footer, popup, Call Now button and the post template count once, by name", () => {
+      const main = v("phones", "9842220026");
+      assert.deepStrictEqual([...main.at.keys()].sort(), ["Blog post template 738", "Call Now button", "Footer", "Header", "Popup 782 (e.g. mobile menu)"].sort());
+    });
+    await t("a different phone, a different spelling and a printed staging address are found where they are", () => {
+      assert.deepStrictEqual([...v("phones", "9848332893").at.keys()], ["Refund & Returns"]);
+      assert.deepStrictEqual([...v("names", "beautyco").at.keys()].sort(), ["A Post", "Header"].sort());
+      assert.ok(v("names", "beauty co").at.has("Home") && v("names", "beauty co").at.has("B Post"));
+      assert.ok(id.values.staging.has("prodteam.gogroth.com"));
+      assert.strictEqual(id.values.addresses.size, 1, "the phone digits next to the address do not make a second address");
+    });
+    await t("the comment lists each value with where it appears and what to do", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "identity");
+      const f = S.identityFindings(id);
+      const job = { payload: { liveUrl: site }, draftId: "x", identityCheck: id,
+        prTasks: [{ label: "Business name", status: "fail", detail: "" }, { label: "Contact details", status: "fail", detail: "" }], prFindings: [...f.name, ...f.contact] };
+      const { text, verdict } = S.checklistItemReport(job, item);
+      assert.strictEqual(verdict, "Needs attention");
+      assert.ok(text.startsWith("Business Details - Name, Phone, Email & Address Check: Needs attention"), text.slice(0, 80));
+      assert.ok(text.includes("Expected: Beauty Co (the client name in TED)"));
+      assert.ok(text.includes('Also spelled "BeautyCo"'));
+      assert.ok(text.includes('A Post - https://prodteam.gogroth.com/a-post/ - "At BeautyCo we care."'), text);
+      assert.ok(text.includes("Browser title says \"BeautyCo\" on 4 pages (website pages 2, blog posts 2) - this comes from one setting"), text);
+      assert.ok(text.includes("Different: (984) 833-2893 - 1 page:"));
+      assert.ok(text.includes("Refund & Returns - https://prodteam.gogroth.com/refund/ - \"") && text.includes("text message (984) 833-2893 today."), text);
+      assert.ok(text.includes("hello@beautycoraleigh.com - the only email on the site"));
+      assert.ok(text.includes("1110 Mercantile Dr., Suite 100 Raleigh, NC 27609 - the only address on the site"));
+      assert.ok(!/What happens next|Changes:/.test(text));
+    });
+    await t("it is report only and renames its old subtask", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "identity");
+      assert.match(item.fix, /^Nothing is changed automatically\./);
+      assert.deepStrictEqual(S.checklistReuse(item, new Map([["Pre-Release: Business Name & Contact Details", "84978"]])),
+        { id: "84978", title: "Pre-Release: Business Details - Name, Phone, Email & Address Check", rename: true });
+    });
+  }
+  console.log("\nCTA section on website and service pages: report only");
+  {
+    const site = "https://prodteam.gogroth.com";
+    const shell = (body) => `<html><head><title>x</title></head><body><header class="elementor elementor-47 elementor-location-header"><div><h2>Book an Appointment</h2><a href="https://x.myaestheticrecord.com/online-booking">Book Now</a></div></header>${body}<footer class="elementor elementor-430 elementor-location-footer"><div><h3>Contact us today</h3><a href="tel:9842220026">Call</a></div></footer></body></html>`;
+    const sec = (inner) => `<div class="elementor-element e-con e-flex" data-element_type="container">${inner}</div>`;
+    const pages = {
+      "/": shell(sec(`<h2>Welcome</h2>`) + sec(`<h2>BOOK AN APPOINTMENT TODAY</h2><p>Ready to take the next step?</p><a href="tel:984-222-0026">Call Us (984) 222-0026</a>`)),
+      "/about-us/": shell(sec(`<h3>Kai Ramirez</h3><a href="https://x.myaestheticrecord.com/online-booking">Book</a>`)),
+      "/treatments/": shell(sec(`<h3>DEKA Consultation</h3><a href="/contact-us/">Learn more</a>`) + sec(`<h2>Book An Appointment Today</h2><a href="tel:984-222-0026">Call Us</a>`)),
+      "/services/botox/": shell(sec(`<h2>Ready to Smooth Fine Lines? Book Your Consultation Today</h2><a href="https://x.myaestheticrecord.com/online-booking">Book Now</a>`)),
+    };
+    const docs = [{ kind: "page", name: "Home", path: "/" }, { kind: "page", name: "About Us", path: "/about-us/" }, { kind: "page", name: "Treatments", path: "/treatments/" },
+      { kind: "page", name: "Cart", path: "/cart/" }, { kind: "page", name: "My account", path: "/my-account/" }, { kind: "page", name: "Custom 404", path: "/custom-404/" },
+      { kind: "service", name: "Botox", path: "/services/botox/" }, { kind: "blog", name: "A post", path: "/a-post/" }, { kind: "product", name: "Serum", path: "/product/serum/" }];
+    const c = await S.checkCtaSections(docs, site, async (u) => pages[new URL(u).pathname] ?? null);
+    const row = (p) => c.rows.find((r) => r.url === site + p);
+    await t("a section with an asking heading and a book/call button counts; the header and footer do not", () => {
+      assert.strictEqual(row("/").has, true);
+      assert.strictEqual(row("/").heading, "BOOK AN APPOINTMENT TODAY");
+      assert.strictEqual(row("/").action, "calls 984-222-0026");
+      assert.strictEqual(row("/services/botox/").action, "goes to online booking");
+      assert.strictEqual(row("/about-us/").has, false, "a team card with a Book button is not a CTA section, and the header's button does not count");
+    });
+    await t("a service card named 'Consultation' is not mistaken for the CTA section", () => {
+      assert.strictEqual(row("/treatments/").heading, "Book An Appointment Today");
+    });
+    await t("blog posts and products are not checked; shop, account and 404 pages are skipped", () => {
+      assert.deepStrictEqual(c.rows.map((r) => r.url.replace(site, "")).sort(), ["/", "/about-us/", "/services/botox/", "/treatments/"]);
+      assert.deepStrictEqual(c.skipped.map((s) => s.name).sort(), ["Cart", "Custom 404", "My account"]);
+    });
+    await t("the comment lists pages without a CTA section, then every page that has one", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "cta");
+      const job = { payload: { liveUrl: site }, draftId: "x", ctaCheck: c, prTasks: [{ label: "CTA on every page", status: "fail", detail: "" }],
+        prFindings: [{ task: "cta", page: site + "/about-us/", found: site + "/about-us/", fix: "proposed", message: "x" }] };
+      const { text, verdict } = S.checklistItemReport(job, item);
+      assert.strictEqual(verdict, "Needs attention");
+      assert.ok(text.startsWith("CTA Section - Website & Service Pages Check: Needs attention"));
+      assert.ok(text.includes("Skipped (shop, thank-you and 404 pages): Cart, Custom 404, My account."), text);
+      assert.ok(text.includes("1 page has no CTA section, 3 have one."));
+      assert.ok(text.includes(["About Us", "Page: " + site + "/about-us/", "Action: Add a CTA section above the footer"].join(String.fromCharCode(10))), text);
+      assert.ok(!text.includes("Pages with a CTA section") && !text.includes("BOOK AN APPOINTMENT TODAY"), "pages that pass are counted, not listed");
+      assert.match(item.fix, /^Nothing is changed automatically\./);
+      assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: CTA on Every Page", "84979"]])).rename, true);
+    });
+  }
+  console.log("\nClickable contact: report only");
+  {
+    const site = "https://prodteam.gogroth.com";
+    const shell = (body) => `<html><head><title>x</title><script type="application/ld+json" class="rank-math-schema">{"@type":"Organization","telephone":"(984) 222-0026"}</script></head><body><header class="elementor elementor-47 elementor-location-header"><a href="tel:984-222-0026">(984) 222-0026</a></header>${body}<footer class="elementor elementor-430 elementor-location-footer"><p>Email <a href="mailto: hello@beautycoraleigh.com">hello@beautycoraleigh.com</a></p></footer></body></html>`;
+    const pages = {
+      "/": shell(`<ul class="elementor-icon-list-items"><li><a href="tel:9842220026"><span class="elementor-icon-list-text">(984) 222-0026</span></a></li></ul><p>Call <a href="tel:9842220026">us</a> today.</p>`),
+      "/refund/": shell(`<p>Questions? Call (984) 222-0026 or text (984) 833-2893 today.</p><p>Write to Hello@beautycoraleigh.com and see logo@2x.png</p>`),
+      "/contact-us/": shell(`<a href="tel:9848332893">Call (984) 222-0026</a> <a href="tel:98422">Call now</a> <a href="mailto:">Email us</a> <a href="mailto:%20hi@x.com">hi@x.com</a>`),
+      "/treatments/": shell(`<p>Book today.</p>`),
+    };
+    const docs = [{ kind: "page", name: "Home", path: "/" }, { kind: "page", name: "Refund Policy", path: "/refund/" },
+      { kind: "page", name: "Contact Us", path: "/contact-us/" }, { kind: "service", name: "Treatments", path: "/treatments/" },
+      { kind: "blog", name: "Gone", path: "/gone/" }];
+    const c = await S.checkClickableContact(docs, site, async (u) => pages[new URL(u).pathname] ?? null);
+    const find = (kind, shown) => c.groups.find((g) => g.kind === kind && (g.shown === shown || g.href === shown));
+    await t("plain-text phones and emails are found with the words around them; linked ones are not", () => {
+      const plain = c.groups.filter((g) => g.kind === "plain").map((g) => g.shown).sort();
+      assert.deepStrictEqual(plain, ["(984) 222-0026", "(984) 833-2893", "Hello@beautycoraleigh.com"], JSON.stringify(plain));
+      assert.match(find("plain", "(984) 833-2893").near, /or text \(984\) 833-2893 today/);
+      assert.deepStrictEqual(find("plain", "(984) 833-2893").at, [{ label: "Refund Policy", url: site + "/refund/", siteWide: false }]);
+    });
+    await t("an icon-list item's own link counts as a link (the old repo check flagged it)", () => {
+      assert.ok(!c.groups.some((g) => g.at.some((p) => p.label === "Home")), JSON.stringify(c.groups));
+    });
+    await t("a link that shows one number but dials another is flagged", () => {
+      const m = find("mismatch", "(984) 222-0026");
+      assert.ok(m && m.dials === "(984) 833-2893" && m.at[0].label === "Contact Us", JSON.stringify(c.groups));
+    });
+    await t("an incomplete call link and an empty or spaced email link are broken; the footer is listed once", () => {
+      assert.ok(find("broken", "tel:98422"));
+      assert.ok(find("broken", "mailto:"));
+      const sp = find("broken", "mailto: hello@beautycoraleigh.com");
+      assert.ok(sp && sp.should === "hello@beautycoraleigh.com");
+      assert.deepStrictEqual(sp.at, [{ label: "Footer", url: site + "/", siteWide: true }]);
+      // The site stores the space as %20; the comment shows it as a space.
+      assert.ok(find("broken", "mailto: hi@x.com"), JSON.stringify(c.groups.map((g) => g.href)));
+    });
+    await t("working links are counted; an unreadable page is named", () => {
+      assert.strictEqual(c.links.tel, 3, "header once + two on Home");
+      assert.strictEqual(c.pagesChecked, 4);
+      assert.deepStrictEqual(c.unread, [{ name: "Gone", url: site + "/gone/" }]);
+    });
+    await t("the comment lists each item with its page, words and Action; working links are a count", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "clickable");
+      const job = { payload: { liveUrl: site }, draftId: "x", clickableCheck: c, prTasks: [{ label: "Clickable contact", status: "fail", detail: "" }],
+        prFindings: [{ task: "clickable-contact", page: site + "/refund/", fix: "proposed", message: "x" }] };
+      const { text, verdict } = S.checklistItemReport(job, item);
+      const NL = String.fromCharCode(10);
+      assert.strictEqual(verdict, "Needs attention");
+      assert.ok(text.startsWith("Clickable Contact - Phone & Email Links Check: Needs attention"), text);
+      assert.ok(text.includes("3 call links and 0 email links work."), text);
+      assert.ok(text.includes(["Phone number not clickable: (984) 833-2893", `Refund Policy - ${site}/refund/ - "Questions? Call (984) 222-0026 or text (984) 833-2893 today. Write to"`, "Action: Make (984) 833-2893 a call link (tel:+19848332893)."].join(NL)), text);
+      assert.ok(text.includes("Call link goes to a different number: shows (984) 222-0026, dials (984) 833-2893"), text);
+      assert.ok(text.includes(["Email link does not work: mailto: hello@beautycoraleigh.com", 'Footer (every page) - "hello@beautycoraleigh.com"', "Action: Set the link to mailto:hello@beautycoraleigh.com (remove the space)."].join(NL)), text);
+      assert.ok(text.includes(["Could not be opened (1)", `Gone - ${site}/gone/`].join(NL)), text);
+      assert.ok(!/What happens next|Changes:|tappable/.test(text));
+      assert.match(item.fix, /^Nothing is changed automatically\./);
+      assert.deepStrictEqual(S.checklistReuse(item, new Map([["Pre-Release: Clickable Contact", "84980"]])),
+        { id: "84980", title: "Pre-Release: Clickable Contact - Phone & Email Links Check", rename: true });
+    });
+  }
+  console.log("\nSpelling & content: report only, every word");
+  {
+    const site = "https://prodteam.gogroth.com";
+    const shell = (body, title) => `<html><head><title>${title}</title></head><body><header class="elementor elementor-47 elementor-location-header"><a href="/">Home</a></header>${body}<footer class="elementor elementor-430 elementor-location-footer"><p>Lorem ipsum dolor sit amet, consectetur adipiscing elit.</p></footer></body></html>`;
+    const long = Array.from({ length: 400 }, (_, i) => `Line ${i} about Botox care.`).join("<br>");
+    const pages = {
+      "/": shell("<h1>Welcome to Beauty Co</h1><p>Our team — led by Kelly — is here. Kelley answers the the phone. We recieve guests in Raleigh.</p><p>" + "Real words here. ".repeat(10) + "</p>", "Home | Beauty Co"),
+      "/botox/": shell("<h1>Botox</h1><p>" + long + "</p><p>FAQ: How long do dermal fillers last? Fillers last a year.</p>", "Botox | Beauty Co"),
+      "/empty/": shell("<p>Coming</p>", "Empty | Beauty Co"),
+      "/cart/": shell("<p>Your cart is empty.</p>", "Cart | Beauty Co"),
+      "/summer-sale-on-treeatments/": shell("<p>" + "Summer is here and so is our sale on treatments. ".repeat(6) + "Spa Luxe in Georgetown, Texas welcomes you.</p>", "Summer Sale | Beauty Co"),
+    };
+    const docs = [{ kind: "page", name: "Home", path: "/" }, { kind: "service", name: "Botox", path: "/botox/" }, { kind: "page", name: "Empty", path: "/empty/" },
+      { kind: "page", name: "Cart", path: "/cart/" }, { kind: "blog", name: "Summer Sale", path: "/summer-sale-on-treeatments/" }];
+    const seenText = [];
+    const aiPass = async (chunk) => {
+      seenText.push(...chunk.map((p) => p.text));
+      const out = [];
+      for (const p of chunk) {
+        if (/recieve/.test(p.text)) out.push({ page: p.id, type: "spelling", quote: "We recieve guests in Raleigh.", fix: "We receive guests in Raleigh." });
+        if (/dermal fillers last/.test(p.text)) out.push({ page: p.id, type: "wrong-content", quote: "How long do dermal fillers last?", fix: "Remove", note: "a fillers FAQ on the Botox page" });
+        if (/Spa Luxe/.test(p.text)) out.push({ page: p.id, type: "other-business", quote: "Spa Luxe in Georgetown, Texas welcomes you.", fix: "Remove", note: "another clinic" });
+        out.push({ page: p.id, type: "grammar", quote: "words the page never had", fix: "x" });
+        // Respelling only the business name is check #4's, not this one's.
+        if (/Welcome to Beauty Co/.test(p.text)) out.push({ page: p.id, type: "name", quote: "Welcome to Beauty Co", fix: "Welcome to BeautyCo." });
+      }
+      return out;
+    };
+    const titlePass = async (rows) => rows.filter((r) => /treeatments/.test(r.path)).map((r) => ({ page: r.id, where: "address", quote: "treeatments", fix: "treatments" }));
+    const namePass = async (pairs) => pairs.filter(([a, b]) => [a, b].sort().join() === "Kelley,Kelly");
+    const c = await S.checkContent(docs, site, { name: "Beauty Co", places: ["Raleigh, NC"] }, {}, { getPage: async (u) => pages[new URL(u).pathname] ?? null, aiPass, titlePass, namePass, dictPass: async () => [] });
+    const of = (type) => c.items.filter((x) => x.type === type);
+    await t("every line of a long page reaches the AI - nothing is cut", () => {
+      assert.ok(seenText.some((s) => s.includes("Line 399 about Botox care.")) && seenText.some((s) => s.includes("dermal fillers last")));
+    });
+    await t("placeholder text in the footer is found once, as the footer", () => {
+      assert.deepStrictEqual(of("placeholder").map((x) => [x.label, x.siteWide]), [["Footer", true]], "one sentence, one item");
+    });
+    await t("an empty page is flagged; a cart page is not", () => {
+      assert.deepStrictEqual(of("empty").map((x) => x.label), ["Empty"]);
+    });
+    await t("dashes, a word typed twice, a typo, wrong content and another business are found", () => {
+      assert.strictEqual(of("dash")[0].count, 2);
+      assert.ok(of("repeated")[0].fix.includes("answers the phone") && of("repeated")[0].quote.includes("the the"));
+      assert.strictEqual(of("dash")[0].quotes.length, 1, "two dashes in one sentence are quoted once");
+      assert.strictEqual(of("spelling")[0].fix, "We receive guests in Raleigh.");
+      assert.strictEqual(of("wrong-content")[0].label, "Botox");
+      assert.strictEqual(of("other-business")[0].label, "Summer Sale");
+    });
+    await t("a typo the AI called grammar is listed as spelling", async () => {
+      const page = { "/": shell("<p>For services in Raleigh, contactl us today for a visit.</p><p>" + "Words here. ".repeat(20) + "</p>", "Home | Beauty Co") };
+      const c2 = await S.checkContent([{ kind: "blog", name: "Post", path: "/" }], site, { name: "Beauty Co", places: [] }, {}, {
+        getPage: async (u) => page[new URL(u).pathname] ?? null, passes: 1,
+        aiPass: async (chunk) => chunk.filter((p) => /contactl/.test(p.text)).map((p) => ({ page: p.id, type: "grammar", quote: "contactl us today", fix: "contact us today" })),
+        titlePass: async () => [], namePass: async () => [], dictPass: async () => [] });
+      assert.deepStrictEqual(c2.items.filter((x) => /contactl/.test(x.quote || "")).map((x) => x.type), ["spelling"]);
+    });
+    await t("the dictionary finds what the reads missed; a repeated treatment term is not a candidate", async () => {
+      const txt = "If blinking is incontrollable, see your doctor. " + "Keloid care and keloid scars and keloid treatment. ".repeat(1) + "Words here to fill the page out. ".repeat(10);
+      const page = { "/": shell("<p>" + txt + "</p>", "Home | Beauty Co") };
+      let asked = [];
+      const c3 = await S.checkContent([{ kind: "blog", name: "Post", path: "/" }], site, { name: "Beauty Co", places: [] }, {}, {
+        getPage: async (u) => page[new URL(u).pathname] ?? null, passes: 1, aiPass: async () => [], titlePass: async () => [], namePass: async () => [],
+        dictPass: async (cands) => { asked = cands.map((c) => c.word.toLowerCase()); return cands.filter((c) => /incontrollable/i.test(c.word)).map((c) => ({ c, fix: "uncontrollable" })); } });
+      assert.ok(asked.includes("incontrollable"), asked.join());
+      assert.ok(!asked.includes("keloid"), "used three times on the site, so a real term");
+      const it = c3.items.find((x) => /incontrollable/.test(x.quote || ""));
+      assert.ok(it && it.type === "spelling" && /uncontrollable/.test(it.fix), JSON.stringify(c3.items));
+    });
+    await t("accent/capital-only and word-form fixes are minor; a non-word and dental->dermal stay listed", async () => {
+      const txt = "Our Juvederm offer. B12 helps reduces symptoms. Ask about cosmetic dental filler treatment. Please contactl us today. " + "Words here to fill the page out. ".repeat(10);
+      const page = { "/": shell("<p>" + txt + "</p>", "Home | Beauty Co") };
+      const c4 = await S.checkContent([{ kind: "blog", name: "Post", path: "/" }], site, { name: "Beauty Co", places: [] }, {}, {
+        getPage: async (u) => page[new URL(u).pathname] ?? null, passes: 1, titlePass: async () => [], namePass: async () => [], dictPass: async () => [],
+        aiPass: async (chunk) => chunk.map((p) => p.id).flatMap((id) => [
+          { page: id, type: "name", quote: "Our Juvederm offer.", fix: "Our Juvéderm offer." },
+          { page: id, type: "spelling", quote: "B12 helps reduces symptoms.", fix: "B12 helps reduce symptoms." },
+          { page: id, type: "name", quote: "cosmetic dental filler treatment", fix: "cosmetic dermal filler treatment" },
+          { page: id, type: "grammar", quote: "Please contactl us today.", fix: "Please contact us today." }]) });
+      const typeOf = (re) => (c4.items.find((x) => re.test(x.quote || "")) || {}).type;
+      assert.strictEqual(typeOf(/Juvederm/), "capitalization");
+      assert.strictEqual(typeOf(/reduces/), "grammar");
+      assert.strictEqual(typeOf(/dental/), "name");
+      assert.strictEqual(typeOf(/contactl/), "spelling");
+    });
+    await t("a quote the page does not contain is dropped as invented", () => {
+      assert.strictEqual(of("grammar").length, 0);
+    });
+    await t("a fix that only respells the business name is left to the business-name check", () => {
+      assert.strictEqual(of("name").length, 0, JSON.stringify(of("name")));
+    });
+    await t("a misspelt page address and one name spelled two ways are found", () => {
+      assert.strictEqual(of("address")[0].fix, "treatments");
+      assert.deepStrictEqual(of("two-spellings")[0].spellings.map((s) => s.word).sort(), ["Kelley", "Kelly"]);
+    });
+    await t("the comment groups items by kind with page links, quotes and Actions", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "content");
+      const job = { payload: { liveUrl: site }, draftId: "x", contentCheck: { ...c, name: "Beauty Co" },
+        prTasks: [{ label: "Spelling", status: "fail", detail: "" }, { label: "Page audit", status: "fail", detail: "" }],
+        prFindings: [{ task: "spelling", page: site + "/", fix: "proposed", message: "x" }] };
+      const { text, verdict } = S.checklistItemReport(job, item);
+      const NL = String.fromCharCode(10);
+      assert.strictEqual(verdict, "Needs attention");
+      assert.ok(text.startsWith("Spelling & Content - Typos, Placeholder & Wrong Content Check: Needs attention"), text);
+      assert.ok(text.includes(['"Lorem ipsum dolor sit amet, consectetur adipiscing elit."', "Footer (every page)"].join(NL)), text);
+      assert.ok(text.includes('"Kelly" / "Kelley"') || text.includes('"Kelley" / "Kelly"'), text);
+      assert.ok(/Action: If "Kell(e)?y" is right, correct "Kell(e)?y" where it appears above\./.test(text), text);
+      assert.ok(text.includes(["Home", `Page: ${site}/`].join(NL)) && text.includes('"We recieve guests in Raleigh." → "We receive guests in Raleigh." (spelling)'), text);
+      assert.ok(text.includes("Page address: /summer-sale-on-treeatments/ - \"treeatments\" → \"treatments\""), text);
+      // Three levels: must fix, should fix (both listed), minor polish (counted only).
+      assert.ok(text.indexOf("MUST FIX BEFORE LAUNCH") < text.indexOf("SHOULD FIX") && text.indexOf("SHOULD FIX") < text.indexOf("MINOR POLISH (counts only)"), text);
+      assert.ok(text.indexOf("Placeholder text (1)") < text.indexOf("SHOULD FIX") && text.indexOf("Spelling mistakes (1)") > text.indexOf("SHOULD FIX"), text);
+      assert.ok(text.includes("Website pages: 2 dashes, 1 word typed twice (on 1 page)"), text);
+      assert.ok(!text.includes("(word typed twice)") && !text.includes("Replace each dash"), "minor items are counted, not listed");
+      assert.ok(!/What happens next|Changes:/.test(text));
+      assert.match(item.fix, /^Nothing is changed automatically\./);
+      assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Spelling & Content Review", "84981"]])).rename, true);
+    });
+  }
+  console.log("\nImages: report only, the team's rules");
+  {
+    const site = "https://prodteam.gogroth.com";
+    const U = site + "/app/uploads/";
+    const shell = (body) => `<html><head><title>x</title><link rel="stylesheet" href="/app/uploads/elementor/css/post-47.css?ver=1"></head><body><header class="elementor elementor-47 elementor-location-header"><img src="${U}logo.svg" alt=""></header>${body}<footer class="elementor elementor-430 elementor-location-footer"></footer></body></html>`;
+    const pages = {
+      "/": shell(`<img src="${U}IMG_4545-4.webp"><img src="${U}hero-beautyco-in-raleigh-nc-1024x683.webp"><div style="background-image: url(&quot;${U}BOTOX-zo-skin-health.png&quot;)"></div>`),
+      "/services/botox/": shell(`<img src="${U}botox-injection-beautyco-in-raleigh-nc.webp"><img src="${U}botox-beautyco.webp"><img src="https://btyco.com/wp-content/uploads/old.webp">`),
+      "/a-post/": shell(`<img src="${U}02600A_UVActive_e603d988-1c8e-4434-808f.jpg"><img src="${U}lips-at-spaluxe-in-georgetown-tx.webp"><img src="${U}placeholder.png"><img src="${U}gone.webp">`),
+      "/app/uploads/elementor/css/post-47.css": `.elementor-47 .x{background-image:url("${U}Kelly-At-BeautyCo-In-Raleigh-NC.webp")}`,
+    };
+    const docs = [{ kind: "page", name: "Home", path: "/" }, { kind: "service", name: "Botox", path: "/services/botox/" }, { kind: "blog", name: "A Post", path: "/a-post/" }];
+    const probe = async (u) => /gone/.test(u) ? { ok: false, status: 404 } : /zo-skin/.test(u) ? { ok: true, bytes: 858 * 1024, w: 3000, h: 2000 } : { ok: true, bytes: 90 * 1024, w: 1200, h: 800 };
+    const c = await S.checkImages(docs, site, { name: "Beauty Co", cities: ["Raleigh"], liveHost: "btyco.com" }, { getPage: async (u) => pages[new URL(u).pathname] ?? null, probe });
+    const by = (f) => c.images.find((im) => im.file.startsWith(f));
+    const rules = (f) => (by(f) || { problems: [] }).problems.map((p) => p.rule).sort();
+    await t("img tags, inline backgrounds and backgrounds in Elementor's style files are all found", () => {
+      assert.ok(by("BOTOX-zo-skin-health") && by("BOTOX-zo-skin-health").kind === "background");
+      assert.ok(by("Kelly-At-BeautyCo") && by("Kelly-At-BeautyCo").kind === "background", c.images.map((i) => i.file).join(", "));
+    });
+    await t("size over 150 KB, over 2200 px and PNG are flagged; a logo may be .svg", () => {
+      assert.deepStrictEqual(rules("BOTOX-zo-skin-health").filter((r) => ["size", "pixels", "format"].includes(r)), ["format", "pixels", "size"]);
+      assert.deepStrictEqual(rules("logo"), []);
+    });
+    await t("camera names, a 1/2/3 ending, codes, broken, other-site, placeholder and another client's city are flagged", () => {
+      assert.ok(rules("IMG_4545").includes("camera") && rules("IMG_4545").includes("suffix"), rules("IMG_4545").join());
+      assert.ok(rules("02600A").includes("gibberish") && rules("02600A").includes("format"));
+      assert.ok(rules("gone").includes("broken"));
+      assert.ok(rules("old").includes("external") && /client's current website/.test(by("old").problems.find((p) => p.rule === "external").why));
+      assert.ok(rules("placeholder").includes("placeholder"));
+      assert.ok(rules("lips-at-spaluxe").includes("other-client"), rules("lips-at-spaluxe").join());
+    });
+    await t("another business named \"by\" in a file name is caught; a maker's name is not", () => {
+      const ctx = { name: "Beauty Co", bizWords: ["beauty", "co"], bizFlat: "beautyco", cities: ["raleigh"] };
+      const why = (f) => S.imageNameProblems(f, ctx).filter((p) => p.rule === "other-client").map((p) => p.why);
+      assert.deepStrictEqual(why("Kybella-by-Midtown-Skin-DBA-Beauty-Co-in-Mercantile-Dr-Suite-100-Raleigh-NC.jpg"), ["names another business, \"Midtown Skin\", alongside Beauty Co"]);
+      assert.deepStrictEqual(why("Botox-by-Glow-Spa-in-Raleigh-NC.webp"), ["names the business \"Glow Spa\" - not Beauty Co"]);
+      assert.deepStrictEqual(why("RetaXome-by-Hydrinity-scaled-1.webp"), []);
+      assert.deepStrictEqual(why("Hydrafacial-Treatment-by-Beauty-CO-in-Raleigh-NC.webp"), []);
+    });
+    await t("the SOP name format and name style are not checked; WordPress size copies are judged by their own name", () => {
+      assert.deepStrictEqual(rules("botox-injection-beautyco-in-raleigh-nc"), []);
+      assert.deepStrictEqual(rules("hero-beautyco-in-raleigh-nc"), [], "the -1024x683 size copy is WordPress's, not a 1/2/3 ending");
+      assert.deepStrictEqual(rules("botox-beautyco"), [], "no location is fine now");
+      assert.deepStrictEqual(rules("Kelly-At-BeautyCo"), [], "capitals are fine now");
+    });
+    await t("the comment lists must-fix and should-fix images with an Action", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "images");
+      const job = { payload: { liveUrl: site }, draftId: "x", imageCheck: c, prTasks: [{ label: "Image naming", status: "fail", detail: "" }, { label: "Image format + weight", status: "fail", detail: "" }],
+        prFindings: [{ task: "image-naming", page: site + "/", fix: "proposed", message: "x" }] };
+      const { text, verdict } = S.checklistItemReport(job, item);
+      assert.strictEqual(verdict, "Needs attention");
+      assert.ok(text.startsWith("Image Optimization - Size, Format, Dimensions & Naming Check: Needs attention"), text.slice(0, 120));
+      assert.ok(text.indexOf("MUST FIX BEFORE LAUNCH") < text.indexOf("gone.webp") && text.indexOf("gone.webp") < text.indexOf("SHOULD FIX"), text);
+      // One line per image, grouped by problem, one Action per group.
+      assert.ok(text.includes(`Over 150 KB (1)\nBOTOX-zo-skin-health.png (background) - 858 KB (limit 150 KB) - Home - ${site}/\nAction: Compress each under 150 KB.`), text);
+      assert.ok(text.includes("Not .webp (") && text.includes("Bad file names ("), text);
+      assert.ok(!text.includes("MINOR POLISH") && !text.includes("SOP format"), text);
+      assert.ok(!/What happens next|Changes:/.test(text));
+      assert.match(item.fix, /^Nothing is changed automatically\./);
+      assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Image Optimization", "84982"]])).rename, true);
+    });
+  }
+  console.log("\nFavicon: the SOP's two steps, on every page");
+  {
+    const site = "https://prodteam.gogroth.com";
+    const ICON = "https://prodteam.gogroth.com/wp-content/uploads/2026/08/favicon.png";
+    const head = (extra) => `<html><head><title>x</title><link rel="icon" href="${ICON}" sizes="32x32" /><link rel="icon" href="${ICON}" sizes="192x192" />${extra}</head><body><p>Hi</p></body></html>`;
+    const SC = `<link rel="shortcut icon" href="/wp-content/uploads/2026/08/favicon.png">`;
+    const docs = [{ kind: "page", name: "Home", path: "/" }, { kind: "service", name: "Botox", path: "/botox/" }, { kind: "blog", name: "A Post", path: "/a-post/" }];
+    const raw = async () => ({ status: 302, location: ICON });
+    const probe = async () => ({ ok: true, w: 48, h: 48, bytes: 1200 });
+    const run = (pages, pr) => S.checkFavicon(docs, site, { getPage: async (u) => pages[new URL(u).pathname] ?? null, probe: pr || probe, getRaw: raw });
+    const done = await run({ "/": head(SC), "/botox/": head(SC), "/a-post/": head(SC) });
+    const missing = await run({ "/": head(""), "/botox/": head(""), "/a-post/": head(SC) });
+    const squashed = await run({ "/": head(""), "/botox/": head(""), "/a-post/": head("") }, async () => ({ ok: true, w: 40, h: 50 }));
+    await t("a 48 x 48 Site Icon and the shortcut-icon line on every page pass", () => {
+      assert.deepStrictEqual(done.siteIcon.problems, []);
+      assert.strictEqual(done.siteIcon.path, "/wp-content/uploads/2026/08/favicon.png");
+      assert.strictEqual(done.shortcut.on, 3);
+      assert.deepStrictEqual(done.shortcut.missing, []);
+      assert.ok(done.ico.ok);
+    });
+    await t("pages without the shortcut-icon line are listed; a non-square icon is a Site Icon problem", () => {
+      assert.deepStrictEqual(missing.shortcut.missing.map((p) => p.name), ["Home", "Botox"]);
+      assert.ok(/not square/.test(squashed.siteIcon.problems.join(" ")), squashed.siteIcon.problems.join(" "));
+    });
+    await t("the fix writes the snippet the way the tested one was built, and only once", () => {
+      const os = require("os"), fs = require("fs"), path = require("path");
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "fav-"));
+      const GP = require("./gitops-prerelease");
+      const code = S.faviconSnippetCode("/wp-content/uploads/2026/08/favicon.png");
+      const r = GP.fixFaviconSnippet(root, code);
+      assert.deepStrictEqual(r.changed, ["resources/cpt/elementor_snippet/favicon-code/cpt.json"]);
+      const j = JSON.parse(fs.readFileSync(path.join(root, "resources/cpt/elementor_snippet/favicon-code/cpt.json"), "utf8"));
+      assert.strictEqual(j.status, "publish");
+      assert.deepStrictEqual(j.meta._elementor_conditions, ["include/general"]);
+      assert.strictEqual(j.meta._elementor_location, "elementor_head");
+      assert.strictEqual(j.meta._elementor_priority, "10");
+      assert.strictEqual(j.meta._elementor_code, '<link rel="shortcut icon" href="/wp-content/uploads/2026/08/favicon.png">');
+      assert.strictEqual(GP.fixFaviconSnippet(root, code).existing, true, "a second run changes nothing");
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "favicon");
+    const report = (fc, extra) => S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", faviconCheck: fc, prFindings: [], ...extra }, item);
+    await t("the comment: passed, fixed and confirmed, or the steps for a person", () => {
+      const pass = report(done, { prTasks: [{ label: "Favicon", status: "pass", detail: "" }] });
+      assert.strictEqual(pass.verdict, "Pass");
+      assert.ok(pass.text.startsWith("Favicon - Site Icon & Search Results Check: Passed"), pass.text);
+      assert.ok(pass.text.includes(`On all 3 pages: ${SC}`), pass.text);
+      const fixed = report(missing, { prTasks: [{ label: "Favicon", status: "fixed", detail: "" }], faviconFix: { code: SC, checked: 3, missing: [] } });
+      assert.ok(fixed.text.includes('Added by this run: the "Favicon Code" snippet') && fixed.text.includes("Confirmed after the deploy: the line is on 3 pages checked"), fixed.text);
+      // prodteam, 3 Oct: merged, then g99-control rolled the release back.
+      const refused = report(missing, { prTasks: [{ label: "Favicon", status: "fixed", detail: "" }], faviconFix: { code: SC },
+        deployRejected: "the control plugin rejected 0c75a76b: Verification failed (1 issue(s)); rolling back." });
+      assert.strictEqual(refused.verdict, "Not live");
+      assert.ok(refused.text.includes("but the site did not apply the update (Verification failed (1 issue(s)); rolling back.), so it is not live.") && !refused.text.includes("Confirmed after the deploy"), refused.text);
+      const todo = report(squashed, { prTasks: [{ label: "Favicon", status: "fail", detail: "" }] });
+      assert.ok(todo.text.includes("Not added automatically: fix the Site Icon first."), todo.text);
+      assert.ok(todo.text.includes("Missing on every page (3)."), todo.text);
+      assert.ok(todo.text.includes("Action: In WordPress > Elementor > Custom Code > Add New: Location <head>, Priority 10, paste"), todo.text);
+      assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Favicon", "84983"]])).rename, true);
+    });
+  }
+  console.log("\nSocial sharing image: the home page shares the logo");
+  {
+    const site = "https://prodteam.gogroth.com";
+    const page = (og) => `<html><head><title>x</title>${og ? `<meta property="og:image" content="${og}" />` : ""}</head><body></body></html>`;
+    const chk = (og, pr) => S.checkSocialImage(site, { getPage: async () => page(og), probe: async () => pr });
+    const none = await chk("", null);
+    const svg = await chk(site + "/wp-content/uploads/logo.svg", { ok: true, w: 300, h: 100 });
+    const small = await chk(site + "/wp-content/uploads/hero.jpg", { ok: true, w: 400, h: 200 });
+    const good = await chk(site + "/wp-content/uploads/beauty-co-logo-social-share.png", { ok: true, w: 1200, h: 630 });
+    await t("no image, an SVG, or one under 600 x 315 is a problem; a 1200 x 630 logo card passes", () => {
+      assert.ok(/no sharing image/.test(none.problems[0]));
+      assert.ok(/SVG or GIF/.test(svg.problems[0]));
+      assert.ok(/smaller than 600 x 315/.test(small.problems[0]));
+      assert.deepStrictEqual(good.problems, []);
+      assert.strictEqual(good.logo, true);
+    });
+    await t("the fix sets the card as the home page's Rank Math Facebook and Twitter image, not its featured image", () => {
+      const os = require("os"), fs = require("fs"), path = require("path");
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "share-"));
+      fs.mkdirSync(path.join(root, "resources/pages/home"), { recursive: true });
+      fs.writeFileSync(path.join(root, "resources/pages/home/resource.json"), JSON.stringify({ git_id: "page-home-34", slug: "home" }, null, 4));
+      fs.writeFileSync(path.join(root, "resources/pages/home/seo.json"), JSON.stringify({ schema_version: 1, provider: "rank_math", fields: { rank_math_title: "Home" } }, null, 4));
+      const GP = require("./gitops-prerelease");
+      const card = { buf: Buffer.from("PNGDATA"), ref: "beauty-co-logo-social-share", file: "beauty-co-logo-social-share.png", alt: "Beauty Co logo", logoRef: "main-logo" };
+      const pages = [{ slug: "home", dir: "home", front: true }];
+      const r = GP.fixHomeShareImage(root, pages, card);
+      assert.ok(r.changed.includes("resources/pages/home/seo.json") && r.changed.includes("resources/media/beauty-co-logo-social-share.png"), r.changed.join());
+      const seo = JSON.parse(fs.readFileSync(path.join(root, "resources/pages/home/seo.json"), "utf8"));
+      assert.strictEqual(seo.fields.rank_math_facebook_image_id, "media:beauty-co-logo-social-share");
+      assert.strictEqual(seo.fields.rank_math_twitter_image_id, "media:beauty-co-logo-social-share");
+      assert.strictEqual(seo.fields.rank_math_title, "Home", "other SEO fields are kept");
+      assert.ok(!JSON.parse(fs.readFileSync(path.join(root, "resources/pages/home/resource.json"), "utf8")).featured_image, "the featured image is not touched");
+      assert.strictEqual(GP.fixHomeShareImage(root, pages, card).existing, true, "a second run changes nothing");
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    await t("the comment: fixed and confirmed, or what a person should do", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "social");
+      const fixed = S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", prFindings: [], socialCheck: none,
+        socialFix: { ref: "beauty-co-logo-social-share", seen: site + "/wp-content/uploads/beauty-co-logo-social-share.png", confirmed: true },
+        prTasks: [{ label: "Social sharing image", status: "fixed", detail: "" }] }, item);
+      assert.ok(fixed.text.startsWith("Social Sharing Image - Home Page Logo Check: Fixed"), fixed.text);
+      assert.ok(fixed.text.includes("Confirmed after the deploy: the home page shares beauty-co-logo-social-share.png"), fixed.text);
+      const pass = S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", prFindings: [], socialCheck: good, prTasks: [{ label: "Social sharing image", status: "pass", detail: "" }] }, item);
+      assert.ok(pass.text.includes("Correct: the site's logo is the sharing image."), pass.text);
+      assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Social Sharing Image", "84984"]])).rename, true);
+    });
+  }
+  console.log("\nCustom 404: what wrong links show, report only");
+  {
+    const site = "https://prodteam.gogroth.com";
+    const shell = (body, cls = "error404") => `<html><head><title>Page Not Found | Beauty Co</title></head><body class="${cls}"><header class="elementor elementor-47 elementor-location-header"><a href="${site}/">Logo</a></header><div data-elementor-type="wp-page" data-elementor-id="707">${body}</div><footer class="elementor elementor-430 elementor-location-footer">f</footer></body></html>`;
+    const good = shell(`<h2>404 - Page Not Found</h2><a href="${site}">Home</a>`);
+    const lorem = shell(`<h2>Oops</h2><p>Lorem ipsum dolor sit amet, consectetur adipiscing elit.</p>`);
+    const run = (fn) => S.checkNotFound(site, { tag: "t", get: async (u) => (u.endsWith("/custom-404/") ? { status: 404, location: "", html: good } : fn(u)) });
+    const ok = await run(() => ({ status: 404, location: "", html: good }));
+    const redirect = await run(() => ({ status: 301, location: site + "/", html: "" }));
+    const soft = await run(() => ({ status: 200, location: "", html: good.replace("error404", "page") }));
+    const bad = await run(() => ({ status: 404, location: "", html: lorem }));
+    await t("three wrong addresses answering 404 with a branded page and a Home link pass", () => {
+      assert.strictEqual(ok.rows.length, 3);
+      assert.ok(ok.rows.every((r) => r.status === 404 && r.header && r.footer && r.home));
+      assert.deepStrictEqual(S.notFoundProblems(ok), []);
+      assert.strictEqual(ok.rows[0].how, "a page built in Elementor (served by a 404 plugin)");
+      assert.ok(ok.sopPage.exists);
+    });
+    await t("a redirect to the home page or a 200 page is not a 404; no Home link and Lorem ipsum are flagged", () => {
+      assert.ok(/redirect/.test(S.notFoundProblems(redirect)[0].why), JSON.stringify(S.notFoundProblems(redirect)));
+      assert.ok(/answer 200/.test(S.notFoundProblems(soft)[0].why), JSON.stringify(S.notFoundProblems(soft)));
+      const p = S.notFoundProblems(bad).map((x) => x.rule).sort();
+      assert.deepStrictEqual(p, ["home", "placeholder"]);
+      assert.strictEqual(bad.rows[0].placeholders.length, 1, "one Lorem ipsum sentence, quoted once");
+    });
+    await t("the comment says how the site answers, then the page, then what to do", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "notfound");
+      const r = S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", notFoundCheck: bad, prFindings: [], prTasks: [{ label: "Custom 404", status: "fail", detail: "" }] }, item);
+      assert.strictEqual(r.verdict, "Needs attention");
+      assert.ok(r.text.startsWith("Custom 404 Page - Wrong Links & Not Found Page Check: Needs attention"), r.text);
+      assert.ok(r.text.includes(`${site}/services/g99-missing-t/ - 404, shows the 404 page`), r.text);
+      assert.ok(r.text.includes("Action: Add a \"Home\" button to the 404 page."), r.text);
+      assert.match(item.fix, /^Nothing is changed automatically\./);
+      assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Custom 404 Page", "84985"]])).rename, true);
+    });
+  }
+  console.log("\nTheme conventions: Call Now, booking ID, blog link colour");
+  {
+    const site = "https://prodteam.gogroth.com";
+    const mk = ({ cnb, blvd, kitLink, custom }) => {
+      const css = `.elementor-kit-4{--e-global-color-primary:#2C2C2C;--e-global-color-secondary:#D0A990;--e-global-color-accent:#D0A990;}${kitLink ? `.elementor-kit-4 a{color:${kitLink};}` : ""}`;
+      const head = `<head><title>x</title><link rel="stylesheet" href="/app/uploads/elementor/css/post-4.css?ver=1">${custom ? `<style id="wp-custom-css">.entry-content a{color:${custom}}</style>` : ""}</head>`;
+      const home = `<html>${head}<body class="home elementor-kit-4"><header class="elementor elementor-47 elementor-location-header"><a href="tel:984-222-0026">(984) 222-0026</a></header>${cnb ? `<a aria-label="Call Now Button" href="tel:${cnb}" id="callnowbutton" class="call-now-button">Call</a>` : ""}<p><a href="tel:984-222-0026">Call</a> ${blvd ? `<a href="https://www.joinblvd.com/b/beautyco/widget" ${blvd === "ok" ? 'id="blvd_booking"' : ""} class="elementor-button">Book</a>` : `<a href="https://beautycoraleigh.myaestheticrecord.com/online-booking">Book</a>`}</p></body></html>`;
+      const post = `<html>${head}<body class="single-post elementor-kit-4"><p>Read <a href="/x/">more</a></p></body></html>`;
+      return async (u) => /post-4\.css/.test(u) ? css : /\/a-post\/$/.test(u) ? post : home;
+    };
+    const docs = [{ kind: "page", name: "Home", path: "/" }, { kind: "blog", name: "A Post", path: "/a-post/" }];
+    const run = (o, cnb) => { const g = mk(o); return S.checkThemeConventions(docs, site, { getPage: g, getRendered: g, cnb }); };
+    const good = await run({ cnb: "984-222-0026", blvd: null, kitLink: "var( --e-global-color-accent )" }, { active: true, number: "984-222-0026", display: "MOBILE_ONLY", colour: "#d0a990", iconColour: "#ffffff", position: "left" });
+    const bad = await run({ cnb: "9848332893", blvd: "missing", kitLink: null });
+    await t("Call Now dialling the site's number, no Boulevard, and accent-coloured blog links pass", () => {
+      assert.ok(good.callNow.ok && good.callNow.dials === "(984) 222-0026");
+      assert.deepStrictEqual(good.booking.providers.map((p) => p.name), ["Aesthetic Record"]);
+      assert.strictEqual(good.blogLinks.colour, "#D0A990");
+      assert.strictEqual(good.blogLinks.brandName, "Secondary");
+      assert.deepStrictEqual(S.themeProblems(good), []);
+    });
+    await t("a wrong Call Now number, a Boulevard button without blvd_booking, and theme-default blog links are flagged", () => {
+      assert.deepStrictEqual(S.themeProblems(bad).map((p) => p.part).sort(), ["bloglinks", "booking", "callnow"], JSON.stringify(S.themeProblems(bad)));
+      assert.ok(/dials \(984\) 833-2893, but the site's phone number is \(984\) 222-0026/.test(S.themeProblems(bad).find((p) => p.part === "callnow").why));
+      assert.strictEqual(bad.blogLinks.themeDefault, true);
+      assert.ok(bad.booking.missingId.length >= 1);
+    });
+    await t("the comment: one block per SOP; no Boulevard says so in the SOP's words", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "theme");
+      const r = S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", themeCheck: good, prFindings: [], prTasks: [{ label: "Call Now", status: "pass" }, { label: "BLVD button ID", status: "pass" }, { label: "Blog link colour", status: "pass" }] }, item);
+      assert.strictEqual(r.verdict, "Pass");
+      assert.ok(r.text.startsWith("Growth99 Theme Conventions - Call Now, Booking & Blog Links Check: Passed"), r.text);
+      assert.ok(r.text.includes("No Boulevard.") && r.text.includes("Correct: the Secondary brand colour."), r.text);
+      assert.ok(r.text.includes("Plugin settings: active, number (984) 222-0026, shows on phones only, left corner, button colour #D0A990, icon colour #FFFFFF."), r.text);
+      assert.deepStrictEqual(S.themeProblems({ ...good, callNow: { ...good.callNow, settings: { ...good.callNow.settings, active: false } } }).map((p) => p.part), ["callnow"]);
+      // SOP: brand colours and the left corner.
+      const off = S.themeProblems({ ...good, callNow: { ...good.callNow, settings: { ...good.callNow.settings, colour: "#00ff00", position: "right" } } }).map((p) => p.why).join(" ");
+      assert.ok(/button colour is #00FF00, not a brand colour/.test(off) && /left corner/.test(off), off);
+      assert.ok(!item.labels.includes("Blog sidebar widget"), "the blog sidebar is no longer checked");
+      assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Growth99 Theme Conventions", "84986"]])).rename, true);
+    });
+  }
+  console.log("\nPageSpeed: the SOP's audit, pass mark 70 phone / 90 everything else");
+  {
+    const audits = {
+      "image-delivery-insight": { score: 1, details: { items: [] } },
+      "third-parties-insight": { score: 1, details: { items: [{ entity: "Google Tag Manager", transferSize: 507 * 1024, mainThreadTime: 529 }, { entity: "Tiny", transferSize: 2000, mainThreadTime: 3 }] } },
+      "render-blocking-insight": { score: 0, displayValue: "Est savings of 3,010 ms", details: { items: [{ url: "https://x.com/a.css", wastedMs: 2029 }, { url: "https://x.com/b.css", wastedMs: 1249 }] } },
+      "unused-javascript": { score: 0.5, displayValue: "Est savings of 796 KiB", details: { items: [{ url: "https://g.com/r.js" }, { url: "https://g.com/r.js" }, { url: "https://g.com/t.js" }] } },
+      "cache-insight": { score: 0, displayValue: "Est savings of 451 KiB", details: { items: new Array(69).fill({ url: "u" }) } },
+    };
+    const areas = S.psiAreas(audits);
+    await t("the four SOP areas come out of Google's audits, heaviest first, with Google's own total", () => {
+      assert.deepStrictEqual(areas.images, []);
+      assert.deepStrictEqual(areas.third.map((x) => x.name), ["Google Tag Manager"], "a script with no real cost is left out");
+      assert.strictEqual(areas.blocking[0].ms, 2029);
+      assert.strictEqual(areas.blockingSaving, "Est savings of 3,010 ms");
+      const ujs = areas.other.find((x) => x.what === "Unused JavaScript");
+      assert.deepStrictEqual(ujs.top, ["https://g.com/r.js", "https://g.com/t.js"], "examples are not repeated");
+      assert.ok(areas.other.some((x) => /no browser caching/.test(x.what) && /69 files/.test(x.detail)));
+    });
+    await t("pass mark: phone performance 70+, everything else 90+, SEO not judged", () => {
+      const ok = { ok: true, strategy: "mobile", scores: { performance: 72, accessibility: 94, bestPractices: 92, seo: 66 }, areas };
+      assert.deepStrictEqual(S.psiFailing(ok), []);
+      const slowPhone = { ...ok, scores: { ...ok.scores, performance: 53 } };
+      assert.deepStrictEqual(S.psiFailing(slowPhone).map((f) => f.key), ["performance"]);
+      const desk = { ok: true, strategy: "desktop", scores: { performance: 72, accessibility: 94, bestPractices: 92, seo: 66 }, areas };
+      assert.deepStrictEqual(S.psiFailing(desk).map((f) => [f.key, f.need]), [["performance", 90]]);
+      assert.strictEqual(S.findingsPageSpeed([ok]).length, 0, "the review areas do not fail the check on their own");
+    });
+    await t("the comment: scores with links, then the four areas with Actions", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "pagespeed");
+      const runs = [{ ok: true, strategy: "mobile", reportUrl: "https://pagespeed.web.dev/report?url=x&form_factor=mobile", scores: { performance: 53, accessibility: 94, bestPractices: 92, seo: 66 }, areas },
+        { ok: true, strategy: "desktop", reportUrl: "https://pagespeed.web.dev/report?url=x&form_factor=desktop", scores: { performance: 72, accessibility: 94, bestPractices: 92, seo: 66 }, areas }];
+      const F = S.findingsPageSpeed(runs);
+      const r = S.checklistItemReport({ payload: { liveUrl: "https://prodteam.gogroth.com" }, draftId: "x", pageSpeed: runs, prFindings: F, prTasks: [{ label: "PageSpeed", status: F.length ? "fail" : "pass" }] }, item);
+      assert.strictEqual(r.verdict, "Needs attention");
+      assert.ok(r.text.startsWith("PageSpeed - Mobile & Desktop Performance Check: Needs attention"), r.text);
+      assert.ok(r.text.includes("Phone: Performance 53 (below 70), Accessibility 94, Best Practices 92, SEO 66"), r.text);
+      assert.ok(r.text.includes("Computer: Performance 72 (below 90)"), r.text);
+      assert.ok(r.text.includes("Report: https://pagespeed.web.dev/report?url=x&form_factor=mobile"), r.text);
+      assert.ok(r.text.includes("(Google estimates: 3,010 ms could be saved)"), r.text);
+      assert.ok(r.text.includes("1. Large images\nNone flagged."), r.text);
+      assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: PageSpeed (Mobile & Desktop)", "84987"]])).rename, true);
+    });
+  }
+  console.log("\nWooCommerce: store setup and order emails, shops only");
+  {
+    const os = require("os"), fs = require("fs"), path = require("path");
+    const GP = require("./gitops-prerelease");
+    const mkRoot = (options, plugins, products) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "woo-"));
+      fs.mkdirSync(path.join(root, "resources"), { recursive: true });
+      if (options) fs.writeFileSync(path.join(root, "resources/plugin-settings.json"), JSON.stringify({ plugins: { woocommerce: { options } } }));
+      fs.writeFileSync(path.join(root, "resources/extensions.json"), JSON.stringify({ plugins }));
+      for (let i = 0; i < products; i++) fs.mkdirSync(path.join(root, "resources/products", "p" + i), { recursive: true });
+      return root;
+    };
+    const opts = { woocommerce_default_country: "US:NC", woocommerce_store_address: "", woocommerce_store_city: "", woocommerce_store_postcode: "",
+      woocommerce_enable_signup_and_login_from_checkout: "no", woocommerce_registration_generate_password: "yes", woocommerce_enable_guest_checkout: "yes",
+      woocommerce_calc_taxes: "no", woocommerce_allowed_countries: "all", woocommerce_ship_to_countries: "",
+      woocommerce_email_from_address: "growth99infra@growth99.com", woocommerce_email_base_color: "#8526ff", woocommerce_email_background_color: "#ffffff",
+      woocommerce_email_body_background_color: "#ffffff", woocommerce_email_text_color: "#1e1e1e" };
+    const shop = mkRoot(opts, [{ slug: "woocommerce", name: "WooCommerce", status: "active" }, { slug: "woocommerce-square", name: "WooCommerce Square", status: "active" }], 3);
+    const notShop = mkRoot(null, [{ slug: "elementor", name: "Elementor", status: "active" }], 0);
+    const st = GP.wooState(shop);
+    await t("a shop is recognised from the repository; a site without WooCommerce is not", () => {
+      assert.strictEqual(st.isWoo, true);
+      assert.strictEqual(st.products, 3);
+      assert.deepStrictEqual(st.paymentPlugins, [{ name: "WooCommerce Square", status: "active" }]);
+      assert.strictEqual(GP.wooState(notShop).isWoo, false);
+      assert.ok(S.PRE_RELEASE_CHECKLIST.filter((i) => i.woo).map((i) => i.key).join() === "woo-store,woo-emails");
+    });
+    const site = "https://prodteam.gogroth.com";
+    const home = `<html><head><title>x</title><link rel="stylesheet" href="/app/uploads/elementor/css/post-4.css"></head><body class="elementor-kit-4"><footer><p>1110 Mercantile Dr., Suite 100 Raleigh, NC 27609</p></footer></body></html>`;
+    const getPage = async (u) => /post-4\.css/.test(u) ? ".elementor-kit-4{--e-global-color-primary:#2C2C2C;--e-global-color-secondary:#D0A990;--e-global-color-accent:#D0A990;}" : home;
+    const noPay = async () => ({ ok: true, product: "Serum", price: "$78.00", total: "$78.00", tax: "$0.00", taxLines: [], needsShipping: false, shipping: [], payments: [], address: "Raleigh, NC 27609 US" });
+    const ws = await S.checkWooStore(st, site, { getPage, cart: noPay });
+    const we = await S.checkWooEmails({ ...st, siteName: "BeautyCo" }, site, { clientDomain: "btyco.com", businessName: "Beauty Co" }, { getPage });
+    await t("store: an empty address, no accounts at checkout and no way to pay are flagged; taxes off is only reported", () => {
+      assert.ok(ws.problems.some((p) => /address is incomplete/.test(p)));
+      assert.ok(ws.problems.some((p) => /cannot create an account during checkout/.test(p)));
+      assert.ok(ws.problems.some((p) => /no way to pay/.test(p)));
+      assert.ok(!ws.problems.some((p) => /tax/i.test(p)), "taxes are the client's choice");
+      assert.strictEqual(ws.site.postcode, "27609");
+    });
+    await t("emails: a Growth99 sender and WooCommerce's default purple are flagged", () => {
+      assert.ok(we.problems.some((p) => /growth99infra@growth99\.com, a Growth99 address/.test(p) && /info@btyco\.com/.test(p)));
+      assert.ok(we.problems.some((p) => /WooCommerce's default purple/.test(p)));
+      assert.ok(we.problems.some((p) => /"New order" emails have no recipient set/.test(p)));
+      assert.ok(!we.problems.some((p) => /sender name/.test(p)), "BeautyCo is a spelling of Beauty Co, which #4 owns");
+    });
+    await t("the two comments follow the SOPs, with Actions and the by-hand checks", () => {
+      const job = { payload: { liveUrl: site }, draftId: "x", woo: st, wooStore: ws, wooEmails: we, contentName: "Beauty Co", prFindings: [],
+        prTasks: [{ label: "WooCommerce store", status: "fail" }, { label: "WooCommerce emails", status: "fail" }] };
+      const a = S.checklistItemReport(job, S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "woo-store"));
+      assert.ok(a.text.startsWith("WooCommerce - Store, Tax, Shipping & Payments Check: Needs attention"), a.text);
+      assert.ok(a.text.includes("enter the store address as the site shows it (1110 Mercantile Dr., Suite 100 Raleigh, NC 27609)"), a.text);
+      assert.ok(a.text.includes("Taxes: off.") && a.text.includes("tax $0.00"), a.text);
+      assert.ok(a.text.includes("No shipping zones or methods are set up (WooCommerce > Settings > Shipping)"), a.text);
+      const b = S.checklistItemReport(job, S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "woo-emails"));
+      assert.ok(b.text.includes("New order: not set - goes to the WordPress admin email"), b.text);
+      assert.ok(b.text.includes("\"From\" name: BeautyCo (not set, so WooCommerce uses the site title)."), b.text);
+    });
+    fs.rmSync(shop, { recursive: true, force: true }); fs.rmSync(notShop, { recursive: true, force: true });
+  }
+  await t("a sitemap's name says what it lists", () => {
+    assert.strictEqual(S.sitemapKind("https://x.com/post-sitemap.xml"), "post");
+    assert.strictEqual(S.sitemapKind("https://x.com/product_cat-sitemap.xml"), "product");
+    assert.strictEqual(S.sitemapKind("https://x.com/wp-sitemap-posts-post-1.xml"), "post");
+    assert.strictEqual(S.sitemapKind("https://x.com/category-sitemap.xml"), "archive");
+    assert.strictEqual(S.sitemapKind("https://x.com/page-sitemap.xml"), "page");
+    assert.strictEqual(S.sitemapKind("https://x.com/astra-portfolio-sitemap.xml"), "page");
+    assert.strictEqual(S.sitemapKind("https://x.com/wp-sitemap-posts-page-1.xml"), "page");
+  });
   await t("a blog colour the run may not write is a to-do with the CSS, not 'no brand colour'", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "theme");
     const job = { payload: {}, draftId: "x",
