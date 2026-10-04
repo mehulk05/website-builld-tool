@@ -21,7 +21,7 @@ function lastChange(site) {
   const mine = siteJobs(site.siteId, JOBS);
   if (!mine.length) return null;
   const j = mine[0];
-  const what = j.editSummary || (j.payload && j.payload.prompt) || (j.type === "edit" ? "Website edit" : "Site build");
+  const what = window.G99.plain(j.editSummary) || (j.payload && j.payload.prompt) || (j.type === "edit" ? "Website edit" : "Site build");
   return { text: what, when: relTime(j.finishedAt || j.startedAt || j.createdAt), href: "/job?id=" + encodeURIComponent(j.draftId) };
 }
 

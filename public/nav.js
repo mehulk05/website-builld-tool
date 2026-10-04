@@ -554,7 +554,19 @@
     } catch (e) { toast(e.message || "Could not start the build"); }
   }
 
+  // A run's summary can quote HTML the agent edited (a table row): read it as page text,
+  // cells joined. Older runs stored it that way; new ones are written plain.
+  function plain(s) {
+    return String(s || "")
+      .replace(/<\/t[dh]>\s*<t[dh]\b[^>]*>/gi, " · ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   window.G99 = {
+    plain,
     esc, avatarColor, initials, host, thumbBg, croColor, croInk, deltaInk, relTime, toast,
     ensureAuth, getJSON, postJSON, authHeaders, IC, svg, confirm: confirmAction, buildCount, buildPagesNow,
     jobProgress, jobState, jobCost, jobStepLabel, isActiveJob, siteJobs, siteStatus,

@@ -233,7 +233,7 @@ function runBox(job, missing) {
     <div class="rl" style="color:${color}">${icon}<span class="grow">${esc(head)}</span>
       ${done ? `<span class="pill good">Done</span>` : ""}</div>
     ${running ? `<div class="sum">${esc(phaseText(job))}</div>` : ""}
-    ${job.editSummary && (done || failed) ? `<div class="sum">${esc(job.editSummary)}</div>` : ""}
+    ${job.editSummary && (done || failed) ? `<div class="sum">${esc(window.G99.plain(job.editSummary))}</div>` : ""}
     ${job.error ? `<div class="sum" style="color:var(--bad-ink)">${esc(job.error.slice(0, 160))}</div>` : ""}
     <div class="acts">
       ${waiting ? `<button class="btn warn sm" data-approve="${esc(job.draftId)}">Approve &amp; merge</button>` : ""}
