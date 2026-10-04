@@ -101,6 +101,149 @@ function knownPublicPaths(root) {
   return out;
 }
 
+// The pages a visitor can open on the new site, with the address each is served
+// at and its title: published pages and service portfolio items. Blog posts and
+// products are left out on purpose: the page check is about the site's pages
+// and service pages, the same list the onboarding team compares by hand. The
+// front page is "" so it lines up with the live site's "/".
+function sitePages(root) {
+  const uris = permalinkUris(root);
+  const front = String(siteJson(root).front_page_git_id || "");
+  const out = [];
+  for (const kind of ["pages", "astra-portfolios"]) {
+    for (const dir of subdirs(root, kind)) {
+      const r = readJson(res(root, kind, dir, "resource.json")) || {};
+      if (String(r.status || "publish") !== "publish") continue;
+      const isFront = kind === "pages" && front && String(r.git_id || "") === front;
+      const p = isFront ? "" : (publicPath(r.public_url) || uris.get(String(r.git_id || "")) || String(r.slug || dir).toLowerCase());
+      out.push({ path: p, title: String(r.title || dir), kind: kind === "pages" ? "page" : "service" });
+    }
+  }
+  return out;
+}
+
+// Every internal link on the site, with where it sits. The Internal Links check
+// used to read only href="/path" in pages, header and footer — which on a GitOps
+// site is little more than the menu, because Elementor stores page links as
+// {{SITE_URL}}/path inside widget settings (flip boxes, CTA boxes, buttons…) and
+// service pages, blog posts and products were never opened at all.
+//
+// `liveHosts` are the client's current domain(s): a link to btyco.com from the
+// beta leaves the new site, and after launch it is an internal link again — one
+// that breaks if the new site has no such page. Those are collected too.
+// Each entry: { from: { kind, name, path }, place, href, path, live }.
+const LINK_FIELDS = ["link", "button_link", "website_link", "url", "link_to", "cta_link", "link_url"];
+const PLACE_NAMES = {
+  "flip-box": "Flip box", "call-to-action": "Call-to-action box", "button": "Button", "heading": "Heading",
+  "image": "Image", "image-box": "Image box", "icon-box": "Icon box", "icon-list": "List item", "icon": "Icon",
+  "text-editor": "Text", "html": "Text", "price-table": "Price table", "slides": "Slide", "image-carousel": "Carousel image",
+  "testimonial": "Testimonial", "animated-headline": "Heading", "container": "Section", "section": "Section", "column": "Column",
+};
+function siteLinks(root, liveHosts) {
+  const lives = (liveHosts || []).map((h) => String(h || "").toLowerCase().replace(/^www\./, "")).filter(Boolean);
+  const uris = permalinkUris(root);
+  const out = [];
+  const asLink = (raw) => {
+    const h = String(raw || "").trim();
+    if (!h || /^(#|tel:|mailto:|sms:|javascript:|data:)/i.test(h) || h.startsWith("//")) return null;
+    let p = null, live = false;
+    if (h.startsWith("{{SITE_URL}}")) p = h.slice(12) || "/";
+    else if (h.startsWith("/")) p = h;
+    else {
+      let u; try { u = new URL(h); } catch (_) { return null; }
+      const host = u.hostname.toLowerCase().replace(/^www\./, "");
+      if (lives.includes(host)) live = true;
+      else if (!/\.gogro(w)?th\.com$/.test(host)) return null;   // another website: not an internal link
+      p = u.pathname + u.search;
+    }
+    p = p.split("#")[0] || "/";
+    if (/(wp-content\/uploads|\.(jpe?g|png|webp|gif|svg|mp4|pdf|css|js))(\?|$)/i.test(p)) return null;
+    return { href: h, path: p, live };
+  };
+  // `text` is the words a visitor clicks ("HydraFacial", "Book Now"): what a
+  // person searches the page for when they go to change the link.
+  const words = (v) => String(v || "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
+    .replace(/&#0*39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim().slice(0, 80);
+  const add = (from, place, raw, text) => { const l = asLink(raw); if (l) out.push({ from, place, text: words(text), ...l }); };
+  // The visible words of a widget whose link is a setting rather than an <a> in text.
+  const widgetText = (s) => words(s.text || s.button_text || s.title_text_a || s.title_text || s.title || s.heading
+    || s.description_text || (s.image && s.image.alt) || "");
+  // The front page's public_url is the bare site URL: its path is "/", not its slug.
+  const fromOf = (kind, dir, r) => {
+    const own = r.public_url ? publicPath(r.public_url) : null;
+    const p = own !== null && own !== "" ? own : own === "" ? "" : (uris.get(String(r.git_id || "")) || String(r.slug || dir));
+    return { kind, name: String(r.title || dir), path: p ? "/" + p.replace(/^\/+|\/+$/g, "") + "/" : "/" };
+  };
+  const walk = (from, els) => {
+    for (const e of els || []) {
+      const s = e.settings || {};
+      const place = PLACE_NAMES[e.widgetType || e.elType] || String(e.widgetType || e.elType || "Element").replace(/[-_]/g, " ").replace(/^./, (c) => c.toUpperCase());
+      for (const [k, v] of Object.entries(s)) {
+        if (typeof v === "string" && /href\s*=/.test(v)) {
+          for (const m of v.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+            const h = (m[1].match(/href\s*=\s*["']([^"']+)["']/i) || [])[1];
+            if (h) add(from, place === "Text" ? "Text link" : `${place} (text link)`, h, m[2]);
+          }
+        }
+        if (LINK_FIELDS.includes(k)) add(from, place, v && typeof v === "object" ? v.url : v, widgetText(s));
+        if (Array.isArray(v)) for (const it of v) if (it && typeof it === "object") for (const lk of LINK_FIELDS) {
+          const x = it[lk]; if (x) add(from, PLACE_NAMES[e.widgetType] === "List item" ? "List item" : `${place} item`, typeof x === "object" ? x.url : x, it.text || it.title || it.tab_title || "");
+        }
+      }
+      walk(from, e.elements);
+    }
+  };
+  const menus = readJson(res(root, "menus.json")) || {};
+  for (const m of menus.menus || []) {
+    for (const it of m.items || []) add({ kind: "menu", name: `Menu: ${m.name || m.slug || "menu"}`, path: "" }, "Menu item", it.url, it.title);
+  }
+  for (const [kind, label] of [["pages", "page"], ["astra-portfolios", "service"], ["posts", "blog"], ["products", "product"]]) {
+    for (const dir of subdirs(root, kind)) {
+      const r = readJson(res(root, kind, dir, "resource.json")) || {};
+      if (String(r.status || "publish") !== "publish") continue;
+      const from = fromOf(label, dir, r);
+      for (const k of ["content", "excerpt"]) if (typeof r[k] === "string") {
+        for (const m of r[k].matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+          const h = (m[1].match(/href\s*=\s*["']([^"']+)["']/i) || [])[1];
+          if (h) add(from, "Text link", h, m[2]);
+        }
+      }
+      const doc = readJson(res(root, kind, dir, "elementor.json"));
+      if (doc) walk(from, doc.elements);
+    }
+  }
+  for (const dir of subdirs(root, "templates")) {
+    const doc = readJson(res(root, "templates", dir, "elementor.json"));
+    const r = readJson(res(root, "templates", dir, "resource.json")) || {};
+    if (doc) walk({ kind: "template", name: `Template: ${String(r.title || dir)}`, path: "" }, doc.elements);
+  }
+  return out;
+}
+
+// Every published page a visitor can open, with its address: website pages,
+// service pages, blog posts and products. One entry per address — prodteam has
+// two glossary pages claiming /glossary-of-terminology/, and the address is
+// what gets checked.
+function publishedDocs(root) {
+  const uris = permalinkUris(root);
+  const front = String(siteJson(root).front_page_git_id || "");
+  const out = [], seen = new Set();
+  for (const [kind, label] of [["pages", "page"], ["astra-portfolios", "service"], ["posts", "blog"], ["products", "product"]]) {
+    for (const dir of subdirs(root, kind)) {
+      const r = readJson(res(root, kind, dir, "resource.json")) || {};
+      if (String(r.status || "publish") !== "publish") continue;
+      const isFront = kind === "pages" && front && String(r.git_id || "") === front;
+      const own = r.public_url ? publicPath(r.public_url) : null;
+      const p = isFront || own === "" ? "" : (own || uris.get(String(r.git_id || "")) || String(r.slug || dir).toLowerCase());
+      const path = p ? "/" + p.replace(/^\/+|\/+$/g, "") + "/" : "/";
+      if (seen.has(path)) continue;
+      seen.add(path);
+      out.push({ kind: label, name: String(r.title || dir), path });
+    }
+  }
+  return out;
+}
+
 // The service pages, and only those. The URL-structure rule ("a service URL
 // carries the location") was applied to every page that was not on a short
 // deny-list, so prodteam's membership page, glossary, gallery, 404 page and
@@ -123,14 +266,14 @@ function serviceEntries(root, pages) {
       items.push({ kind, dir, path: p, slug: p.split("/").pop(), title: String(r.title || dir) });
     }
   }
-  const linked = new Set();
+  const linked = new Set(), categories = new Set();
   const host = siteUrl(root);
-  const addHref = (href) => {
+  const pathOfHref = (href) => {
     let h = String(href || "");
     if (host && h.startsWith(host)) h = h.slice(host.length);
-    const p = publicPath(h.split(/[?#]/)[0]);
-    if (p) linked.add(p);
+    return publicPath(h.split(/[?#]/)[0]);
   };
+  const addHref = (href) => { const p = pathOfHref(href); if (p) linked.add(p); };
   const menus = readJson(res(root, "menus.json")) || {};
   // Items point at their parent by source_id, and a service can sit two levels
   // down (Treatments → Injectables → Botox), so the whole branch under a hub counts.
@@ -145,14 +288,22 @@ function serviceEntries(root, pages) {
       }
       return false;
     };
-    for (const it of list) if (underHub(String(it.source_id))) addHref(it.url);
+    // A menu item with items under it is a category (Treatments → Injectables →
+    // Botox), not a service: prodteam's Wellness, Laser, Injectables and Skin
+    // pages were told to end in -in-raleigh-nc.
+    const hasKids = new Set(list.map((it) => String(it.parent_source_id || 0)));
+    for (const it of list) {
+      if (!underHub(String(it.source_id))) continue;
+      if (hasKids.has(String(it.source_id))) { const p = pathOfHref(it.url); if (p) categories.add(p); }
+      else addHref(it.url);
+    }
   }
   for (const pg of pages || []) {
     if (!SERVICE_HUBS.test(String(pg.slug || ""))) continue;
     for (const m of String(pg.php || "").matchAll(/href\s*=\s*["']([^"'#?]+)["']/gi)) addHref(m[1]);
   }
   return items.filter((it) => !SERVICE_HUBS.test(it.slug) && it.slug
-    && (/^(services|treatments)\//.test(it.path) || linked.has(it.path)));
+    && (/^(services|treatments)\//.test(it.path) || (linked.has(it.path) && !categories.has(it.path))));
 }
 
 // ---- the page list -----------------------------------------------------------
@@ -311,6 +462,47 @@ function fixFavicon(root) {
   return { changed: [`${RES}/site.json`], note: `site_icon set to media:${ref}` };
 }
 
+// SOP step 2: an Elementor Custom Code snippet in <head> carrying
+// <link rel="shortcut icon" href="…">, for the icon to show in Google's results.
+// Built exactly like a snippet made in wp-admin — the code in _elementor_code, a
+// location, a priority and the Entire Website condition — because g99-control
+// writes cpt.json meta verbatim and Elementor only prints a snippet that has all
+// four (the old g99-site-js had its code in the post body and no condition, and
+// never printed). Proven on prodteam 2026-10-03: PR #301, snippet 14001, the line
+// on every page type. `code` is the whole <link> line.
+const FAVICON_SNIPPET = "favicon-code";
+function fixFaviconSnippet(root, code) {
+  const rel = `cpt/elementor_snippet/${FAVICON_SNIPPET}/cpt.json`;
+  const abs = res(root, ...rel.split("/"));
+  const cur = readJson(abs);
+  if (cur && cur.meta && cur.meta._elementor_code === code && cur.status === "publish") {
+    return { changed: [], existing: true, note: "the favicon snippet is already in the repository" };
+  }
+  const doc = cur || {
+    schema_version: 1,
+    git_id: `cpt-elementor_snippet-${FAVICON_SNIPPET}`,
+    type: "elementor_snippet",
+    slug: FAVICON_SNIPPET,
+    title: "Favicon Code",
+    content: "",
+    taxonomies: [],
+    media: [],
+  };
+  doc.status = "publish";
+  doc.meta = {
+    ...(doc.meta || {}),
+    _elementor_conditions: ["include/general"],
+    _elementor_location: "elementor_head",
+    _elementor_priority: "10",
+    _elementor_code: code,
+    _elementor_extra_options: (doc.meta && doc.meta._elementor_extra_options) || [],
+    _elementor_page_assets: (doc.meta && doc.meta._elementor_page_assets) || [],
+  };
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  writeJson(abs, doc);
+  return { changed: [`${RES}/${rel}`], note: `favicon snippet added to <head> on every page: ${code}` };
+}
+
 // ---- social sharing image ----------------------------------------------------
 // Rank Math owns Open Graph on this model. Its per-page override is
 // rank_math_facebook_image; with none set it falls back to the page's featured
@@ -435,6 +627,75 @@ function fixSocialImage(root, pages, card) {
   r.featured_image = "media:" + ref;
   writeJson(abs, r);
   return { changed: [`${RES}/pages/${st.home.dir}/resource.json`], note: `front page featured image set to media:${ref}, which Rank Math serves as og:image` };
+}
+
+// The home page's sharing image, set the way Rank Math reads it: the front page's
+// seo.json carries rank_math_facebook_image_id / rank_math_twitter_image_id as
+// "media:<ref>", which g99-control resolves to the attachment's ID and URL
+// (SeoAdapter::IMAGE_FIELDS). Unlike a featured image it changes nothing that
+// renders on the page. `card` is buildLogoShareCard's 1200 x 630 logo card.
+function fixHomeShareImage(root, pages, card) {
+  const home = (pages || []).find((p) => p.front) || (pages || []).find((p) => p.slug === "home");
+  if (!home) return { changed: [], skipped: true, note: "no front page found in resources/pages" };
+  if (!card) return { changed: [], skipped: true, note: "the site's logo could not be found or drawn, so no sharing card was made" };
+  const changed = [];
+  const fileAbs = res(root, "media", card.file);
+  if (!fs.existsSync(fileAbs) || !fs.readFileSync(fileAbs).equals(card.buf)) {
+    fs.mkdirSync(path.dirname(fileAbs), { recursive: true });
+    fs.writeFileSync(fileAbs, card.buf);
+    fs.writeFileSync(res(root, "media", card.ref + ".json"),
+      JSON.stringify({ ref: card.ref, file: card.file, alt: card.alt, caption: "" }, null, 4) + "\n");
+    changed.push(`${RES}/media/${card.file}`, `${RES}/media/${card.ref}.json`);
+  }
+  const seoAbs = res(root, "pages", home.dir, "seo.json");
+  const seo = readJson(seoAbs) || { schema_version: 1, provider: "rank_math", fields: {} };
+  seo.fields = seo.fields || {};
+  const want = "media:" + card.ref;
+  if (seo.fields.rank_math_facebook_image_id !== want || seo.fields.rank_math_twitter_image_id !== want) {
+    seo.fields.rank_math_facebook_image_id = want;
+    seo.fields.rank_math_twitter_image_id = want;
+    writeJson(seoAbs, seo);
+    changed.push(`${RES}/pages/${home.dir}/seo.json`);
+  }
+  if (!changed.length) return { changed: [], existing: true, note: "the logo card is already the home page's sharing image in the repository" };
+  return { changed, logo: true, card: card.ref, note: `the site's logo (media:${card.logoRef}) is now the home page's sharing image, as a 1200 x 630 card` };
+}
+
+// ---- WooCommerce --------------------------------------------------------------
+// Whether the site is a shop, and the store settings the repository carries:
+// plugin-settings.json holds WooCommerce's options, extensions.json the plugin
+// list, resources/products the catalogue. Tax rates, shipping zones, payment
+// connections and the per-email recipients are not exported, so the checks read
+// those off the live store or leave them to a person.
+const PAYMENT_PLUGINS = /stripe|square|paypal|woopayments|woocommerce-payments|authorize|braintree|clover|elavon|helcim|klarna|affirm|afterpay|razorpay|mollie|payment|gateway/i;
+function wooState(root) {
+  const settings = readJson(res(root, "plugin-settings.json")) || {};
+  const wc = (settings.plugins || {}).woocommerce;
+  const options = wc ? (wc.options || wc) : null;
+  const plugins = ((readJson(res(root, "extensions.json")) || {}).plugins || []);
+  const wooPlugin = plugins.find((p) => p.slug === "woocommerce");
+  const dirs = subdirs(root, "products");
+  const products = dirs.length;
+  // Virtual products never need shipping; the test cart cannot say why it needed
+  // none, so this is how the report tells "all virtual" from "no shipping set up".
+  const virtualProducts = dirs.filter((d) => ((readJson(res(root, "products", d, "product.json")) || {}).meta || {})._virtual === "yes").length;
+  const isWoo = !!(wooPlugin && wooPlugin.status === "active") || !!(options && products);
+  return {
+    isWoo, products, virtualProducts, options: options || {},
+    // WooCommerce's "From" name falls back to the site title when never saved.
+    siteName: String(siteJson(root).blogname || ""),
+    paymentPlugins: plugins.filter((p) => p.slug !== "woocommerce" && PAYMENT_PLUGINS.test(`${p.slug} ${p.name}`)).map((p) => ({ name: p.name, status: p.status })),
+  };
+}
+
+// The Call Now Button plugin's own settings (plugin-settings.json "cnb"): whether
+// it is on, the number it dials, and where it shows. null when the plugin is not
+// managed by the repository.
+function callNowSettings(root) {
+  const p = ((readJson(res(root, "plugin-settings.json")) || {}).plugins || {})["call-now-button"];
+  const cnb = p && ((p.options || p).cnb);
+  if (!cnb || typeof cnb !== "object") return null;
+  return { active: String(cnb.active) === "1", number: String(cnb.number || ""), display: String(cnb.displaymode || ""), colour: String(cnb.color || ""), iconColour: String(cnb.iconcolor || ""), position: String(cnb.appearance || "") };
 }
 
 // ---- custom 404 --------------------------------------------------------------
@@ -950,10 +1211,10 @@ module.exports = {
   RES, res, readJson, writeJson, subdirs, siteJson, siteUrl,
   readPages, chromePages, brandColor,
   mediaRefExists, findMediaRef,
-  hasFavicon, fixFavicon,
+  hasFavicon, fixFavicon, fixFaviconSnippet, fixHomeShareImage, wooState, callNowSettings,
   socialImageState, fixSocialImage, sharableMedia, pickSharingImage, findSiteLogo, mediaFile,
   notFoundTemplate, pluginOptions,
-  publicPath, knownPublicPaths, serviceEntries,
+  publicPath, knownPublicPaths, serviceEntries, sitePages, siteLinks, publishedDocs,
   writeRedirects, fixUrlStructure,
   fixSiteName, sameName, nameDocs, NAME_KINDS, siteNames, fixNamedSettings, callNowState, blogState, fixBlogLinkColor,
   hasProThemeBuilder, fix404,
