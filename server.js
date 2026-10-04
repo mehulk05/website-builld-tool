@@ -17466,6 +17466,11 @@ const PERFORM_PR_STEPS = [
 // managers and QA, not developers — so it is written for them: what the check
 // is, what "good" looks like, and what gets done when it is not. No file names,
 // settings or jargon. `what` is the one-line summary used in the full report.
+// Auto-fixes on or off (user, 2026-10-04): REPORT ONLY for now. The fixes stay
+// in the code - images (#8), favicon snippet (#9), sharing image (#10), and the
+// old-site fixes - and come back, with new ones, by setting
+// PRE_RELEASE_AUTOFIX=on. Off, the run writes nothing to the repository.
+const PRE_RELEASE_AUTOFIX = String(process.env.PRE_RELEASE_AUTOFIX || "").toLowerCase() === "on";
 const PRE_RELEASE_CHECKLIST = [
   // `formerTitles`: what the subtask was called before, so a re-run still finds
   // (and renames) the subtask an older run made instead of adding a second one.
@@ -17506,18 +17511,18 @@ const PRE_RELEASE_CHECKLIST = [
     labels: ["Spelling", "Page audit"], slugs: ["spelling", "page-audit"] },
   { key: "images", title: "Image Optimization - Size, Format, Dimensions & Naming Check", formerTitles: ["Image Optimization"],
     task: "Check that every image on the site is light, the right format, the right size and properly named.",
-    verify: "Every image on the beta site is checked - website pages, service pages, blog posts and products, the header, footer and pop-ups, and section backgrounds. Each image should be 150 KB or less, in .webp format (.svg only for logos and icons), and no more than 2200 px wide or tall. Its file name should never be a camera name (IMG_4823), a random code, only numbers, or end in a/b/c/d or 1/2/3/4. Images that do not load, load from another website, are placeholders, or carry another client's name or city are flagged first.",
-    fix: "Nothing is changed automatically. A person fixes each image listed, following its Action, and updates it on the pages that use it.",
+    verify: "Every image on the beta site is checked - website pages, service pages, blog posts and products, the header, footer and pop-ups, and section backgrounds. Each image should be 150 KB or less, in .webp format (.svg only for logos and icons), and no more than 2600 px wide or tall. Its file name should never be a camera name (IMG_4823), a random code, only numbers, or end in a/b/c/d or 1/2/3/4. Images that do not load, load from another website, are placeholders, or carry another client's name or city are flagged first.",
+    fix: !PRE_RELEASE_AUTOFIX ? "Nothing is changed automatically. A person fixes each image listed, following its Action, and updates it on the pages that use it." : "Images that are too heavy, too big, not .webp or badly named are fixed automatically: each is converted to .webp, resized to 2560 px at most and compressed under 150 KB at the best quality that fits, renamed if its name is a camera name, a random code, only numbers or ends in a/b/c - 1/2/3, and every page that uses it is switched to the new copy and checked after the deploy. An image loaded from another website is switched to this site's own copy when the media library has one. The old copies stay in the WordPress media library. Anything else is listed for a person, with its Action.",
     labels: ["Image naming", "Image format + weight"], slugs: ["image-naming", "image-format", "image-weight"] },
   { key: "favicon", title: "Favicon - Site Icon & Search Results Check", formerTitles: ["Favicon"],
     task: "Check the favicon is set the way the SOP \"Onboarding - Add Favicon\" asks, so it shows in the browser tab and in Google's search results.",
     verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products. 1) A Site Icon is set in Appearance > Site Identity: square, 48 x 48 px or larger, it loads, and every page prints it. 2) An Elementor Custom Code snippet in <head>, priority 10, Entire Website, puts <link rel=\"shortcut icon\" href=\"/wp-content/uploads/...\"> on every page, pointing at the Site Icon file. 3) /favicon.ico opens the icon.",
-    fix: "If the Custom Code line is missing and the Site Icon is right, the run adds the \"Favicon Code\" snippet and confirms it on the deployed pages. A missing or wrong Site Icon is left for a person, with the steps to fix it.",
+    fix: !PRE_RELEASE_AUTOFIX ? "Nothing is changed automatically. A person sets the Site Icon and adds the \"Favicon Code\" snippet, following the steps listed." : "If the Custom Code line is missing and the Site Icon is right, the run adds the \"Favicon Code\" snippet and confirms it on the deployed pages. A missing or wrong Site Icon is left for a person, with the steps to fix it.",
     labels: ["Favicon"], slugs: ["favicon"] },
   { key: "social", title: "Social Sharing Image - Home Page Logo Check", formerTitles: ["Social Sharing Image"],
     task: "Check the picture shown when the home page is shared is the site's logo.",
     verify: "The live home page is read the way Facebook and LinkedIn read it: it must have a sharing image that loads, is a JPG, PNG or WebP (not SVG or GIF), and is at least 600 x 315 px. It should be the site's logo.",
-    fix: "If the home page has no working sharing image, the run puts the site's logo on a 1200 x 630 card, sets it as the home page's Facebook and Twitter image in Rank Math, and confirms it on the deployed home page. A working image a person chose is left as it is.",
+    fix: !PRE_RELEASE_AUTOFIX ? "Nothing is changed automatically. A person sets the site's logo as the home page's sharing image, following the Action." : "If the home page has no working sharing image, the run puts the site's logo on a 1200 x 630 card, sets it as the home page's Facebook and Twitter image in Rank Math, and confirms it on the deployed home page. A working image a person chose is left as it is.",
     labels: ["Social sharing image"], slugs: [] },
   { key: "notfound", title: "Custom 404 Page - Wrong Links & Not Found Page Check", formerTitles: ["Custom 404 Page"],
     task: "Check that wrong or broken links show the site's own 404 page (SOP \"Onboarding - Configure 404\").",
@@ -19168,14 +19173,14 @@ async function checkContent(docs, betaUrl, ctx, ai, opts = {}) {
 // Every image visitors see — <img> tags and section backgrounds (inline and in
 // Elementor's style files) on every page, header/footer/pop-ups once. The team's
 // rules (user, 2026-10-03): at most 150 KB; .webp (an .svg only for a logo or
-// icon); at most 2200 px on either side; a name that says what it is — never a
+// icon); at most 2600 px on either side; a name that says what it is — never a
 // camera name (IMG_4823), gibberish, only numbers, or an a/b/c/d or 1/2/3/4
 // suffix; lowercase with hyphens; and per the SOP the subject, the business and
 // (on service pages) the location, in any order. Also: broken images, images
 // served from another website, placeholders, and another client's name or city
 // in a file name. Nothing is renamed or recompressed: the old fix "renamed" 78
 // files by lowercasing them.
-const IMG_LIMIT_KB = 150, IMG_LIMIT_PX = 2200;
+const IMG_LIMIT_KB = 150, IMG_LIMIT_PX = 2600;   // SOP, 2600 px from 2026-10-04 (was 2200)
 const US_STATES = new Set("al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc".split(" "));
 // The Growth99 credit in the footer is a logo too, whatever its file is called.
 const ICONISH = /(logo|g99|growth99|icon|favicon|badge|arrow|chevron|symbol|check|star|quote|social|facebook|instagram|twitter|tiktok|youtube|linkedin|google|yelp|pinterest|whatsapp|phone|email|mail|map|pin|location|close|menu|bullet|divider|shape|wave|seal|award|cert)/i;
@@ -20990,6 +20995,271 @@ async function gitopsGroomLocalMedia(resAbs, pages, businessName, facts) {
   if (tooBig > swaps.length) parts.push(`${tooBig - swaps.length} over budget and could not be re-encoded`);
   return { changed: [...new Set(changed)], swaps, renames, rows, altSeen, note: parts.join(" · ") };
 }
+// ---- image auto-fix on a GitOps site (user, 2026-10-04) ----------------------
+// The SOP: 150 KB at most, .webp, at most 2600 px on either side, at the best
+// quality that fits. Proven by hand on prodteam /test1/ (PR #307): a NEW media
+// ref and file make g99-control upload a new attachment and repoint every
+// control that names the ref. Reusing the old ref would leave WordPress holding
+// the old attachment under it. The old attachment stays in the media library:
+// removing it needs g99-control (user: skipped for now).
+//
+// The longest side is capped at 2560, inside the SOP's 2600: WordPress turns
+// any upload over 2560 px into a "-scaled" copy it re-encodes itself, which can
+// land back over 150 KB and renames the file the pages show.
+const IMG_FIX_MAX_PX = 2560;
+const IMG_FIX_SIDES = [2560, 2200, 1920, 1600, 1280, 1024];
+const IMG_FIX_QUALITY = [82, 75, 68, 60];
+// Largest side first, then the best quality under the limit: a sharp photo at
+// 2200 px beats a soft one at 2560. Returns the smallest try, flagged `over`,
+// when nothing fits.
+async function encodeImageForSop(buf) {
+  const sharp = imageCodec();
+  if (!sharp) return null;
+  const meta = await sharp(buf).metadata().catch(() => null);
+  if (!meta || !meta.width || !meta.height) return null;
+  if ((meta.pages || 1) > 1) return { animated: true };
+  const cap = Math.min(Math.max(meta.width, meta.height), IMG_FIX_MAX_PX);
+  const sides = [cap, ...IMG_FIX_SIDES.filter((s) => s < cap)];
+  let best = null;
+  for (const side of sides) {
+    for (const quality of IMG_FIX_QUALITY) {
+      const out = await sharp(buf).rotate().resize({ width: side, height: side, fit: "inside", withoutEnlargement: true })
+        .webp({ quality }).toBuffer({ resolveWithObject: true }).catch(() => null);
+      if (!out) continue;
+      const r = { buf: out.data, w: out.info.width, h: out.info.height, quality };
+      if (out.data.length <= IMG_LIMIT_KB * 1024) return r;
+      if (!best || r.buf.length < best.buf.length) best = r;
+    }
+  }
+  return best ? { ...best, over: true } : null;
+}
+// Every JSON document in the export except the media sidecars: pages, posts,
+// products, templates, Custom Code, site settings. A ref can live in any of them.
+function gitopsJsonDocs(resAbs) {
+  const mediaDir = path.resolve(resAbs, "media");
+  const out = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, e.name);
+      if (e.isDirectory()) { if (path.resolve(abs) !== mediaDir) walk(abs); continue; }
+      if (e.name.endsWith(".json")) out.push({ abs, rel: path.relative(resAbs, abs).split(path.sep).join("/") });
+    }
+  };
+  if (fs.existsSync(resAbs)) walk(resAbs);
+  return out;
+}
+// Refs used here are the logo, the Site Icon, the sharing image or a Custom Code
+// snippet: each has its own check, and .webp is not safe for all of them
+// (LinkedIn does not show a .webp sharing image).
+const IMG_FIX_SKIP_DOCS = /(^|\/)(site\.json|theme-mods\.json|seo\.json|rank-math-settings\.json)$|^cpt\//;
+const IMG_FIX_NAME_RULES = new Set(["camera", "gibberish", "numbers", "suffix"]);
+const docSlug = (rel) => (String(rel).match(/^(?:pages|posts|products)\/([^/]+)\//) || [])[1] || "";
+
+// The site's own images that break the SOP: re-encoded, renamed when the name
+// is one the report flags, and every document repointed to the new ref.
+async function gitopsOptimiseImages(resAbs, ctx = {}) {
+  const mediaDir = path.join(resAbs, "media");
+  const none = (note) => ({ changed: [], skipped: true, rows: [], left: [], note });
+  if (!fs.existsSync(mediaDir)) return none("no resources/media on this site");
+  const sharp = imageCodec();
+  if (!sharp) return none("the image library (sharp) is not installed, so images were not optimised");
+
+  const docs = gitopsJsonDocs(resAbs).map((d) => ({ ...d, text: readIf(d.abs) })).filter((d) => d.text);
+  const usedBy = new Map();
+  for (const d of docs) {
+    for (const m of d.text.matchAll(/"media:([A-Za-z0-9_.-]+)"/g)) {
+      if (!usedBy.has(m[1])) usedBy.set(m[1], new Set());
+      usedBy.get(m[1]).add(d.rel);
+    }
+  }
+  const sidecars = fs.readdirSync(mediaDir).filter((f) => f.endsWith(".json"));
+  const taken = new Set(sidecars.map((f) => f.slice(0, -5)));
+  const takenFiles = new Set(fs.readdirSync(mediaDir).filter((f) => !f.endsWith(".json")).map((f) => f.toLowerCase()));
+  // A file two sidecars point at is deleted only when both move off it.
+  const fileUsers = new Map();
+  for (const f of sidecars) {
+    try { const s = JSON.parse(readIf(path.join(mediaDir, f))); if (s && s.file) fileUsers.set(s.file, (fileUsers.get(s.file) || 0) + 1); } catch (_) { /* unreadable sidecar */ }
+  }
+  const biz = prSlugify(ctx.name || "").split("-").slice(0, 3).join("-");
+  const loc = ctx.city ? `in-${prSlugify(ctx.city)}${ctx.region ? "-" + prSlugify(ctx.region) : ""}` : "";
+  const nameDrop = new Set([...prSlugify(ctx.name || "").split("-"), ...prSlugify(ctx.city || "").split("-"), ...prSlugify(ctx.region || "").split("-")].filter(Boolean));
+
+  const rows = [], left = [], renames = [], changed = [];
+  for (const [ref, rels] of [...usedBy.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const sideAbs = path.join(mediaDir, ref + ".json");
+    const sideText = readIf(sideAbs);
+    let side = null;
+    try { side = JSON.parse(sideText); } catch (_) { continue; }
+    if (!side || !side.file) continue;
+    const fileAbs = path.join(mediaDir, side.file);
+    const ext = path.extname(side.file).slice(1).toLowerCase();
+    if (ext === "svg") continue;                       // logos and icons: the report judges these
+    const pages = [...rels];
+    const page = pages.find((r) => docSlug(r)) || pages[0];
+    if (!fs.existsSync(fileAbs)) { left.push({ file: side.file, ref, page, why: "the file is missing from the repository" }); continue; }
+    const buf = fs.readFileSync(fileAbs);
+    const meta = await sharp(buf).metadata().catch(() => null);
+    const w = (meta && meta.width) || 0, h = (meta && meta.height) || 0;
+    const why = [];
+    if (ext !== "webp") why.push("format");
+    if (buf.length > IMG_LIMIT_KB * 1024) why.push("size");
+    if (w > IMG_LIMIT_PX || h > IMG_LIMIT_PX) why.push("pixels");
+    const badName = imageNameProblems(side.file, {}).some((p) => IMG_FIX_NAME_RULES.has(p.rule));
+    if (badName) why.push("name");
+    if (!why.length) continue;
+    const skipDoc = pages.find((r) => IMG_FIX_SKIP_DOCS.test(r));
+    if (skipDoc) {
+      const what = /seo\.json|rank-math/.test(skipDoc) ? "sharing image" : /^cpt\//.test(skipDoc) ? "Custom Code snippet" : "logo or Site Icon";
+      left.push({ file: side.file, ref, page, problems: why, why: `used as the site's ${what}, so it was left as it is` });
+      continue;
+    }
+    if (ext === "gif") { left.push({ file: side.file, ref, page, problems: why, why: "a GIF - converting it would stop any animation" }); continue; }
+    let out = null;
+    if (why.some((x) => x !== "name")) {
+      out = await encodeImageForSop(buf);
+      if (!out || out.animated) { left.push({ file: side.file, ref, page, problems: why, why: out ? "animated - converting it would freeze it" : "the file could not be read" }); continue; }
+    }
+
+    // The name: kept (WordPress's "-scaled"/size suffixes dropped) unless the
+    // report flags it; then what the picture shows, the business and the place.
+    let base = imgBaseName(side.file).trim().replace(/\s+/g, "-");
+    if (badName) {
+      // Words only: no random codes (e603d988, 1c8e), no business or place
+      // (written back on below), alt text when it says enough, else the file.
+      const keep = (s) => String(s || "").split("-").filter((w) => w && w !== "image" && !nameDrop.has(w) && !(/\d/.test(w) && /[a-z]/.test(w)) && !/^[a-f0-9]{4,}$/.test(w));
+      const text = String(side.alt || side.caption || "").trim();
+      const fromText = text ? keep(imageSubject(`<img alt="${text.replace(/"/g, "")}">`, "", ctx.name)) : [];
+      const fromFile = keep(fileSubject(imgBaseName(side.file), nameDrop));
+      const words = fromText.length >= 2 ? fromText : fromFile.length ? fromFile : fromText.length ? fromText : keep(prSlugify(docSlug(page)));
+      base = [words.slice(0, 5).join("-") || "photo", biz, loc].filter(Boolean).join("-").slice(0, 90);
+    }
+    const newExt = out ? ".webp" : "." + ext;
+    // A new ref every time (see above), named like the export's own refs
+    // ("<file>-webp"). The file name must not be one the media folder already
+    // has, the old file included: WordPress would save it as "<name>-1".
+    const refFor = (s) => prSlugify(s + newExt);
+    const clash = (s) => refFor(s) === ref || taken.has(refFor(s)) || takenFiles.has((s + newExt).toLowerCase());
+    let stem = base;
+    if (clash(stem)) {
+      for (const tail of badName ? IMG_ORDINALS : ["optimized", ...IMG_ORDINALS.map((o) => "optimized-" + o)]) {
+        stem = `${base}-${tail}`;
+        if (!clash(stem)) break;
+      }
+    }
+    if (clash(stem)) { left.push({ file: side.file, ref, page, problems: why, why: "no free file name was found" }); continue; }
+    const newRef = refFor(stem), newFile = stem + newExt;
+
+    const eol = /\r\n/.test(sideText) ? "\r\n" : "\n";
+    fs.writeFileSync(path.join(mediaDir, newFile), out ? out.buf : buf);
+    fs.writeFileSync(path.join(mediaDir, newRef + ".json"),
+      JSON.stringify({ ...side, ref: newRef, file: newFile }, null, 4).replace(/\n/g, eol) + eol);
+    fs.rmSync(sideAbs, { force: true });
+    fileUsers.set(side.file, (fileUsers.get(side.file) || 1) - 1);
+    if (!fileUsers.get(side.file)) fs.rmSync(fileAbs, { force: true });
+    taken.add(newRef); takenFiles.add(newFile.toLowerCase());
+    changed.push(`resources/media/${ref}.json`, `resources/media/${side.file}`, `resources/media/${newRef}.json`, `resources/media/${newFile}`);
+    renames.push({ from: ref, to: newRef, fromFile: side.file, toFile: newFile });
+    rows.push({ ref: newRef, oldRef: ref, from: side.file, to: newFile, why, page, uses: pages,
+      wasBytes: buf.length, nowBytes: out ? out.buf.length : buf.length, was: { w, h }, now: out ? { w: out.w, h: out.h } : { w, h },
+      quality: out ? out.quality : null, over: !!(out && out.over) });
+  }
+
+  // Repoint: the ref everywhere, and the stale fallback URL in each control
+  // (g99-control rewrites `url` from the attachment; it is only a fallback).
+  if (renames.length) {
+    for (const d of docs) {
+      let s = d.text;
+      for (const r of renames) {
+        s = s.replace(refEdge(r.from), "media:" + r.to);
+        s = s.split(`/${r.fromFile}"`).join(`/${r.toFile}"`);
+      }
+      if (s === d.text) continue;
+      fs.writeFileSync(d.abs, s);
+      changed.push("resources/" + d.rel);
+    }
+  }
+  if (!rows.length) {
+    return { changed: [], skipped: true, rows, left, note: left.length ? `${plural(left.length, "image")} could not be fixed automatically` : "every image the pages use is within the SOP" };
+  }
+  const before = rows.reduce((a, r) => a + r.wasBytes, 0), after = rows.reduce((a, r) => a + r.nowBytes, 0);
+  return {
+    changed: [...new Set(changed)], rows, left,
+    note: `${plural(rows.length, "image")} optimised (${Math.round(before / 1024)} KB → ${Math.round(after / 1024)} KB)${left.length ? ` · ${left.length} left for a person` : ""}`,
+  };
+}
+
+// Images that load from another website. Inside page or post text an <img src>
+// cannot take a "media:" ref (g99-control resolves refs only as a whole value),
+// so the image is pointed at this site's OWN copy when the media library has
+// one: same file name, same shape. An Elementor image control takes the ref.
+// Anything without a copy is listed for a person.
+async function gitopsRepointExternal(resAbs, betaUrl, opts = {}) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  let betaHost = ""; try { betaHost = new URL(origin).host; } catch (_) { /* no beta url */ }
+  const mediaDir = path.join(resAbs, "media");
+  const none = (note) => ({ changed: [], skipped: true, rows: [], left: [], note });
+  if (!betaHost || !fs.existsSync(mediaDir)) return none("");
+  const key = (f) => prSlugify(imgBaseName(f));
+  const own = new Map();
+  for (const f of fs.readdirSync(mediaDir).filter((x) => x.endsWith(".json"))) {
+    let s; try { s = JSON.parse(readIf(path.join(mediaDir, f))); } catch (_) { continue; }
+    if (!s || !s.ref || !s.file) continue;
+    for (const k of [key(s.file), prSlugify(s.ref)]) if (k && !own.has(k)) own.set(k, s);
+  }
+  const lookup = opts.lookup || (async (ref) => {
+    try {
+      const r = await fetch(`${origin}/wp-json/wp/v2/media?slug=${encodeURIComponent(ref)}&_fields=id,source_url,media_details`, { signal: AbortSignal.timeout(20000) });
+      const j = r.ok ? await r.json() : [];
+      const m = Array.isArray(j) && j[0];
+      return m ? { url: m.source_url, w: (m.media_details || {}).width, h: (m.media_details || {}).height } : null;
+    } catch (_) { return null; }
+  });
+  const probe = opts.probe || probeImage;
+  const isExternal = (u) => { try { const h = new URL(u).host; return h && h !== betaHost && !IMG_SKIP_HOSTS.test(u); } catch (_) { return false; } };
+  const docs = gitopsJsonDocs(resAbs).filter((d) => /^(pages|posts|products|templates)\//.test(d.rel)).map((d) => ({ ...d, text: readIf(d.abs) })).filter((d) => d.text);
+  const found = new Map();                                 // src -> { docs, control }
+  for (const d of docs) {
+    for (const m of d.text.matchAll(/<img\b[^>]*>/gi)) {
+      const src = (m[0].match(/\ssrc=\\?"([^"\\]+)\\?"/i) || [])[1];
+      if (src && isExternal(src)) { if (!found.has(src)) found.set(src, { docs: new Set() }); found.get(src).docs.add(d.rel); }
+    }
+    for (const m of d.text.matchAll(/"url"\s*:\s*"(https?:[^"]+)"/g)) {
+      const src = m[1].replace(/\\\//g, "/");
+      if (/\.(jpe?g|png|webp|gif)(\?|$)/i.test(src) && isExternal(src)) { if (!found.has(src)) found.set(src, { docs: new Set() }); found.get(src).docs.add(d.rel); found.get(src).control = true; }
+    }
+  }
+  const rows = [], left = [], changed = [];
+  for (const [src, f] of found) {
+    const page = [...f.docs][0];
+    const copy = own.get(key(imgFileName(src)));
+    if (!copy) { left.push({ src, page, why: "this site's media library has no copy of it" }); continue; }
+    const at = await lookup(copy.ref);
+    if (!at || !at.url) { left.push({ src, page, why: `the site's copy (${copy.file}) could not be found on the beta site` }); continue; }
+    const theirs = await probe(src);
+    if (theirs.w && theirs.h && at.w && at.h && Math.abs(theirs.w / theirs.h - at.w / at.h) > 0.03 * (at.w / at.h)) {
+      left.push({ src, page, why: `the site's copy (${copy.file}) is a different shape, so it may not be the same picture` });
+      continue;
+    }
+    let localPath = ""; try { localPath = new URL(at.url).pathname; } catch (_) { continue; }
+    for (const rel of f.docs) {
+      const d = docs.find((x) => x.rel === rel);
+      let s = d.text;
+      // In text: the src now names the site's copy; srcset/sizes still named the
+      // other website, at higher priority than src, so they go.
+      s = s.replace(/<img\b[^>]*>/gi, (tag) => (tag.match(/\ssrc=\\?"([^"\\]+)\\?"/i) || [])[1] === src
+        ? tag.split(src).join("{{SITE_URL}}" + localPath).replace(/\s(?:srcset|sizes)=\\?"[^"\\]*\\?"/gi, "") : tag);
+      // A control: the ref, which g99-control resolves to the attachment's URL.
+      if (f.control) {
+        const esc = src.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        s = s.replace(new RegExp(`("url"\\s*:\\s*"${esc}"\\s*,\\s*"id"\\s*:\\s*)(?:"[^"]*"|\\d+)`, "g"), `$1"media:${copy.ref}"`);
+      }
+      if (s !== d.text) { d.text = s; fs.writeFileSync(d.abs, s); changed.push("resources/" + rel); }
+    }
+    rows.push({ from: src, to: localPath, ref: copy.ref, file: copy.file, page, uses: [...f.docs] });
+  }
+  if (!rows.length) return { changed: [], skipped: true, rows, left, note: left.length ? `${plural(left.length, "image")} still load from another website` : "" };
+  return { changed: [...new Set(changed)], rows, left, note: `${plural(rows.length, "image")} switched from another website to this site's own copy` };
+}
 async function performPrFixImages(themeAbs, pages, businessName, facts, themePath) {
   // A GitOps page is Elementor content, and its photos sit inside raw HTML. The
   // fleet's media resolver only rewrites a "media:<ref>" that is a whole string
@@ -21484,6 +21754,50 @@ async function verifyFixesLive(job, siteUrl) {
     // The card this run added, by name: another image there means it did not apply.
     else if (job.socialFix && job.socialFix.ref && !imgFileName(url).toLowerCase().startsWith(job.socialFix.ref.toLowerCase())) downgrade("Social sharing image", `the logo card was added, but the home page still shares ${imgFileName(url)}`);
     else { if (job.socialFix) job.socialFix.confirmed = true; results.push({ label: "Social sharing image", ok: true }); }
+  }
+  // The images this run optimised or switched: each new attachment exists, is
+  // what the SOP asks for, and the page that used the old one now shows it.
+  const imgT = taskOf("Image naming");
+  const fixRows = job.imageFix ? [...job.imageFix.rows, ...job.imageFix.external] : [];
+  if (imgT && fixRows.length && !(job.payload && job.payload.dryRun)) {
+    const pageCache = new Map();
+    const pageText = async (url) => {
+      if (!pageCache.has(url)) pageCache.set(url, (async () => {
+        let html = ""; try { const r = await fetch(url, { headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(30000) }); html = r.ok ? await r.text() : ""; } catch (_) { /* unreadable */ }
+        // Section backgrounds live in Elementor's per-page style files.
+        const css = [];
+        for (const m of html.matchAll(/<link\b[^>]*href=["']([^"']*\/elementor\/css\/post-\d+\.css[^"']*)["']/gi)) {
+          try { const r = await fetch(new URL(m[1], url).href, { signal: AbortSignal.timeout(20000) }); if (r.ok) css.push(await r.text()); } catch (_) { /* skip */ }
+        }
+        return html + "\n" + css.join("\n");
+      })());
+      return pageCache.get(url);
+    };
+    const pageOf = (r) => { const im = ((job.imageCheck || {}).images || []).find((x) => x.fix === r); const u = im && im.uses.find((x) => x.url); return u ? u.url : ""; };
+    for (let i = 0; i < fixRows.length; i += 6) {
+      await Promise.all(fixRows.slice(i, i + 6).map(async (r) => {
+        const url = pageOf(r);
+        if (r.oldRef) {
+          let at = null;
+          try { const x = await fetch(`${origin}/wp-json/wp/v2/media?slug=${encodeURIComponent(r.ref)}&_fields=source_url`, { signal: AbortSignal.timeout(20000) }); const j = x.ok ? await x.json() : []; at = Array.isArray(j) && j[0] ? j[0].source_url : null; } catch (_) { /* below */ }
+          if (!at) { r.live = false; r.liveWhy = "WordPress has no image for it yet"; return; }
+          const pr = await probeImage(at);
+          if (!pr.ok) { r.live = false; r.liveWhy = "the new image does not load"; return; }
+          if (/\.webp$/i.test(r.to) && !/\.webp(\?|$)/i.test(at)) { r.live = false; r.liveWhy = `WordPress serves ${imgFileName(at)}, not .webp`; return; }
+          if (!r.over && pr.bytes > IMG_LIMIT_KB * 1024) { r.live = false; r.liveWhy = `WordPress serves it at ${Math.round(pr.bytes / 1024)} KB`; return; }
+          r.liveUrl = at;
+          const stem = imgFileName(at).replace(/\.[a-z0-9]+$/i, "");
+          if (url && !(await pageText(url)).includes(stem)) { r.live = false; r.liveWhy = `${url} does not show it yet`; return; }
+        } else if (url) {
+          const t = await pageText(url);
+          if (t.includes(r.from) || !t.includes(r.to)) { r.live = false; r.liveWhy = `${url} still loads it from the other website`; return; }
+        }
+        r.live = true;
+      }));
+    }
+    const bad = fixRows.filter((r) => r.live === false);
+    if (bad.length) downgrade("Image naming", `${plural(bad.length, "fixed image")} not seen on the site after the deploy (${bad.slice(0, 3).map((r) => r.to.split("/").pop()).join(", ")})`);
+    else results.push({ label: "Image naming", ok: true });
   }
   const nf = taskOf("Custom 404");
   if (nf && nf.status === "fixed") {
@@ -22509,6 +22823,35 @@ function contentItemReport(job, item, verdict) {
 // format, a bad name or one missing what the SOP asks for. Name style only
 // (capitals, underscores, symbols) is counted, not listed.
 const IMG_LEVEL1 = new Set(["broken", "external", "placeholder", "other-client"]);
+// Which images on the rendered site this run fixed. The page shows WordPress's
+// copy of a file ("-scaled", "-1024x682"), so they are matched by base name and
+// by the old ref. What the fix did not cover (another client's name, a
+// placeholder) stays in im.problemsLeft and keeps its finding.
+function settleImageFindings(job) {
+  const fix = job.imageFix, c = job.imageCheck;
+  if (!fix || !c) return;
+  const k = (f) => prSlugify(imgBaseName(f));
+  const byKey = new Map();
+  for (const r of fix.rows) { byKey.set(k(r.from), r); byKey.set(prSlugify(r.oldRef), r); }
+  const ext = new Map(fix.external.map((r) => [r.from, r]));
+  for (const im of c.images) {
+    const external = ext.get(im.src);
+    const r = external || byKey.get(k(im.file));
+    if (!r) continue;
+    im.fix = r;
+    const renamed = !external && (r.why || []).includes("name");
+    im.problemsLeft = (im.problems || []).filter((p) => external ? p.rule !== "external"
+      : !(["size", "pixels", "format"].includes(p.rule) || (renamed && IMG_FIX_NAME_RULES.has(p.rule))));
+  }
+  const done = new Set(c.images.filter((im) => im.fix && !im.problemsLeft.length).map((im) => im.file));
+  job.prFindings = job.prFindings.filter((f) => !(["image-naming", "image-weight"].includes(f.task) && done.has(f.found)));
+  for (const [label, task2] of [["Image naming", "image-naming"], ["Image format + weight", "image-weight"]]) {
+    const t = job.prTasks.find((x) => x.label === label);
+    if (!t) continue;
+    if (job.prFindings.some((f) => f.task === task2)) t.status = "fail";
+    else if (fix.rows.length || fix.external.length) t.status = "fixed";
+  }
+}
 function imageCheckReport(job, item, verdict) {
   const c = job.imageCheck || { images: [], counts: {}, unread: [] };
   const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
@@ -22517,9 +22860,12 @@ function imageCheckReport(job, item, verdict) {
   const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
   const where = AREAS.map(([k, l]) => `${l} (${c.counts[k] || 0})`).join(", ");
   const imgs = c.images;
-  const level = (im) => (im.problems || []).some((p) => IMG_LEVEL1.has(p.rule)) ? 1 : (im.problems || []).length ? 2 : 0;
+  const fix = job.imageFix || { rows: [], left: [], external: [], externalLeft: [] };
+  const dry = !!(job.payload && job.payload.dryRun);
+  const left = (im) => im.problemsLeft || im.problems || [];
+  const level = (im) => left(im).some((p) => IMG_LEVEL1.has(p.rule)) ? 1 : left(im).length ? 2 : 0;
   const L1 = imgs.filter((im) => level(im) === 1), L2 = imgs.filter((im) => level(im) === 2);
-  const ok = imgs.filter((im) => level(im) === 0).length;
+  const ok = imgs.filter((im) => level(im) === 0 && !im.fix).length;
   const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
   // One line per image, grouped by what is wrong, each group with one Action:
   // the same facts as a block per image at a third of the length (prodteam: 80
@@ -22545,7 +22891,7 @@ function imageCheckReport(job, item, verdict) {
     for (const [g, rule, head, action] of GROUPS) {
       if (g !== lvl) continue;
       const pool = lvl === 1 ? L1 : L2;
-      const hits = pool.map((im) => [im, (im.problems || []).filter((p) => rule === "name" ? NAME_BAD.has(p.rule) : p.rule === rule)]).filter(([, ps]) => ps.length);
+      const hits = pool.map((im) => [im, left(im).filter((p) => rule === "name" ? NAME_BAD.has(p.rule) : p.rule === rule)]).filter(([, ps]) => ps.length);
       if (!hits.length) continue;
       out.push({ name: `${head} (${hits.length})`, lines: [...hits.map(([im, ps]) => line(im, ps.map((p) => p.why).join("; "))), `Action: ${action}`] });
     }
@@ -22556,7 +22902,37 @@ function imageCheckReport(job, item, verdict) {
     `Rules: ${IMG_LIMIT_KB} KB at most, .webp (.svg only for logos and icons), ${IMG_LIMIT_PX} px at most on either side, and no camera names (IMG_4823), random codes, only numbers, or a/b/c - 1/2/3 endings in file names.`,
     `Must fix before launch: ${L1.length ? plural(L1.length, "image") : "nothing"}. Should fix: ${L2.length ? plural(L2.length, "image") : "nothing"}. ${ok} ${ok === 1 ? "image passes" : "images pass"} every rule.`,
   ];
+  const nFixed = fix.rows.length + fix.external.length;
+  if (nFixed) intro.push(dry
+    ? `Ready to fix automatically: ${plural(nFixed, "image")} - this was a test run, so nothing on the site was changed.`
+    : `Fixed by this run: ${plural(nFixed, "image")}. The old copies stay in the WordPress media library.`);
   const blocks = [];
+  if (nFixed) {
+    const kb = (b) => `${Math.round((b || 0) / 1024)} KB`;
+    // Where each fixed image shows, from the rendered site; the repository path
+    // when the image is not on a page the check read (a template, say).
+    const shownAt = (r) => {
+      const im = imgs.find((x) => x.fix === r);
+      const u = im && im.uses[0];
+      if (u) return u.siteWide ? `${u.label} (${everyWhat(u.label)})` : `${u.label} - ${u.url}${im.uses.length > 1 ? ` (+${im.uses.length - 1} more)` : ""}`;
+      const slug = docSlug(r.page);
+      return slug ? `${slug} - ${origin}/${slug}/` : String(r.page || "").replace(/\/[^/]+\.json$/, "");
+    };
+    const status = (r) => r.live === false ? ` - NOT seen on the page after the deploy (${r.liveWhy || "check by hand"})` : "";
+    blocks.push({ head: true, name: dry ? `READY TO FIX - TEST RUN, NOTHING CHANGED (${nFixed})` : `FIXED BY THIS RUN (${nFixed})`, lines: [] });
+    if (fix.rows.length) {
+      blocks.push({ name: `Optimized (${fix.rows.length})`, lines: [
+        ...fix.rows.map((r) => `${r.from} (${kb(r.wasBytes)}, ${r.was.w} x ${r.was.h} px) → ${r.to} (${kb(r.nowBytes)}, ${r.now.w} x ${r.now.h} px)`
+          + `${r.over ? ` - still over ${IMG_LIMIT_KB} KB at the smallest size tried, check it by hand` : ""} - ${shownAt(r)}${status(r)}`),
+        `Each was converted to .webp, resized to ${IMG_FIX_MAX_PX} px at most (WordPress makes its own "-scaled" copy of anything larger) and compressed under ${IMG_LIMIT_KB} KB at the best quality that fits; bad names were replaced. Every page, post, product and template using the old image ${dry ? "would be" : "was"} switched to the new one.`] });
+    }
+    if (fix.external.length) {
+      blocks.push({ name: `Switched from another website to this site's own copy (${fix.external.length})`, lines:
+        fix.external.map((r) => `${r.from} → ${origin}${r.to} - ${shownAt(r)}${status(r)}`) });
+    }
+  }
+  const notFixed = [...fix.left.map((x) => `${x.file} - ${x.why}`), ...fix.externalLeft.map((x) => `${x.src} - ${x.why}`)];
+  if (notFixed.length) blocks.push({ name: `Not fixed automatically (${notFixed.length})`, lines: [...notFixed, "Action: Fix each by hand, following the rules above."] });
   if (L1.length) { blocks.push({ head: true, name: `MUST FIX BEFORE LAUNCH (${L1.length})`, lines: [] }); blocks.push(...grouped(1)); }
   if (L2.length) { blocks.push({ head: true, name: `SHOULD FIX (${L2.length})`, lines: [] }); blocks.push(...grouped(2)); }
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: These are checked again on the next pre-release run."] });
@@ -23557,6 +23933,9 @@ async function runPerformPrJob(job) {
     // time the gate could refuse it.
     const record = (label, make, answers) => {
       if (!wantsLabel(label)) return;
+      // Report only while auto-fixes are off: the thunk never runs, so nothing
+      // is written and the check keeps its own result (see PRE_RELEASE_AUTOFIX).
+      if (!PRE_RELEASE_AUTOFIX) return;
       const result = typeof make === "function" ? make() : make;
       applied.push({ label, ...result });
       job.prChanged.push(...(result.changed || []));
@@ -23588,7 +23967,17 @@ async function runPerformPrJob(job) {
     // renamed" only lowercased them, and a rename touches every page using the file.
     // Images last of the content fixes: it rewrites src attributes across every
     // template, so it should not race the edits above on the same files.
-    if (wantsLabel("Image naming") && !gitops) {
+    if (PRE_RELEASE_AUTOFIX && wantsLabel("Image naming") && gitops) {
+      // The SOP fix (user, 2026-10-04): images from another website first, so
+      // the optimise pass sees the refs the pages end up with.
+      const ext = await gitopsRepointExternal(themeAbs, P.liveUrl);
+      const opt = await gitopsOptimiseImages(themeAbs, { name: contentName, city: facts.city, region: facts.region });
+      job.imageFix = { rows: opt.rows || [], left: opt.left || [], external: ext.rows || [], externalLeft: ext.left || [] };
+      const changed = [...new Set([...(ext.changed || []), ...(opt.changed || [])])];
+      record("Image naming", { changed, skipped: !changed.length, note: [ext.note, opt.note].filter(Boolean).join(" · ") || "no image needed fixing" });
+      settleImageFindings(job);
+    }
+    if (PRE_RELEASE_AUTOFIX && wantsLabel("Image naming") && !gitops) {
       const imgFix = await performPrFixImages(themeAbs, contentPages, contentName, facts, P.themePath);
       job.imageSwaps = imgFix.swaps || [];
       job.imageRows = imgFix.rows || [];
@@ -23650,7 +24039,7 @@ async function runPerformPrJob(job) {
       return r;
     }, "favicon");
     // Drawn first (it is async; record() is not): the logo card the home page shares.
-    const shareCard = gitops && wantsLabel("Social sharing image") ? await buildLogoShareCard(tmp, contentName, brand) : null;
+    const shareCard = PRE_RELEASE_AUTOFIX && gitops && wantsLabel("Social sharing image") ? await buildLogoShareCard(tmp, contentName, brand) : null;
     record("Social sharing image", () => {
       if (!gitops) return fixSocialImage(themeAbs, contentPages, P.themePath, siteHost);
       const sc = job.socialCheck;
@@ -23710,7 +24099,10 @@ async function runPerformPrJob(job) {
     if (!gitops) fs.writeFileSync(path.join(themeAbs, "g99-perform-pr-marker.txt"), job.draftId + "\n");
     const paths = `"${P.themePath}"`;
     await run(`git add -A -- ${paths}`, tmp);
-    const whitespace = await run(`git diff --cached --check -- ${paths}`, tmp);
+    // cr-at-eol: g99-control exports its JSON with CRLF line endings, so every
+    // line a fix touches ends in "\r" — the file's own line ending, not
+    // trailing whitespace (the image fix rewrites hundreds of these lines).
+    const whitespace = await run(`git -c core.whitespace=cr-at-eol diff --cached --check -- ${paths}`, tmp);
     if (whitespace.code) throw new Error("fixes failed git diff check: " + String(whitespace.stdout || whitespace.stderr).slice(-200));
     const stat = await run(`git --no-pager diff --cached --stat -- ${paths}`, tmp);
     // Without a marker the index can be genuinely empty, and `git commit` fails on
@@ -25694,14 +26086,17 @@ const server = http.createServer(async (req, res) => {
       const { repo, files, prTitle, prBody } = body;
       if (!repo || !Array.isArray(files) || !files.length) return json(res, 400, { error: "repo and files[] are required" });
       try {
-        const tok = await ghAppToken();
+        // ghToken, not ghAppToken: without the App key it falls back to GH_TOKEN
+        // like every other write in this file, instead of sending an empty token.
+        const tok = await ghToken("write");
         const gh = (p2, opts = {}) => fetch(`https://api.github.com/repos/${repo}${p2}`, {
           ...opts,
           headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json", "Content-Type": "application/json", ...(opts.headers || {}) },
         }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.message || `HTTP ${r.status} on ${p2}`); return d; });
 
-        const repoInfo = await gh("");
-        const baseBranch = repoInfo.default_branch;
+        // `base` targets a branch other than the default — a client repo deploys
+        // its beta site from `beta`, so a PR against main would never reach it.
+        const baseBranch = body.base || (await gh("")).default_branch;
         const baseRef = await gh(`/git/ref/heads/${baseBranch}`);
         const branch = body.branch || `g99-write-${Date.now()}`;
         await gh("/git/refs", { method: "POST", body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseRef.object.sha }) });
@@ -25709,11 +26104,21 @@ const server = http.createServer(async (req, res) => {
         for (const f of files) {
           const existing = await fetch(`https://api.github.com/repos/${repo}/contents/${f.path}?ref=${branch}`,
             { headers: { Authorization: `token ${tok}`, Accept: "application/vnd.github+json" } }).then((r) => r.ok ? r.json() : null);
+          // { path, delete: true } removes a file; { path, content, encoding: "base64" }
+          // writes binary (an image) as-is instead of re-encoding it as UTF-8 text.
+          if (f.delete) {
+            if (!existing || !existing.sha) throw new Error(`cannot delete ${f.path}: not on ${baseBranch}`);
+            await gh(`/contents/${f.path}`, {
+              method: "DELETE",
+              body: JSON.stringify({ message: f.message || `Remove ${f.path}`, sha: existing.sha, branch }),
+            });
+            continue;
+          }
           await gh(`/contents/${f.path}`, {
             method: "PUT",
             body: JSON.stringify({
               message: f.message || `Update ${f.path}`,
-              content: Buffer.from(f.content, "utf8").toString("base64"),
+              content: f.encoding === "base64" ? f.content : Buffer.from(f.content, "utf8").toString("base64"),
               branch,
               ...(existing && existing.sha ? { sha: existing.sha } : {}),
             }),
@@ -28090,6 +28495,6 @@ module.exports = {
   PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport, scopedKeys, CHECK_KEY_BY_LABEL,
   srcRead, srcWrite, findingsGitopsFavicon, fixGitops404, fixGitopsCallNow, fixGitopsBlogSidebar,
   gitopsFixImages, gitopsImageTargets, gitopsRewriteImages, webpUnderBudget,
-  gitopsGroomLocalMedia, localMediaRefs,
+  PRE_RELEASE_AUTOFIX, gitopsGroomLocalMedia, localMediaRefs, gitopsOptimiseImages, gitopsRepointExternal, encodeImageForSop, settleImageFindings,
   waitForGitopsDeployment,
 };

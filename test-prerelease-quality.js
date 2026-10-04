@@ -1078,7 +1078,7 @@ function serve(routes) {
       assert.ok(by("BOTOX-zo-skin-health") && by("BOTOX-zo-skin-health").kind === "background");
       assert.ok(by("Kelly-At-BeautyCo") && by("Kelly-At-BeautyCo").kind === "background", c.images.map((i) => i.file).join(", "));
     });
-    await t("size over 150 KB, over 2200 px and PNG are flagged; a logo may be .svg", () => {
+    await t("size over 150 KB, over 2600 px and PNG are flagged; a logo may be .svg", () => {
       assert.deepStrictEqual(rules("BOTOX-zo-skin-health").filter((r) => ["size", "pixels", "format"].includes(r)), ["format", "pixels", "size"]);
       assert.deepStrictEqual(rules("logo"), []);
     });
@@ -1117,8 +1117,96 @@ function serve(routes) {
       assert.ok(text.includes("Not .webp (") && text.includes("Bad file names ("), text);
       assert.ok(!text.includes("MINOR POLISH") && !text.includes("SOP format"), text);
       assert.ok(!/What happens next|Changes:/.test(text));
-      assert.match(item.fix, /^Nothing is changed automatically\./);
+      assert.match(item.fix, S.PRE_RELEASE_AUTOFIX ? /fixed automatically/ : /^Nothing is changed automatically\./);
       assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Image Optimization", "84982"]])).rename, true);
+    });
+  }
+  console.log("\nAuto-fixes are off unless PRE_RELEASE_AUTOFIX=on (user, 2026-10-04)");
+  await t("report only by default: images, favicon and sharing image all say nothing is changed", () => {
+    if (String(process.env.PRE_RELEASE_AUTOFIX || "").toLowerCase() === "on") return;
+    assert.strictEqual(S.PRE_RELEASE_AUTOFIX, false);
+    for (const key of ["images", "favicon", "social"]) {
+      assert.match(S.PRE_RELEASE_CHECKLIST.find((i) => i.key === key).fix, /^Nothing is changed automatically\./, key);
+    }
+  });
+  console.log("\nImages: the SOP fix (150 KB, .webp, 2600 px, bad names) - kept for when auto-fixes return");
+  {
+    const sharp = require("sharp");
+    const res = fs.mkdtempSync(path.join(os.tmpdir(), "g99-imgfix-")) + "/resources";
+    const media = res + "/media";
+    fs.mkdirSync(media, { recursive: true });
+    fs.mkdirSync(res + "/pages/botox", { recursive: true });
+    fs.mkdirSync(res + "/posts/juvederm-day", { recursive: true });
+    const side = (ref, file, alt = "") => fs.writeFileSync(`${media}/${ref}.json`, JSON.stringify({ ref, file, alt, caption: "" }, null, 4).replace(/\n/g, "\r\n") + "\r\n");
+    // A noisy 3000 x 2000 PNG (too big, too heavy, wrong format), a small .webp with a
+    // camera name, a sound .webp, a logo .svg, and the favicon (site.json: left alone).
+    const noise = (w, h) => { const b = Buffer.alloc(w * h * 3); for (let i = 0; i < b.length; i++) b[i] = (i * 7919 + (i >> 5) * 31) % 251; return sharp(b, { raw: { width: w, height: h, channels: 3 } }); };
+    fs.writeFileSync(`${media}/Botox-Hero-scaled-1.png`, await noise(3000, 2000).png().toBuffer()); side("botox-hero", "Botox-Hero-scaled-1.png");
+    fs.writeFileSync(`${media}/IMG_4545-4.webp`, await noise(400, 300).webp().toBuffer()); side("img-4545-4", "IMG_4545-4.webp", "Raleigh Botox injection room");
+    fs.writeFileSync(`${media}/Juvederm-Day1.webp`, await noise(1024, 306).webp({ quality: 40 }).toBuffer()); side("juvederm-day", "Juvederm-Day1.webp");
+    fs.writeFileSync(`${media}/Main-Logo.svg`, "<svg xmlns='http://www.w3.org/2000/svg'/>"); side("main-logo", "Main-Logo.svg");
+    fs.writeFileSync(`${media}/favicon.png`, await noise(48, 48).png().toBuffer()); side("favicon", "favicon.png");
+    const control = (ref, file) => ({ url: `{{SITE_URL}}/wp-content/uploads/2026/07/${file}`, id: `media:${ref}`, alt: "" });
+    fs.writeFileSync(res + "/pages/botox/elementor.json", JSON.stringify({ content: [{ settings: { image: control("botox-hero", "Botox-Hero-scaled-1.png"), image2: control("img-4545-4", "IMG_4545-4.webp"), logo: control("main-logo", "Main-Logo.svg") } }] }, null, 4).replace(/\n/g, "\r\n"));
+    fs.writeFileSync(res + "/posts/juvederm-day/resource.json", JSON.stringify({ content: '<p>Hi</p><img src="https://btyco.com/wp-content/uploads/2026/07/Juvederm-Day-1024x306.webp" alt="" class="wp-image-10536" srcset="https://btyco.com/a.webp 300w" sizes="100vw"/>' }, null, 4).replace(/\n/g, "\r\n"));
+    fs.writeFileSync(res + "/site.json", JSON.stringify({ site_icon: "media:favicon" }, null, 4));
+    const ext = await S.gitopsRepointExternal(res, "https://prodteam.gogroth.com", {
+      lookup: async (ref) => ref === "juvederm-day" ? { url: "https://prodteam.gogroth.com/wp-content/uploads/2026/07/Juvederm-Day-scaled-1.webp", w: 2560, h: 765 } : null,
+      probe: async () => ({ ok: true, w: 1024, h: 306, bytes: 50000 }),
+    });
+    const opt = await S.gitopsOptimiseImages(res, { name: "Beauty Co", city: "Raleigh", region: "NC" });
+    const row = (from) => opt.rows.find((r) => r.from === from);
+    await t("an outside image in post text is pointed at the site's own copy, srcset dropped", () => {
+      const post = fs.readFileSync(res + "/posts/juvederm-day/resource.json", "utf8");
+      assert.ok(post.includes('src=\\"{{SITE_URL}}/wp-content/uploads/2026/07/Juvederm-Day-scaled-1.webp\\"'), post);
+      assert.ok(!post.includes("btyco.com") && !/srcset|sizes=/.test(post), post);
+      assert.strictEqual(ext.rows.length, 1);
+    });
+    await t("a big PNG becomes a .webp at most 2560 px and under 150 KB, under a new ref", async () => {
+      const r = row("Botox-Hero-scaled-1.png");
+      assert.ok(r && r.to === "Botox-Hero.webp" && r.ref === "botox-hero-webp", JSON.stringify(r));
+      const meta = await sharp(fs.readFileSync(`${media}/${r.to}`)).metadata();
+      assert.ok(meta.format === "webp" && Math.max(meta.width, meta.height) <= 2560, JSON.stringify(meta));
+      assert.ok(fs.statSync(`${media}/${r.to}`).size <= 150 * 1024 || r.over);
+      assert.ok(!fs.existsSync(`${media}/Botox-Hero-scaled-1.png`) && !fs.existsSync(`${media}/botox-hero.json`), "old file and sidecar removed");
+    });
+    await t("a camera name is replaced with what the alt text says, the business and the place, once", () => {
+      const r = row("IMG_4545-4.webp");
+      assert.strictEqual(r.to, "botox-injection-room-beauty-co-in-raleigh-nc.webp");
+    });
+    await t("every page is repointed; logos, the Site Icon and sound images are left alone; CRLF kept", () => {
+      const page = fs.readFileSync(res + "/pages/botox/elementor.json", "utf8");
+      assert.ok(page.includes('"media:botox-hero-webp"') && !page.includes('"media:botox-hero"') && page.includes("/Botox-Hero.webp"), page);
+      assert.ok(page.includes('"media:main-logo"') && /\r\n/.test(page));
+      assert.ok(!row("Juvederm-Day1.webp") && !row("Main-Logo.svg") && !row("favicon.png"));
+      assert.ok(opt.left.some((l) => l.file === "favicon.png" && /Site Icon/.test(l.why)), JSON.stringify(opt.left));
+      assert.ok(/\r\n/.test(fs.readFileSync(`${media}/botox-hero-webp.json`, "utf8")));
+    });
+    await t("the comment lists what was fixed (or would be, on a test run) and drops it from the to-do lists", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "images");
+      const img = (file, problems, src) => ({ src: src || `https://prodteam.gogroth.com/wp-content/uploads/2026/07/${file}`, file, kind: "image", uses: [{ label: "Botox", url: "https://prodteam.gogroth.com/services/botox/" }], problems });
+      const imageCheck = { pagesChecked: 3, counts: { page: 1, service: 1 }, unread: [], images: [
+        img("Botox-Hero-scaled-1.png", [{ rule: "size", why: "900 KB" }, { rule: "format", why: ".png" }]),
+        img("Juvederm-Day-1024x306.webp", [{ rule: "external", why: "loads from btyco.com" }], "https://btyco.com/wp-content/uploads/2026/07/Juvederm-Day-1024x306.webp"),
+        img("lips-at-spaluxe-in-georgetown-tx.webp", [{ rule: "other-client", why: "names Georgetown, TX" }]),
+      ] };
+      const mk = (dryRun) => ({ payload: { liveUrl: "https://prodteam.gogroth.com", dryRun }, draftId: "x", imageCheck: JSON.parse(JSON.stringify(imageCheck)),
+        imageFix: { rows: opt.rows, left: opt.left, external: ext.rows, externalLeft: [] },
+        prTasks: [{ label: "Image naming", status: "fixed" }, { label: "Image format + weight", status: "fail" }],
+        prFindings: imageCheck.images.map((im) => ({ task: im.problems[0].rule === "other-client" ? "image-naming" : "image-weight", found: im.file, fix: "proposed", outcome: "pending" })) });
+      const dry = mk(true);
+      S.settleImageFindings(dry);
+      assert.deepStrictEqual(dry.prFindings.map((f) => f.found), ["lips-at-spaluxe-in-georgetown-tx.webp"]);
+      assert.strictEqual(dry.prTasks.find((x) => x.label === "Image format + weight").status, "fixed");
+      const { text } = S.checklistItemReport(dry, item);
+      assert.ok(text.includes("READY TO FIX - TEST RUN, NOTHING CHANGED") && text.includes("Botox-Hero-scaled-1.png (") && text.includes("→ Botox-Hero.webp ("), text);
+      assert.ok(text.includes("Switched from another website to this site's own copy (1)") && text.includes("Juvederm-Day-scaled-1.webp"), text);
+      assert.ok(!/SHOULD FIX[\s\S]*Botox-Hero/.test(text) && text.includes("lips-at-spaluxe"), text);
+      const real = mk(false);
+      S.settleImageFindings(real);
+      real.imageFix.rows = real.imageFix.rows.map((r, i) => i === 0 ? { ...r, live: false, liveWhy: "WordPress has no image for it yet" } : r);
+      const t2 = S.checklistItemReport(real, item).text;
+      assert.ok(t2.includes("FIXED BY THIS RUN") && t2.includes("The old copies stay in the WordPress media library") && t2.includes("NOT seen on the page after the deploy"), t2);
     });
   }
   console.log("\nFavicon: the SOP's two steps, on every page");
