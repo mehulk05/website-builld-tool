@@ -204,7 +204,8 @@ async function exportWp(btn) {
 async function pushWp(btn) {
   const label = btn.textContent; btn.disabled = true; btn.textContent = "Pushing & opening PR…";
   try {
-    const r = await fetch("/api/push-wordpress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ theme: themePayload() }) });
+    // This screen builds this deployment's own site, so it names the default repo on purpose.
+    const r = await fetch("/api/push-wordpress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ theme: themePayload(), defaultRepo: true }) });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "push failed");
     const link = d.prUrl ? `<a class="btn sm" href="${d.prUrl}" target="_blank">↗ View PR (${esc(d.branch)})</a>` : `<span class="chip good">Pushed ${esc(d.branch)}</span>`;

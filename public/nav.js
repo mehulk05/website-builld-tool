@@ -489,6 +489,7 @@
     return ({
       running: { key: "running", label: "Running", cls: "accent", bar: "var(--accent)" },
       queued: { key: "queued", label: "Queued", cls: "", bar: "var(--muted)" },
+      paused: { key: "paused", label: "Paused", cls: "warn", bar: "var(--warn)" },
       done: { key: "done", label: "Done", cls: "good", bar: "var(--good)" },
       error: { key: "error", label: "Failed", cls: "bad", bar: "var(--bad)" },
       cancelled: { key: "cancelled", label: "Cancelled", cls: "bad", bar: "var(--bad)" },

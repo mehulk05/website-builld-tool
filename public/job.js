@@ -470,10 +470,24 @@ function techCard(j) {
   </div>`;
 }
 
+// A build waiting for its client's repo / beta URL (server.js pauseBuild). Nothing was built.
+function pausedBanner(j) {
+  const P = j.paused || {};
+  const names = { repo: "GitHub repo", betaUrl: "beta site URL" };
+  const miss = (P.missing || []).map((m) => names[m] || m);
+  const what = miss.length > 1 ? miss.slice(0, -1).join(", ") + " and " + miss[miss.length - 1] : (miss[0] || "build target");
+  const where = P.tedClientId
+    ? `Add it on the client in TED (client ${esc(P.tedClientId)}), then press Resume on the Beta site task there — or "Check TED &amp; resume" here.`
+    : "No TED client matched this build's HubSpot company, so TED could not be told. Set the values in TED, then use \"Check TED &amp; resume\" here.";
+  return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused: no ${esc(what)}</div>`
+    + `<div class="bd">This build has not run and nothing was pushed — it never builds into the prod team repo by default. ${where}${P.tedError ? ` <br>TED: ${esc(P.tedError)}` : ""}</div></div></div>`;
+}
+
 function actions(j) {
   const b = [];
   if (j.awaitingApproval && !j.approved) b.push(`<button class="btn primary" data-act="approve">${svg("check", 15, 2.2)}Approve &amp; ship</button>`);
-  if (j.status === "running" || j.status === "queued") b.push(`<button class="btn danger" data-act="cancel">Cancel</button>`);
+  if (j.status === "paused") b.push(`<button class="btn primary" data-act="resume">${svg("refresh", 15)}Check TED &amp; resume</button>`);
+  if (j.status === "running" || j.status === "queued" || j.status === "paused") b.push(`<button class="btn danger" data-act="cancel">Cancel</button>`);
   if ((j.log || []).length) b.push(`<button class="btn" data-act="logs">${svg("refresh", 15)}Logs</button>`);
   // A snapshot taken the moment pages were generated/assembled (or service pages were added) —
   // survives the NEXT build overwriting generated/site/, so nothing gets silently lost between runs.
@@ -976,6 +990,7 @@ function render() {
     </div>
 
     ${j.awaitingApproval && !j.approved ? `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused for your approval${j.verification ? ` — ${j.verification.done} of ${j.verification.total} item(s) done` : ""}</div><div class="bd">${j.verification && j.verification.missed ? `${j.verification.missed} requested item(s) could not be found in the changes — listed above.` : "The change is written and the pull request is open — it merges only once you approve."}</div></div></div>` : ""}
+    ${j.status === "paused" ? pausedBanner(j) : ""}
     ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div><div class="bd brieftext">${esc(j.error || "")}</div></div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
     ${j.status === "done" && j.liveUrl ? successBanner(j) : ""}
 
@@ -1130,6 +1145,12 @@ async function act(kind, btn, step) {
       details: withRepo({ Site: JOB.businessName }),
       confirmLabel: "Run again",
     },
+    resume: {
+      title: "Resume this build?",
+      body: "Reads the client's GitHub repo and beta site URL from TED again and starts the build there. If either is still missing it stays paused and says which.",
+      details: { Site: JOB.businessName, Run: JOB.draftId },
+      confirmLabel: "Check & resume",
+    },
     "retry-step": {
       title: "Retry the theme-activation wait?",
       body: "Re-checks whether the mu-plugin has switched the live theme, then re-runs the after-audit and service-page enrichment. Does NOT re-run Stitch, the pull request, or CI — those are assumed already done.",
@@ -1144,6 +1165,7 @@ async function act(kind, btn, step) {
     approve: ["/api/job-approve", "Approved — merging…"],
     cancel: ["/api/job-cancel", "Cancelling…"],
     retry: ["/api/job-retry", "Retrying — new run started…"],
+    resume: ["/api/job-resume", "Resumed — the build is queued…"],
     "retry-step": ["/api/job-retry-step", "Retrying theme activation…"],
     resend: ["/api/job-emit-resend", "Resending — watch the delivery panel…"],
   }[kind];
@@ -1156,7 +1178,7 @@ async function act(kind, btn, step) {
       // A step retry flips this same job back to "running" server-side, but the
       // poll loop may have already stopped (it clears itself once a job settles
       // into error/done) — restart it so progress shows up without a manual reload.
-      if (kind === "retry-step") { clearInterval(timer); timer = setInterval(load, 3000); }
+      if (kind === "retry-step" || kind === "resume") { clearInterval(timer); timer = setInterval(load, 3000); }
       load();
     }
   } catch (e) { toast("Failed: " + e.message); btn.disabled = false; }

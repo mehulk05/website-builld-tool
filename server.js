@@ -3786,6 +3786,8 @@ function loadJobs() {
   try {
     for (const j of JSON.parse(fs.readFileSync(JOBS_FILE, "utf8"))) {
       if (j.status === "running" || j.status === "queued") { j.status = "error"; j.error = "interrupted by a server restart"; }
+      // Cut off mid-resume (resumePausedBuild): still waiting, so back to paused.
+      if (j.status === "resuming") j.status = "paused";
       // A finished run can't still be waiting on anybody. Leaving this set made
       // dead jobs sit in the Activity screen's "In progress · Needs approval"
       // list forever, behind a button that couldn't do anything. Clearing it
@@ -4985,9 +4987,10 @@ function newJob(payload) {
     receivedAt: payload.receivedAt || new Date().toISOString(),
     source: payload.source || "manual",
     // Per-client build target, sent by G99 from the HubSpot deal (beta_site_repo / beta_site_url).
-    // An absent repo falls back to this deployment's own default; an absent URL must NOT,
-    // because job.liveUrl is what the generation history keys the client on.
-    repo: payload.betaSiteRepo || payload.githubRepo || WP_REPO,
+    // No default: an absent repo used to become this deployment's own (the prod team site),
+    // and real clients were built into it. runJob() now pauses a build that has no repo and
+    // beta URL from the request or from TED (see lib/build-target.js).
+    repo: payload.betaSiteRepo || payload.githubRepo || "",
     // No shared default: see betaUrlFromExistingSite above. resolveBuildTarget()
     // may still replace this with TED's URL once the build starts.
     liveUrl: payload.betaSiteUrl || betaUrlFromExistingSite(payload.existingWebsite) || "",
@@ -6235,26 +6238,121 @@ async function resolveClientSite(clientName, hubspotId) {
 // above, just applied to a job instead of a NocoDB site row, and keyed by the
 // hubspotCompanyId already on the payload (tedSiteFields also accepts a name match,
 // used here only as a second chance when the id lookup finds nothing).
+//
+// It no longer falls back. A build needs this client's own repo AND beta URL, from the
+// request or from TED; without them it returns what is missing and runJob() pauses the
+// build (pauseBuild) instead of building into this deployment's default repo.
 async function resolveBuildTarget(job) {
-  const hubspotId = (job.payload || {}).hubspotCompanyId || null;
-  try {
-    const ted = await tedSiteFields(job.businessName, hubspotId);
-    if (ted && ted.githubRepo && await tedRepoUsable(ted.githubRepo)) {
-      const changed = ted.githubRepo !== job.repo || (ted.betaSiteUrl && ted.betaSiteUrl !== job.liveUrl);
-      if (changed) {
-        console.log(`ted: build target for ${job.businessName} resolved from TED client ${ted.clientId} (${ted.githubRepo}${ted.betaSiteUrl ? ", " + ted.betaSiteUrl : ""}) — overriding product-service's webhook values`);
-      }
-      job.repo = ted.githubRepo;
-      if (ted.betaSiteUrl) job.liveUrl = ted.betaSiteUrl;
-      job.payload.tedClientId = ted.clientId;
-      return;
-    }
-    console.warn(`ted: no usable repo/URL for ${job.businessName} (hubspotCompanyId=${hubspotId || "none"}) — keeping product-service's webhook repo/URL`);
-    notify(`⚠️ Beta site *${job.businessName}*: TED has no usable repo/URL for this client — building against product-service's webhook values instead (verify this is the right repo)`);
-  } catch (e) {
-    console.warn(`ted: build-target resolution failed for ${job.businessName}: ${String(e.message || e).slice(0, 140)} — keeping product-service's webhook repo/URL`);
-    notify(`⚠️ Beta site *${job.businessName}*: TED lookup failed (${String(e.message || e).slice(0, 100)}) — building against product-service's webhook values instead`);
+  const P = job.payload || {};
+  const hubspotId = P.hubspotCompanyId || null;
+  const given = { repo: normalizeRepo(P.betaSiteRepo || P.githubRepo || ""), betaUrl: String(P.betaSiteUrl || "").trim() };
+  let ted = null, tedError = null;
+  try { ted = await tedTargetFields(job.businessName, hubspotId, P.tedClientId); }
+  catch (e) { tedError = String(e.message || e).slice(0, 140); }
+  const usable = ted && ted.githubRepo ? await tedRepoUsable(ted.githubRepo).catch(() => false) : false;
+  const d = BUILD_TARGET.decideBuildTarget({ given, ted, tedRepoUsable: usable });
+  if (ted) P.tedClientId = ted.clientId;
+  if (d.missing.length) return { ok: false, missing: d.missing, tedClientId: ted ? ted.clientId : null, tedError };
+  if (ted && (d.repo !== job.repo || d.betaUrl !== job.liveUrl)) {
+    console.log(`ted: build target for ${job.businessName} from ${d.repo === ted.githubRepo ? "TED client " + ted.clientId : "the request"} (${d.repo}, ${d.betaUrl})`);
   }
+  if (ted && ted.githubRepo && !usable && d.repo === ted.githubRepo) {
+    console.log(`ted: ${d.repo} has no site on its deploy branch yet — building into it as this client's own (new) repository`);
+  }
+  job.repo = d.repo;
+  job.liveUrl = d.betaUrl;
+  return { ok: true };
+}
+
+const BUILD_TARGET = require("./lib/build-target");
+
+// What TED holds for a client, even when it holds nothing yet. tedSiteFields() returns
+// null unless TED has a repo — right for edits, but a build needs to know which of the two
+// values is missing, and which TED client to tell.
+async function tedTargetFields(clientName, hubspotId, knownClientId) {
+  if (!TED_API_TOKEN) return null;
+  const id = knownClientId ? String(knownClientId) : await tedClientIdFor(clientName, hubspotId);
+  if (!id) return null;
+  const info = await tedGetClientInfo(id);
+  if (!info) return null;
+  return {
+    clientId: id,
+    githubRepo: parseRepoSlug(info.githubRepo || "") || String(info.githubRepo || "").trim(),
+    betaSiteUrl: String(info.betaSiteUrl || "").trim(),
+  };
+}
+
+// A build with no repo or beta URL waits here instead of running. Not queued and not
+// running, so nothing pushes; "paused" survives a restart (loadJobs and interruptStaleRuns
+// only heal queued/running) and is reloaded from the database on boot (loadPausedBuilds).
+function pauseBuild(job, t) {
+  const what = BUILD_TARGET.missingText(t.missing);
+  job.status = "paused";
+  job.startedAt = null;
+  job.paused = { reason: "missing_target", missing: t.missing, at: new Date().toISOString(),
+    tedClientId: t.tedClientId || null, tedError: t.tedError || null };
+  job.error = null;
+  saveJobs();
+  console.warn(`build ${job.draftId} (${job.businessName}) paused: no ${what}${t.tedClientId ? " (TED client " + t.tedClientId + ")" : " (no TED client matched)"}${t.tedError ? " — TED: " + t.tedError : ""}`);
+  notify(`⏸️ Beta site *${job.businessName}* paused: no ${what} in TED. Nothing was built or pushed. It resumes from the Beta site task in TED once both are set.`);
+  tedReportBuildGate(job, "paused").catch((e) => console.warn(`TED: could not report the pause of ${job.draftId}: ${e.message}`));
+}
+
+// Tells TED a build is paused (or that it started after all), so the Beta site task shows it.
+// TED finds the client by its id when we have one, else by HubSpot company id — never by name.
+async function tedReportBuildGate(job, state) {
+  // isTestRun, not testRunFlag: a server-wide SKIP_PUSH rehearsal must not post to real TED tasks.
+  if (!TED_API_TOKEN || isTestRun(job)) return;
+  const P = job.payload || {};
+  const body = {
+    state, jobId: job.draftId, businessName: job.businessName,
+    clientId: (job.paused && job.paused.tedClientId) || P.tedClientId || null,
+    hubspotCompanyId: P.hubspotCompanyId || null, hubspotDealId: P.hubspotDealId || null,
+    missing: (job.paused && job.paused.missing) || [],
+    jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`,
+  };
+  const out = await tedFetchJson("/api/beta-build/gate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (out && out.clientId && job.paused) { job.paused.tedClientId = String(out.clientId); job.paused.tedTaskId = out.taskId || null; saveJobs(); }
+  console.log(`TED: build ${job.draftId} ${state} -> client ${out && out.clientId}, task ${out && out.taskId}`);
+}
+
+// Puts a paused build back in the queue once its repo and beta URL are known. Checks
+// first, so the caller hears "still missing: …" instead of a build that pauses again.
+async function resumePausedBuild(draftId, by) {
+  const job = JOBS.get(String(draftId));
+  if (!job) return { ok: false, status: 404, error: "job not found" };
+  if (job.status !== "paused") return { ok: false, status: 409, error: `job is ${job.status}, not paused` };
+  // Claimed before the first await: two Resume presses (TED and this tool, or two people) must
+  // not both pass the check above and queue the same build twice.
+  job.status = "resuming";
+  const probe = { ...job, payload: { ...job.payload } };
+  let t;
+  try { t = await resolveBuildTarget(probe); }
+  catch (e) { job.status = "paused"; return { ok: false, status: 502, error: "could not check the build target: " + e.message }; }
+  if (!t.ok) { job.status = "paused"; return { ok: false, status: 409, error: `still missing: ${BUILD_TARGET.missingText(t.missing)}`, missing: t.missing }; }
+  job.payload.tedClientId = probe.payload.tedClientId;
+  // Known now, so the one-build-per-repo lock (canStart) sees it while the build is queued.
+  job.repo = probe.repo; job.liveUrl = probe.liveUrl;
+  job.resumed = { at: new Date().toISOString(), by: by || "unknown", from: job.paused };
+  job.paused = null;
+  job.status = "queued";
+  if (!JOB_QUEUE.includes(job.draftId)) JOB_QUEUE.push(job.draftId);
+  saveJobs();
+  postStatus(job);
+  console.log(`build ${job.draftId} (${job.businessName}) resumed by ${by || "unknown"} -> ${probe.repo}, ${probe.liveUrl}`);
+  processJobQueue();
+  return { ok: true, draftId: job.draftId, repo: probe.repo, betaUrl: probe.liveUrl };
+}
+
+// Paused builds outlive the container: jobs.json is on its disk, the database is not.
+async function loadPausedBuilds() {
+  const rows = await HISTORY_DB.listPausedRuns().catch(() => []);
+  let n = 0;
+  for (const j of rows) {
+    if (!j || !j.draftId || JOBS.has(j.draftId)) continue;
+    JOBS.set(j.draftId, j); n++;
+  }
+  if (n) console.log(`job runs: ${n} paused build(s) reloaded from the database`);
 }
 
 // The client's own revision-cycle task, which the request's subtask hangs off.
@@ -8264,6 +8362,8 @@ if (HISTORY_DB.enabled()) {
     // minute or two and its rows are not ours to close.
     setTimeout(() => healInterruptedRuns().catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)),
       INTERRUPTED_RUN_GRACE_MS).unref();
+    // Builds paused for a missing repo / beta URL wait across deploys (see pauseBuild).
+    loadPausedBuilds().catch((e) => console.warn("job runs: could not reload paused builds:", e.message));
   });
 } else {
   console.log("generation history: OFF — " + HISTORY_DB.whyDisabled());
@@ -8314,8 +8414,10 @@ function jobStatusSnapshot(job) {
       label: m.label, url: m.url, dataUri: m.dataUri || null, error: m.error || null,
     })),
     error: job.error || null,
-    // The published WordPress site (shared host) — this is the real "live site" once the theme is live.
-    liveUrl: job.liveUrl || LIVE_URL || null,
+    // The published WordPress site — this is the real "live site" once the theme is live.
+    // No default: reporting the prod team site for a job without one told G99 a client's
+    // beta site was prodteam.gogroth.com.
+    liveUrl: job.liveUrl || null,
     siteUrl: absUrl(job.siteUrl),
     prUrl: job.prUrl || null,
     reportUrl: absUrl(job.reportUrl),
@@ -9066,6 +9168,13 @@ const repoOf = (job) => {
   if (job.type === "services") { const parent = JOBS.get(String((job.payload || {}).parentDraftId || "")); return String((parent && parent.repo) || "").toLowerCase(); }
   return String(job.repo || "").toLowerCase();
 };
+// A build's repo is often only known once it runs (resolveBuildTarget asks TED then), so the
+// repo check alone lets two builds of one client race to the same repo. The client is known up front.
+const clientOfJob = (job) => {
+  if (!job || job.type !== "build") return "";
+  const P = job.payload || {};
+  return String(P.tedClientId || P.hubspotCompanyId || "");
+};
 function canStart(job, lane) {
   if (!job) return true;   // a dangling queue entry — let the runner clear it
   const here = [...RUNNING_JOBS.values()].filter((r) => r.lane === lane);
@@ -9082,6 +9191,8 @@ function canStart(job, lane) {
   }
   const repo = repoOf(job);
   if (repo && [...RUNNING_JOBS.values()].some((r) => repoOf(r.job) === repo)) return false;
+  const client = clientOfJob(job);
+  if (client && [...RUNNING_JOBS.values()].some((r) => clientOfJob(r.job) === client)) return false;
   return true;
 }
 // A simple FIFO mutex over GEN/site for the engines that still assemble there.
@@ -10776,15 +10887,24 @@ function readAgentDocs(siteDir, list) {
 }
 
 async function runJob(job) {
+  // The client's own repo and beta URL, from the request or TED, before anything is marked
+  // running or reads job.repo/job.liveUrl. Without both the build pauses (pauseBuild) —
+  // it never builds into this deployment's default repo. A test run pushes nothing, so it
+  // goes ahead either way.
+  const target = await resolveBuildTarget(job);
+  // Cancelled while TED was being asked: stay cancelled rather than flipping to running below.
+  if (job.status === "cancelled" || job.cancelRequested) { job.status = "cancelled"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
+  if (!target.ok && !testRunFlag(job)) return pauseBuild(job, target);
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   postStatus(job);   // "running"
   mirrorPool(job);
   const P = job.payload;
-  // TED-verified repo/liveUrl, before anything else reads job.repo/job.liveUrl —
-  // falls back to product-service's webhook values on any failure (see the
-  // function's own comment). Never blocks the build: failures here only log/notify.
-  await resolveBuildTarget(job);
+  // Any build that starts for a client clears a Paused alert TED may still show for it — a
+  // resumed one, but also a fresh build that replaced a paused one (webhook re-sent, Run again).
+  if (job.payload && (job.payload.tedClientId || job.payload.hubspotCompanyId)) {
+    tedReportBuildGate(job, "started").catch((e) => console.warn(`TED: could not report the start of ${job.draftId}: ${e.message}`));
+  }
   // Open this build's history row (V<n> for its client). Fire-and-caught: a
   // database problem is a log line, never a failed build.
   //
@@ -24749,7 +24869,7 @@ const server = http.createServer(async (req, res) => {
         // testRun: build and preview only: no GitHub push, no TED, no product service (isTestRun).
         testRun: body.testRun === true || undefined,
       });
-      console.log(`webhook: ${job.businessName} · repo ${job.repo} · beta ${job.liveUrl}${betaSiteUrl || betaSiteRepo ? "" : " (deal properties missing — using this deployment's defaults)"}`
+      console.log(`webhook: ${job.businessName} · repo ${job.repo || "(none)"} · beta ${job.liveUrl || "(none)"}${betaSiteUrl && betaSiteRepo ? "" : " (deal properties missing — TED is asked when the build starts; it pauses if TED has none)"}`
         + (confirmedBrand ? ` · client-confirmed brand ${confirmedBrand.primaryColor || "?"}/${confirmedBrand.accentColor || "?"} ${confirmedBrand.headingFont || "?"}` : " · no confirmed brand (will derive)"));
       res.writeHead(202, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ accepted: true, dedupe, draftId: job.draftId, status: job.status, monitor: "/jobs" }));
@@ -25078,6 +25198,30 @@ const server = http.createServer(async (req, res) => {
       return page("Undoing that change now",
         "It goes through the same checks as any other change, so it will be live in a couple of minutes."
         + (d.taskId ? " The TED task will say when it is done." : ""));
+    }
+
+    // TED: someone pressed Resume on a paused Beta site task. Outside the admin-key gate like
+    // the other TED webhooks, so the body is not trusted: the build tool reads the task's
+    // state back from TED with its own token and resumes only what TED says was asked for.
+    if (p === "/api/webhook/ted-beta-resume" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set — cannot confirm the request with TED" });
+      const clientId = Number(body.tedClientId);
+      if (!Number.isInteger(clientId) || clientId <= 0) return json(res, 400, { error: "tedClientId is required" });
+      let gate;
+      try { gate = await tedFetchJson(`/api/beta-build/gate/${clientId}`); }
+      catch (e) { return json(res, 403, { error: "could not confirm the resume with TED: " + e.message }); }
+      if (!gate || !gate.resumeRequested) return json(res, 409, { error: "TED has no resume request for this client" });
+      // Only the build TED showed and someone resumed — not every paused build this client has.
+      const paused = [...JOBS.values()].filter((j) => j.type === "build" && j.status === "paused"
+        && String(j.draftId) === String(gate.jobId || "")
+        && String((j.paused && j.paused.tedClientId) || (j.payload && j.payload.tedClientId) || "") === String(clientId));
+      if (!paused.length) return json(res, 404, { error: "no paused build " + (gate.jobId || "") + " for this client" });
+      const results = [];
+      for (const j of paused) results.push(await resumePausedBuild(j.draftId, "TED" + (gate.requestedBy ? " (" + gate.requestedBy + ")" : "")));
+      const ok = results.filter((r) => r.ok);
+      return json(res, ok.length ? 202 : 409, { ok: ok.length > 0, resumed: ok.map((r) => r.draftId), results });
     }
 
     if (p === "/api/webhook/ted-content" && req.method === "POST") {
@@ -25589,6 +25733,11 @@ const server = http.createServer(async (req, res) => {
       const j = JOBS.get(id); if (!j) return json(res, 404, { error: "job not found" });
       if (j.status === "queued") { const k = JOB_QUEUE.indexOf(id); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; }
       else if (j.status === "running") { j.cancelRequested = true; }
+      else if (j.status === "paused") {
+        // A paused build nobody will resume: close it, and clear the alert TED shows for it.
+        j.status = "cancelled"; j.finishedAt = new Date().toISOString();
+        tedReportBuildGate(j, "cancelled").catch((e) => console.warn(`TED: could not report the cancel of ${j.draftId}: ${e.message}`));
+      }
       saveJobs();
       return json(res, 200, { ok: true, status: j.status });
     }
@@ -25623,6 +25772,13 @@ const server = http.createServer(async (req, res) => {
       if (JOB_RUNNING) return json(res, 409, { error: "another build is currently running — try again once it finishes" });
       retryThemeActivationTail(id).catch((e) => console.error("retryThemeActivationTail:", e.message));
       return json(res, 202, { ok: true });
+    }
+    // Resume a build paused for a missing repo / beta URL (pauseBuild). Re-reads TED first,
+    // so it only starts once both values are really there.
+    if (p === "/api/job-resume" && req.method === "POST") {
+      const { id } = JSON.parse(await readBody(req) || "{}");
+      const out = await resumePausedBuild(id, "build tool");
+      return json(res, out.ok ? 202 : out.status, out);
     }
     // Approve a job that's paused awaiting human sign-off (per-site approval).
     if (p === "/api/job-approve" && req.method === "POST") {
@@ -27886,7 +28042,11 @@ const server = http.createServer(async (req, res) => {
 
     if (p === "/api/push-wordpress" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
-      // Per-client target repo (from the job); falls back to this deployment's default.
+      // Per-client target repo (from the job). This deployment's own repo (the prod team site)
+      // only when the caller asks for it by name — defaultRepo: true is the old single-site
+      // "Build a site" screen. A push with no repo is refused rather than landing a client's
+      // site in someone else's repository.
+      if (!body.githubRepo && body.defaultRepo !== true) return json(res, 400, { error: "githubRepo is required (no default repository for a client push)" });
       const repo = body.githubRepo || WP_REPO;
       const onb = readOnboarding();
       // The caller's answers when it sent them. onboarding.json is whichever client

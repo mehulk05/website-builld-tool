@@ -407,7 +407,8 @@ async function buildBetaSite() {
 
     // Step 4 — WP theme + PR (site already bound above; skipRebind avoids doing it twice)
     setStep(4, "run", "Building WordPress theme, pushing, opening PR…");
-    const push = await api("/api/push-wordpress", { theme, skipRebind: true });
+    // This screen builds this deployment's own site, so it names the default repo on purpose.
+    const push = await api("/api/push-wordpress", { theme, skipRebind: true, defaultRepo: true });
     prUrl = push.prUrl;
     const slug = ((push.themePath || "").match(/g99-([a-z0-9-]+)\//) || [])[1] || "";
     let merged = false;

@@ -19,7 +19,8 @@ let loadingMore = false;
 
 // isActiveJob guards against a stale awaitingApproval flag on a run that has
 // already ended — a finished job can't be waiting for you.
-const needsYou = (j) => j.awaitingApproval && !j.approved && isActiveJob(j);
+// A build paused for a missing repo / beta URL (server.js pauseBuild) waits on a person too.
+const needsYou = (j) => j.status === "paused" || (j.awaitingApproval && !j.approved && isActiveJob(j));
 // Named by what the run does. Everything unnamed used to read "Build <client>",
 // which made a restyle or a page build look like a second beta build.
 const NAMED = { restyle: "Restyle from mockup", "restyle-ship": "Ship the new design", "build-pages": "Build missing pages",
@@ -85,10 +86,10 @@ function activeRow(j) {
       <span class="ava" style="background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
       <div style="flex:1;min-width:0">
         <div class="nm trunc">${esc(title(j))}</div>
-        <div class="sub trunc">${esc(j.businessName)} · ${esc(jobStepLabel(j))}</div>
+        <div class="sub trunc">${esc(j.businessName)} · ${esc(j.status === "paused" ? "Paused: waiting for the GitHub repo and beta site URL in TED — nothing built" : jobStepLabel(j))}</div>
         ${clientMeta(j)}
       </div>
-      ${needsYou(j) ? `<span class="btn warn sm">Review &amp; approve</span>` : ""}
+      ${needsYou(j) && j.status !== "paused" ? `<span class="btn warn sm">Review &amp; approve</span>` : ""}
       ${(j.status === "running" || j.status === "queued") && !j.cancelRequested ? `<button class="btn danger sm" data-cancel="${esc(j.draftId)}" data-name="${esc(j.businessName)}">Stop</button>` : ""}
       ${j.cancelRequested && j.status === "running" ? `<span class="pill bad">Stopping…</span>` : ""}
       ${emitBadge(j)}
@@ -123,7 +124,8 @@ function render() {
   const active = shown.filter((j) => isActiveJob(j) || needsYou(j));
   const done = shown.filter((j) => !isActiveJob(j) && !needsYou(j));
 
-  $("activeCount").textContent = `${active.length} running`;
+  const waiting = active.filter((j) => j.status === "paused").length;
+  $("activeCount").textContent = `${active.length - waiting} running` + (waiting ? ` · ${waiting} paused` : "");
   $("doneCount").textContent = String(done.length);
   $("active").innerHTML = active.length ? active.map(activeRow).join("")
     : `<p class="empty">Nothing in flight. Start a build or an edit and it appears here live.</p>`;
