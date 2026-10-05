@@ -77,6 +77,21 @@ t("text that is there is found, whatever its case or markup", () => {
   assert.strictEqual(S.literalPresent("MEDICAL AESTHETICS", nuvoView), true);
 });
 
+console.log("\n2b. wording that is already on the page (TED 86119, Sandpoint)");
+
+// The page file as the exporter writes it: escaped quotes, a ’, markup.
+const sandpoint = `{"editor": "<p>You\\u2019re tired of pencils.<\\/p>\\n<p>At Refined Aesthetics, our permanent makeup artist offers this microblading semi-permanent treatment for <strong>$400<\\/strong>, including your 6-week touch-up appointment.<\\/p>"}`;
+const asked = { literal: "At Refined Aesthetics, our permanent makeup artist offers this microblading semi-permanent treatment for $400, including your 6-week touch-up appointment.", replaces: "", pages: ["/services/microblading/"] };
+t("the exact new wording, already there, is 'already in place' through escapes and markup", () => {
+  assert.strictEqual(S.alreadyInPlace(asked, sandpoint), true);
+});
+t("a different price, a short value, or old words still there are not", () => {
+  assert.strictEqual(S.alreadyInPlace({ ...asked, literal: asked.literal.replace("$400", "$450") }, sandpoint), false);
+  assert.strictEqual(S.alreadyInPlace({ ...asked, literal: "$400" }, sandpoint), false);
+  assert.strictEqual(S.alreadyInPlace({ ...asked, replaces: "You’re tired of pencils." }, sandpoint), false);
+  assert.strictEqual(S.alreadyInPlace({ ...asked, literal: "" }, sandpoint), false);
+});
+
 console.log("\n3. the plan says what cannot be done as asked");
 
 const checklist = { items: [

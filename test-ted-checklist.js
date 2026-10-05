@@ -179,6 +179,19 @@ const PAGES = [
     assert.match(x, /The run stopped: CI failed/);
   });
   await t("with no one found to tag, the name is still written", () => assert.strictEqual(R.mentionHtml({ name: "Sam" }), "@Sam"));
+  await t("wording already on the page reads 'Already in place', not 'Not done' (TED 86119)", () => {
+    const one = JSON.parse(JSON.stringify(cl));
+    one.items = [one.items[0]];
+    one.items[0].result = { status: "already", note: "already on / - nothing needed changing" };
+    const x = R.outcomeComment(one, { jobId: "j", businessName: "Optimize", mention });
+    assert.match(x, /Already in place - nothing needed changing/);
+    assert.match(x, /Already in place \(1\).*already on \/ - nothing needed changing/);
+    assert.ok(!/Not done|Over to you/.test(x), x);
+    const two = JSON.parse(JSON.stringify(cl));
+    two.items[0].result = { status: "already", note: "already on /" };
+    two.items[1].result = { status: "done", how: "diff" };
+    assert.match(R.outcomeComment(two, { jobId: "j" }), /2 of 2 changes done \(1 already in place\)/);
+  });
 
   console.log("\nthe page check");
 

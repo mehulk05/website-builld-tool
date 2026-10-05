@@ -7338,7 +7338,7 @@ function sharedNote(it) {
 async function tedVisualCheck(job) {
   const P = job.payload || {};
   const items = ((job.tedChecklist && job.tedChecklist.items) || [])
-    .filter((i) => i.action === "do" && i.result && i.result.status !== "not_done");
+    .filter((i) => i.action === "do" && i.result && i.result.status !== "not_done" && i.result.status !== "already");
   if (!items.length || !P.liveUrl) return;
   const base = P.liveUrl.replace(/\/+$/, "");
   const byUrl = new Map();
@@ -12727,6 +12727,28 @@ function prMergeInfo(stdout) {
 // on digits (a phone number is punctuated differently in markup than in an
 // email), then on letters-and-digits only (so &#039; and curly quotes in the
 // rendered markup don't read as a miss).
+// The sender's exact new wording is on the item's pages already and the words
+// it replaces are not: someone made the change by hand before the run (TED
+// 86119, Sandpoint, 2026-10-05 - the paragraph had been edited in WordPress
+// three and a half hours earlier, and the run reported "Not done"). Only a
+// dictated sentence counts: a short literal - a phone number, one word - can
+// sit elsewhere on the same page for other reasons. The files are JSON as the
+// exporter writes it, so unicode escapes, entities and markup are read as text.
+function alreadyInPlace(it, here) {
+  const lit = String((it && it.literal) || "").replace(/\s+/g, " ").trim();
+  if (lit.length < 30 || lit.split(" ").length < 5) return false;
+  const text = String(here || "")
+    .replace(/\\u([0-9a-f]{4})/gi, (m, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\(["\\/])/g, "$1").replace(/\\[nrt]/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&").replace(/&#0?39;|&#8217;|&rsquo;/gi, "'").replace(/&quot;|&#8220;|&#8221;/gi, '"');
+  if (!literalPresent(lit, text)) return false;
+  return !(it.replaces && literalPresent(it.replaces, text));
+}
+const ALREADY_NOTE = (it) => `already on ${(it.pages || []).slice(0, 3).join(", ") || "the page"} - nothing needed changing`;
+// A run whose every item was already done says so, instead of "could not be made".
+const allAlready = (items) => { const d = (items || []).filter((i) => i.action === "do"); return d.length > 0 && d.every((i) => i.result && i.result.status === "already"); };
+
 function literalPresent(literal, haystack) {
   const norm = (s) => String(s).toLowerCase().replace(/\s+/g, " ").trim();
   const hay = norm(haystack), lit = norm(literal);
@@ -13077,6 +13099,11 @@ async function runEditJob(job) {
             it.result = { status: "not_done", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""} in this site's files, so nothing was changed for it. The page may show a different site's content, or the wording may differ.` };
           }
         }
+        for (const it of tedItems) {
+          if (it.result || !it.files) continue;
+          const here = source.filter((f) => it.files.includes(f.rel)).map((f) => f.content).join("\n");
+          if (alreadyInPlace(it, here)) it.result = { status: "already", note: ALREADY_NOTE(it) };
+        }
         tedItems = tedItems.filter((i) => !i.result);
         workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
@@ -13090,7 +13117,8 @@ async function runEditJob(job) {
           // Reported only when something was meant for the tool and could not
           // be done; otherwise the plan comment already said it all.
           const attempted = checklist.items.some((i) => i.action === "do");
-          const why = attempted ? "None of the changes could be made as asked" : "Nothing in this request is for the tool to change";
+          const why = allAlready(checklist.items) ? "Everything asked for is already on the site - nothing needed changing"
+            : attempted ? "None of the changes could be made as asked" : "Nothing in this request is for the tool to change";
           jobStep(job, 1, "done", why);
           await finishWithoutChange(why, { report: attempted });
           return;
@@ -13337,7 +13365,11 @@ async function runEditJob(job) {
           // the whole run's. Anything else fails the run as it always did.
           const it = f.item && tedItems && tedItems.find((i) => i.n === f.item);
           if (!it) throw e;
-          it.result = { status: "not_done", note: `could not change ${f.path.split("::")[0]}: ${String(e.message).slice(0, 120)}` };
+          // The edit came back identical: the wording may have been there already.
+          const here = /nothing changed/i.test(String(e.message)) && it.files
+            ? source.filter((x) => it.files.includes(x.rel)).map((x) => x.content).join("\n") : "";
+          it.result = here && alreadyInPlace(it, here) ? { status: "already", note: ALREADY_NOTE(it) }
+            : { status: "not_done", note: `could not change ${f.path.split("::")[0]}: ${String(e.message).slice(0, 120)}` };
           console.warn(`edit job ${job.draftId}: item ${it.n} failed on ${f.path} —`, e.message);
         }
       }
@@ -13465,7 +13497,8 @@ async function runEditJob(job) {
       }
       if (!localRepo && !(await stagedDiff()).trim()) {
         jobStep(job, 3, "done", "Nothing changed");
-        await finishWithoutChange("None of the changes could be made");
+        await finishWithoutChange(allAlready(job.tedChecklist && job.tedChecklist.items)
+          ? "Everything asked for is already on the site - nothing needed changing" : "None of the changes could be made");
         return;
       }
     }
@@ -28979,7 +29012,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, verifyWork,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall,
   undoByJsonMerge,
