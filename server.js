@@ -26095,7 +26095,25 @@ const server = http.createServer(async (req, res) => {
     // Cancel a job (queued → dropped; running → stops at the next step boundary).
     if (p === "/api/job-cancel" && req.method === "POST") {
       const { id } = JSON.parse(await readBody(req) || "{}");
-      const j = JOBS.get(id); if (!j) return json(res, 404, { error: "job not found" });
+      const j = JOBS.get(id);
+      if (!j) {
+        // Not in this server's memory, but the history may still call it running: its server was
+        // replaced by a deploy mid-run. Nothing runs it now, so stopping it is recording that.
+        const done = await HISTORY_DB.cancelOrphanRun(id, 10).catch(() => null);
+        if (done) {
+          console.log(`job ${id}: stopped from the UI — no server had it in memory any more`);
+          postStatus(done);                                         // G99's onboarding must not stay on "running"
+          const ted = done.payload && done.payload.ted;
+          if (ted && ted.callbackUrl) tedDesignCallback(ted, done, { status: "failed", message: "Stopped from the build tool." }).catch(() => {});
+          return json(res, 200, { ok: true, status: done.status });
+        }
+        const rec = await HISTORY_DB.readJobRun(id).catch(() => null);
+        if (rec && (rec.status === "running" || rec.status === "queued")) {
+          // Saved in the last ten minutes: alive on the other task while a deploy hands over.
+          return json(res, 409, { error: "This run is on the other server while a deploy finishes. Try Stop again in a minute." });
+        }
+        return json(res, 404, { error: rec ? `this run has already ${rec.status === "done" ? "finished" : "stopped"}` : "job not found" });
+      }
       if (j.status === "queued") { const k = JOB_QUEUE.indexOf(id); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; }
       else if (j.status === "running") { j.cancelRequested = true; }
       else if (j.status === "paused") {
