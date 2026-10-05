@@ -473,6 +473,13 @@ function techCard(j) {
 // A build waiting for its client's repo / beta URL (server.js pauseBuild). Nothing was built.
 function pausedBanner(j) {
   const P = j.paused || {};
+  if (P.reason === "existing_site_missing" || P.reason === "existing_site_unreadable") {
+    const head = P.reason === "existing_site_missing" ? "no existing website was given"
+      : `the existing website${P.siteTried ? " " + esc(P.siteTried) : ""} could not be read`;
+    return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused: ${head}</div>`
+      + `<div class="bd">Nothing was built or pushed. Give a reference site — on the Beta site task in TED, or with Resume here — and the build runs from the onboarding answers with that site's layout and palette, for this build only.`
+      + `${P.error ? ` <br>${esc(P.error)}` : ""}${P.tedError ? ` <br>TED: ${esc(P.tedError)}` : ""}</div></div></div>`;
+  }
   const names = { repo: "GitHub repo", betaUrl: "beta site URL" };
   const miss = (P.missing || []).map((m) => names[m] || m);
   const what = miss.length > 1 ? miss.slice(0, -1).join(", ") + " and " + miss[miss.length - 1] : (miss[0] || "build target");
@@ -1159,6 +1166,13 @@ async function act(kind, btn, step) {
     },
   }[kind];
 
+  // A build paused for the client's existing site resumes only with a reference site to build from.
+  let referenceUrl = "";
+  if (kind === "resume" && JOB.paused && /^existing_site_/.test(JOB.paused.reason || "")) {
+    referenceUrl = (window.prompt("Reference site to build from instead of the client's existing site (this build only):", "") || "").trim();
+    if (!referenceUrl) return;
+    ASK.body = `Builds from the onboarding answers with the layout and palette of ${referenceUrl}. The client's existing site is skipped for this build.`;
+  }
   if (!(await window.G99.confirm(ASK))) return;
 
   const cfg = {
@@ -1171,7 +1185,7 @@ async function act(kind, btn, step) {
   }[kind];
   btn.disabled = true;
   try {
-    const d = await postJSON(cfg[0], { id: ID, ...(step ? { step } : {}) });
+    const d = await postJSON(cfg[0], { id: ID, ...(step ? { step } : {}), ...(referenceUrl ? { referenceUrl } : {}) });
     toast(cfg[1]);
     if (d.jobId) setTimeout(() => { location.href = "/job?id=" + encodeURIComponent(d.jobId); }, 700);
     else {

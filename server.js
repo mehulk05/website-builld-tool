@@ -6272,6 +6272,7 @@ async function resolveBuildTarget(job) {
 }
 
 const BUILD_TARGET = require("./lib/build-target");
+const LIVE_GATE = require("./lib/live-site-gate");
 const THEME_ALIGN = require("./lib/gitops/theme-align");
 
 // What TED holds for a client, even when it holds nothing yet. tedSiteFields() returns
@@ -6293,17 +6294,41 @@ async function tedTargetFields(clientName, hubspotId, knownClientId) {
 // A build with no repo or beta URL waits here instead of running. Not queued and not
 // running, so nothing pushes; "paused" survives a restart (loadJobs and interruptStaleRuns
 // only heal queued/running) and is reloaded from the database on boot (loadPausedBuilds).
+//
+// Also for the client's EXISTING site (lib/live-site-gate.js): missing or unreadable, a build has
+// nothing real to build from, so it waits for a person to give a reference site on the TED task.
 function pauseBuild(job, t) {
-  const what = BUILD_TARGET.missingText(t.missing);
+  const live = LIVE_GATE.isLiveSiteReason(t.reason);
+  const what = live ? LIVE_GATE.liveSiteText(t.reason, t.siteTried) : "no " + BUILD_TARGET.missingText(t.missing);
   job.status = "paused";
   job.startedAt = null;
-  job.paused = { reason: "missing_target", missing: t.missing, at: new Date().toISOString(),
+  job.paused = { reason: live ? t.reason : "missing_target", missing: t.missing || [], at: new Date().toISOString(),
+    siteTried: t.siteTried || null, error: t.error || null,
     tedClientId: t.tedClientId || null, tedError: t.tedError || null };
   job.error = null;
   saveJobs();
-  console.warn(`build ${job.draftId} (${job.businessName}) paused: no ${what}${t.tedClientId ? " (TED client " + t.tedClientId + ")" : " (no TED client matched)"}${t.tedError ? " — TED: " + t.tedError : ""}`);
-  notify(`⏸️ Beta site *${job.businessName}* paused: no ${what} in TED. Nothing was built or pushed. It resumes from the Beta site task in TED once both are set.`);
+  console.warn(`build ${job.draftId} (${job.businessName}) paused: ${what}${t.error ? " — " + t.error : ""}${t.tedClientId ? " (TED client " + t.tedClientId + ")" : " (no TED client matched)"}${t.tedError ? " — TED: " + t.tedError : ""}`);
+  notify(live
+    ? `⏸️ Beta site *${job.businessName}* paused: ${what}. Nothing was built or pushed. Give a reference site on the Beta site task in TED to build from instead.`
+    : `⏸️ Beta site *${job.businessName}* paused: ${what} in TED. Nothing was built or pushed. It resumes from the Beta site task in TED once both are set.`);
   tedReportBuildGate(job, "paused").catch((e) => console.warn(`TED: could not report the pause of ${job.draftId}: ${e.message}`));
+}
+
+// The client's existing site, before anything is generated: missing or unreadable means pause.
+// Not for a test run (nothing is pushed), nor for a build resumed with a reference site chosen in
+// TED (that is the answer to this very pause). A failure of the check itself never blocks a build.
+async function liveSiteGate(job) {
+  const P = job.payload || {};
+  if (testRunFlag(job) || P.liveSiteOverride) return null;
+  try {
+    const DESIGNGEN = require("./lib/designgen");
+    return await LIVE_GATE.checkLiveSite(P.existingWebsite || "", {
+      fetchHtml: (url) => DESIGNGEN.fetchReferenceHtml(url, (m) => console.log(`[live-site ${job.draftId}] ${m}`)),
+    });
+  } catch (e) {
+    console.warn(`build ${job.draftId}: existing-site check failed (${e.message}) — building anyway`);
+    return null;
+  }
 }
 
 // Tells TED a build is paused (or that it started after all), so the Beta site task shows it.
@@ -6317,6 +6342,10 @@ async function tedReportBuildGate(job, state) {
     clientId: (job.paused && job.paused.tedClientId) || P.tedClientId || null,
     hubspotCompanyId: P.hubspotCompanyId || null, hubspotDealId: P.hubspotDealId || null,
     missing: (job.paused && job.paused.missing) || [],
+    // missing_target, existing_site_missing or existing_site_unreadable (an older TED ignores it).
+    reason: (job.paused && job.paused.reason) || undefined,
+    siteTried: (job.paused && job.paused.siteTried) || undefined,
+    error: (job.paused && job.paused.error) || undefined,
     jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`,
   };
   const out = await tedFetchJson("/api/beta-build/gate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -6326,10 +6355,20 @@ async function tedReportBuildGate(job, state) {
 
 // Puts a paused build back in the queue once its repo and beta URL are known. Checks
 // first, so the caller hears "still missing: …" instead of a build that pauses again.
-async function resumePausedBuild(draftId, by) {
+//
+// A build paused for the client's existing site resumes only with opts.referenceUrl — the site a
+// person chose in TED (read back from TED, never taken from a request body). That build then
+// skips the client's site and is built from the onboarding answers with the reference's layout
+// and palette. For this build only: nothing is written back to the client in TED.
+async function resumePausedBuild(draftId, by, opts = {}) {
   const job = JOBS.get(String(draftId));
   if (!job) return { ok: false, status: 404, error: "job not found" };
   if (job.status !== "paused") return { ok: false, status: 409, error: `job is ${job.status}, not paused` };
+  const liveSite = !!(job.paused && LIVE_GATE.isLiveSiteReason(job.paused.reason));
+  const reference = liveSite ? LIVE_GATE.siteUrl(opts.referenceUrl) : "";
+  if (liveSite && !reference) {
+    return { ok: false, status: 409, error: "this build needs a reference site to build from — give one on the Beta site task in TED" };
+  }
   // Claimed before the first await: two Resume presses (TED and this tool, or two people) must
   // not both pass the check above and queue the same build twice.
   job.status = "resuming";
@@ -6338,7 +6377,31 @@ async function resumePausedBuild(draftId, by) {
   try { t = await resolveBuildTarget(probe); }
   catch (e) { job.status = "paused"; return { ok: false, status: 502, error: "could not check the build target: " + e.message }; }
   if (!t.ok) { job.status = "paused"; return { ok: false, status: 409, error: `still missing: ${BUILD_TARGET.missingText(t.missing)}`, missing: t.missing }; }
+  // The chosen reference must be a public site that reads: otherwise page generation would quietly
+  // fall back to another layout and the build would look as if it had used this one. Refused here,
+  // TED puts the Rebuild button back and shows why.
+  if (liveSite) {
+    const DESIGNGEN = require("./lib/designgen");
+    const ref = await LIVE_GATE.checkReference(reference, {
+      fetchHtml: (url) => DESIGNGEN.fetchReferenceHtml(url, (m) => console.log(`[reference ${job.draftId}] ${m}`)),
+    }).catch((e) => ({ ok: false, error: String(e.message || e) }));
+    if (!ref.ok) { job.status = "paused"; return { ok: false, status: 409, error: `the reference site ${reference} can't be used: ${ref.error}` }; }
+  }
   job.payload.tedClientId = probe.payload.tedClientId;
+  if (liveSite) {
+    const P = job.payload;
+    P.liveSiteOverride = { url: reference, by: by || "unknown", at: new Date().toISOString(),
+      reason: job.paused.reason, siteTried: job.paused.siteTried || P.existingWebsite || "",
+      // What the payload said before, so the run's record (and a later rebuild) can still see it.
+      previous: { existingWebsite: P.existingWebsite || "", referenceWebsite: P.referenceWebsite || "",
+        referenceWebsite2: P.referenceWebsite2 || "", layoutSource: P.layoutSource || "" } };
+    // The chosen site leads the layout references; a reference the client named on the form follows
+    // (unless the client already named a second one, kept as it was).
+    if (P.referenceWebsite && LIVE_GATE.siteUrl(P.referenceWebsite) !== reference && !P.referenceWebsite2) P.referenceWebsite2 = P.referenceWebsite;
+    P.referenceWebsite = reference;
+    P.existingWebsite = "";
+    P.layoutSource = "";
+  }
   // Known now, so the one-build-per-repo lock (canStart) sees it while the build is queued.
   job.repo = probe.repo; job.liveUrl = probe.liveUrl;
   job.resumed = { at: new Date().toISOString(), by: by || "unknown", from: job.paused };
@@ -6347,7 +6410,7 @@ async function resumePausedBuild(draftId, by) {
   if (!JOB_QUEUE.includes(job.draftId)) JOB_QUEUE.push(job.draftId);
   saveJobs();
   postStatus(job);
-  console.log(`build ${job.draftId} (${job.businessName}) resumed by ${by || "unknown"} -> ${probe.repo}, ${probe.liveUrl}`);
+  console.log(`build ${job.draftId} (${job.businessName}) resumed by ${by || "unknown"} -> ${probe.repo}, ${probe.liveUrl}${liveSite ? " · reference site " + reference : ""}`);
   processJobQueue();
   return { ok: true, draftId: job.draftId, repo: probe.repo, betaUrl: probe.liveUrl };
 }
@@ -10923,6 +10986,10 @@ async function runJob(job) {
   // Cancelled while TED was being asked: stay cancelled rather than flipping to running below.
   if (job.status === "cancelled" || job.cancelRequested) { job.status = "cancelled"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
   if (!target.ok && !testRunFlag(job)) return pauseBuild(job, target);
+  // The client's existing site next, still before anything runs: nothing to read = pause for TED.
+  const live = await liveSiteGate(job);
+  if (job.status === "cancelled" || job.cancelRequested) { job.status = "cancelled"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
+  if (live && !live.ok) return pauseBuild(job, { ...live, missing: [], tedClientId: (job.payload || {}).tedClientId || null });
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   postStatus(job);   // "running"
@@ -10953,6 +11020,15 @@ async function runJob(job) {
     const onb = JSON.parse(fs.readFileSync(file, "utf8"));
     onb.answers = { ...onb.answers, ...(P.answers || {}) };
     if (P.existingWebsite) onb.existingWebsite = P.existingWebsite;
+    // Resumed with a reference site chosen in TED: the client's site is deliberately skipped, and
+    // the shared onboarding.json must not hand page generation another client's site instead.
+    else if (P.liveSiteOverride) onb.existingWebsite = "";
+    if (P.liveSiteOverride) {
+      // Likewise the layout fields: the file holds whichever client submitted last, and an empty value
+      // here would fall through to theirs (PL.layoutSource || onb.layoutSource) and drop the reference.
+      onb.layoutSource = "";
+      onb.referenceWebsite2 = P.referenceWebsite2 || "";
+    }
     // referenceWebsite = the design-inspiration site (site_love_1_url). Explicitly
     // clear it when the client gave none, so we don't inherit the sample's ruma.com.
     onb.referenceWebsite = P.referenceWebsite || "";
@@ -11202,7 +11278,7 @@ async function runJob(job) {
       // The recontent step keeps every <img src> as-is (by design), so without this
       // the clone shows the reference template's stock spa photography. Pull the real
       // images off the client's existing site and map them onto the template's slots.
-      const existImgUrl = job.payload && (job.payload.existingWebsite || job.payload.referenceWebsite);
+      const existImgUrl = job.payload && (job.payload.existingWebsite || (job.payload.liveSiteOverride ? "" : job.payload.referenceWebsite));
       if (existImgUrl && !/^(0|off|false|no)$/i.test(process.env.CLONE_IMAGES || "on")) {
         try {
           jobStep(job, 2, "running", `Extracting real images from ${String(existImgUrl).replace(/^https?:\/\//, "")}…`);
@@ -11271,7 +11347,7 @@ async function runJob(job) {
       jobStep(job, 2, "running", fallbackFrom
         ? "Composing content with webgen (designgen unavailable)…"
         : "Scanning site + composing content (webgen)…");
-      const existingUrl = job.payload && (job.payload.existingWebsite || job.payload.referenceWebsite);
+      const existingUrl = job.payload && (job.payload.existingWebsite || (job.payload.liveSiteOverride ? "" : job.payload.referenceWebsite));
       const { kit, pages } = await generateWebgenSite({ A, composed, existingUrl, pureScrape: !!(job.payload && job.payload.pureScrape) });
       const siteDir = path.join(GEN, "site");
       jobStep(job, 2, "running", "Rendering Home · Services · About · Contact…");
@@ -11574,6 +11650,12 @@ async function runJob(job) {
 
       // Built without the client's own site: a note for the team, not a failure.
       job.liveSiteFallback = ag.fallback ? { ...ag.fallback, existingWebsite: liveUrl || "" } : null;
+      // Chosen in TED, not a fallback this run fell into: say so, with who chose it.
+      if (job.liveSiteFallback && PL.liveSiteOverride) {
+        const o = PL.liveSiteOverride;
+        job.liveSiteFallback.reason = `${o.siteTried ? o.siteTried + " " : ""}${o.reason === "existing_site_missing" ? "was not given" : "could not be read"} — reference site chosen in TED by ${o.by}`;
+        job.liveSiteFallback.existingWebsite = o.siteTried || "";
+      }
       // The sources listed before the build assumed the live site (or the reference) supplied the
       // copy and photos. In a fallback neither did: list the stand-in as a layout reference only.
       if (ag.fallback) job.contentSources = contentSourcesOf({ guidelines, client: agentClient, pages: ["index", "services", "about", "contact"], services: knownServices, answers: A, referenceUrl: "", layoutUrl: ag.fallback.layoutFrom, layoutBrand: true });
@@ -11636,7 +11718,7 @@ async function runJob(job) {
     // which is why a generated home page looked nothing like theirs. Fail-soft per page: any
     // page we cannot scan falls back to the blueprint.
     let siteStruct = null;
-    const existingUrl = job.payload && (job.payload.existingWebsite || job.payload.referenceWebsite);
+    const existingUrl = job.payload && (job.payload.existingWebsite || (job.payload.liveSiteOverride ? "" : job.payload.referenceWebsite));
     if (existingUrl) {
       jobStep(job, 2, "running", `Reading the structure of ${String(existingUrl).replace(/^https?:\/\//, "")}…`);
       try { siteStruct = await scanSiteStructure(existingUrl); } catch (e) { console.error("structure scan failed:", e.message); }
@@ -25265,7 +25347,9 @@ const server = http.createServer(async (req, res) => {
         && String((j.paused && j.paused.tedClientId) || (j.payload && j.payload.tedClientId) || "") === String(clientId));
       if (!paused.length) return json(res, 404, { error: "no paused build " + (gate.jobId || "") + " for this client" });
       const results = [];
-      for (const j of paused) results.push(await resumePausedBuild(j.draftId, "TED" + (gate.requestedBy ? " (" + gate.requestedBy + ")" : "")));
+      // The reference site (existing-site pauses) comes from TED's own record, never from the body.
+      for (const j of paused) results.push(await resumePausedBuild(j.draftId, "TED" + (gate.requestedBy ? " (" + gate.requestedBy + ")" : ""),
+        { referenceUrl: gate.referenceUrl || "" }));
       const ok = results.filter((r) => r.ok);
       return json(res, ok.length ? 202 : 409, { ok: ok.length > 0, resumed: ok.map((r) => r.draftId), results });
     }
@@ -25820,10 +25904,11 @@ const server = http.createServer(async (req, res) => {
       return json(res, 202, { ok: true });
     }
     // Resume a build paused for a missing repo / beta URL (pauseBuild). Re-reads TED first,
-    // so it only starts once both values are really there.
+    // so it only starts once both values are really there. A build paused for the client's
+    // existing site needs referenceUrl: the site to build from instead (this build only).
     if (p === "/api/job-resume" && req.method === "POST") {
-      const { id } = JSON.parse(await readBody(req) || "{}");
-      const out = await resumePausedBuild(id, "build tool");
+      const { id, referenceUrl } = JSON.parse(await readBody(req) || "{}");
+      const out = await resumePausedBuild(id, "build tool", { referenceUrl });
       return json(res, out.ok ? 202 : out.status, out);
     }
     // Approve a job that's paused awaiting human sign-off (per-site approval).
