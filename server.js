@@ -11513,6 +11513,9 @@ async function runJob(job) {
       const where = LOCATION.splitLocation(A.location);
       const agentClient = {
         name: job.businessName || A.business_name || "",
+        // The logo the client uploaded on the onboarding form. Only the designgen engine used it;
+        // the agent drew a text wordmark instead (White Orchid, 2026-10-05).
+        logoUrl: onb.logoUrl || A.logo_file || A.logo || "",
         city: where.city,
         state: where.state,
         phone: A.phone_for_website || "",

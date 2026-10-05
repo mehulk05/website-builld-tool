@@ -1,0 +1,13 @@
+{
+  "note": "Licensed stock photography for a build whose client has no photos of their own (their site gave none, or could not be read). Pexels License: free for commercial use, no attribution required — https://www.pexels.com/license/. Picked by hand: no brand names, logos or recognisable products; med spa / aesthetics subjects. Used as atmosphere only — the brief says never to present them as the clinic, its rooms, its team or its results.",
+  "medspa": [
+    { "src": "https://images.pexels.com/photos/3738349/pexels-photo-3738349.jpeg?auto=compress&cs=tinysrgb&w=1600", "w": 1600, "h": 1067, "subject": "facial massage, practitioner's hands on a client's face" },
+    { "src": "https://images.pexels.com/photos/5069612/pexels-photo-5069612.jpeg?auto=compress&cs=tinysrgb&w=1600", "w": 1600, "h": 2400, "subject": "skin treatment with a handheld device" },
+    { "src": "https://images.pexels.com/photos/19242406/pexels-photo-19242406.jpeg?auto=compress&cs=tinysrgb&w=1600", "w": 1600, "h": 1067, "subject": "serum applied with a dropper during a facial" },
+    { "src": "https://images.pexels.com/photos/14438367/pexels-photo-14438367.jpeg?auto=compress&cs=tinysrgb&w=1600", "w": 1600, "h": 1068, "subject": "microneedling treatment, close-up, gloved hands" },
+    { "src": "https://images.pexels.com/photos/4586739/pexels-photo-4586739.jpeg?auto=compress&cs=tinysrgb&w=1600", "w": 1600, "h": 1067, "subject": "client resting during a device treatment in a clinic" },
+    { "src": "https://images.pexels.com/photos/34939759/pexels-photo-34939759.jpeg?auto=compress&cs=tinysrgb&w=1600", "w": 1600, "h": 2400, "subject": "unbranded skincare bottles on a dark surface" },
+    { "src": "https://images.pexels.com/photos/7031704/pexels-photo-7031704.jpeg?auto=compress&cs=tinysrgb&w=1600", "w": 1600, "h": 1068, "subject": "luxury spa lounge interior" },
+    { "src": "https://images.pexels.com/photos/11774389/pexels-photo-11774389.jpeg?auto=compress&cs=tinysrgb&w=1600", "w": 1600, "h": 2133, "subject": "warm, softly lit treatment room" }
+  ]
+}
