@@ -859,6 +859,22 @@ function serve(routes) {
     await t("a service card named 'Consultation' is not mistaken for the CTA section", () => {
       assert.strictEqual(row("/treatments/").heading, "Book An Appointment Today");
     });
+    await t("an Elementor heading printed as <p> or <div> is still a heading (The Refresh Room, 2026-10-05)", async () => {
+      const w = (tag, text) => `<div class="elementor-element elementor-widget elementor-widget-heading"><${tag} class="elementor-heading-title elementor-size-default">${text}</${tag}></div>`;
+      const rr = {
+        "/team/": shell(sec(w("p", "Call or click to schedule your treatment ") + `<a href="tel:6024560543">(602)456-0543</a><a href="https://therefreshroom.gogroth.com/contact-us/">Contact us</a>`)),
+        "/": shell(sec(w("div", "Begin your refresh. ") + `<a href="/contact-us/">Contact us</a>`)),
+        "/about-us/": shell(sec(w("p", "Start with a consultation") + `<a href="tel:6024560543">Call</a>`)),
+        "/careers/": shell(sec(w("p", "Why Join") + `<p class="intro">Call or click to schedule your treatment</p><a href="/apply/">Apply</a>`)),
+      };
+      const d = Object.keys(rr).map((p) => ({ kind: "page", name: p, path: p }));
+      const r = await S.checkCtaSections(d, site, async (u) => rr[new URL(u).pathname] ?? null);
+      const get = (p) => r.rows.find((x) => x.url === site + p);
+      assert.strictEqual(get("/team/").heading, "Call or click to schedule your treatment");
+      assert.strictEqual(get("/").heading, "Begin your refresh.");
+      assert.strictEqual(get("/about-us/").heading, "Start with a consultation");
+      assert.strictEqual(get("/careers/").has, false, "a plain paragraph is not a heading, and Apply is not a CTA button");
+    });
     await t("blog posts and products are not checked; shop, account and 404 pages are skipped", () => {
       assert.deepStrictEqual(c.rows.map((r) => r.url.replace(site, "")).sort(), ["/", "/about-us/", "/services/botox/", "/treatments/"]);
       assert.deepStrictEqual(c.skipped.map((s) => s.name).sort(), ["Cart", "Custom 404", "My account"]);

@@ -18865,7 +18865,7 @@ const CTA_SKIP = /^(shop|shop-[\w-]+|cart|checkout|my-account|wishlist|order-rec
 // A heading that asks the visitor to act. "DEKA Consultation" (a service card) or
 // "17. Contact Information" (a legal paragraph) carry the words but ask nothing,
 // so a bare noun is not enough: it takes a verb or a question.
-const CTA_HEADING = /\b(book\s+(an?|your|now|online|today)|schedule\s+(an?|your|now|today)|request\s+(an?|your)|make\s+an?\s+appointment|get\s+in\s+touch|contact\s+us|call\s+(us|now|today)|ready\s+(to|for)|reserve\s+(an?|your)|start\s+your|let'?s\s+(talk|chat|connect)|visit\s+us|free\s+consult)/i;
+const CTA_HEADING = /\b(book\s+(an?|your|now|online|today)|schedule\s+(an?|your|now|today)|request\s+(an?|your)|make\s+an?\s+appointment|get\s+in\s+touch|contact\s+us|call\s+(us|now|today)|ready\s+(to|for)|reserve\s+(an?|your)|start\s+your|begin\s+your|start\s+with\s+an?\s|let'?s\s+(talk|chat|connect)|visit\s+us|free\s+consult)/i;
 // The same, said by the button instead: "Book Now", "Contact Us", "Call Us (984) …".
 const CTA_BUTTON = /\b(book(\s+(now|online|an?|your|today))?|schedule|request\s+an?|contact\s+us|call\s+(us|now|today)|get\s+started|reserve)\b/i;
 const CTA_ACTION = /href\s*=\s*["'](tel:[^"']+|#elementor-action[^"']*popup[^"']*|[^"']*(book|appointment|schedule|consult|contact|aestheticrecord|boulevard|joinblvd|vagaro|mindbody|calendly|zenoti|janeapp|mangomint|glossgenius|square\.site)[^"']*)["']/i;
@@ -18902,7 +18902,14 @@ async function checkCtaSections(docs, betaUrl, getPage) {
         for (const m of h.matchAll(/<(div|section)\b[^>]*class=["'][^"']*\b(e-con|elementor-section)\b[^"']*["'][^>]*>/g)) {
           const sec = elementorRegion(h.slice(m.index), m[2]);
           if (!sec || sec.length > 80000) continue;
-          const heads = [...sec.matchAll(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi)].map((x) => decodeTitle(x[1]).replace(/\s+/g, " ").trim()).filter(Boolean);
+          // An Elementor Heading widget is a heading whatever HTML tag it was given:
+          // The Refresh Room prints "Call or click to schedule your treatment" as
+          // <p class="elementor-heading-title">, and reading <h1>-<h6> only flagged
+          // 50 pages that all had the section (run of 2026-10-05).
+          const heads = [...new Set([
+            ...[...sec.matchAll(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi)].map((x) => x[1]),
+            ...[...sec.matchAll(/<(p|div|span)\b[^>]*class=["'][^"']*\belementor-heading-title\b[^"']*["'][^>]*>([\s\S]*?)<\/\1>/gi)].map((x) => x[2]),
+          ].map((x) => decodeTitle(x).replace(/\s+/g, " ").trim()).filter(Boolean))];
           if (!heads.length) continue;
           const buttons = [...sec.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)]
             .filter((x) => CTA_ACTION.test(`href="${x[1]}"`)).map((x) => ({ href: x[1], text: decodeTitle(x[2]).replace(/\s+/g, " ").trim() }));
