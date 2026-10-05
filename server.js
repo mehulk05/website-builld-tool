@@ -5356,11 +5356,11 @@ async function tedSayAsAi(taskId, text, eventKey, opts = {}) {
   if (ai.ok) return true;
   console.warn(`TED AI comment on ${taskId} failed (${ai.reason}) - falling back to a named comment`);
   // The fallback's tedAscii leaves < > & intact, so rawHtml survives it too.
-  tedComment(text, null, 0, String(taskId));
+  tedComment(text, null, 0, String(taskId), { named: true });
   return false;
 }
 
-function tedComment(text, image = null, attempt = 0, taskId = null) {
+async function tedComment(text, image = null, attempt = 0, taskId = null, opts = {}) {
   if (!TED_API_TOKEN || !text) return;
   // Stamped here rather than at each call site so nothing this tool ever posts
   // can be mistaken for a person's request. Added before the retry recursion so
@@ -5368,6 +5368,23 @@ function tedComment(text, image = null, attempt = 0, taskId = null) {
   text = tedAscii(text);
   if (!text.includes(TED_AUTOMATION_MARK)) text += `\n\n${TED_AUTOMATION_MARK}`;
   const target = taskId || TED_REVISIONS_TASK_ID;
+  // As the AI Agent first. A plain comment is credited to the token's owner, so
+  // "Picked up by Growth99 Studio", undo notices and late outcomes all appeared
+  // under a person's name (user, 2026-10-05: "it should also be by AI itself").
+  // The named comment below is only the fallback when the AI endpoint refuses;
+  // callers that already tried the AI endpoint pass { named: true }.
+  if (!opts.named && attempt === 0 && target) {
+    const ai = await tedAiComment(String(target), text, opts.eventKey);
+    if (ai.ok) {
+      // The AI endpoint takes text only: a screenshot follows as task media.
+      if (image) {
+        const ext = /png/i.test(image.contentType) ? "png" : "jpg";
+        await tedUploadTaskMedia(String(target), `data:${image.contentType};base64,${image.buf.toString("base64")}`, `studio-change.${ext}`).catch(() => {});
+      }
+      return true;
+    }
+    console.warn(`TED AI comment on ${target} refused (${ai.reason}) - posting a named comment instead`);
+  }
   const headers = {};
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
@@ -5401,7 +5418,7 @@ function tedComment(text, image = null, attempt = 0, taskId = null) {
       // fails is retried once as text, which is the part that actually matters.
       if (image) {
         console.error(`TED screenshot upload failed (${e.message}) — posting the comment without it`);
-        return tedComment(text, null, attempt, target);
+        return tedComment(text, null, attempt, target, { named: true });
       }
       // A dead token, a wrong header or a missing route are all settled facts —
       // retrying three more times would only delay the log line that says so.
@@ -5413,7 +5430,7 @@ function tedComment(text, image = null, attempt = 0, taskId = null) {
         // waiting on the answer would record a success that had not happened yet.
         await new Promise((r) => setTimeout(r, G99_RETRY_DELAYS_MS[attempt]));
 
-        return tedComment(text, null, attempt + 1, target);
+        return tedComment(text, null, attempt + 1, target, { named: true });
       }
       console.error(`TED comment on task ${target} failed:`, e.message);
 
@@ -7287,7 +7304,7 @@ async function tedPostHtml(taskId, html, eventKey) {
   const ai = await tedAiComment(String(taskId), html, eventKey, { rawHtml: true });
   if (ai.ok) return true;
   console.warn(`ted ${taskId}: AI comment refused (${ai.reason}) — posting as plain text`);
-  tedComment(TED_INTAKE.parseTedHtml(html).text, null, 0, String(taskId));
+  tedComment(TED_INTAKE.parseTedHtml(html).text, null, 0, String(taskId), { named: true });
   return false;
 }
 
@@ -23929,7 +23946,7 @@ async function postChecklistToTed(job) {
     const ai = await tedAiComment(taskId, report.html || report.text, `pre-release:${taskId}:${item.key}:${runKey(job)}`, { rawHtml: !!report.html });
     if (!ai.ok) {
       console.warn(`pre-release: AI comment on ${taskId} failed (${ai.reason}) - falling back`);
-      tedComment(report.html || report.text, null, 0, String(taskId));
+      tedComment(report.html || report.text, null, 0, String(taskId), { named: true });
     }
     // The subtask is "run this check", not "fix everything it finds" — so it closes
     // as soon as its report is on it, whatever the verdict. A check that found
@@ -24039,7 +24056,7 @@ async function postPerformPrToTed(job, extra, phase = "final") {
     return;
   }
   console.warn(`TED AI comment failed (${ai.reason}) — falling back to a normal comment`);
-  tedComment(text, null, 0, String(taskId));
+  tedComment(text, null, 0, String(taskId), { named: true });
   if (!scoped) await closeTedTaskIfFinal(job, taskId, phase);
 }
 
