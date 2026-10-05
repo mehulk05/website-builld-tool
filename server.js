@@ -5784,10 +5784,17 @@ function betaSitePages(siteJob, kind, exportDraftId, explicitFiles) {
 // push/CI failures) are deliberately never surfaced here — that's an internal
 // engineering detail, not something a reviewer needs to see on the client-facing
 // TED thread; still logged server-side by the caller for our own diagnostics.
-function betaSiteCommentHtml(kind, pages, jobLabel) {
+// fallback (job.liveSiteFallback): the client's own site could not be built from, so the
+// reviewer knows why there are no photos of theirs and where the layout came from.
+function betaSiteCommentHtml(kind, pages, jobLabel, fallback) {
   const rows = pages.map((p) => `<li>${esc(p.label)}: <a href="${esc(p.url)}">${esc(p.url)}</a></li>`).join("");
   const jobUrl = jobLabel ? `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(jobLabel)}` : "";
-  const foot = jobLabel ? `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(jobLabel)}</a></small></p>` : "";
+  const note = fallback && fallback.layoutFrom
+    ? `<p><small>Built without the client's existing website${fallback.existingWebsite ? ` (${esc(fallback.existingWebsite)})` : ""}: ${esc(fallback.reason)}. `
+      + `The layout follows ${esc(String(fallback.layoutFrom).replace(/^https?:\/\//, ""))}; all copy comes from the onboarding answers and no photos were taken from any site. `
+      + `Add the client's real website or photos to refine it.</small></p>`
+    : "";
+  const foot = note + (jobLabel ? `<p><small>Build Tool job: <a href="${esc(jobUrl)}">${esc(jobLabel)}</a></small></p>` : "");
   if (kind === "final") {
     return `<p><strong>Beta site is ready.</strong></p><ul>${rows}</ul>` + foot;
   }
@@ -5841,7 +5848,7 @@ async function postBetaSiteComment(job) {
         ? "SKIP_PUSH is enabled for this deployment (no GitHub push/CI run)"
         : "the pipeline did not confirm a live deployment";
   if (reason) console.log(`[ted-beta-comment] ${job.draftId} is "assembled" not "final" because: ${reason}`);
-  const text = betaSiteCommentHtml(kind, pages, job.draftId);
+  const text = betaSiteCommentHtml(kind, pages, job.draftId, job.liveSiteFallback);
   const eventKey = `beta-site-ready:${job.draftId}:${kind}`;
   const ai = await tedSayAsAi(parentTaskId, text, eventKey, { rawHtml: true });
   // Set regardless of ai — tedSayAsAi already retries via its own named-comment
@@ -6265,6 +6272,7 @@ async function resolveBuildTarget(job) {
 }
 
 const BUILD_TARGET = require("./lib/build-target");
+const THEME_ALIGN = require("./lib/gitops/theme-align");
 
 // What TED holds for a client, even when it holds nothing yet. tedSiteFields() returns
 // null unless TED has a repo — right for edits, but a build needs to know which of the two
@@ -10994,8 +11002,6 @@ async function runJob(job) {
     // designgen throws without one, so a reference-less build must not silently break.
     // Both are overridable via payload.engine / BUILD_ENGINE; the older "editorial"
     // engine is home-only; CLONE_MODE still wins when explicitly enabled.
-    const hasDesignRef = !!((job.payload && (job.payload.referenceWebsite || job.payload.designReference))
-      || onb.referenceWebsite || onb.existingWebsite);
     // Name the generator that is actually about to run, in the label the user
     // reads. "Generate pages (Stitch)" was hard-coded in JOB_STEPS and survived
     // three engine changes, so the timeline has been naming a generator that has
@@ -11004,15 +11010,13 @@ async function runJob(job) {
     // "agent" is opt-in (payload.engine or BUILD_ENGINE), never a default. It
     // needs the Claude CLI on PATH and a subscription grant; a host without
     // those must keep falling back to designgen rather than failing every build.
-    // Hardcoded default: "agent" whenever there's a reference to build from,
-    // "webgen" when there is not (agent needs one, same constraint designgen
-    // had — see generateAgentSite's own throw). process.env.BUILD_ENGINE and
+    // Hardcoded default: "agent", with or without a site to read — without one it builds
+    // from the answers with a layout reference (lib/sitegen/live-site.js), so a client with
+    // no website no longer drops to the older webgen. process.env.BUILD_ENGINE and
     // payload.engine still override this if either is set, so a per-job or
-    // per-environment choice still works without touching this file — this
-    // just removes the requirement to set one anywhere for the normal case.
+    // per-environment choice still works without touching this file.
     const ENGINE = CLONE_ON ? "clone"
-      : String((job.payload && job.payload.engine) || process.env.BUILD_ENGINE
-          || (hasDesignRef ? "agent" : "webgen")).toLowerCase();
+      : String((job.payload && job.payload.engine) || process.env.BUILD_ENGINE || "agent").toLowerCase();
 
     // Only the agent engine builds in its own folder (job.buildDir). Every other
     // engine still assembles in the shared GEN/site, so while two builds may run
@@ -11384,8 +11388,9 @@ async function runJob(job) {
       const layoutRefUrl = layoutFromLive ? "" : (PL.referenceWebsite || PL.designReference || onb.referenceWebsite || "");
       const layoutRefUrl2 = layoutFromLive ? "" : (PL.referenceWebsite2 || onb.referenceWebsite2 || "");
       // Kept for the log line and the services job: the site the content was read from.
+      // Neither is required any more: with no usable live site the agent builds from the
+      // onboarding answers with a layout reference (ruma.com by default) — lib/sitegen/live-site.js.
       const referenceUrl = liveUrl || layoutRefUrl;
-      if (!referenceUrl) throw new Error("agent engine: an existingWebsite (live site) or referenceWebsite is required");
       // This job's own folder, not the shared GEN/site: two agent builds can run
       // at once now (see fillLane), and a shared folder would mix their pages.
       // Under exports/ because push-wordpress only accepts a siteDir there.
@@ -11428,7 +11433,7 @@ async function runJob(job) {
         team: teamFrom(A.team_roster),
       };
 
-      jobStep(job, 2, "running", `Agent: reading ${String(referenceUrl).replace(/^https?:\/\//, "")}`
+      jobStep(job, 2, "running", (liveUrl ? `Agent: reading ${String(liveUrl).replace(/^https?:\/\//, "")}` : "Agent: no existing website — building from the onboarding answers")
         + (layoutRefUrl && layoutRefUrl !== liveUrl ? ` (layout from ${String(layoutRefUrl).replace(/^https?:\/\//, "")})` : "") + "…");
       // Reused from the Stitch path (GEN_PROGRESS / genProg / pageRows() in job.js)
       // rather than a second per-page UI: the agent writes all four pages inside
@@ -11547,8 +11552,15 @@ async function runJob(job) {
       job.agentWarnings = ag.faults;
       if (ag.faults.length) for (const f of ag.faults) console.warn(`[agent ${job.draftId}] warning: ${f}`);
 
+      // Built without the client's own site: a note for the team, not a failure.
+      job.liveSiteFallback = ag.fallback ? { ...ag.fallback, existingWebsite: liveUrl || "" } : null;
+      // The sources listed before the build assumed the live site (or the reference) supplied the
+      // copy and photos. In a fallback neither did: list the stand-in as a layout reference only.
+      if (ag.fallback) job.contentSources = contentSourcesOf({ guidelines, client: agentClient, pages: ["index", "services", "about", "contact"], services: knownServices, answers: A, referenceUrl: "", layoutUrl: ag.fallback.layoutFrom, layoutBrand: true });
+      if (ag.fallback) console.log(`[agent ${job.draftId}] existing site not used (${ag.fallback.reason}) — built from the onboarding answers with the layout of ${ag.fallback.layoutFrom}`);
       const summary = `4 pages generated (agent · brand ${ag.tokens.colors.brand}`
-        + (ag.faults.length ? ` · ${ag.faults.length} warning(s)` : " · clean") + ")";
+        + (ag.faults.length ? ` · ${ag.faults.length} warning(s)` : " · clean") + ")"
+        + (ag.fallback ? ` · existing site not used: ${ag.fallback.reason} — layout from ${ag.fallback.layoutFrom.replace(/^https?:\/\//, "")}, copy from the onboarding answers` : "");
       jobStep(job, 2, "done", summary);
       pushSubtaskStep(job, "generate_pages", "done", { detail: summary });
       job.siteUrl = `/view/${encodeURIComponent(job.draftId)}/`;
@@ -15138,7 +15150,8 @@ function newServicesJob(payload) {
  * client's onboarding answers, and the reference website. Shown on the job page
  * so anyone can see why the copy says what it says.
  */
-function contentSourcesOf({ guidelines, client, pages, services, answers, referenceUrl, layoutUrl }) {
+// layoutBrand: the client had no usable site, so the layout reference also supplied colours/fonts.
+function contentSourcesOf({ guidelines, client, pages, services, answers, referenceUrl, layoutUrl, layoutBrand }) {
   const G = require("./lib/sitegen/guidelines.js");
   const A = answers || {};
   const used = Object.keys(A).filter((k) => {
@@ -15156,7 +15169,9 @@ function contentSourcesOf({ guidelines, client, pages, services, answers, refere
       ...(referenceUrl ? [{ source: layoutUrl ? "Live website" : "Reference website", url: referenceUrl,
         detail: "Its published text fills gaps the form left blank (extra reviews, credentials, hours, pricing). Also the photos, fonts and colours." }] : []),
       ...(layoutUrl ? [{ source: "Layout reference", url: layoutUrl,
-        detail: "Screenshots only, as layout inspiration (hero, section rhythm, spacing, components). No text, photos, colours or fonts are taken from it." }] : []),
+        detail: layoutBrand
+          ? "The client's own website could not be used, so this site gives the layout (screenshots) and the colours and fonts. No text, photos, logo or menu are taken from it."
+          : "Screenshots only, as layout inspiration (hero, section rhythm, spacing, components). No text, photos, colours or fonts are taken from it." }] : []),
     ],
   };
 }
@@ -28081,10 +28096,12 @@ const server = http.createServer(async (req, res) => {
         // elementor_canvas needs Elementor, and page-level custom_css is a PRO
         // feature that silently drops on free Elementor (site renders unstyled).
         const probeTarget = async (repoDir, liveUrl) => {
-          const t = { theme: "", elementor: false, elementorPro: false, templates: [], notes: [] };
+          // repoTheme: what resources/site.json asks for. liveThemes: every theme the live
+          // page loads assets from (a child theme loads its parent's too).
+          const t = { theme: "", repoTheme: "", liveThemes: [], elementor: false, elementorPro: false, templates: [], notes: [] };
           try {
             const site = JSON.parse(fs.readFileSync(path.join(repoDir, "resources", "site.json"), "utf8"));
-            t.theme = site.active_theme || "";
+            t.theme = t.repoTheme = site.active_theme || "";
             if (Array.isArray(site.elementor_post_types) && site.elementor_post_types.includes("page")) t.elementor = true;
           } catch (e) { t.notes.push("no resources/site.json"); }
           try { t.templates = fs.readdirSync(path.join(repoDir, "resources", "templates")); } catch (e) { /* none */ }
@@ -28098,6 +28115,7 @@ const server = http.createServer(async (req, res) => {
               if (/elementor-frontend|plugins\/elementor\//i.test(html)) t.elementor = true;
               const th = html.match(/wp-content\/themes\/([a-z0-9_-]+)/i);
               if (th) t.theme = th[1];
+              t.liveThemes = THEME_ALIGN.themesInHtml(html);
             } catch (e) { t.notes.push("live probe failed: " + String(e.message).slice(0, 60)); }
           }
           t.pageTemplate = t.elementor ? "elementor_canvas" : "";
@@ -28261,6 +28279,23 @@ const server = http.createServer(async (req, res) => {
             } catch (e) { console.warn("[gitops] front-page wiring skipped:", e.message); }
             fs.writeFileSync(sj, JSON.stringify(site, null, 4));
           } catch (e) { console.warn("[gitops] site.json patch skipped:", e.message); }
+          // The control plugin rejects every deploy whose site.json names a theme WordPress
+          // does not have ("active theme 'twentytwentyfive' is not installed" — Sweetgrass and
+          // Contour, 2026-09-29/10-01: the one-time import wrote the default theme, the site runs
+          // hello-elementor). When the live page plainly runs one other theme, site.json follows
+          // it in this same PR. With several themes on the page (child + parent) or no live
+          // answer, nothing is guessed. Pages-only pushes too: the check runs on every deploy.
+          try {
+            const theme = THEME_ALIGN.alignedTheme(target.repoTheme, target.liveThemes);
+            if (theme) {
+              const sj = path.join(tmpG, "resources", "site.json");
+              const site = JSON.parse(fs.readFileSync(sj, "utf8"));
+              console.log(`[gitops] ${repo}: site.json asked for theme "${site.active_theme}" but the site runs "${theme}" — setting active_theme to "${theme}"`);
+              site.active_theme = theme;
+              fs.writeFileSync(sj, JSON.stringify(site, null, 4));
+              target.notes.push(`active theme set to ${theme} (site.json said ${target.repoTheme}, which the site does not run)`);
+            }
+          } catch (e) { console.warn("[gitops] theme alignment skipped:", e.message); }
           // Self-heal the motion channel: make sure THIS repo's g99-control can
           // render the site-wide JS snippet (premium.js). Feature-detected; patches
           // the plugin in this same PR only when the feature is missing (idempotent,

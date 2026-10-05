@@ -18,8 +18,11 @@ stub("./lib/designgen", {
   scrape: async (url) => {
     scrapedBy[url] = (scrapedBy[url] || 0) + 1;
     const host = new URL(url).host;
+    if (host === "down.example") throw new Error("reference site could not be read — direct fetch: fetch failed");
+    // A real site says something; a placeholder says next to nothing (live-site.js).
+    const text = host === "comingsoon.example" ? "Coming soon" : `TEXT-FROM-${host} ` + Array.from({ length: 80 }, (_, i) => "w" + i).join(" ");
     return {
-      url, text: `TEXT-FROM-${host}`, themePalette: [], computedPalette: [host], computedFonts: [host],
+      url, title: host, text, themePalette: [], computedPalette: [host], computedFonts: [host],
       shots: [SHOT, SHOT, SHOT], subShots: [{ kind: "services", b64: SHOT }],
     };
   },
@@ -49,7 +52,10 @@ async function run(opts) {
   let prompt = "";
   const siteDir = fs.mkdtempSync(path.join(os.tmpdir(), "reflayout-"));
   const call = async (parts) => {
-    prompt = parts.map((p) => p.text || "").join("\n");
+    const text = parts.map((p) => p.text || "").join("\n");
+    // The live-site question (live-site.js): a placeholder is skipped, a real site used.
+    if (/USE, or SKIP/.test(text)) return /Text \(start\):\nComing soon/.test(text) ? "SKIP: a coming-soon page" : "USE";
+    prompt = text;
     for (const m of prompt.matchAll(/(\S+\/(index|services|about|contact)\.html)/g)) {
       const html = "<html><body><header>H</header><main>page</main><footer>F</footer></body></html>";
       try { fs.writeFileSync(m[1], html); } catch (e) { /* not a write path */ }
@@ -78,12 +84,41 @@ async function run(opts) {
     ok(r.layoutShotCount === 4, "3 home + 1 inner screenshot of the reference");
   }
 
-  console.log("reference only (no live site) — previous behaviour");
+  console.log("reference only (no live site) — layout + palette from the reference, nothing else");
   {
     crawled.length = 0;
     const { prompt, r } = await run({ referenceUrl: "https://abc.com" });
-    ok(crawled.includes("https://abc.com") && prompt.includes("BRAND-abc.com"), "reference does everything when there is no live site");
-    ok(!/LAYOUT INSPIRATION/.test(prompt) && r.layoutShotCount === 0, "no separate layout block when there is only one site");
+    ok(!crawled.length, "no photos or menu are crawled from another business's site");
+    ok(prompt.includes("BRAND-abc.com") && prompt.includes("FONT-abc.com"), "palette and fonts come from the reference");
+    ok(!prompt.includes("TEXT-FROM-abc.com"), "the reference's text is never handed over as the client's");
+    ok(/LAYOUT INSPIRATION[^\n]*abc\.com[^\n]*no usable website/.test(prompt), "layout block names the reference as a stand-in");
+    ok(/Do NOT take from them: any text, any business name, any photograph or logo/.test(prompt), "prompt forbids its text, name, photos and logo");
+    ok(r.fallback && r.fallback.layoutFrom === "https://abc.com" && /no existing website/.test(r.fallback.reason), "result reports the fallback and why");
+    ok(r.contentUrl === "" && r.layoutUrls.join() === "https://abc.com", "no content site; abc.com is the layout source");
+  }
+
+  console.log("no live site and no reference — ruma.com layout by default");
+  {
+    crawled.length = 0;
+    const { prompt, r } = await run({});
+    ok(r.fallback && r.fallback.layoutFrom === "https://ruma.com", "falls back to ruma.com instead of throwing");
+    ok(!crawled.length && !prompt.includes("TEXT-FROM-ruma.com"), "ruma's text, photos and menu are not used");
+    ok(/LAYOUT INSPIRATION[^\n]*ruma\.com/.test(prompt), "ruma.com screenshots are the layout inspiration");
+  }
+
+  console.log("placeholder live site (comingsoon) — falls back to the named reference");
+  {
+    crawled.length = 0;
+    const { prompt, r } = await run({ liveUrl: "https://comingsoon.example", referenceUrl: "https://abc.com" });
+    ok(r.fallback && r.fallback.layoutFrom === "https://abc.com" && /coming-soon/.test(r.fallback.reason), "a placeholder site is not built from");
+    ok(!crawled.includes("https://comingsoon.example") && !prompt.includes("Coming soon"), "nothing is taken from the placeholder");
+  }
+
+  console.log("unreadable live site — falls back, no error");
+  {
+    const { r } = await run({ liveUrl: "https://down.example" });
+    ok(r.fallback && r.fallback.layoutFrom === "https://ruma.com" && /could not be read/.test(r.fallback.reason), "an unreadable site no longer fails the build");
+    ok(r.pages.length === 4, "the four pages are still written");
   }
 
   console.log("same host for both");
