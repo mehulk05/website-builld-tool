@@ -9312,10 +9312,30 @@ async function remindPagesPending(key, betaUrl, t, business) {
 
 const PROCESS_STARTED = new Date();
 const INTERRUPTED_RUN_GRACE_MS = 5 * 60000;
+// A client build cut off by a deploy starts again once, here, from its own payload — what the Retry
+// button does, so its draft id and G99's status carry on (lib/restart-retry.js says which jobs).
+// Everything else keeps the "run it again" reminder. RESTART_RETRY=off turns this off.
+const RESTART_RETRY = require("./lib/restart-retry");
+function retryInterruptedBuild(job) {
+  const payload = RESTART_RETRY.retryPayload(job, {
+    testRun: !!job && isTestRun(job),
+    enabled: (process.env.RESTART_RETRY || "on").toLowerCase() !== "off",
+  });
+  if (!payload) return false;
+  const { job: nj, dedupe } = enqueueJob(payload);
+  if (dedupe) return false;
+  console.log(`job runs: ${job.draftId} (${job.businessName}) was cut off by a deploy — started again (${payload.restartRetries}/${RESTART_RETRY.RESTART_RETRY_LIMIT})`);
+  notify(`♻️ Build *${nj.businessName}* was cut off by a deploy and has started again on its own.`);
+  return true;
+}
+
 async function healInterruptedRuns() {
   const healed = await HISTORY_DB.interruptStaleRuns([...JOBS.keys()], PROCESS_STARTED);
   for (const job of healed) {
     console.warn(`job runs: ${job.draftId} (${job.type}) was cut off by a server restart — marked interrupted`);
+    if (retryInterruptedBuild(job)) continue;
+    // Not started again: G99 must hear the build stopped, or its onboarding stays on "running".
+    postStatus(job);
     afterJobReminders(job);                                       // the bell: "<type> failed — run it again"
     const ted = job.payload && job.payload.ted;                   // a TED design request must not hang on "running"
     if (ted && ted.callbackUrl) {
@@ -24626,6 +24646,17 @@ const server = http.createServer(async (req, res) => {
       if (ADMIN && supplied && supplied !== ADMIN) return json(res, 401, { error: "unauthorized", tedLoginUrl: TED_LOGIN_URL || null });
       if (ADMIN && !supplied && req.headers["x-login"] === "1") return json(res, 401, { error: "unauthorized", tedLoginUrl: TED_LOGIN_URL || null });
       return json(res, 200, { ok: true, gated: !!ADMIN, tedLoginUrl: TED_LOGIN_URL || null });
+    }
+    // Whether a deploy now would cut work off. Read by the deploy pipeline (bitbucket-pipelines.yml),
+    // which waits for this to say idle before replacing the task. Counts only — no names or ids —
+    // so it needs no key.
+    if (p === "/api/busy") {
+      const running = [...RUNNING_JOBS.values()].map((r) => r.job).filter((j) => j && j.status === "running");
+      return json(res, 200, {
+        busy: running.length + JOB_QUEUE.length > 0,
+        running: running.length, queued: JOB_QUEUE.length,
+        awaitingApproval: running.filter((j) => j.awaitingApproval).length,
+      });
     }
     // /api/undo is exempt for the same reason /api/webhook/* is: its signed token
     // IS the credential, and the person clicking it came from a TED comment and

@@ -51,6 +51,18 @@ definitions:
           - jq --arg IMG "$IMAGE_URI:$IMAGE_TAG" '.containerDefinitions[0].image=$IMG | del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.enableFaultInjection)' taskdef.json > newtaskdef.json
           - NEW_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://newtaskdef.json --region "$AWS_REGION" --query 'taskDefinition.taskDefinitionArn' --output text)
           - echo "Registered new task def $NEW_TD_ARN"
+          # Replacing the task kills whatever it is running (a build takes 20+ minutes; ECS gives 30s).
+          # Wait until /api/busy says idle, up to 30 minutes. A task that cannot answer (an older build
+          # without the endpoint, or down) counts as idle; past the limit the deploy goes ahead and the
+          # new task restarts an interrupted build once on its own (retryInterruptedBuild in server.js).
+          - |
+            BT_URL="${BUILD_TOOL_URL:-https://buildtool.gogroth.com}"
+            for i in $(seq 1 60); do
+              B=$(curl -fsS --max-time 10 "$BT_URL/api/busy" 2>/dev/null || echo '{"busy":false,"note":"no answer"}')
+              echo "$(date -u +%H:%M:%S) $B"
+              if echo "$B" | jq -e '.busy != true' > /dev/null 2>&1; then break; fi
+              if [ "$i" = 60 ]; then echo "Still busy after 30 minutes — deploying anyway"; else sleep 30; fi
+            done
           - aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --task-definition "$NEW_TD_ARN" --region "$AWS_REGION" > /dev/null
           - echo "Deployment triggered with $NEW_TD_ARN"
 
