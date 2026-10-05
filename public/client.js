@@ -44,7 +44,20 @@ function runKeys(j) {
   };
 }
 
+// The TED client a run belongs to, mirroring lib/ted-client-id.js on the server.
+function tedIdOf(j) {
+  const P = (j && j.payload) || {};
+  const site = /^ted-(\d+)$/.exec(String(P.siteId || j.siteId || ""));
+  const n = Number(P.tedClientId || j.tedClientId || (j.paused && j.paused.tedClientId) || (site && site[1]) || 0);
+  return n > 0 ? n : null;
+}
+
 function belongsTo(j, client) {
+  // A TED client's runs are its own whatever repository they used; a run of another TED client never is.
+  if (client.tedClientId) {
+    const t = tedIdOf(j);
+    if (t) return t === Number(client.tedClientId);
+  }
   const k = runKeys(j);
   const repo = normRepo(client.repo);
   const url = urlKey(client.betaSite);
@@ -545,7 +558,9 @@ function render(client, runs, strayed, arts, alerts) {
       <div id="c-list">${listHTML()}</div>
     </section>
 
-    <p class="c-foot">Runs are matched to this client by their build target — the repository, or the beta site URL when a run carries no repository.${strayed.length ? " A run that carried the wrong target, or none, is listed under Filed elsewhere rather than hidden." : ""}</p>
+    <p class="c-foot">${client.tedClientId
+      ? `Runs are matched to this client by its TED client (${esc(String(client.tedClientId))}), whatever repository or beta site they used.`
+      : "Runs are matched to this client by their build target — the repository, or the beta site URL when a run carries no repository."}${strayed.length ? " A run that carried the wrong target, or none, is listed under Filed elsewhere rather than hidden." : ""}</p>
   `;
   document.title = "Growth99 · " + (client.client || "Client");
   wirePage();
@@ -628,6 +643,7 @@ async function load() {
     // as well as the site so runs that carried this client's name but went
     // somewhere else still arrive — they are listed under "Filed elsewhere".
     const scope = new URLSearchParams({ per: "all" });
+    if (client.tedClientId) scope.set("ted", String(client.tedClientId));
     if (client.betaSite) scope.set("client", client.betaSite);
     if (client.client) scope.set("name", client.client);
     // Asked for alongside the runs, not after them. A failure here costs the

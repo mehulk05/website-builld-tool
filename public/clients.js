@@ -54,8 +54,10 @@ function row(r) {
   const [cls, label] = STATUS[r.status] || ["", r.status || "unknown"];
   // The stored scan. The old /coverage?url= crawled the BETA site as if it were
   // the client's own, so its numbers described the wrong website.
-  const coverage = r.betaSite
-    ? "/scan?" + new URLSearchParams({ client: r.betaSite, name: r.client || "", repo: r.repo || "" })
+  // A TED client whose current site was never scanned shows the scan of its other site (scanSite).
+  const scanOf = r.scanSite ? `https://${r.scanSite}` : r.betaSite;
+  const coverage = scanOf
+    ? "/scan?" + new URLSearchParams({ client: scanOf, name: r.client || "", repo: r.repo || "" })
     : "";
   // The row itself opens this client's generation history. The beta site URL is
   // the history key, so a client with no beta site yet has no history to open

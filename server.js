@@ -22,6 +22,8 @@ const TED_INV = require("./lib/ted/inventory");
 const TED_UNDERSTAND = require("./lib/ted/understand");
 const TED_REPORT = require("./lib/ted/report");
 const TED_VISUAL = require("./lib/ted/visual");
+// Which TED client a job belongs to — the Clients screen's grouping key (lib/ted-client-id.js).
+const TED_CLIENT = require("./lib/ted-client-id");
 // The pre-release run's Model B half: the page list, the brand colour and the
 // site-level fixes that have no PHP equivalent. See gitops-prerelease.js.
 const GP = require("./gitops-prerelease");
@@ -6257,7 +6259,15 @@ async function resolveBuildTarget(job) {
   try { ted = await tedTargetFields(job.businessName, hubspotId, P.tedClientId); }
   catch (e) { tedError = String(e.message || e).slice(0, 140); }
   const usable = ted && ted.githubRepo ? await tedRepoUsable(ted.githubRepo).catch(() => false) : false;
-  const d = BUILD_TARGET.decideBuildTarget({ given, ted, tedRepoUsable: usable });
+  let d = BUILD_TARGET.decideBuildTarget({ given, ted, tedRepoUsable: usable });
+  // Only the beta URL missing: the repo names it (<repo name>.gogroth.com), used once that site answers.
+  if (d.repo && d.missing.length === 1 && d.missing[0] === "betaUrl") {
+    const url = BUILD_TARGET.betaUrlFromRepo(d.repo);
+    if (url && await betaSiteAnswers(url)) {
+      d = BUILD_TARGET.decideBuildTarget({ given, ted, tedRepoUsable: usable, derivedBetaUrl: url });
+      console.log(`ted: no beta URL for ${job.businessName} — ${url} (from the repo name ${d.repo}) is live, building there`);
+    } else if (url) console.log(`ted: no beta URL for ${job.businessName}, and ${url} (from the repo name) does not answer as a WordPress site`);
+  }
   if (ted) P.tedClientId = ted.clientId;
   if (d.missing.length) return { ok: false, missing: d.missing, tedClientId: ted ? ted.clientId : null, tedError };
   if (ted && (d.repo !== job.repo || d.betaUrl !== job.liveUrl)) {
@@ -6274,6 +6284,18 @@ async function resolveBuildTarget(job) {
 const BUILD_TARGET = require("./lib/build-target");
 const LIVE_GATE = require("./lib/live-site-gate");
 const THEME_ALIGN = require("./lib/gitops/theme-align");
+
+// A beta site worked out from a repo name only counts when it is really there: a WordPress site
+// answering at that address, not a Cloudflare error (521/526) or a parked page.
+async function betaSiteAnswers(url) {
+  try {
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 15000);
+    const r = await fetch(url, { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
+    clearTimeout(timer);
+    if (!r.ok) return false;
+    return /wp-content\/|wp-json|\/wp-includes\//i.test(await r.text());
+  } catch (e) { return false; }
+}
 
 // What TED holds for a client, even when it holds nothing yet. tedSiteFields() returns
 // null unless TED has a repo — right for edits, but a build needs to know which of the two
@@ -8435,6 +8457,10 @@ if (HISTORY_DB.enabled()) {
       INTERRUPTED_RUN_GRACE_MS).unref();
     // Builds paused for a missing repo / beta URL wait across deploys (see pauseBuild).
     loadPausedBuilds().catch((e) => console.warn("job runs: could not reload paused builds:", e.message));
+    // Older runs learn their TED client, so the Clients screen can group them (TED_CLIENT_BACKFILL=off).
+    if ((process.env.TED_CLIENT_BACKFILL || "on").toLowerCase() !== "off") {
+      setTimeout(() => backfillTedClientIds().catch((e) => console.warn("job runs: TED client backfill failed:", e.message)), 45000).unref();
+    }
   });
 } else {
   console.log("generation history: OFF — " + HISTORY_DB.whyDisabled());
@@ -8794,9 +8820,11 @@ function poolPageCounts(job) {
 }
 
 // The pool is a list of CLIENTS, not of jobs: a client's site gets rebuilt and enriched many
-// times, and one row per run turned four real sites into twenty-four rows. The repo is the
-// client's identity (HubSpot hands out one repo per client), with the beta URL and finally the
-// draft id as fallbacks so a row is never lost for want of a key.
+// times, and one row per run turned four real sites into twenty-four rows. The TED client is the
+// identity ("ted:<id>", lib/ted-client-id.js): keyed by repo, one shared repo read as one client
+// (prodteam.gogroth.com held 77 runs of 20 businesses) and a client whose repo changed read as
+// two. A run that belongs to no TED client (manual, test) keeps the repo, then the beta URL, then
+// the draft id, so a row is never lost for want of a key.
 // Build jobs carry the target on the job; enrich/pages jobs carry it in the payload. Resolve
 // both here, or every enrich run becomes its own "client" and the row shows a blank repo.
 function poolTarget(job) {
@@ -8807,6 +8835,8 @@ function poolTarget(job) {
   };
 }
 function poolSiteKey(job) {
+  const ted = TED_CLIENT.tedClientIdOf(job);
+  if (ted) return TED_CLIENT.tedKey(ted);
   const { repo, url } = poolTarget(job);
   if (repo) return repo;
   const host = String(url || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
@@ -8834,6 +8864,61 @@ function poolRow(job) {
     "Job link": `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`,
     Error: job.error ? String(job.error).slice(0, 240) : null,
   };
+}
+
+// What /api/pool sends for one job, from a live job or a stored record.
+function poolRowView(job, key) {
+  const row = poolRow(job);
+  const ted = TED_CLIENT.tedClientIdOf(job);
+  return {
+    siteKey: key || row["Site key"], draftId: row["Draft key"], client: row.Client, betaSite: row["Beta site"],
+    repo: row.Repo, theme: row.Theme, status: row.Status, step: row.Step,
+    existingPages: row["Existing pages"], pagesPlanned: row["Pages planned"],
+    pagesBuilt: row["Pages built"], pagesPending: row["Pages pending"],
+    coveragePct: row["Coverage pct"], prUrl: row["Last PR"], receivedAt: row["Received at"],
+    finishedAt: row["Finished at"], jobLink: row["Job link"], error: row.Error,
+    tedClientId: ted || null,
+  };
+}
+
+// Rows of /api/pool, regrouped in place by TED client (see the call in /api/pool).
+async function regroupPoolByTedClient(bySite) {
+  const types = [...POOL_TYPES];
+  // Every job type for a TED client: a client whose only runs are edits or pre-release checks
+  // (Beauty Co) is still a client, and its row is where someone looks for those runs.
+  const groups = await HISTORY_DB.tedPoolGroups();
+  if (!groups.length) return;
+  // TED's own name for the client: two TED clients can have run as the same business name.
+  const tedNames = new Map((await tedClients().catch(() => [])).map((c) => [Number(c.id), c]));
+  // Stored rows still under a repository (or URL) key whose newest run is some TED client's.
+  const legacy = [...bySite.values()].filter((r) => !TED_CLIENT.tedIdOfKey(r.siteKey) && r.draftId);
+  const linked = await HISTORY_DB.tedIdsForDrafts(legacy.map((r) => r.draftId));
+  const superseded = legacy.filter((r) => linked.has(String(r.draftId)));
+  // What such a row knew that a stored run does not (theme, page counts), for the TED row it becomes.
+  const extrasFrom = new Map();
+  for (const r of superseded) extrasFrom.set(linked.get(String(r.draftId)), r);
+  for (const g of groups) {
+    const key = TED_CLIENT.tedKey(g.tedClientId);
+    const prev = bySite.get(key);   // a row written under the TED key, or a live job's
+    const fromRun = poolRowView(g.record, key);
+    const row = prev ? { ...fromRun, ...Object.fromEntries(Object.entries(prev).filter(([, v]) => v != null)) } : fromRun;
+    const extra = extrasFrom.get(g.tedClientId);
+    if (extra) for (const f of ["theme", "existingPages"]) if (row[f] == null && extra[f] != null) row[f] = extra[f];
+    row.tedClientId = g.tedClientId;
+    const t = tedNames.get(g.tedClientId);
+    if (t) { row.client = t.name; row.tedTest = !!t.isTest; }
+    row.builds = g.runs;
+    row.countedBy = "ted";
+    bySite.set(key, row);
+  }
+  if (!superseded.length) return;
+  const repoOf = (r) => String(normalizeRepo(r.repo || "") || "").toLowerCase();
+  const left = await HISTORY_DB.unlinkedNewestByRepo(superseded.map(repoOf).filter(Boolean), types);
+  for (const r of superseded) {
+    const rest = left.get(repoOf(r));
+    if (!rest) { bySite.delete(r.siteKey); continue; }
+    bySite.set(r.siteKey, { ...poolRowView(rest.record, r.siteKey), builds: rest.runs, countedBy: "unlinked" });
+  }
 }
 
 // NocoDB throttles hard (a per-row GET+PATCH pass over 24 jobs was enough to earn a wall of
@@ -9292,7 +9377,19 @@ async function runQueued(id, lane) {
   if (lane === "build") CURRENT_JOB = job || null;
   const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
-  catch (e) { console.error("job runner crashed:", e); }
+  catch (e) {
+    console.error("job runner crashed:", e);
+    // A throw before the runner's own try (refuseTeamRepo, a bad scope) used to leave the job
+    // "running" for good: the screens showed it in progress and a re-run was deduped as "already
+    // running" until the next restart. It failed, so it says so, with the reason.
+    if (job && (job.status === "running" || job.status === "queued")) {
+      job.status = "error";
+      job.error = String((e && e.message) || e).slice(0, 2000);
+      job.finishedAt = new Date().toISOString();
+      COST_SINK = null;
+      saveJobs();
+    }
+  }
   finally {
     RUNNING_JOBS.delete(id);
     JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
@@ -9375,6 +9472,81 @@ async function remindPagesPending(key, betaUrl, t, business) {
 
 const PROCESS_STARTED = new Date();
 const INTERRUPTED_RUN_GRACE_MS = 5 * 60000;
+// Runs stored before job_runs had a TED client (migration 012) learn it here, once per boot and only
+// for runs that still have none. In order of trust: what the run itself carries (payload.tedClientId,
+// a "ted-<id>" siteId), TED's own answer for its HubSpot company id or exact name (tedClientIdFor —
+// never a guess between two), and for a services run its parent build's client. Clones and test runs
+// match no TED client and keep their repository row.
+async function backfillTedClientIds() {
+  const rows = await HISTORY_DB.runsMissingTedClient(5000);
+  if (!rows.length) return;
+  const found = new Map();   // draftId -> TED client id
+  const counts = { record: 0, ted: 0, parent: 0, none: 0 };
+  for (const r of rows) {
+    const id = TED_CLIENT.tedClientIdOf({ payload: r.payload || {}, paused: r.paused, siteId: r.site_id });
+    if (id) { found.set(r.draft_id, id); counts.record++; }
+  }
+  if (TED_API_TOKEN) {
+    const list = await tedClients().catch(() => []);
+    const byHubspot = (hs) => {
+      const hit = hs ? list.filter((c) => String(c.hubspotId || "") === String(hs)) : [];
+      return hit.length === 1 ? Number(hit[0].id) : null;
+    };
+    // The name exactly as TED has it, "(clone)" and all: a TED client called "… v2 (clone)" is that client.
+    const byExactName = (name) => {
+      const want = String(name || "").trim().toLowerCase();
+      const hit = want ? list.filter((c) => String(c.name || "").trim().toLowerCase() === want) : [];
+      return hit.length === 1 ? Number(hit[0].id) : null;
+    };
+    for (const r of rows) {
+      if (found.has(r.draft_id) || r.type === "services") continue;
+      const P = r.payload || {};
+      // A rehearsal is nobody's run, whatever name it carried.
+      if (P.testRun === true) continue;
+      // tedNorm drops "(clone)", so by name a clone is its original; and on the team site names are
+      // least trustworthy. Those match by HubSpot company id or not at all.
+      const onTeamSite = TEAM_REPO_RE.test(normalizeRepo(r.repo || "") || "");
+      const cloneName = /\(.*\)/.test(String(r.business_name || ""));
+      const id = onTeamSite ? byHubspot(P.hubspotCompanyId)
+        : cloneName ? (byHubspot(P.hubspotCompanyId) || byExactName(r.business_name))
+        : Number(await tedClientIdFor(r.business_name, P.hubspotCompanyId).catch(() => null)) || null;
+      if (id > 0) { found.set(r.draft_id, id); counts.ted++; }
+    }
+  }
+  const services = rows.filter((r) => r.type === "services" && !found.has(r.draft_id) && r.payload && r.payload.parentDraftId);
+  if (services.length) {
+    const stored = await HISTORY_DB.tedIdsForDrafts(services.map((r) => r.payload.parentDraftId));
+    for (const r of services) {
+      const parent = String(r.payload.parentDraftId);
+      const id = found.get(parent) || stored.get(parent);
+      if (id) { found.set(r.draft_id, id); counts.parent++; }
+    }
+  }
+  let written = 0;
+  for (const [draftId, id] of found) if (await HISTORY_DB.setRunTedClient(draftId, id)) written++;
+  counts.none = rows.length - found.size;
+  if (written < found.size) console.warn(`job runs: TED client backfill — only ${written} of ${found.size} link(s) were written`);
+  console.log(`job runs: TED client backfill — ${written} of ${rows.length} run(s) linked`
+    + ` (${counts.record} from the run, ${counts.ted} via TED, ${counts.parent} via the parent build), ${counts.none} belong to no TED client`);
+  poolCacheInvalidate();
+}
+
+// The team's own beta sites (prodteam*) are for test runs. Client work for a real TED client lands
+// there when the client's own repository was never set — TED pointed Beauty Co at
+// prodteam.gogroth.com, and a job with no repo at all falls back to WP_REPO, which is the same site —
+// and then works on another client's pages. Stops before anything is cloned. Allowed: a TED test
+// client, a run marked as a test, a run tied to no TED client (someone chose the team site by hand).
+const TEAM_REPO_RE = /^g99agency\/prodteam[^/]*$/i;
+async function refuseTeamRepo(job, repo) {
+  const P = job.payload || {};
+  if (!TEAM_REPO_RE.test(normalizeRepo(repo || "") || "") || isTestRun(job) || P.allowTeamRepo === true) return;
+  const ted = TED_CLIENT.tedClientIdOf(job);
+  if (!ted) return;
+  const c = (await tedClients().catch(() => [])).find((x) => String(x.id) === String(ted));
+  if (!c || c.isTest) return;
+  throw new Error(`${normalizeRepo(repo)} is the team's own beta site, not ${c.name}'s. Set ${c.name}'s own GitHub repository in TED (client ${ted}) and run this again. Nothing was changed.`);
+}
+
 // A client build cut off by a deploy starts again once, here, from its own payload — what the Retry
 // button does, so its draft id and G99's status carry on (lib/restart-retry.js says which jobs).
 // Everything else keeps the "run it again" reminder. RESTART_RETRY=off turns this off.
@@ -12930,6 +13102,7 @@ async function runEditJob(job) {
   // Local content-review runs never reach the git machinery below.
   if (P.localApply) return runLocalReviewEdit(job);
   const repo = P.githubRepo || WP_REPO;
+  await refuseTeamRepo(job, repo);
   // EDIT_LOCAL_REPO turns every edit into a laptop rehearsal: the run uses that
   // checkout instead of cloning, and stops after the files are written. Nothing
   // is branched, pushed, PR'd, merged or deployed. The plan, the swaps, the AI
@@ -13734,6 +13907,7 @@ async function runRestoreJob(job) {
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   const P = job.payload;                 // {siteId, themeSlug, themePath, muPath, githubRepo, businessName, sha, versionLabel}
   const repo = P.githubRepo || WP_REPO;
+  await refuseTeamRepo(job, repo);
   const tmp = path.join(os.tmpdir(), "g99restore-" + Date.now());
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
@@ -15265,6 +15439,12 @@ function spliceChrome(html, header, footer) {
   return swap(swap(html, "footer", footer), "header", header);
 }
 function newServicesJob(payload) {
+  // The parent build's TED client, so the service pages are filed under the same client.
+  if (!payload.tedClientId) {
+    const parent = JOBS.get(String(payload.parentDraftId || ""));
+    const ted = TED_CLIENT.tedClientIdOf(parent);
+    if (ted) payload = { ...payload, tedClientId: String(ted) };
+  }
   return {
     type: "services",
     draftId: "svc-" + payload.parentDraftId + "-" + Date.now(),
@@ -15636,6 +15816,7 @@ async function runEnrichJob(job) {
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   const P = job.payload;                 // {siteId, businessName, githubRepo, themeSlug, themePath, muPath, answers, composed, referenceWebsite}
   const repo = P.githubRepo || WP_REPO;
+  await refuseTeamRepo(job, repo);
   const slug = String(P.themeSlug || "").replace(/^g99-/, "");
   const A = P.answers || {};
   let composed = P.composed || {};   // may be overridden by the theme's real brand below
@@ -16847,6 +17028,7 @@ async function runSeoJob(job) {
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   const P = job.payload;
   const repo = P.githubRepo || WP_REPO;
+  await refuseTeamRepo(job, repo);
   const tmp = path.join(os.tmpdir(), "g99seo-" + Date.now());
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
@@ -17549,6 +17731,7 @@ async function runPreReleaseJob(job) {
   job.startedAt = new Date().toISOString();
   COST_SINK = job.cost;
   const P = job.payload, repo = P.githubRepo || WP_REPO;
+  await refuseTeamRepo(job, repo);
   const tmp = path.join(os.tmpdir(), "g99pr-" + Date.now());
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => {
@@ -23981,6 +24164,7 @@ async function runPerformPrJob(job) {
   job.startedAt = new Date().toISOString();
   COST_SINK = job.cost;
   const P = job.payload, repo = P.githubRepo || WP_REPO;
+  await refuseTeamRepo(job, repo);
   // Scope, resolved once. wants() is the single question every audit, fix and
   // comment asks before doing anything.
   const scope = scopedKeys(P);
@@ -25745,16 +25929,19 @@ const server = http.createServer(async (req, res) => {
       // back — the screen lists those separately rather than hiding them.
       const clientKey = String(u.searchParams.get("client") || "").trim();
       const clientName = String(u.searchParams.get("name") || "").trim();
+      // ?ted=<id>: a TED client's runs, whatever repository or beta site they used.
+      const tedClientId = Number(u.searchParams.get("ted")) > 0 ? Number(u.searchParams.get("ted")) : null;
       const [stored, total] = await Promise.all([
         HISTORY_DB.listJobRuns({ limit: all ? 500 : per, offset: all ? 0 : (page - 1) * per, slim: true,
-          clientKey, businessName: clientName }),
-        HISTORY_DB.countJobRuns(clientKey, clientName),
+          clientKey, businessName: clientName, tedClientId }),
+        HISTORY_DB.countJobRuns(clientKey, clientName, tedClientId),
       ]);
       // The same scope has to be applied to jobs still in memory, or a filtered
       // request would hand back every running job in the tool alongside the few
       // stored ones it asked for.
       const mine = (j) => {
-        if (!clientKey && !clientName) return true;
+        if (!clientKey && !clientName && !tedClientId) return true;
+        if (tedClientId && TED_CLIENT.tedClientIdOf(j) === tedClientId) return true;
         const P = j.payload || {};
         const host = (x) => String(x || "").replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
         if (clientKey && host(j.liveUrl || P.betaSiteUrl) === host(clientKey)) return true;
@@ -26680,15 +26867,7 @@ const server = http.createServer(async (req, res) => {
         if (!cur || String(at) >= String(cur.receivedAt || cur.createdAt || "")) newest.set(key, job);
       }
       for (const [key, job] of newest) {
-        const live = poolRow(job);
-        const mapped = {
-          siteKey: key, draftId: live["Draft key"], client: live.Client, betaSite: live["Beta site"],
-          repo: live.Repo, theme: live.Theme, status: live.Status, step: live.Step,
-          existingPages: live["Existing pages"], pagesPlanned: live["Pages planned"],
-          pagesBuilt: live["Pages built"], pagesPending: live["Pages pending"],
-          coveragePct: live["Coverage pct"], prUrl: live["Last PR"], receivedAt: live["Received at"],
-          finishedAt: live["Finished at"], jobLink: live["Job link"], error: live.Error, live: true,
-        };
+        const mapped = { ...poolRowView(job, key), live: true };
         const prev = bySite.get(key);
         if (!prev) { bySite.set(key, mapped); continue; }
         // Merge only the fields the live job actually knows. An enrich job carries no repo of
@@ -26697,6 +26876,12 @@ const server = http.createServer(async (req, res) => {
         for (const [k, v] of Object.entries(mapped)) if (v != null) merged[k] = v;
         bySite.set(key, merged);
       }
+      // One row per TED client, whatever repository its runs used (see poolSiteKey). The stored
+      // pool still holds rows written under a repository before this; a repository row whose
+      // newest run belongs to a TED client hands over to the newest run left in that repository
+      // that belongs to nobody (a test run on the team site), or goes when there is none.
+      try { await regroupPoolByTedClient(bySite); }
+      catch (e) { console.warn("pool: could not group by TED client:", e.message); }
       // A row is only ever written by a job live in this process. A job that dies
       // with the process, or whose final write does not land, leaves its client
       // reading "Building" with nothing left that would ever correct it: on
@@ -26715,6 +26900,9 @@ const server = http.createServer(async (req, res) => {
         const counts = await HISTORY_DB.runCountsByClient();
         if (counts.byRepo.size || counts.bySite.size) {
           for (const r of bySite.values()) {
+            // A TED client's row, or a repository row now counting only its unlinked runs, already
+            // has its count from regroupPoolByTedClient.
+            if (r.countedBy) continue;
             // By repository first: that is what a pool row is. Two rows can share a
             // beta site — a clone and its original — and counting by site alone
             // handed both the same runs: both NUVO rows read 66 when all 66 name
@@ -26734,8 +26922,19 @@ const server = http.createServer(async (req, res) => {
       // nothing ever wrote them, so every client read "not scanned".
       try {
         const scans = await HISTORY_DB.latestScanTotals();
+        // A TED client may have built on more than one beta site (NUVO: nuvoaestheticsclinic, then
+        // tedtest). Its row shows the scan of the site it is on now; when that site was never
+        // scanned, the newest scan of any of its other sites — a scan is never lost to the regroup.
+        const tedKeys = [...bySite.values()].some((r) => r.tedClientId) ? await HISTORY_DB.tedClientKeys() : new Map();
         for (const r of bySite.values()) {
-          const t = scans.get(HISTORY_DB.clientKey(r.betaSite || ""));
+          let t = scans.get(HISTORY_DB.clientKey(r.betaSite || ""));
+          if (!t && r.tedClientId) {
+            for (const k of tedKeys.get(Number(r.tedClientId)) || []) {
+              const s = scans.get(k);
+              const at = (x) => new Date(x.scannedAt || 0).getTime() || 0;
+              if (s && (!t || at(s) > at(t))) { t = s; r.scanSite = k; }
+            }
+          }
           if (!t) continue;
           r.pagesPlanned = t.pages; r.pagesBuilt = t.built; r.pagesPending = t.missing;
           r.pagesPartial = t.partial; r.coveragePct = t.incomplete ? null : t.coveragePct; r.scannedAt = t.scannedAt;
