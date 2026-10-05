@@ -497,7 +497,9 @@ function applyLayout(doc, text, root, file) {
   const taken = allIds(elements);
   const css = [];
   const pageCss = () => String((doc.document_settings || {}).custom_css || "");
-  const report = { updated: 0, moved: 0, removed: 0, added: 0, hidden: 0, cascaded: [], reflowed: [], removedText: [] };
+  // changedIds: elements kept but moved, hidden or shown - what the after-deploy
+  // browser check looks at (removed/added ids are worked out below).
+  const report = { updated: 0, moved: 0, removed: 0, added: 0, hidden: 0, cascaded: [], reflowed: [], removedText: [], changedIds: [] };
   for (const c of cmds) {
     if (c.op === "MOVE") {
       const cur = locate(elements, c.id);
@@ -508,6 +510,7 @@ function applyLayout(doc, text, root, file) {
       if (key) cur.parent.settings[key].splice(cur.parent.elements.indexOf(cur.el), 0, row);
       else if (cur.parent) report.reflowed.push(...reflowRow(cascadeEmpty(elements, cur.parent, report.cascaded)));
       report.moved++;
+      report.changedIds.push(String(c.id));
     } else if (c.op === "REMOVE") {
       const cur = locate(elements, c.id);
       const key = pairedKey(cur.parent);
@@ -551,6 +554,7 @@ function applyLayout(doc, text, root, file) {
         else delete el.settings[`hide_${d}`];
       }
       report.hidden++;
+      report.changedIds.push(String(c.id));
     }
     report.updated++;
   }

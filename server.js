@@ -22,6 +22,8 @@ const TED_INV = require("./lib/ted/inventory");
 const TED_UNDERSTAND = require("./lib/ted/understand");
 const TED_REPORT = require("./lib/ted/report");
 const TED_VISUAL = require("./lib/ted/visual");
+const BROWSER = require("./lib/browser/inspector");
+const BROWSER_VERIFY = require("./lib/browser/verify");
 // The pre-release run's Model B half: the page list, the brand colour and the
 // site-level fixes that have no PHP equivalent. See gitops-prerelease.js.
 const GP = require("./gitops-prerelease");
@@ -7274,6 +7276,27 @@ const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m
 // Page photographs for the outcome comment, held in memory only — they are
 // megabytes, and a job record is written to disk and to the database.
 const TED_SHOTS = new Map();
+// The pages a revision touches, read in the browser BEFORE the change (job id ->
+// Promise<Map<url, snapshot>>). Kept in memory, not in jobs.json: a snapshot is
+// thousands of element records per viewport.
+const BEFORE_SNAPSHOTS = new Map();
+const browserCheckOn = () => String(process.env.TED_BROWSER_CHECK || "").toLowerCase() !== "off" && BROWSER.available();
+// The live pages a checklist's items are on, at most the photo check's cap.
+function tedItemUrls(liveUrl, items) {
+  const base = String(liveUrl || "").replace(/\/+$/, "");
+  const paths = [];
+  for (const it of items || []) {
+    for (const p of (it.pages || []).map((x) => (x === "header" || x === "footer" ? "/" : x)).slice(0, 3)) if (!paths.includes(p)) paths.push(p);
+  }
+  return paths.slice(0, TED_VISUAL.MAX_PAGES).map((p) => base + (p.startsWith("/") ? p : "/" + p));
+}
+function startBeforeSnapshots(job, liveUrl, items) {
+  if (!browserCheckOn() || !liveUrl) return;
+  const urls = tedItemUrls(liveUrl, items);
+  if (!urls.length) return;
+  BEFORE_SNAPSHOTS.set(job.draftId, Promise.all(urls.map((u) => BROWSER.snapshot(u).then((s) => [u, s])))
+    .then((pairs) => new Map(pairs)).catch((e) => { console.warn(`edit job ${job.draftId}: before-snapshot failed —`, e.message); return new Map(); }));
+}
 
 // Who to tag. TED names the assignee on the task but a mention needs the
 // member id, which only its mentions list has. Cached: 300-odd people.
@@ -7458,11 +7481,56 @@ function sharedOnlyCopies(html, text) {
 // After the deploy: photograph the pages each item changed and ask the model
 // that can see whether it shows. An item on many pages is checked on up to
 // three of them; the job as a whole on at most TED_VISUAL.MAX_PAGES.
+// 1. The Site Inspector (lib/browser): each item's pages read in a real browser at
+//    desktop, tablet and mobile and compared with how they were before the edit -
+//    the words, the elements the edit touched, links, pictures, styles, what is
+//    hidden where. Its "done"/"not done" stands. It also lists anything on those
+//    pages that changed without being asked (job.collateral).
+// 2. The photo check below, only for items the browser could not settle.
+async function tedBrowserCheck(job, items) {
+  const P = job.payload || {};
+  const rank = { not_done: 3, unsure: 2, done: 1 };
+  const before = await (BEFORE_SNAPSHOTS.get(job.draftId) || Promise.resolve(new Map()));
+  BEFORE_SNAPSHOTS.delete(job.draftId);
+  const urls = tedItemUrls(P.liveUrl, items);
+  const after = new Map(await Promise.all(urls.map((u) => BROWSER.snapshot(u, { screenshot: true }).then((s) => [u, s]))));
+  job.browserChecked = urls.length;
+  const rest = [], touched = new Set();
+  let idsKnown = true;
+  for (const it of items) {
+    let verdict = null;
+    for (const u of tedItemUrls(P.liveUrl, [it]).filter((x) => after.has(x))) {
+      const v = BROWSER_VERIFY.verifyItem(it, before.get(u), after.get(u));
+      if (!verdict || rank[v.status] > rank[verdict.status]) verdict = v;
+    }
+    const ids = it.ids || {};
+    for (const id of [...(ids.changed || []), ...(ids.added || []), ...(ids.removed || [])]) touched.add(id);
+    if (!(ids.changed || []).length && !(ids.added || []).length && !(ids.removed || []).length) idsKnown = false;
+    if (!verdict || verdict.status === "unsure") { rest.push(it); continue; }
+    it.result = { status: verdict.status, how: "browser", note: verdict.note };
+  }
+  const expect = items.flatMap((it) => [it.replaces, it.literal, ...(it.removed || [])]).filter(Boolean);
+  job.collateral = [];
+  for (const u of urls) {
+    for (const c of BROWSER_VERIFY.collateral(before.get(u), after.get(u), [...touched], { expect, idsKnown })) job.collateral.push({ url: u, ...c });
+  }
+  // The top of each checked page, for the thread, from the browser's desktop view.
+  TED_SHOTS.set(job.draftId, urls.map((u) => after.get(u)).filter((s) => s && s.views.desktop && s.views.desktop.shot).slice(0, 3)
+    .map((s, i) => ({ name: `studio-check-${i + 1}.jpg`, b64: s.views.desktop.shot.toString("base64") })));
+  return rest;
+}
+
 async function tedVisualCheck(job) {
   const P = job.payload || {};
-  const items = ((job.tedChecklist && job.tedChecklist.items) || [])
+  let items = ((job.tedChecklist && job.tedChecklist.items) || [])
     .filter((i) => i.action === "do" && i.result && i.result.status !== "not_done" && i.result.status !== "already");
   if (!items.length || !P.liveUrl) return;
+  if (browserCheckOn()) {
+    try { items = await tedBrowserCheck(job, items); }
+    catch (e) { console.warn(`edit job ${job.draftId}: browser check failed, using the photo check —`, e.message); job.tedBrowserError = String(e.message).slice(0, 160); }
+    if (!items.length) return;
+  }
+  BEFORE_SNAPSHOTS.delete(job.draftId);
   const base = P.liveUrl.replace(/\/+$/, "");
   const byUrl = new Map();
   for (const it of items) {
@@ -7503,8 +7571,9 @@ async function tedVisualCheck(job) {
     // unsure on the page but confirmed in the change: stays done, and the
     // comment does not claim it was seen on the page.
   }
-  // Up to three photographs for the thread: the top of each checked page.
-  TED_SHOTS.set(job.draftId, shots.filter((sh) => sh.slices && sh.slices[0]).slice(0, 3)
+  // Up to three photographs for the thread: the top of each checked page
+  // (the browser check already supplied them when it ran).
+  if (!TED_SHOTS.has(job.draftId)) TED_SHOTS.set(job.draftId, shots.filter((sh) => sh.slices && sh.slices[0]).slice(0, 3)
     .map((sh, i) => ({ name: `studio-check-${i + 1}.jpg`, b64: sh.slices[0].toString("base64") })));
   job.tedVisualChecked = shots.filter((sh) => sh.slices && sh.slices.length).length;
 }
@@ -7527,6 +7596,7 @@ async function tedPostChecklistOutcome(job, outcome) {
     jobId: job.draftId, businessName: P.businessName, liveUrl: outcome.ok ? P.liveUrl : "",
     mention: await tedMemberByName(P.tedAssignee), prUrl: job.prUrl, undoUrl,
     error: outcome.ok ? "" : outcome.detail, deployUnconfirmed: job.deployUnconfirmed,
+    collateral: job.collateral || [],
   });
   await tedPostHtml(P.tedSubtaskId, html, `ted-outcome:${P.tedSubtaskId}:${job.draftId}`);
   for (const shot of TED_SHOTS.get(job.draftId) || []) {
@@ -13253,6 +13323,9 @@ async function runEditJob(job) {
           if (alreadyInPlace(it, here)) it.result = { status: "already", note: ALREADY_NOTE(it) };
         }
         tedItems = tedItems.filter((i) => !i.result);
+        // The pages as they are now, read in the browser while the edit is made:
+        // the after-deploy check compares against this (lib/browser/verify.js).
+        if (gitops && !localRepo) startBeforeSnapshots(job, P.liveUrl, tedItems);
         workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
@@ -13504,6 +13577,17 @@ async function runEditJob(job) {
           wrote.idsAdded.forEach((x) => d.added.add(x));
         }
         if (owner && wrote && Array.isArray(wrote.removedText) && wrote.removedText.length) owner.removed = (owner.removed || []).concat(wrote.removedText);
+        // Which Elementor elements this item changed, removed or added: the
+        // after-deploy browser check looks at exactly these. Link and image refs
+        // name a row or a key after the id ("abc12.2", "abc12:image").
+        if (owner && wrote) {
+          const ids = owner.ids || (owner.ids = { changed: [], removed: [], added: [] });
+          const add = (list, xs) => { for (const x of xs || []) { const id = String(x || "").split(/[.:#]/)[0]; if (id && !list.includes(id)) list.push(id); } };
+          add(ids.changed, wrote.changedIds);
+          add(ids.removed, wrote.idsRemoved);
+          add(ids.added, wrote.idsAdded);
+          if (Array.isArray(wrote.changed)) add(ids.changed, wrote.changed.map((c) => c && c.ref));
+        }
         if (owner && wrote && Array.isArray(wrote.published)) owner.imaged = (owner.imaged || []).concat(wrote.changed || []);
         else if (owner && wrote && Array.isArray(wrote.changed) && wrote.changed.length && wrote.changed[0].to !== undefined) owner.linked = (owner.linked || []).concat(wrote.changed);
         // A site-wide links change writes many pages; each is this item's.
@@ -13679,6 +13763,12 @@ async function runEditJob(job) {
     }
 
     // 5 — push + PR
+    // The before-snapshot must be finished before anything can deploy, or "before"
+    // would photograph the change. Bounded: a slow site costs the comparison, not the run.
+    if (BEFORE_SNAPSHOTS.has(job.draftId)) {
+      jobStep(job, 4, "running", "Reading the pages as they are now…");
+      await Promise.race([BEFORE_SNAPSHOTS.get(job.draftId), sleep(4 * 60 * 1000)]);
+    }
     jobStep(job, 4, "running", "Pushing + opening PR…");
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
     const branch = `g99/edit-${P.themeSlug.replace(/^g99-/, "")}-${stamp}`;
@@ -19281,9 +19371,27 @@ function clickableIn(html) {
 // in one place: each page's own content, and — once each — the header, footer,
 // pop-ups, Call Now button and the shared blog-post/product template. Resolves to
 // { parts: [{ label, url, kind, siteWide, html, title }], counts, unread, pagesChecked }.
+// Pre-release reading pages the way a visitor's browser builds them
+// (PRE_RELEASE_RENDER=browser, Site Inspector): content written by JavaScript,
+// lazy images and Elementor's widgets count, where the raw HTML missed them.
+// One render per page per run: a dozen checks read the same pages, so renders
+// are shared for 20 minutes and the cache is cleared at the start of each run.
+const preReleaseRenders = () => String(process.env.PRE_RELEASE_RENDER || "").toLowerCase() === "browser" && BROWSER.available();
+const RENDER_CACHE = new Map();
+function renderedPage(url, viewport = "desktop") {
+  const key = viewport + " " + url;
+  const hit = RENDER_CACHE.get(key);
+  if (hit && Date.now() - hit.at < 20 * 60 * 1000) return hit.p;
+  const p = BROWSER.renderedHtml(url, { viewport, lite: true }).then((r) => r.html && (r.status < 400 || (r.status === 404 && /\/(custom-404|404|page-not-found|not-found)\/?$/i.test(url))) ? r.html : null);
+  RENDER_CACHE.set(key, { at: Date.now(), p });
+  return p;
+}
 async function readRenderedSite(docs, betaUrl, getPage) {
   const origin = String(betaUrl || "").replace(/\/+$/, "");
+  // A page the browser cannot render is read the old way rather than lost.
+  const viaBrowser = !getPage && preReleaseRenders();
   const fetchPage = getPage || (async (url) => {
+    if (viaBrowser) { const h = await renderedPage(url).catch(() => null); if (h) return h; }
     try {
       const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
       // The site's own "page not found" page answers 404 by design, and visitors still read it.
@@ -20016,7 +20124,12 @@ const THEME_DEFAULT_LINK = /^#?(c36|cc3366)$/i;
 const hexOf = (v) => { const s = String(v || "").trim(); const m = s.match(/^#([0-9a-f]{3,8})$/i); if (m) { let h = m[1]; if (h.length === 3) h = h.split("").map((c) => c + c).join(""); return "#" + h.slice(0, 6).toUpperCase(); } const r = s.match(/rgba?\((\d+)[ ,]+(\d+)[ ,]+(\d+)/i); return r ? "#" + [r[1], r[2], r[3]].map((n) => (+n).toString(16).padStart(2, "0")).join("").toUpperCase() : ""; };
 async function checkThemeConventions(docs, betaUrl, opts = {}) {
   const origin = String(betaUrl || "").replace(/\/+$/, "");
-  const fetchRaw = opts.getPage || (async (u, ua) => { try { const r = await fetch(u, { headers: { "User-Agent": ua || "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) }); return r.ok ? await r.text() : null; } catch (_) { return null; } });
+  // With the browser on, "as a phone sees it" is a real phone-sized render
+  // (the Call Now button is drawn by the plugin's script).
+  const fetchRaw = opts.getPage || (async (u, ua) => {
+    if (preReleaseRenders()) { const h = await renderedPage(u, /iPhone|Android/i.test(ua || "") ? "mobile" : "desktop").catch(() => null); if (h) return h; }
+    try { const r = await fetch(u, { headers: { "User-Agent": ua || "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) }); return r.ok ? await r.text() : null; } catch (_) { return null; }
+  });
   const out = {};
   // 1. Call Now, as a phone sees the home page.
   {
@@ -24128,6 +24241,7 @@ async function runPerformPrJob(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString();
   COST_SINK = job.cost;
+  RENDER_CACHE.clear();   // a run reads today's pages, not the last run's renders
   const P = job.payload, repo = P.githubRepo || WP_REPO;
   // Scope, resolved once. wants() is the single question every audit, fix and
   // comment asks before doing anything.
@@ -29171,7 +29285,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, readableJson, sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, verifyWork,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, readableJson, sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall,
   undoByJsonMerge,

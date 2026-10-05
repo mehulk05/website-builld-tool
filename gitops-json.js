@@ -178,7 +178,9 @@ function applyDoc(doc, text) {
   const entries = collectDoc(doc);
   const known = new Map(entries.map((e) => [`${e.id}\u0000${e.key}`, e]));
   const seen = new Set();
-  const report = { updated: 0, added: 0, unchanged: 0, unknown: [], duplicated: [] };
+  // changedIds: the Elementor elements whose words this edit changed, for the
+  // after-deploy browser check (lib/browser/verify.js).
+  const report = { updated: 0, added: 0, unchanged: 0, unknown: [], duplicated: [], changedIds: [] };
   const inserts = [];
   let lastTopIndex = -1;
 
@@ -204,7 +206,7 @@ function applyDoc(doc, text) {
     if (sameText(value, hit.value)) { report.unchanged++; continue; }
     const el = findById(doc.elements, id);
     if (!el || !el.settings) { report.unknown.push(`${id} ${key}`); continue; }
-    if (setSetting(el, key, value)) report.updated++;
+    if (setSetting(el, key, value)) { report.updated++; if (!report.changedIds.includes(id)) report.changedIds.push(id); }
     else report.unknown.push(`${id} ${key}`);
   }
   // Right to left, so an earlier insertion does not shift a later index.

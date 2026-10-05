@@ -179,6 +179,15 @@ const PAGES = [
     assert.match(x, /The run stopped: CI failed/);
   });
   await t("with no one found to tag, the name is still written", () => assert.strictEqual(R.mentionHtml({ name: "Sam" }), "@Sam"));
+  await t("a change checked in the browser says what was seen; unasked changes go under 'Please check'", () => {
+    const one = JSON.parse(JSON.stringify(cl));
+    one.items = [one.items[0]];
+    one.items[0].result = { status: "done", how: "browser", note: "checked in the browser on desktop, tablet, mobile: shows \"Expert Clinicians\"" };
+    const x = R.outcomeComment(one, { jobId: "j", mention, collateral: [{ url: "https://x.test/", what: "text no longer shows", text: "Serving Artesia since 2015", viewports: ["desktop", "mobile"] }] });
+    assert.match(x, /Done \(1\).*checked in the browser on desktop, tablet, mobile: shows &quot;Expert Clinicians&quot;|Done \(1\).*checked in the browser on desktop, tablet, mobile: shows "Expert Clinicians"/);
+    assert.match(x, /Please check - changed on the page without being asked \(1\).*text no longer shows: .*Serving Artesia since 2015.*desktop, mobile/);
+    assert.match(x, /Over to you/);
+  });
   await t("wording already on the page reads 'Already in place', not 'Not done' (TED 86119)", () => {
     const one = JSON.parse(JSON.stringify(cl));
     one.items = [one.items[0]];

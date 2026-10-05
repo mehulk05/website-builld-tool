@@ -118,6 +118,7 @@ t("a block that differs only in line endings is left byte for byte (amaniaesthet
   assert.strictEqual(doc.elements[0].settings.html, "<style>\r\n.logo { gap: 0; }\r\n</style>");
   assert.strictEqual(doc.elements[1].settings.title, "Single Session / Maintenance+");
   assert.strictEqual(r.updated, 1);
+  assert.deepStrictEqual(r.changedIds, ["h1"], "the edit says which element it changed, for the browser check");
 });
 t("repository JSON reads as text: \\u2014 is an em dash (TED 86124)", () => {
   assert.strictEqual(S.readableJson('"Medical Gym Membership \\u2014 Tier 01+"'), '"Medical Gym Membership — Tier 01+"');
