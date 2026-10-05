@@ -1332,6 +1332,14 @@ function serve(routes) {
       assert.ok(pass.text.includes("Correct: the site's logo is the sharing image."), pass.text);
       assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Social Sharing Image", "84984"]])).rename, true);
     });
+    await t("report only: the Action does not repeat the problem in brackets (prodteam, 2026-10-04)", () => {
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "social");
+      const why = none.problems[0];
+      const r = S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", prFindings: [], socialCheck: none,
+        prTasks: [{ label: "Social sharing image", status: "fail", detail: why }] }, item);
+      assert.strictEqual(r.text.split(why).length - 1, 1, r.text);
+      assert.ok(/Action: In WordPress, open the Home page > Rank Math > Social, and set the site's logo \(on a 1200 x 630 image\) as the Facebook image\.\n/.test(r.text), r.text);
+    });
   }
   console.log("\nCustom 404: what wrong links show, report only");
   {
