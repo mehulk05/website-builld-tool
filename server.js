@@ -179,6 +179,56 @@ async function ghCloneUrl(repo) {
   return t ? `https://x-access-token:${t}@github.com/${repo}.git` : `https://github.com/${repo}.git`;
 }
 
+// Is TED's beta site the WordPress site this repository deploys? Asked of the
+// site itself: g99-control answers deployment-status with the repo and branch
+// it reconciles. Three clients in one week ran against the wrong site (Oct
+// 2026): Revenge MD (TED's beta URL was an old migration copy with no plugin),
+// Hormone Therapy of Orlando (the finished site "...orlando1" was not connected;
+// the connected one was a Coming Soon page), The Refresh Room (plugin missing).
+// Each run read or edited something other than the site the team works on.
+// Also checked: a different *.gogroth.com address named in the request when it
+// looks like the same site ("...orlando1" for "...orlando") and is not
+// connected. A site that cannot be asked (network, firewall) is not blocked:
+// { ok: true, unknown: true }. SITE_CONNECTION_CHECK=off turns it off.
+async function siteConnectionOf(url, tries = 2) {
+  let host = ""; try { host = new URL(url).host; } catch (_) { return { host: String(url), state: "unknown" }; }
+  // One retry: a dropped connection must not read as "could not ask".
+  for (let i = 1; i < tries; i++) {
+    const r = await siteConnectionOf(url, 1);
+    if (r.state !== "unknown") return r;
+    await sleep(1500);
+  }
+  try {
+    const r = await fetch(`https://${host}/wp-json/g99-control/v1/deployment-status?commit=${"0".repeat(40)}&branch=beta`,
+      { headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) });
+    const j = await r.json().catch(() => null);
+    if (j && j.repo) return { host, state: "connected", repo: String(j.repo), branch: String(j.deploy_branch || "") };
+    if (j && (j.code === "rest_no_route" || r.status === 404)) return { host, state: "none" };
+    return { host, state: "unknown" };
+  } catch (_) { return { host, state: "unknown" }; }
+}
+async function checkSiteConnection(liveUrl, repo, branch, opts = {}) {
+  if (String(process.env.SITE_CONNECTION_CHECK || "").toLowerCase() === "off") return { ok: true, skipped: true };
+  const ask = opts.ask || siteConnectionOf;
+  const site = await ask(liveUrl);
+  const host = site.host;
+  const want = String(repo || "").toLowerCase();
+  if (site.state === "none") return { ok: false, site, why: `${host} (TED's beta site) has no G99 GitOps plugin, so it is not the site connected to ${repo}. Connect the right site, or correct the beta site URL in TED, then run again.` };
+  if (site.state === "connected" && site.repo.toLowerCase() !== want) return { ok: false, site, why: `${host} (TED's beta site) deploys from ${site.repo}, not ${repo}. Correct the beta site URL in TED, or connect the site to ${repo}, then run again.` };
+  if (site.state === "connected" && branch && site.branch && site.branch !== branch) return { ok: false, site, why: `${host} deploys the ${site.branch} branch of ${repo}, but changes go to ${branch}. Connect it to ${branch}, then run again.` };
+  // Another address in the request that looks like the same site.
+  const stem = (h) => String(h).split(".")[0].replace(/\d+$/, "").replace(/^(migrate|old|new|test|staging)/, "");
+  for (const m of String(opts.requestText || "").matchAll(/https?:\/\/([a-z0-9-]+\.gogroth\.com)/gi)) {
+    const other = m[1].toLowerCase();
+    if (other === host || !(stem(other).includes(stem(host)) || stem(host).includes(stem(other)))) continue;
+    const o = await ask(`https://${other}`);
+    if (o.state === "none" || (o.state === "connected" && o.repo.toLowerCase() !== want)) {
+      return { ok: false, site, other: o, why: `The request is about ${other}, which ${o.state === "none" ? "is not connected to Git" : `deploys from ${o.repo}`}; this task's repository ${repo} deploys ${host}. Connect ${other} to ${repo} and set it as TED's beta site, then run again.` };
+    }
+  }
+  return { ok: true, unknown: site.state === "unknown", site };
+}
+
 // Which branch a site's changes are cut from, merged into and deployed from.
 // The client repos carry two WordPress installs on one repository: the beta
 // site reconciles `beta`, an older install reconciles `main`, and the two have
@@ -7332,6 +7382,62 @@ function sharedNote(it) {
     + "If the request is about this page only and the block is on other pages too, leave it and say it is shared.";
 }
 
+// Where words a removal took out still show on a live page: in the page's own
+// Elementor document, or only in other documents printed on it - a shared
+// template (TED 86122, Amani: the Breadcrumbs template #221 prints the page
+// title as the big heading on 55 pages, and the sender said not to touch it),
+// the header, footer or a popup. { state: "own" } when the page's own content
+// still has them (the removal really did not happen), "gone", "unknown" when
+// the page's own document cannot be found, or "shared" with where they are.
+const OWN_DOC = /^(wp-page|wp-post|single|single-page|single-post)$/i;
+// Every page the item was on, read live: shared-only on all of them, or null.
+async function removalSharedOnly(base, it, texts, fetchHtml) {
+  const get = fetchHtml || (async (u) => { try { const r = await fetch(u, { headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) }); return r.ok ? await r.text() : null; } catch (_) { return null; } });
+  const pages = [...new Set((it.pages || []).map((p) => (p === "header" || p === "footer" ? "/" : p)))].slice(0, 3);
+  let found = null;
+  for (const p of pages) {
+    const html = await get(base + p);
+    if (html == null) return null;
+    for (const t of texts) {
+      const s = sharedOnlyCopies(html, t);
+      if (s.state === "own" || s.state === "unknown") return null;   // still in the page itself, or cannot tell
+      if (s.state === "shared") found = found || s;
+    }
+  }
+  return found;
+}
+const SHARED_DOC_WORD = { header: "the site header", footer: "the site footer", popup: "a pop-up" };
+function sharedOnlyCopies(html, text) {
+  const h = String(html || "").replace(/<head\b[\s\S]*?<\/head>/i, " ");
+  const plain = (s) => readableJson(s).replace(/\s+/g, " ").trim().toLowerCase();
+  const want = plain(text);
+  if (want.length < 4) return null;
+  const docs = [];
+  for (const m of h.matchAll(/<(div|header|footer|section)\b[^>]*data-elementor-type=["']([^"']+)["'][^>]*>/gi)) {
+    const id = (m[0].match(/data-elementor-id=["'](\d+)["']/i) || [])[1];
+    const region = id ? elementorRegion(h.slice(m.index), `elementor-${id}`) : "";
+    if (region) docs.push({ type: m[2], id, start: m.index, end: m.index + region.length, html: region });
+  }
+  if (!docs.some((d) => OWN_DOC.test(d.type))) return { state: "unknown" };   // cannot tell the page from the rest
+  // Each document's own blocks (headings, paragraphs, list items, buttons):
+  // its region with the documents nested in it cut out. A removed heading still
+  // "shows" where a whole block reads that way - not where the words sit inside
+  // a sentence ("EvolveX body contouring in Artesia, NM is ..." on the same page).
+  const blocks = (d) => {
+    let s = d.html;
+    for (const n of docs) if (n !== d && n.start > d.start && n.end <= d.end) s = s.replace(n.html, " ");
+    return [...s.matchAll(/<(h[1-6]|p|li|button|a)\b[^>]*>([\s\S]*?)<\/\1>/gi), ...s.matchAll(/<(div|span)\b[^>]*class=["'][^"']*elementor-heading-title[^"']*["'][^>]*>([\s\S]*?)<\/\1>/gi)]
+      .map((m) => plain(m[2]));
+  };
+  // The dynamic page title can carry more than the heading did ("... NM test").
+  const same = (b) => b === want || (b.startsWith(want) && b.length - want.length <= 15);
+  const holders = docs.filter((d) => blocks(d).some(same));
+  if (!holders.length) return { state: "gone" };
+  if (holders.some((d) => OWN_DOC.test(d.type))) return { state: "own" };
+  const d = holders[0];
+  return { state: "shared", where: SHARED_DOC_WORD[d.type] || `the shared Elementor template #${d.id}`, id: d.id, type: d.type };
+}
+
 // After the deploy: photograph the pages each item changed and ask the model
 // that can see whether it shows. An item on many pages is checked on up to
 // three of them; the job as a whole on at most TED_VISUAL.MAX_PAGES.
@@ -7366,6 +7472,14 @@ async function tedVisualCheck(job) {
   for (const it of items) {
     const v = verdicts.get(it.n);
     if (!v) continue;
+    // A removal the change confirmed, "still there" on the photo: if the only
+    // copies left are in a shared template (or header, footer, pop-up), the
+    // page itself is done and the photo saw the other copy (TED 86122).
+    if (v.status === "not_done" && it.result.status === "done" && it.result.how === "diff") {
+      const gone = [...(it.removed || []), ...(it.replaces ? [it.replaces] : []), ...[...String(it.title || "").matchAll(/['"“‘]([^'"”’]{4,120})['"”’]/g)].map((m) => m[1])];
+      const shared = gone.length ? await removalSharedOnly(base, it, gone) : null;
+      if (shared) { it.result = { status: "done", how: "diff", note: `removed from the page; the same words still show in ${shared.where}, which is not part of this page and was not changed` }; continue; }
+    }
     if (v.status === "done") it.result = { status: "done", how: "screenshot", note: v.note };
     else if (v.status === "not_done") it.result = { status: "not_done", how: "screenshot", note: v.note };
     else if (it.result.status !== "done") it.result = { status: "unsure", how: "screenshot", note: v.note };
@@ -12734,14 +12848,23 @@ function prMergeInfo(stdout) {
 // dictated sentence counts: a short literal - a phone number, one word - can
 // sit elsewhere on the same page for other reasons. The files are JSON as the
 // exporter writes it, so unicode escapes, entities and markup are read as text.
-function alreadyInPlace(it, here) {
-  const lit = String((it && it.literal) || "").replace(/\s+/g, " ").trim();
-  if (lit.length < 30 || lit.split(" ").length < 5) return false;
-  const text = String(here || "")
+// Repository JSON (and the diff lines cut from it) read as the words a visitor
+// sees: "—" is an em dash, "\"" a quote, markup and entities are text.
+// Without this an exact-text check misses any wording with a dash, a curly
+// quote, (R) or an accent - TED 86124 (Amani): "Medical Gym Membership — Tier 01+"
+// was changed, but the check read "—" and reported it not done.
+function readableJson(s) {
+  return String(s || "")
     .replace(/\\u([0-9a-f]{4})/gi, (m, h) => String.fromCharCode(parseInt(h, 16)))
     .replace(/\\(["\\/])/g, "$1").replace(/\\[nrt]/g, " ")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&").replace(/&#0?39;|&#8217;|&rsquo;/gi, "'").replace(/&quot;|&#8220;|&#8221;/gi, '"');
+    .replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&").replace(/&#0?39;|&#8217;|&rsquo;/gi, "'").replace(/&quot;|&#8220;|&#8221;/gi, '"')
+    .replace(/&mdash;|&#8212;/gi, "—").replace(/&ndash;|&#8211;/gi, "–");
+}
+function alreadyInPlace(it, here) {
+  const lit = String((it && it.literal) || "").replace(/\s+/g, " ").trim();
+  if (lit.length < 30 || lit.split(" ").length < 5) return false;
+  const text = readableJson(here);
   if (!literalPresent(lit, text)) return false;
   return !(it.replaces && literalPresent(it.replaces, text));
 }
@@ -12766,8 +12889,9 @@ function literalPresent(literal, haystack) {
 async function verifyWork(workOrder, diff, ai, request) {
   if (!workOrder || !workOrder.changes.length) return null;
   const changes = diffChanges(diff);
-  const added = changes.filter((c) => c.sign === "+").map((c) => c.full || c.text).join("\n");
-  const removed = changes.filter((c) => c.sign === "-").map((c) => c.full || c.text).join("\n");
+  // Raw diff lines are repository JSON: read them as text (see readableJson).
+  const added = readableJson(changes.filter((c) => c.sign === "+").map((c) => c.full || c.text).join("\n"));
+  const removed = readableJson(changes.filter((c) => c.sign === "-").map((c) => c.full || c.text).join("\n"));
   const results = workOrder.changes.map((c, i) => ({ n: i + 1, what: c.what, where: c.where, replaces: c.replaces, literal: c.literal, done: null, how: "", evidence: "" }));
 
   for (const r of results) {
@@ -12962,6 +13086,13 @@ async function runEditJob(job) {
     const gitops = P.kind === "gitops" || GJ.isGitopsRoot(tmp);
     const themeAbs = path.join(tmp, P.themePath);
     if (!fs.existsSync(themeAbs)) throw new Error(`${gitops ? "resources tree" : "theme"} not found in ${localRepo ? "EDIT_LOCAL_REPO" : "repo"}: ${P.themePath}`);
+    // The site this change is for must be the site this repository deploys -
+    // otherwise the edit lands somewhere nobody is looking (see checkSiteConnection).
+    if (gitops && !localRepo && P.liveUrl) {
+      const conn = await checkSiteConnection(P.liveUrl, repo, base, { requestText: P.prompt });
+      job.siteConnection = conn;
+      if (!conn.ok) throw new Error("Stopped before changing anything: " + conn.why);
+    }
     jobStep(job, 0, "done", localRepo ? `Local checkout · ${gitops ? "GitOps JSON site" : "classic theme"}` : `${gitops ? "Latest content" : "Latest code"} pulled from ${base}`);
 
     // 2 — plan
@@ -24011,6 +24142,17 @@ async function runPerformPrJob(job) {
     // see all thirteen tasks waiting the moment they look, in checklist order,
     // rather than watching them appear one clone later — the board is the progress
     // report, and an empty board says nothing is happening.
+    // Before that board goes up: the beta site must be the site this repository
+    // deploys, or every check reads the wrong website (Revenge MD, 5 Oct: 10
+    // pages "could not be opened", 30 "wrong city" items). One comment, no subtasks.
+    if (P.themePath === "resources" && P.liveUrl) {
+      const conn = await checkSiteConnection(P.liveUrl, repo, await resolveDeployBranch(repo));
+      job.siteConnection = conn;
+      if (!conn.ok) {
+        if (P.tedTaskId) await tedSayAsAi(P.tedTaskId, `<p><strong>Pre-release checks did not run for ${esc(job.businessName || "this site")}</strong></p><p>${esc(conn.why)}</p><p>[automated: Growth99 Studio]</p>`, `perform-pr:${P.tedTaskId}:wrong-site:${job.draftId}`, { rawHtml: true }).catch(() => {});
+        throw new Error("Stopped before checking: " + conn.why);
+      }
+    }
     if (P.tedTaskId) {
       try { await createPreReleaseSubtasks(job, P.tedTaskId); }
       catch (e) { console.warn(`pre-release: checklist subtasks not created (${e.message})`); }
@@ -29012,7 +29154,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, verifyWork,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, readableJson, sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall,
   undoByJsonMerge,
