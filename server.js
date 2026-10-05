@@ -23638,7 +23638,7 @@ function socialItemReport(job, item, verdict) {
     else if (fx) L.push(`Added by this run, but not showing yet: ${t.detail || "the home page does not share the card"}.`, "Action: Check the last deploy, then the Home page's Social tab in Rank Math.");
     else {
       if (job.socialStuck) L.push("The logo card is already in the beta repository, but the home page does not share it - the last deploy may not have applied it.");
-      L.push(`Action: In WordPress, open the Home page > Rank Math > Social, and set the site's logo (on a 1200 x 630 image) as the Facebook image.${t.detail && !job.socialStuck ? ` (${t.detail})` : ""}`);
+      L.push(`Action: In WordPress, open the Home page > Rank Math > Social, and set the site's logo (on a 1200 x 630 image) as the Facebook image.${t.detail && !job.socialStuck && !sc.problems.includes(t.detail) ? ` (${t.detail})` : ""}`);
     }
   }
   const intro = ["We checked the picture that shows when the home page is shared on Facebook, LinkedIn or in a message: it should be the site's logo, at least 600 x 315 px (1200 x 630 is ideal), and not an SVG or GIF."];
@@ -23817,7 +23817,11 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   // across all thirteen, which on a one-check run would read "1 fixed, 12 not
   // run" and look like twelve regressions.
   const scoped = (job.scopedTo || []).length ? new Set(job.scopedTo) : null;
-  const indexed = scoped ? PRE_RELEASE_CHECKLIST.filter((i) => scoped.has(i.key)) : PRE_RELEASE_CHECKLIST;
+  // The WooCommerce checks exist only on a shop: elsewhere they are left out of
+  // the list and said once, not counted as "Not checked" (The Refresh Room,
+  // 2026-10-05, read as two checks that had failed to run).
+  const notShop = !!(job.woo && !job.woo.isWoo);
+  const indexed = (scoped ? PRE_RELEASE_CHECKLIST.filter((i) => scoped.has(i.key)) : PRE_RELEASE_CHECKLIST).filter((i) => !(notShop && i.woo));
   if (phase !== "interim" && Object.keys(results).length) {
     const tally = (v) => indexed.filter((i) => results[i.key] === v).length;
     const counts = [["Passed", tally("Pass")], [dry ? "Fix ready" : "Fixed", tally(dry ? "Fix ready" : "Fixed")], ["Fixed, not live yet", tally("Not live")],
@@ -23825,6 +23829,7 @@ async function postPerformPrToTed(job, extra, phase = "final") {
       .filter(([, n]) => n).map(([w, n]) => `${w}: ${n}`).join(" · ");
     lines.push("", counts, "");
     lines.push(...indexed.map((i) => `- ${i.title}: ${VERDICT_WORDS[results[i.key]] || "Not checked"}`));
+    if (notShop && !scoped) lines.push("- WooCommerce checks: not applicable - this site is not a shop.");
     lines.push("", "Each check has its own Pre-Release subtask with the details and what to do next.");
   }
 
