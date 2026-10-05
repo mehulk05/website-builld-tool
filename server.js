@@ -7290,6 +7290,23 @@ function tedItemUrls(liveUrl, items) {
   }
   return paths.slice(0, TED_VISUAL.MAX_PAGES).map((p) => base + (p.startsWith("/") ? p : "/" + p));
 }
+// The screens an item is for, in the planner's words, with this site's own
+// breakpoints (read by the before-snapshot; Elementor's defaults otherwise).
+async function screensNote(job, it) {
+  const devices = (it.devices || []).filter((d) => d);
+  const seen = (it.seenOn || []).filter((d) => d && d !== "desktop");
+  if (!devices.length && !seen.length) return "";
+  let bp = { mobile: 767, tablet: 1024 };
+  const pending = BEFORE_SNAPSHOTS.get(job.draftId);
+  if (pending) {
+    const snaps = await Promise.race([pending, sleep(60000).then(() => null)]);
+    const first = snaps && [...snaps.values()].find((s) => s && s.breakpoints);
+    if (first) bp = first.breakpoints;
+  }
+  const sizes = `on this site phones are up to ${bp.mobile}px wide, tablets ${bp.mobile + 1}-${bp.tablet}px, desktops above ${bp.tablet}px`;
+  if (devices.length) return `\n\nScreens: this change is ONLY for ${devices.join(" and ")} (${sizes}). Every other screen must stay exactly as it is.`;
+  return `\n\nScreens: the sender's screenshot shows the ${seen.join("/")} layout (${sizes}). The change is for every screen, so change every copy of it - the ${seen.join("/")} copy and the desktop one.`;
+}
 function startBeforeSnapshots(job, liveUrl, items) {
   if (!browserCheckOn() || !liveUrl) return;
   const urls = tedItemUrls(liveUrl, items);
@@ -7495,12 +7512,14 @@ async function tedBrowserCheck(job, items) {
   const urls = tedItemUrls(P.liveUrl, items);
   const after = new Map(await Promise.all(urls.map((u) => BROWSER.snapshot(u, { screenshot: true }).then((s) => [u, s]))));
   job.browserChecked = urls.length;
-  const rest = [], touched = new Set();
+  const rest = [], touched = new Set(), warns = [];
   let idsKnown = true;
   for (const it of items) {
     let verdict = null;
     for (const u of tedItemUrls(P.liveUrl, [it]).filter((x) => after.has(x))) {
       const v = BROWSER_VERIFY.verifyItem(it, before.get(u), after.get(u));
+      // A change for some screens that also moved others: done, and a person looks.
+      if (v.warn) warns.push({ url: u, what: `item ${it.n} (${it.title})`, text: v.warn, viewports: [] });
       if (!verdict || rank[v.status] > rank[verdict.status]) verdict = v;
     }
     const ids = it.ids || {};
@@ -7510,15 +7529,24 @@ async function tedBrowserCheck(job, items) {
     it.result = { status: verdict.status, how: "browser", note: verdict.note };
   }
   const expect = items.flatMap((it) => [it.replaces, it.literal, ...(it.removed || [])]).filter(Boolean);
-  job.collateral = [];
+  job.collateral = [...warns];
   for (const u of urls) {
     for (const c of BROWSER_VERIFY.collateral(before.get(u), after.get(u), [...touched], { expect, idsKnown })) job.collateral.push({ url: u, ...c });
   }
-  // The top of each checked page, for the thread, from the browser's desktop view.
-  TED_SHOTS.set(job.draftId, urls.map((u) => after.get(u)).filter((s) => s && s.views.desktop && s.views.desktop.shot).slice(0, 3)
-    .map((s, i) => ({ name: `studio-check-${i + 1}.jpg`, b64: s.views.desktop.shot.toString("base64") })));
+  // The top of each checked page for the thread, on the screen its items are
+  // about: a phone request gets the phone view, not the desktop one.
+  TED_SHOTS.set(job.draftId, urls.map((u) => {
+    const s = after.get(u);
+    const dev = itemScreen(items.find((it) => tedItemUrls(P.liveUrl, [it]).includes(u)));
+    const v = s && (s.views[dev] && s.views[dev].shot ? s.views[dev] : s.views.desktop);
+    return v && v.shot ? { dev, shot: v.shot } : null;
+  }).filter(Boolean).slice(0, 3)
+    .map((x, i) => ({ name: `studio-check-${i + 1}${x.dev === "desktop" ? "" : "-" + x.dev}.jpg`, b64: x.shot.toString("base64") })));
   return rest;
 }
+// The screen an item is about: the one it is limited to, else the one its
+// screenshots were taken on, else desktop.
+const itemScreen = (it) => (it && ((it.devices || [])[0] || (it.seenOn || [])[0])) || "desktop";
 
 async function tedVisualCheck(job) {
   const P = job.payload || {};
@@ -7532,25 +7560,34 @@ async function tedVisualCheck(job) {
   }
   BEFORE_SNAPSHOTS.delete(job.draftId);
   const base = P.liveUrl.replace(/\/+$/, "");
-  const byUrl = new Map();
+  // Each item is photographed on its own screen: a phone request (or one sent
+  // with phone screenshots) on a phone-sized page at this site's breakpoints.
+  const byKey = new Map();
   for (const it of items) {
+    const dev = itemScreen(it);
     const ps = it.pages.map((p) => (p === "header" || p === "footer" ? "/" : p));
     for (const p of [...new Set(ps)].slice(0, 3)) {
-      const url = base + p;
-      if (!byUrl.has(url)) byUrl.set(url, []);
-      byUrl.get(url).push(it);
+      const key = `${dev} ${base + p}`;
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(it);
     }
   }
-  const urls = [...byUrl.keys()].slice(0, TED_VISUAL.MAX_PAGES);
-  const shots = await TED_VISUAL.screenshotPages(urls);
+  const keys = [...byKey.keys()].slice(0, TED_VISUAL.MAX_PAGES);
+  const shots = [];
+  for (const dev of ["desktop", "tablet", "mobile"]) {
+    const urls = keys.filter((k) => k.startsWith(dev + " ")).map((k) => k.slice(dev.length + 1));
+    if (!urls.length) continue;
+    const viewport = dev === "desktop" && !BROWSER.available() ? null : BROWSER.viewportFor(dev, urls[0]);
+    for (const sh of await TED_VISUAL.screenshotPages(urls, { viewport, device: dev })) shots.push({ ...sh, key: `${dev} ${sh.url}` });
+  }
   const refs = (P.refImages || []);
   const pagesToJudge = shots.map((sh) => {
-    const its = byUrl.get(sh.url) || [];
+    const its = byKey.get(sh.key) || [];
     const want = new Set(its.flatMap((i) => i.screenshots || []));
     const r = refs.filter((im) => want.has(im.n) || want.has(refs.indexOf(im) + 1)).map((im) => {
       try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path) }; } catch (e) { return null; }
     }).filter(Boolean);
-    return { url: sh.url, items: its, slices: sh.slices, refs: r };
+    return { url: sh.url, items: its, slices: sh.slices, refs: r, device: sh.device, width: sh.width };
   });
   const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL });
   const verdicts = await TED_VISUAL.judge(pagesToJudge, call, TED_UNDERSTAND.parseJsonLoose);
@@ -12252,6 +12289,7 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - A path ending "::images" is every picture on a page — image widgets, section backgrounds, image boxes, slider and gallery items — with the file each shows, pictures on related pages it may borrow, and ATTACHED PHOTOS the sender asked to publish. Use it — never ::doc — to swap a picture, reuse one from another page or the media library, exchange two, publish an attached photo (with a lowercase-hyphen name and real alt text), or keep heads in view (POSITION top). Return the view with IMAGE / SWAP commands added at the end, exactly as its header shows. Never place a screenshot or a picture from a link.
 - A path ending "::links" is every link on a page (and every button, image or card that could have one) with where it goes; "resources/site.json::links" is the same for the WHOLE SITE, grouped by target. Use them — never ::doc — to change where something points, make an image or card clickable, open in the same or a new tab, remove a link, turn words in a paragraph into a link, or re-point every link to one target at once ("all Book Now buttons" → the site-wide view, one RELINK command). You do not rewrite the list: return the view with LINK / UNLINK / TAB / RELINK / LINK WORDS commands added at the end, exactly as its header shows. Write this site's own pages as {{SITE_URL}}/<path>/.
 - A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
+- SCREENS. A work-order line "ONLY ON THESE SCREENS" limits the change to phones, tablets or desktops; every other screen must look exactly as before. In ::doc a "shows on:" line above a block says where that copy is visible. Phone-only wording: change the copy that shows on mobile only. Phone-only style, size or spacing: add a rule to the page's ::css inside "@media (max-width: <mobile breakpoint>px)" aimed at ".elementor-element-<id>" (tablet: between the mobile and tablet breakpoints; desktop: above the tablet breakpoint). Phone-only show/hide: HIDE/SHOW in ::layout. If the only copy of wording that must differ by screen shows on every screen, change nothing for it and say why.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
 - Do not touch image URLs, element ids, class names or the site's palette unless the request is explicitly about them.`;
 
@@ -12328,6 +12366,8 @@ function workOrderText(wo) {
     lines.push(`${i + 1}. ${c.what}${c.where ? ` — location: ${c.where}` : ""}`);
     if (c.replaces) lines.push(`   REPLACE EXACTLY THIS TEXT: ${c.replaces}`);
     if (c.literal) lines.push(`   ${c.replaces ? "WITH EXACTLY THIS TEXT" : "EXACT TEXT"}, character-for-character and not reworded: ${c.literal}`);
+    if (Array.isArray(c.devices) && c.devices.length && c.devices.length < 3) lines.push(`   ONLY ON THESE SCREENS: ${c.devices.join(", ")} - every other screen must stay exactly as it is.`);
+    else if (Array.isArray(c.seenOn) && c.seenOn.some((d) => d !== "desktop")) lines.push(`   The sender's screenshot shows the ${c.seenOn.join("/")} layout; the change is for EVERY screen, so change every copy (desktop and ${c.seenOn.join("/")}).`);
   });
   if (wo.constraints.length) lines.push("", "LEAVE ALONE:", ...wo.constraints.map((c) => `- ${c}`));
   if (wo.unclear.length) lines.push("", "TOO VAGUE TO ACTION — skip these entirely rather than guessing:", ...wo.unclear.map((c) => `- ${c}`));
@@ -12479,6 +12519,10 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
 
   workOrder.changes.forEach((c, i) => {
     if (!c.replaces || !c.literal || c.replaces === c.literal) return;
+    // A swap changes every copy of the words on the page. A change for some
+    // screens only must go to the copy that shows there, which only the planner,
+    // reading the "shows on" notes, can pick.
+    if (Array.isArray(c.devices) && c.devices.length && c.devices.length < 3) return;
     const forms = [c.replaces, ...(Array.isArray(c.variants) ? c.variants : [])];
     // One word is inherently ambiguous — "focused" is a word, not a place. It may
     // only be changed where it occurs exactly once.
@@ -13326,7 +13370,7 @@ async function runEditJob(job) {
         // The pages as they are now, read in the browser while the edit is made:
         // the after-deploy check compares against this (lib/browser/verify.js).
         if (gitops && !localRepo) startBeforeSnapshots(job, P.liveUrl, tedItems);
-        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal })), constraints: [], unclear: [] };
+        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
         saveJobs();
@@ -13503,7 +13547,7 @@ async function runEditJob(job) {
         const itemManifest = only ? manifest.filter((f) => only.has(f.path)) : manifest;
         const itemSource = only ? source.filter((f) => only.has(f.rel)) : source;
         const one = { changes: [ch], constraints: [], unclear: [] };
-        const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}${sharedNote(it)}`;
+        const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}${sharedNote(it)}${await screensNote(job, it)}`;
         const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one) };
         try {
           const p = await editPlan(itemManifest, { ...itemBrief,

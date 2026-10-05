@@ -18,6 +18,9 @@ const W = (id, w, inner, extra = "") => `<div class="elementor-element elementor
 function page(o = {}) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EvolveX</title><style>
 @media(max-width:767px){.elementor-hidden-mobile{display:none}}
+@media(min-width:768px) and (max-width:1024px){.elementor-hidden-tablet{display:none}}
+@media(min-width:1025px){.elementor-hidden-desktop{display:none}}
+${o.css || ""}
 .elementor-221 .elementor-heading-title{text-transform:uppercase}
 [data-id="h-style"] .elementor-heading-title{color:${o.color || "#222222"}}
 .elementor-tab-content{display:none}
@@ -33,6 +36,9 @@ ${W("img", "image", `<img src="${o.img || "/img/a.png"}" alt="">`)}
 ${W("promo", "text-editor", `<p>Summer promo for new clients only this month</p>`, o.hideMobile ? "elementor-hidden-mobile" : "")}
 ${W("acc", "accordion", `<div class="elementor-tab-title">FAQ one</div><div class="elementor-tab-content">${o.faq || "Results are not guaranteed, Individual results may vary."}</div>`)}
 ${o.dropOther ? "" : W("other", "text-editor", `<p>Serving Artesia since 2015 with care</p>`)}
+${W("cta-d", "heading", `<h2 class="elementor-heading-title">${o.ctaDesktop || "Book your consultation"}</h2>`, "elementor-hidden-mobile")}
+${W("cta-m", "heading", `<h2 class="elementor-heading-title">${o.ctaMobile || "Book your consultation"}</h2>`, "elementor-hidden-desktop elementor-hidden-tablet")}
+${o.breakpoints ? `<script>window.elementorFrontendConfig={responsive:{breakpoints:{mobile:{value:${o.breakpoints.mobile},is_enabled:true},tablet:{value:${o.breakpoints.tablet},is_enabled:true}}}};</script>` : ""}
 </div>
 <footer data-elementor-type="footer" data-elementor-id="146" class="elementor elementor-146 elementor-location-footer"><p>Call (575) 555-0100 today</p></footer>
 </body></html>`;
@@ -154,6 +160,54 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
     const c = V.collateral(before, after, ["h-tier"]);
     assert.deepStrictEqual(c.map((x) => x.text), ["Serving Artesia since 2015 with care"], JSON.stringify(c));
     assert.deepStrictEqual(V.collateral(before, await snap("tier2", { tier: "Medical Gym Membership — Tier 01+" }), ["h-tier"]), [], "the edited heading itself is not collateral");
+  });
+
+  console.log("\nScreens: phone-only and tablet-only changes, separate desktop and phone copies");
+  const three = ["desktop", "tablet", "mobile"];
+  const b3 = await snap("b3", {}, three);
+  const phoneItem = (o) => item({ kind: "text", literal: "Reserve your visit", replaces: "Book your consultation", devices: ["mobile"], ids: { changed: ["cta-m"] }, ...o });
+  await t("a phone-only wording change made in the phone copy -> done, desktop untouched", async () => {
+    const r = V.verifyItem(phoneItem(), b3, await snap("m-ok", { ctaMobile: "Reserve your visit" }, three));
+    assert.strictEqual(r.status, "done", r.note); assert.ok(!r.warn, r.warn);
+  });
+  await t("...made in the desktop copy instead -> not done (it is not on the phone)", async () => {
+    const r = V.verifyItem(phoneItem({ ids: { changed: ["cta-d"] } }), b3, await snap("m-wrong", { ctaDesktop: "Reserve your visit" }, three));
+    assert.strictEqual(r.status, "not_done", r.note); assert.match(r.note, /mobile/);
+  });
+  await t("...made in both copies -> done, and flagged: desktop changed too", async () => {
+    const r = V.verifyItem(phoneItem({ ids: { changed: ["cta-m", "cta-d"] } }), b3, await snap("m-both", { ctaMobile: "Reserve your visit", ctaDesktop: "Reserve your visit" }, three));
+    assert.strictEqual(r.status, "done", r.note); assert.match(r.warn || "", /also changed on desktop, tablet, though the request was for mobile only/);
+  });
+  await t("an every-screen change sent with a phone screenshot, made in the phone copy only -> not done on desktop and tablet", async () => {
+    const r = V.verifyItem(item({ kind: "text", literal: "Reserve your visit", replaces: "Book your consultation", seenOn: ["mobile"] }), b3, await snap("all-partial", { ctaMobile: "Reserve your visit" }, three));
+    assert.strictEqual(r.status, "not_done", r.note); assert.match(r.note, /shows on mobile but not on desktop, tablet/);
+  });
+  await t("...made in every copy -> done", async () => {
+    const r = V.verifyItem(item({ kind: "text", literal: "Reserve your visit", replaces: "Book your consultation", seenOn: ["mobile"] }), b3, await snap("all-ok", { ctaMobile: "Reserve your visit", ctaDesktop: "Reserve your visit" }, three));
+    assert.strictEqual(r.status, "done", r.note);
+  });
+  await t("a phone-only size (22px in @media max-width 767px) -> done; applied to every screen -> done but flagged", async () => {
+    const st = (sel) => item({ kind: "style", instruction: "Make 'Begin your refresh' 22px on mobile", devices: ["mobile"], ids: { changed: ["h-style"] } });
+    const phoneOnly = await snap("st-m", { css: `@media(max-width:767px){[data-id="h-style"] .elementor-heading-title{font-size:22px}}` }, three);
+    const r = V.verifyItem(st(), b3, phoneOnly);
+    assert.strictEqual(r.status, "done", r.note); assert.ok(!r.warn, r.warn);
+    const everywhere = await snap("st-all", { css: `[data-id="h-style"] .elementor-heading-title{font-size:22px}` }, three);
+    const r2 = V.verifyItem(st(), b3, everywhere);
+    assert.strictEqual(r2.status, "done", r2.note); assert.match(r2.warn || "", /also changed on desktop, tablet/);
+  });
+  await t("hide on tablet only -> done; hidden on tablet AND mobile -> done but flagged", async () => {
+    const hideT = item({ kind: "section", instruction: "Hide the promo on iPad", devices: ["tablet"], ids: { changed: ["promo"] } });
+    const ok = await snap("hide-t", { css: `@media(min-width:768px) and (max-width:1024px){[data-id="promo"]{display:none}}` }, three);
+    const r = V.verifyItem(hideT, b3, ok); assert.strictEqual(r.status, "done", r.note); assert.ok(!r.warn, r.warn);
+    const both = await snap("hide-tm", { css: `@media(max-width:1024px){[data-id="promo"]{display:none}}` }, three);
+    const r2 = V.verifyItem(hideT, b3, both); assert.strictEqual(r2.status, "done", r2.note); assert.match(r2.warn || "", /also hidden on mobile/);
+  });
+  await t("the site's own breakpoints set the sizes: tablet up to 1320 px -> desktop is read at 1440", async () => {
+    // A different host name, so the breakpoints learned here stay with it.
+    variants.set("/bp/", { breakpoints: { mobile: 767, tablet: 1320 } });
+    const s = await I.snapshot(`http://localhost:${server.address().port}/bp/`, { viewports: three, block: false });
+    assert.deepStrictEqual(s.breakpoints, { mobile: 767, tablet: 1320 });
+    assert.strictEqual(s.views.desktop.width, 1440); assert.strictEqual(s.views.tablet.width, 768); assert.strictEqual(s.views.mobile.width, 390);
   });
 
   server.close();
