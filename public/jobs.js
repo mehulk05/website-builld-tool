@@ -23,7 +23,7 @@ let loadingMore = false;
 const needsYou = (j) => j.status === "paused" || (j.awaitingApproval && !j.approved && isActiveJob(j));
 // Named by what the run does. Everything unnamed used to read "Build <client>",
 // which made a restyle or a page build look like a second beta build.
-const NAMED = { restyle: "Restyle from mockup", "restyle-ship": "Ship the new design", "build-pages": "Build missing pages",
+const NAMED = { restyle: "Restyle from mockup", "restyle-ship": "Ship the new design", "build-pages": "Build missing pages", "blog-migrate": "Migrate blog posts",
   services: "Service pages", enhancement: "Designer upload" };
 // A Content Agent run reads as what it is (request # and the plan's own summary), not a list of swaps.
 const agentTitle = (j) => {

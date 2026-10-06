@@ -7,6 +7,29 @@
 <link rel="stylesheet" href="/theme.css?v=10">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
 <style>
+  .blogcard .bc-head { padding: 16px 20px 14px; border-bottom: 1px solid var(--line-2, var(--line)); }
+  .blogcard .card-h { display: flex; align-items: center; gap: 10px; margin: 0; }
+  .blogcard .card-h h2 { margin: 0; }
+  .blogcard .card-h .right { margin-left: auto; }
+  .blog-hint { margin: 6px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .blogrows { display: flex; flex-direction: column; }
+  .brow { display: grid; grid-template-columns: 8px minmax(0, 1fr) 150px; align-items: start; column-gap: 14px; padding: 12px 20px; border-top: 1px solid var(--line-2, var(--line)); transition: background .12s ease; }
+  .brow:first-child { border-top: 0; }
+  .brow:hover { background: var(--surface-2, #f7f7f9); }
+  .brow.held { background: var(--bad-soft, #fdf2f2); }
+  .bdot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--good, #15803d); }
+  .brow.held .bdot { background: var(--bad, #b91c1c); }
+  .bmain { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .bmain .bt { font-size: 13.5px; font-weight: 600; line-height: 1.35; color: var(--ink); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bmain .bt:hover { color: var(--accent, var(--ink)); }
+  .bmain .bp { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bmain .bp a { color: var(--accent, inherit); font-weight: 600; }
+  .bmain .bwhy { align-self: flex-start; margin-top: 3px; font-size: 11.5px; font-weight: 600; color: var(--bad-ink, #b91c1c); background: #fff; border: 1px solid var(--bad-soft, #f5c2c2); border-radius: 999px; padding: 2px 9px; }
+  .bw { text-align: right; font-size: 12.5px; font-weight: 650; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.35; }
+  .bw i { font-style: normal; color: var(--muted); font-weight: 500; }
+  .bw.same { color: var(--good-ink, #15803d); }
+  .bw.off { color: var(--bad-ink, #b91c1c); }
+  @media (max-width: 600px) { .brow { grid-template-columns: 8px minmax(0, 1fr); padding: 12px 16px; } .bw { grid-column: 2; text-align: left; margin-top: 4px; } .blogcard .bc-head { padding: 14px 16px; } }
   /* ---- Run-detail redesign tokens (this page only) --------------------------
      theme.css is shared by every page, so the new look is applied here, on this
      page's body, and nowhere else. Values taken from the approved Lovable mock. */

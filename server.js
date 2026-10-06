@@ -9623,7 +9623,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) {
     console.error("job runner crashed:", e);
@@ -9993,6 +9993,126 @@ async function runRestyleShip(job) {
   job.finishedAt = new Date().toISOString();
   saveJobs();
   if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
+}
+
+// ---- Blog migration (lib/blog/migrate.js) ----------------------------------------------------
+// A client's blog posts on their current site, copied to the beta site as posts. Code reads the
+// posts' raw data and checks the result; a Claude agent does the conversion into the repo's post
+// format (the brief says how). A dry run stops before the push and leaves its files for "Push".
+const BLOG = require("./lib/blog/migrate");
+const BLOG_STEPS = ["Read the posts", "Convert (Claude agent)", "Check every post", "Push, merge, deploy"];
+const BLOG_BATCH = 8;   // posts per agent call; calls run side by side within the Claude slots
+
+function newBlogJob(p) {
+  return { type: "blog-migrate", draftId: `blog-${Date.now()}`, businessName: p.businessName || "Client",
+    status: "queued", currentStep: 0, steps: BLOG_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
+    repo: p.repo, liveUrl: p.betaUrl, payload: p, error: null, cost: { claude: 0 }, cancelRequested: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
+}
+
+async function runBlogMigrateJob(job) {
+  const P = job.payload;
+  job.status = "running"; job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
+  const work = path.join(GEN, "exports", job.draftId);
+  const srcDir = path.join(work, "source"), repoDir = path.join(work, "repo");
+  try {
+    await refuseTeamRepo(job, P.repo);
+    const base = await resolveDeployBranch(P.repo);
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.mkdirSync(work, { recursive: true });
+    await cloneDeployBranch(P.repo, repoDir, base);
+    let read, unread = [];
+    const prev = P.fromJobId ? (JOBS.get(P.fromJobId) || await HISTORY_DB.readJobRun(P.fromJobId)) : null;
+    const prevRepo = prev && path.join(GEN, "exports", prev.draftId, "repo");
+    if (prev && prev.blog && fs.existsSync(path.join(prevRepo, "resources", "posts"))) {
+      // "Push" after a dry run: the posts that passed its check, as the agent wrote them.
+      read = prev.blog.rows.filter((r) => r.ok).map((r) => ({ slug: r.slug, url: r.url, from: r.from, words: r.sourceWords }));
+      for (const r of read) fs.cpSync(path.join(prevRepo, "resources", "posts", r.slug), path.join(repoDir, "resources", "posts", r.slug), { recursive: true });
+      jobStep(job, 0, "done", `${read.length} post(s) from dry run ${prev.draftId}`);
+      jobStep(job, 1, "done", "Converted in the dry run");
+    } else {
+      // 0 — read
+      read = await BLOG.readPosts(P.posts, { srcDir, fetchText: (u) => designAgentFetchText(u), log: (m) => jobStep(job, 0, "running", m) });
+      const got = read.filter((r) => r.from !== "none");
+      jobStep(job, 0, "done", `${got.length} of ${read.length} read — ${got.filter((r) => r.from === "rest").length} from WordPress, ${got.filter((r) => r.from === "html").length} from the page`
+        + (got.length < read.length ? ` · not readable: ${read.filter((r) => r.from === "none").map((r) => r.slug).join(", ")}` : ""));
+      unread = read.filter((r) => r.from === "none");
+      read = got;
+      if (!read.length) throw new Error("no post could be read from the live site");
+      // 1 — the agent converts, in batches side by side
+      const ex = fs.existsSync(path.join(repoDir, "resources", "posts"))
+        ? fs.readdirSync(path.join(repoDir, "resources", "posts")).map((s) => path.join(repoDir, "resources", "posts", s, "resource.json")).find((f) => fs.existsSync(f))
+        : null;
+      const example = ex ? fs.readFileSync(ex, "utf8").slice(0, 3000) : "";
+      const batches = [];
+      for (let i = 0; i < read.length; i += BLOG_BATCH) batches.push(read.slice(i, i + BLOG_BATCH));
+      let doneBatches = 0;
+      jobStep(job, 1, "running", `${read.length} post(s) in ${batches.length} batch(es)…`);
+      await Promise.all(batches.map(async (posts) => {
+        await CLAUDE.claudeCall([{ text: BLOG.brief({ posts, srcDir, repoDir, liveOrigin: P.liveOrigin, betaOrigin: P.betaUrl, example }) }],
+          { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 25 * 60 * 1000 });
+        bumpUsage("claude");
+        jobStep(job, 1, "running", `${++doneBatches} of ${batches.length} batch(es) converted`);
+      }));
+      jobStep(job, 1, "done", `${read.length} post(s) converted in ${batches.length} batch(es)`);
+    }
+    // 2 — check
+    // A post that could not be read stays on the list, held back, so nobody takes 33 for all of them.
+    const rows = BLOG.check({ posts: read, repoDir })
+      .concat(unread.map((r) => ({ slug: r.slug, url: r.url, from: "none", ok: false, problems: ["could not be read from the live site — run again to retry"] })));
+    const ok = rows.filter((r) => r.ok);
+    job.blog = { rows, liveOrigin: P.liveOrigin, betaUrl: P.betaUrl, dryRun: !!P.dryRun };
+    jobStep(job, 2, ok.length ? "done" : "error", `${ok.length} ready` + (rows.length > ok.length
+      ? ` · ${rows.length - ok.length} held back: ${rows.filter((r) => !r.ok).map((r) => `${r.slug} (${(r.problems || []).join("; ")})`).join(", ").slice(0, 400)}` : ""));
+    if (!ok.length) throw new Error("no post passed the check");
+    if (P.dryRun) {
+      jobStep(job, 3, "skipped", `Dry run — nothing pushed. ${ok.length} post(s) ready; press Push to send them to the beta site.`);
+      job.status = "done";
+    } else {
+      // 3 — only the posts that passed go out
+      for (const r of rows.filter((x) => !x.ok)) fs.rmSync(path.join(repoDir, "resources", "posts", r.slug), { recursive: true, force: true });
+      const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await sh(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
+      const branch = `g99/blog-${Date.now()}`;
+      let r = await sh(`git checkout -b "${branch}"`, repoDir);
+      await sh(`git add -A resources/posts`, repoDir);
+      const staged = (await sh(`git diff --cached --name-only`, repoDir)).stdout.trim();
+      if (!staged) { jobStep(job, 3, "done", "Every post is already on the beta site as it is — nothing to push"); job.status = "done"; }
+      else {
+        const title = `Blog: ${ok.length} post(s) from ${P.liveOrigin.replace(/^https?:\/\//, "")} for ${job.businessName}`;
+        r = await sh(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${title.replace(/"/g, "'")}"`, repoDir);
+        if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-160));
+        r = await runRetry(`git push -u origin "${branch}"`, repoDir);
+        if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
+        const bodyFile = path.join(work, "pr-body.md");
+        fs.writeFileSync(bodyFile, `Blog posts copied from ${P.liveOrigin} by the build tool (job ${job.draftId}).\n\n`
+          + ok.map((x) => `- ${x.title || x.slug} — ${x.words} words`).join("\n"));
+        r = await runRetry(`gh pr create --repo ${P.repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, repoDir);
+        job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
+        if (!job.prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
+        jobStep(job, 3, "running", `Merging ${job.prUrl}…`);
+        await localApi("/api/pr-merge", { prUrl: job.prUrl });
+        await awaitRevisionDeploy(job, 3, P.betaUrl, base);
+        job.status = "done";
+      }
+    }
+  } catch (e) {
+    job.status = "error"; job.error = String(e.message || e).slice(0, 2000);
+    const at = Math.max(0, job.steps.findIndex((s) => s.status === "running"));
+    jobStep(job, at, "error", job.error);
+  }
+  job.finishedAt = new Date().toISOString();
+  COST_SINK = null;
+  saveJobs();
+}
+
+// The design agent's fetch, for the blog reader: same headers and timeout.
+async function designAgentFetchText(url) {
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 30000);
+    const r = await fetch(url, { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
+    clearTimeout(t);
+    return r.ok ? await r.text() : "";
+  } catch (e) { return ""; }
 }
 
 // The @TED Content Agent (lib/ted/content-agent). Built on first use because the
@@ -26783,7 +26903,8 @@ const server = http.createServer(async (req, res) => {
       const rank = (r) => { const i = ORDER.indexOf(r.category); return i < 0 ? 99 : i; };
       const slugOf = (pth) => String(pth || "").replace(/\/+$/, "").split("/").pop().toLowerCase()
         .replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "page";
-      const want = (res0.rows || []).filter((r) => (r.kind === "page" || r.kind === "blog") && r.status === "missing" && r.path !== "/")
+      // Pages only: a blog post is copied as a post by "Migrate blog" (/api/blog-migrate), not rebuilt as a page.
+      const want = (res0.rows || []).filter((r) => r.kind === "page" && r.status === "missing" && r.path !== "/")
         .sort((a, b) => rank(a) - rank(b))
         .slice(0, Math.max(1, Math.min(12, Number(body.count) || 6)))
         .map((r) => ({ slug: slugOf(r.path), title: r.title, category: r.category, liveUrl: res0.liveOrigin + r.path }));
@@ -26792,6 +26913,34 @@ const server = http.createServer(async (req, res) => {
         businessName: body.business || key, pages: want, requestedBy: req.headers["x-user-email"] || "" });
       JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), pages: want });
+    }
+    // Blog migration from the scan: the scan's blog posts (missing ones unless all:true), dry run by
+    // default — "Push" (below) sends what the dry run converted.
+    if (p === "/api/blog-migrate" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const key = HISTORY_DB.clientKey(body.client || "");
+      const scan = key ? await HISTORY_DB.latestScan(key) : null;
+      if (!scan || scan.status !== "done") return json(res, 409, { error: "scan the site first — the blog posts come from the scan" });
+      if (!scan.repo) return json(res, 409, { error: "this client has no GitHub repository on the scan — set it in TED and scan again" });
+      const res0 = scan.result || {};
+      const want = (res0.rows || []).filter((r) => r.kind === "blog" && r.source === "post" && (body.all || r.status !== "built"))
+        .filter((r) => !Array.isArray(body.slugs) || body.slugs.includes(BLOG.slugOfPath(r.path)))
+        .slice(0, Math.max(1, Math.min(200, Number(body.limit) || 200)))
+        .map((r) => ({ url: res0.liveOrigin + r.path, slug: BLOG.slugOfPath(r.path), title: r.title }));
+      if (!want.length) return json(res, 409, { error: "no blog post to move — every post is already on the beta site" });
+      const job = newBlogJob({ clientKey: key, betaUrl: scan.beta_url, repo: scan.repo, liveOrigin: res0.liveOrigin,
+        businessName: body.business || key, posts: want, dryRun: body.dryRun !== false, requestedBy: req.headers["x-user-email"] || "" });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), posts: want.length });
+    }
+    if (p === "/api/blog-migrate/push" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
+      if (!src || src.type !== "blog-migrate" || !src.blog) return json(res, 404, { error: "no finished blog dry run with that id" });
+      const P = src.payload;
+      const job = newBlogJob({ ...P, dryRun: false, fromJobId: src.draftId });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
     }
     // Ship a restyle someone has looked at. Never automatic.
     if (p === "/api/restyle/ship" && req.method === "POST") {

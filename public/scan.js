@@ -120,9 +120,16 @@ function categories(res, t) {
     const CAP = 12;
     const body = draw(mine.slice(0, CAP))
       + (mine.length > CAP ? `<details class="more"><summary>Show ${mine.length - CAP} more</summary>${draw(mine.slice(CAP))}</details>` : "");
+    // The blog is moved, not rebuilt: its own button copies the posts the beta site lacks.
+    const isBlog = mine.some((r) => r.kind === "blog");
+    const blogLeft = isBlog ? real.filter((r) => r.kind === "blog" && r.source === "post" && r.status !== "built").length : 0;
+    const blogBtn = isBlog && blogLeft
+      ? `<button type="button" class="btn small" id="migrateblog" data-n="${blogLeft}">Migrate blog · ${blogLeft} post${blogLeft === 1 ? "" : "s"}</button>`
+      : isBlog ? `<span class="tag">all posts on the beta site</span>` : "";
     return `<section class="cat">
       <h2>${esc(c)}<span class="n">${ct.pages}</span>
-        <span class="mini">${ct.built} built${ct.partial ? ` · ${ct.partial} partly` : ""} · ${ct.missing} missing ${bar(ct)}</span></h2>
+        <span class="mini">${ct.built} built${ct.partial ? ` · ${ct.partial} partly` : ""} · ${ct.missing} missing ${bar(ct)}</span>${blogBtn}</h2>
+      ${isBlog ? `<p class="note blognote">Copies every post word for word, with its image, categories, date and SEO. Starts as a dry run; nothing reaches the beta site until you press Push.</p>` : ""}
       ${body}
     </section>`;
   }).join("");
@@ -224,6 +231,17 @@ async function load() {
   render();
   if (SCAN && SCAN.status === "running") POLL = setTimeout(load, 4000);
 }
+
+// Migrate blog: one listener for the page, since the categories are redrawn on every filter click.
+document.addEventListener("click", async (e) => {
+  const mb = e.target.closest && e.target.closest("#migrateblog");
+  if (!mb || mb.disabled) return;
+  mb.disabled = true; mb.textContent = "Starting dry run…";
+  try {
+    const r = await postJSON("/api/blog-migrate", { client: CLIENT.beta || SCAN.betaUrl, business: CLIENT.name, dryRun: true });
+    location.href = r.jobUrl;
+  } catch (err) { mb.disabled = false; mb.textContent = `Migrate blog · ${mb.dataset.n} posts`; toast(err.message || "could not start", true); }
+});
 
 ensureAuth().then((ok) => {
   if (!ok) { $("wrap").innerHTML = '<p class="empty">Unauthorized — reload and enter the admin password.</p>'; return; }

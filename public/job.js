@@ -528,7 +528,7 @@ function actions(j) {
   return b.join("");
 }
 
-const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload" };
+const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload", "blog-migrate": "Blog migration" };
 
 // ---- SEO run detail ----------------------------------------------------------
 // What the run decided, page by page, plus the two things it deliberately did
@@ -738,6 +738,65 @@ function clientCard(j) {
 // A real inline preview, not just a link — this is the assembled site
 // (core pages + whatever this job added), served straight off the same
 // /view/<parentDraftId>/ route the "View assembled site" button also opens.
+// Blog migration: every post with what the check found; after a dry run, the button that sends it.
+// Held-back posts first: they are the ones that need a look.
+function blogCard(j) {
+  const b = j.blog, rows = (b.rows || []).slice().sort((x, y) => Number(x.ok) - Number(y.ok));
+  const ok = rows.filter((r) => r.ok), held = rows.length - ok.length;
+  const betaBase = String(b.betaUrl || "").replace(/\/+$/, "");
+  const push = b.dryRun && j.status === "done" && ok.length
+    ? `<button type="button" class="btn primary" id="blogpush">Push ${ok.length} post${ok.length === 1 ? "" : "s"}</button>` : "";
+  const words = (r) => {
+    if (r.words == null) return "";
+    if (!r.sourceWords) return `<span class="bw">${r.words.toLocaleString()} words</span>`;
+    const d = r.words - r.sourceWords;
+    const cls = d === 0 ? "same" : Math.abs(d) / r.sourceWords > 0.02 ? "off" : "";
+    return `<span class="bw ${cls}" title="source ${r.sourceWords.toLocaleString()} words">${r.words.toLocaleString()}<i> / ${r.sourceWords.toLocaleString()} words</i></span>`;
+  };
+  // The word column already shows the counts, so a word-count problem reads as "N words short".
+  const why = (r) => (r.problems || []).map((p) => /words, the source has/.test(p) && r.sourceWords && r.words != null
+    ? `Held back · ${Math.abs(r.sourceWords - r.words).toLocaleString()} words ${r.words < r.sourceWords ? "short" : "over"}` : `Held back · ${p}`).join(" · ");
+  return `<section class="card blogcard">
+    <div class="bc-head">
+      <div class="card-h"><h2>Blog posts</h2><span class="card-sub">${ok.length} ready${held ? ` · ${held} held back` : ""}</span>${push ? `<span class="right">${push}</span>` : ""}</div>
+      ${b.dryRun ? `<p class="blog-hint">Converted and checked; nothing is on the beta site yet. Open a post to compare it with the original.</p>` : ""}
+    </div>
+    <div class="blogrows">${rows.map((r) => `<div class="brow ${r.ok ? "" : "held"}">
+      <span class="bdot" title="${r.ok ? "ready" : "held back"}"></span>
+      <div class="bmain">
+        <a class="bt" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title || r.slug)}</a>
+        <span class="bp">/${esc(r.slug)}/${r.from === "html" ? " · read from the page" : ""}${!b.dryRun && r.ok && betaBase ? ` · <a href="${esc(betaBase + "/" + r.slug + "/")}" target="_blank" rel="noopener">open on beta</a>` : ""}</span>
+        ${r.ok ? "" : `<span class="bwhy">${esc(why(r))}</span>`}
+      </div>
+      ${words(r)}
+    </div>`).join("")}</div>
+  </section>`;
+}
+
+// Blog run banner: a dry run says what is ready, a real run where the posts went.
+function blogBanner(j) {
+  const b = j.blog || {}, rows = b.rows || [], ok = rows.filter((r) => r.ok).length, held = rows.length - ok;
+  if (b.dryRun) return `<div class="banner">${svg("check", 18)}<div style="flex:1"><div class="bt">Dry run finished — ${ok} of ${rows.length} posts ready</div><div class="bd">Nothing has been pushed.${held ? ` ${held} held back; they will not be sent.` : ""} Check the list, then press Push.</div></div></div>`;
+  const base = String(j.liveUrl || b.betaUrl || "").replace(/\/+$/, "");
+  return `<div class="banner good">${svg("check", 18)}<div style="flex:1"><div class="bt">${ok} post${ok === 1 ? "" : "s"} on the beta site</div><div class="bd">${base ? `<a href="${esc(base)}/" target="_blank" rel="noopener">${esc(base.replace(/^https?:\/\//, ""))}</a>` : ""}</div></div></div>`;
+}
+
+// Blog run numbers: posts and words, not CRO.
+function blogKpis(j) {
+  const b = j.blog || {}, rows = b.rows || [], ok = rows.filter((r) => r.ok).length, held = rows.length - ok;
+  const src = rows.reduce((n, r) => n + (r.sourceWords || 0), 0), got = rows.reduce((n, r) => n + (r.sourceWords ? r.words || 0 : 0), 0);
+  const start = Date.parse(j.startedAt || j.createdAt || ""), end = j.finishedAt ? Date.parse(j.finishedAt) : Date.now();
+  const mins = Number.isFinite(start) ? Math.max(0, Math.round((end - start) / 60000)) : null;
+  const calls = (j.claudeCalls || []).length;
+  const tile = (k, v, sub, cls = "") => `<div class="kpi ${cls}"><span class="kk">${esc(k)}</span><b class="kv2">${v}</b><span class="ks">${esc(sub)}</span></div>`;
+  return `<div class="kpis">
+    ${tile("Ready", `${ok} of ${rows.length}`, b.dryRun ? "dry run" : "pushed")}
+    ${tile("Held back", String(held), held ? "not sent" : "none", held ? "warn" : "")}
+    ${tile("Words kept", src ? `${Math.round((got / src) * 1000) / 10}%` : "—", src ? `${got.toLocaleString()} of ${src.toLocaleString()}` : "")}
+    ${tile("Time", mins == null ? "—" : mins + "m", calls ? `${calls} Claude call${calls === 1 ? "" : "s"}` : "")}
+  </div>`;
+}
+
 function sitePreviewCard(j) {
   const parent = j.payload && j.payload.parentDraftId;
   if (!parent) return "";
@@ -922,7 +981,7 @@ function outputsCard(j) {
   }
   if (j.servicesJobId || j.enrichJobId) rows.push(item("spark", "", "Services run", "child run", `/job?id=${encodeURIComponent(j.servicesJobId || j.enrichJobId)}`, "View run"));
   if (parent) rows.push(item("back", "", "Build run", "parent run", `/job?id=${encodeURIComponent(parent)}`, "View run"));
-  if (j.reportUrl && !isAgentJob(j)) rows.push(item("activity", "", "Comparison report", "before / after CRO", j.reportUrl, "Open report", ext));
+  if (j.reportUrl && !isAgentJob(j) && j.type !== "blog-migrate") rows.push(item("activity", "", "Comparison report", "before / after CRO", j.reportUrl, "Open report", ext));
   // Writer vs Claude copy (content.html) — only for runs that wrote a content pack.
   const cm = j.contentMode;
   if (cm && cm.mode && cm.mode !== "claude") {
@@ -987,7 +1046,7 @@ function render() {
         <span class="ava lg" style="width:42px;height:42px;border-radius:11px;font-size:15px;background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
         <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : "Build " + j.businessName))}</h1>
+            <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : j.type === "blog-migrate" ? (j.blog && j.blog.dryRun ? "Blog dry run — " : "Blog migration — ") + j.businessName : "Build " + j.businessName))}</h1>
             <span class="pill ${st.cls}">${esc(st.label)}</span>
           </div>
           <div class="meta">${isAgentJob(j) ? "Content Agent" : TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
@@ -999,14 +1058,16 @@ function render() {
     ${j.awaitingApproval && !j.approved ? `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused for your approval${j.verification ? ` — ${j.verification.done} of ${j.verification.total} item(s) done` : ""}</div><div class="bd">${j.verification && j.verification.missed ? `${j.verification.missed} requested item(s) could not be found in the changes — listed above.` : "The change is written and the pull request is open — it merges only once you approve."}</div></div></div>` : ""}
     ${j.status === "paused" ? pausedBanner(j) : ""}
     ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div><div class="bd brieftext">${esc(j.error || "")}</div></div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
-    ${j.status === "done" && j.liveUrl ? successBanner(j) : ""}
+    ${j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
 
-    ${kpiStrip(j)}
+    ${j.type === "blog-migrate" && j.blog ? blogKpis(j) : kpiStrip(j)}
 
     <div class="jd-grid">
     <div class="jd-main">
 
-    ${outputsCard(j)}
+    ${j.type === "blog-migrate" && j.blog ? blogCard(j) : ""}
+
+    ${j.type === "blog-migrate" && (!j.blog || j.blog.dryRun) ? "" : outputsCard(j)}
 
     ${j.type === "services" && j.status === "done" ? sitePreviewCard(j) : ""}
 
@@ -1688,4 +1749,15 @@ ensureAuth().then((ok) => {
   if (!ID) { $("wrap").innerHTML = '<p class="empty">No run id. <a href="/jobs">← all activity</a></p>'; return; }
   load();
   timer = setInterval(load, 3000);
+});
+
+// Blog dry run → Push: sends the posts that passed the check. One listener; the page re-renders while polling.
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("#blogpush");
+  if (!b || b.disabled) return;
+  b.disabled = true; b.textContent = "Starting the push…";
+  try {
+    const r = await postJSON("/api/blog-migrate/push", { jobId: ID });
+    location.href = r.jobUrl;
+  } catch (err) { b.disabled = false; b.textContent = "Push to the beta site"; toast(err.message || "could not start the push", true); }
 });
