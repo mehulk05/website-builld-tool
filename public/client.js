@@ -428,6 +428,24 @@ function alertActions(a) {
   return link("Open the run", "");
 }
 
+// The services the onboarding names that the beta site has no page for yet: one run builds the next
+// few, straight onto the beta site, and links them from the menu and the services page.
+function servicesLeft(client) {
+  const slot = document.getElementById("svcleft");
+  if (!slot || !client.betaSite) return;
+  getJSON("/api/services-remaining?client=" + encodeURIComponent(client.betaSite)).then((d) => {
+    const n = (d.remaining || []).length;
+    if (!n) return;
+    const next = (d.nextRun || []).length;
+    slot.innerHTML = `<button type="button" class="c-btn c-primary" id="svcbuild" title="${esc((d.nextRun || []).map((x) => x.name).join(", "))}">Build ${next} more service page${next === 1 ? "" : "s"} · ${n} left</button>`;
+    document.getElementById("svcbuild").addEventListener("click", async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = "Starting…";
+      try { const r = await postJSON("/api/services-remaining", { client: client.betaSite }); location.href = r.jobUrl; }
+      catch (err) { b.disabled = false; b.textContent = `Build ${next} more service page${next === 1 ? "" : "s"} · ${n} left`; toast(err.message || "could not start", true); }
+    });
+  }).catch(() => {});
+}
+
 function alertsHTML(alerts) {
   if (!alerts || !alerts.length) return "";
   const icon = (k) => (window.G99.kindIcon ? window.G99.kindIcon(k) : "");
@@ -520,6 +538,7 @@ function render(client, runs, strayed, arts, alerts) {
       </div>
       <div class="c-actions">
         ${latestHref ? `<a class="c-btn" href="${latestHref}" target="_blank" rel="noopener">${I.eye}Preview V${esc(latest._histVersion)}</a>` : ""}
+        <span id="svcleft"></span>
         <a class="c-btn" href="/jobs">All activity</a>
         <div class="c-menu">
           <button type="button" class="c-btn c-icon" data-menu="more" aria-label="More actions" aria-expanded="false">${I.more}</button>
@@ -673,6 +692,7 @@ async function load() {
       ? await getJSON("/api/reminders?limit=100&client=" + encodeURIComponent(urlKey(client.betaSite))).then((d) => d.reminders || []).catch(() => [])
       : [];
     render(client, runs, strayed, await arts, alerts);
+    servicesLeft(client);
     wireAlerts(alerts);
     // Seeing this site's alerts here is reading them.
     const unread = alerts.filter((a) => !a.read).map((a) => a.id);
