@@ -170,6 +170,10 @@ function newHtmlBlock(html) {
 // Applies a rewritten ::doc view back onto the parsed JSON. Reports unknown
 // markers rather than throwing on them: a model that hallucinates one marker
 // should not cost the caller the twelve edits it got right.
+const sameText = (a, b) => {
+  const n = (s) => String(s).replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").trim();
+  return n(a) === n(b);
+};
 function applyDoc(doc, text) {
   const entries = collectDoc(doc);
   const known = new Map(entries.map((e) => [`${e.id}\u0000${e.key}`, e]));
@@ -193,6 +197,11 @@ function applyDoc(doc, text) {
     // not become part of a heading.
     const value = hit.value.trim() === hit.value ? raw.trim() : raw;
     if (value === hit.value) { report.unchanged++; continue; }
+    // A model hands text back with its own line endings and trailing spaces. A
+    // block that differs only in those was not edited: keep it byte for byte,
+    // or "do not touch anything else" turns into a rewritten HTML widget
+    // (amaniaesthetics.com PR #2, TED 86124: \r\n -> \n in the logo marquee).
+    if (sameText(value, hit.value)) { report.unchanged++; continue; }
     const el = findById(doc.elements, id);
     if (!el || !el.settings) { report.unknown.push(`${id} ${key}`); continue; }
     if (setSetting(el, key, value)) report.updated++;

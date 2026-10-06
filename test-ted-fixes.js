@@ -108,5 +108,79 @@ t("it is listed as cannot-do, with the reason, and the assignee is tagged", () =
   assert.match(plan, /is not on \/ in this site&#39;s files|is not on \/ in this site's files/);
 });
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+console.log("\n5. learnings from the runs of 2026-10-05");
+
+t("a block that differs only in line endings is left byte for byte (amaniaesthetics.com PR #2)", () => {
+  const doc = { elements: [{ id: "a1", elType: "widget", widgetType: "html", settings: { html: "<style>\r\n.logo { gap: 0; }\r\n</style>" } },
+    { id: "h1", elType: "widget", widgetType: "heading", settings: { title: "Single Session / Maintenance" } }] };
+  const view = G.renderDoc("x/elementor.json", G.collectDoc(doc)).replace(/\r\n/g, "\n").replace("Single Session / Maintenance", "Single Session / Maintenance+");
+  const r = G.applyDoc(doc, view);
+  assert.strictEqual(doc.elements[0].settings.html, "<style>\r\n.logo { gap: 0; }\r\n</style>");
+  assert.strictEqual(doc.elements[1].settings.title, "Single Session / Maintenance+");
+  assert.strictEqual(r.updated, 1);
+});
+t("repository JSON reads as text: \\u2014 is an em dash (TED 86124)", () => {
+  assert.strictEqual(S.readableJson('"Medical Gym Membership \\u2014 Tier 01+"'), '"Medical Gym Membership — Tier 01+"');
+});
+// The page as it renders: the page's own document, with the shared Breadcrumbs
+// template (#221) inside it printing the page title as the big heading.
+const amani = `<html><head><title>x</title></head><body>
+<div data-elementor-type="wp-post" data-elementor-id="5583" class="elementor elementor-5583">
+  <div class="elementor-element"><div data-elementor-type="container" data-elementor-id="221" class="elementor elementor-221"><h1 class="elementor-heading-title">EvolveX Body Contouring in Artesia, NM test</h1><nav>Home / EvolveX</nav></div></div>
+  <div class="elementor-element"><h2 class="elementor-heading-title">Your Body Plan, Upgraded.</h2><p>EvolveX body contouring in Artesia, NM is a non-surgical treatment.</p></div>
+</div></body></html>`;
+t("a removed heading still printed only by a shared template is 'shared' (TED 86122)", () => {
+  const s = S.sharedOnlyCopies(amani, "EvolveX Body Contouring in Artesia, NM");
+  assert.strictEqual(s.state, "shared");
+  assert.match(s.where, /#221/);
+});
+t("the same words inside a sentence do not count; the page's own heading does", () => {
+  assert.strictEqual(S.sharedOnlyCopies(amani, "Your Body Plan, Upgraded.").state, "own");
+  assert.strictEqual(S.sharedOnlyCopies(amani, "Not on this page at all").state, "gone");
+  assert.strictEqual(S.sharedOnlyCopies("<p>no elementor here</p>", "anything").state, "unknown");
+});
+
+(async () => {
+  const at = async (name, fn) => { try { await fn(); pass++; console.log("  ok   " + name); } catch (e) { fail++; console.log("  FAIL " + name + "\n       " + e.message); } };
+  await at("a dash in the asked wording is found in the change (TED 86124: 1 of 3 became 3 of 3)", async () => {
+    const diff = ["+++ b/resources/astra-portfolios/evolvex/elementor.json",
+      '-  "title": "Medical Gym Membership \\u2014 Tier 01",', '+  "title": "Medical Gym Membership \\u2014 Tier 01+",'].join("\n");
+    const v = await S.verifyWork({ changes: [{ what: "Add + to Tier 01", where: "/evolvex/", literal: "Medical Gym Membership — Tier 01+", replaces: "Medical Gym Membership — Tier 01" }] }, diff, {}, "");
+    assert.strictEqual(v.results[0].done, true, JSON.stringify(v.results[0]));
+  });
+  const sites = {
+    "migraterevengemd.gogroth.com": { state: "none" },
+    "revengemd.gogroth.com": { state: "connected", repo: "G99agency/revengemd.com", branch: "beta" },
+    "hormonetherapyoforlando.gogroth.com": { state: "connected", repo: "G99agency/hormonetherapyoforlando.com", branch: "beta" },
+    "hormonetherapyoforlando1.gogroth.com": { state: "none" },
+    "contourmedicalaesthetics.gogroth.com": { state: "connected", repo: "G99agency/contourmedicalaesthetics.com", branch: "beta" },
+    "slow.gogroth.com": { state: "unknown" },
+    "partner.gogroth.com": { state: "none" },
+  };
+  const ask = async (u) => ({ host: new URL(u).host, ...sites[new URL(u).host] });
+  const conn = (url, repo, text, branch = "beta") => S.checkSiteConnection(url, repo, branch, { ask, requestText: text });
+  await at("TED's beta site with no plugin stops the run (Revenge MD)", async () => {
+    const r = await conn("https://migraterevengemd.gogroth.com", "G99agency/revengemd.com");
+    assert.strictEqual(r.ok, false); assert.match(r.why, /no G99 GitOps plugin/);
+    assert.strictEqual((await conn("https://revengemd.gogroth.com", "G99agency/revengemd.com")).ok, true);
+  });
+  await at("a site wired to another client's repo stops the run (Hormone Therapy / Contour)", async () => {
+    const r = await conn("https://contourmedicalaesthetics.gogroth.com", "G99agency/hormonetherapyoforlando.com");
+    assert.strictEqual(r.ok, false); assert.match(r.why, /deploys from G99agency\/contourmedicalaesthetics\.com/);
+  });
+  await at("the request naming the same site with a '1' that is not connected stops the run (TED 86126)", async () => {
+    const r = await conn("https://hormonetherapyoforlando.gogroth.com", "G99agency/hormonetherapyoforlando.com", "Please update https://hormonetherapyoforlando1.gogroth.com/ text");
+    assert.strictEqual(r.ok, false); assert.match(r.why, /request is about hormonetherapyoforlando1\.gogroth\.com, which is not connected/);
+  });
+  await at("another client's site named in the request is not a reason to stop; a site that cannot be asked is not blocked", async () => {
+    assert.strictEqual((await conn("https://revengemd.gogroth.com", "G99agency/revengemd.com", "copy the layout of https://partner.gogroth.com/")).ok, true);
+    const r = await conn("https://slow.gogroth.com", "G99agency/slow.com");
+    assert.strictEqual(r.ok, true); assert.strictEqual(r.unknown, true);
+  });
+  await at("a site on another branch stops the run", async () => {
+    const r = await conn("https://revengemd.gogroth.com", "G99agency/revengemd.com", "", "main");
+    assert.strictEqual(r.ok, false); assert.match(r.why, /deploys the beta branch/);
+  });
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();
