@@ -118,6 +118,27 @@ t("a block that differs only in line endings is left byte for byte (amaniaesthet
   assert.strictEqual(doc.elements[0].settings.html, "<style>\r\n.logo { gap: 0; }\r\n</style>");
   assert.strictEqual(doc.elements[1].settings.title, "Single Session / Maintenance+");
   assert.strictEqual(r.updated, 1);
+  assert.deepStrictEqual(r.changedIds, ["h1"], "the edit says which element it changed, for the browser check");
+});
+t("the edit view says which screens a copy shows on, inherited from its section; the writer ignores the note", () => {
+  const doc = { elements: [
+    { id: "s1", elType: "container", settings: { hide_mobile: "hidden-mobile" }, elements: [{ id: "hd", elType: "widget", widgetType: "heading", settings: { title: "Book your consultation" } }] },
+    { id: "s2", elType: "container", settings: { hide_desktop: "hidden-desktop", hide_tablet: "hidden-tablet" }, elements: [{ id: "hm", elType: "widget", widgetType: "heading", settings: { title: "Book your consultation" } }] },
+    { id: "all", elType: "widget", widgetType: "heading", settings: { title: "Everywhere" } }] };
+  const view = G.renderDoc("pages/home/elementor.json", G.collectDoc(doc));
+  assert.ok(view.includes("<!-- shows on: desktop, tablet -->\n<!--G99 hd title-->"), view);
+  assert.ok(view.includes("<!-- shows on: mobile only -->\n<!--G99 hm title-->"), view);
+  assert.ok(!/shows on[^\n]*\n<!--G99 all/.test(view), "a block on every screen carries no note");
+  const r = G.applyDoc(doc, view.replace("<!--G99 hm title-->Book your consultation", "<!--G99 hm title-->Reserve your visit"));
+  assert.deepStrictEqual(r.changedIds, ["hm"]);
+  assert.strictEqual(doc.elements[0].elements[0].settings.title, "Book your consultation", "the desktop copy is untouched");
+});
+t("a style rule added to a page's CSS names the element it aims at", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "g99-css-"));
+  fs.mkdirSync(path.join(dir, "resources", "pages", "home"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "resources", "pages", "home", "elementor.json"), JSON.stringify({ elements: [], document_settings: { custom_css: ".a{color:red}" } }));
+  const r = G.writeVirtual(dir, "resources/pages/home/elementor.json::css", ".a{color:red}\n@media (max-width: 767px){.elementor-element.elementor-element-ab12cd3 .elementor-heading-title{font-size:22px}}");
+  assert.deepStrictEqual(r.changedIds, ["ab12cd3"]);
 });
 t("repository JSON reads as text: \\u2014 is an em dash (TED 86124)", () => {
   assert.strictEqual(S.readableJson('"Medical Gym Membership \\u2014 Tier 01+"'), '"Medical Gym Membership — Tier 01+"');

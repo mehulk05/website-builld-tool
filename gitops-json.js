@@ -69,14 +69,21 @@ function isEditableText(v) {
 // Walks the element tree in document order and returns one entry per editable
 // string, remembering which top-level container each came from so a new block
 // can later be inserted in the right place rather than always at the end.
+// Which screens an element shows on: Elementor's Responsive > Hide On, its own
+// or a parent section's (a section hidden on mobile hides everything in it).
+const SCREENS = ["desktop", "tablet", "mobile"];
+const hiddenOnScreens = (settings) => SCREENS.filter((d) => settings && settings[`hide_${d}`] === `hidden-${d}`);
+
 function collectBlocks(doc) {
   const out = [];
   const elements = Array.isArray(doc && doc.elements) ? doc.elements : [];
   elements.forEach((top, topIndex) => {
-    const visit = (el) => {
+    const visit = (el, hiddenAbove = []) => {
       if (!el || typeof el !== "object") return;
       const id = String(el.id || "");
       const settings = el.settings && typeof el.settings === "object" ? el.settings : {};
+      const hidden = [...new Set([...hiddenAbove, ...hiddenOnScreens(settings)])];
+      const shows = SCREENS.filter((d) => !hidden.includes(d));
       if (id) {
         const entries = [];
         for (const key of TEXT_KEYS) {
@@ -91,9 +98,9 @@ function collectBlocks(doc) {
             }
           });
         }
-        out.push({ id, elType: String(el.elType || ""), widgetType: String(el.widgetType || ""), settings, entries, topIndex });
+        out.push({ id, elType: String(el.elType || ""), widgetType: String(el.widgetType || ""), settings, entries, topIndex, shows });
       }
-      (Array.isArray(el.elements) ? el.elements : []).forEach(visit);
+      (Array.isArray(el.elements) ? el.elements : []).forEach((c) => visit(c, hidden));
     };
     visit(top);
   });
@@ -105,7 +112,7 @@ function collectBlocks(doc) {
 function collectDoc(doc) {
   const out = [];
   for (const b of collectBlocks(doc)) {
-    for (const e of b.entries) out.push({ id: b.id, key: e.key, value: e.value, topIndex: b.topIndex });
+    for (const e of b.entries) out.push({ id: b.id, key: e.key, value: e.value, topIndex: b.topIndex, shows: b.shows });
   }
   return out;
 }
@@ -128,13 +135,20 @@ function docHeader(rel) {
     "     - To ADD a new section, insert a new block after the one it should",
     "       follow, using the literal id 'new' and the key 'html':",
     "       &lt;!--G99 new html--&gt; ...your HTML... &lt;!--/G99 new--&gt;",
+    "     - A line 'shows on: ...' above a block says which screens it is visible on.",
+    "       Many pages keep separate copies for desktop and phone. A change for one",
+    "       screen goes only in the copy that shows there; a change for every screen",
+    "       goes in every copy. Blocks with no such line show on every screen.",
     "-->",
     "",
   ].join("\n");
 }
 
+// "shows on" sits outside the markers, so the writer never reads it back.
+const showsLine = (e) => (Array.isArray(e.shows) && e.shows.length < SCREENS.length
+  ? `<!-- shows on: ${e.shows.length ? e.shows.join(", ") + (e.shows.length === 1 ? " only" : "") : "no screen (hidden everywhere)"} -->\n` : "");
 function renderDoc(rel, entries) {
-  return docHeader(rel) + entries.map((e) => OPEN(e.id, e.key) + e.value + CLOSE(e.id)).join("\n\n") + "\n";
+  return docHeader(rel) + entries.map((e) => showsLine(e) + OPEN(e.id, e.key) + e.value + CLOSE(e.id)).join("\n\n") + "\n";
 }
 
 // ---- writing an Elementor document ------------------------------------------
@@ -178,7 +192,9 @@ function applyDoc(doc, text) {
   const entries = collectDoc(doc);
   const known = new Map(entries.map((e) => [`${e.id}\u0000${e.key}`, e]));
   const seen = new Set();
-  const report = { updated: 0, added: 0, unchanged: 0, unknown: [], duplicated: [] };
+  // changedIds: the Elementor elements whose words this edit changed, for the
+  // after-deploy browser check (lib/browser/verify.js).
+  const report = { updated: 0, added: 0, unchanged: 0, unknown: [], duplicated: [], changedIds: [] };
   const inserts = [];
   let lastTopIndex = -1;
 
@@ -204,7 +220,7 @@ function applyDoc(doc, text) {
     if (sameText(value, hit.value)) { report.unchanged++; continue; }
     const el = findById(doc.elements, id);
     if (!el || !el.settings) { report.unknown.push(`${id} ${key}`); continue; }
-    if (setSetting(el, key, value)) report.updated++;
+    if (setSetting(el, key, value)) { report.updated++; if (!report.changedIds.includes(id)) report.changedIds.push(id); }
     else report.unknown.push(`${id} ${key}`);
   }
   // Right to left, so an earlier insertion does not shift a later index.
@@ -388,8 +404,14 @@ function writeVirtual(root, rel, content) {
   if (base === "elementor.json") {
     if (s.sel === "css") {
       j.document_settings = j.document_settings || {};
+      const was = String(j.document_settings.custom_css || "");
       j.document_settings.custom_css = content;
-      report = { updated: 1 };
+      // The elements the new rules aim at (".elementor-element-<id>"), for the
+      // after-deploy browser check: a phone-only style change is usually a rule here.
+      const oldLines = new Set(was.split(/\r?\n/).map((l) => l.trim()));
+      const added = String(content).split(/\r?\n/).filter((l) => !oldLines.has(l.trim())).join("\n");
+      const changedIds = [...new Set([...added.matchAll(/\.elementor-element-([a-z0-9]{5,10})\b/gi)].map((m) => m[1]))];
+      report = { updated: 1, changedIds };
     } else if (s.sel === "links") {
       report = LINKS.applyLinks(j, content, s.file);
     } else if (IMAGES.parseSelector(s.sel)) {

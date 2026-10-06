@@ -179,6 +179,15 @@ const PAGES = [
     assert.match(x, /The run stopped: CI failed/);
   });
   await t("with no one found to tag, the name is still written", () => assert.strictEqual(R.mentionHtml({ name: "Sam" }), "@Sam"));
+  await t("a change checked in the browser says what was seen; unasked changes go under 'Please check'", () => {
+    const one = JSON.parse(JSON.stringify(cl));
+    one.items = [one.items[0]];
+    one.items[0].result = { status: "done", how: "browser", note: "checked in the browser on desktop, tablet, mobile: shows \"Expert Clinicians\"" };
+    const x = R.outcomeComment(one, { jobId: "j", mention, collateral: [{ url: "https://x.test/", what: "text no longer shows", text: "Serving Artesia since 2015", viewports: ["desktop", "mobile"] }] });
+    assert.match(x, /Done \(1\).*checked in the browser on desktop, tablet, mobile: shows &quot;Expert Clinicians&quot;|Done \(1\).*checked in the browser on desktop, tablet, mobile: shows "Expert Clinicians"/);
+    assert.match(x, /Please check - changed on the page without being asked \(1\).*text no longer shows: .*Serving Artesia since 2015.*desktop, mobile/);
+    assert.match(x, /Over to you/);
+  });
   await t("wording already on the page reads 'Already in place', not 'Not done' (TED 86119)", () => {
     const one = JSON.parse(JSON.stringify(cl));
     one.items = [one.items[0]];
@@ -191,6 +200,41 @@ const PAGES = [
     two.items[0].result = { status: "already", note: "already on /" };
     two.items[1].result = { status: "done", how: "diff" };
     assert.match(R.outcomeComment(two, { jobId: "j" }), /2 of 2 changes done \(1 already in place\)/);
+  });
+
+  console.log("\nscreens: which device a change is for, and what a screenshot shows");
+  await t("the sender's words set the device; a phone number does not", () => {
+    assert.deepStrictEqual(U.devicesFromWords("Make the heading smaller on mobile"), ["mobile"]);
+    assert.deepStrictEqual(U.devicesFromWords("In the phone view the button overlaps"), ["mobile"]);
+    assert.deepStrictEqual(U.devicesFromWords("Hide this on iPad"), ["tablet"]);
+    assert.deepStrictEqual(U.devicesFromWords("Keep desktop view as it is, only mobile"), ["mobile"]);
+    assert.deepStrictEqual(U.devicesFromWords("Update the mobile number in the footer"), []);
+    assert.deepStrictEqual(U.devicesFromWords("Change the hero text"), []);
+  });
+  await t("a screenshot's shape says phone, tablet or desktop; a crop says nothing", () => {
+    assert.strictEqual(U.screenshotDevice({ w: 1170, h: 2532 }), "mobile");
+    assert.strictEqual(U.screenshotDevice({ w: 390, h: 844 }), "mobile");
+    assert.strictEqual(U.screenshotDevice({ w: 1536, h: 2048 }), "tablet");
+    assert.strictEqual(U.screenshotDevice({ w: 1920, h: 1080 }), "desktop");
+    assert.strictEqual(U.screenshotDevice({ w: 800, h: 600 }), null);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR42mP8z8DwnwEJMDIwMDAwAAAP9gH/3oZ0EgAAAABJRU5ErkJggg==", "base64");
+    assert.deepStrictEqual(U.imageSize(png), { w: 2, h: 2 });
+  });
+  await t("items carry devices (where to change) and seenOn (what the screenshot shows); the prompt names the sizes", () => {
+    const n = U.normalize({ items: [
+      { quote: "Make the heading smaller on mobile", title: "Smaller heading", kind: "style", action: "do", pages: ["/"], screenshots: [1] },
+      { quote: "Change the hero text", title: "Hero text", kind: "text", action: "do", pages: ["/"], screenshots: [1] },
+      { quote: "x", title: "All three", kind: "text", action: "do", pages: ["/"], devices: ["desktop", "tablet", "phone"] },
+    ] }, [{ path: "/", slug: "" }], 1, [{ n: 1, device: "mobile" }]);
+    assert.deepStrictEqual(n.items.map((i) => [i.devices, i.seenOn]), [[["mobile"], ["mobile"]], [[], ["mobile"]], [[], []]]);
+    const p = U.buildPrompt({ title: "t", text: "x", imageCount: 1, inventory: "/", shots: [{ n: 1, w: 1170, h: 2532, device: "mobile" }] });
+    assert.match(p, /Screenshot 1: 1170x2532 - looks like a phone screen/);
+    assert.match(p, /"devices" — the screen sizes the change is FOR/);
+  });
+  await t("the plan says when a change is for one screen, or was shown on a phone", () => {
+    const x = R.planComment({ summary: "s", items: [{ n: 1, action: "do", title: "Smaller heading", pages: ["/"], devices: ["mobile"] }, { n: 2, action: "do", title: "Hero text", pages: ["/"], devices: [], seenOn: ["mobile"] }] }, { jobId: "j" });
+    assert.match(x, /Smaller heading.*phone only/);
+    assert.match(x, /Hero text.*screenshot shows the phone view; changed for every screen/);
   });
 
   console.log("\nthe page check");
