@@ -29,6 +29,7 @@ const fn = (name) => new RegExp("function " + name + "\\([\\s\\S]*?\\r?\\n\\}").
 // poolTarget normalizes the repo; the real one strips a github.com prefix and a
 // .git suffix, which is all these cases need.
 const normalizeRepo = (r) => (r ? String(r).replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "") : null);
+const TED_CLIENT = require("./lib/ted-client-id");
 eval(fn("poolTarget"));
 eval(fn("poolSiteKey"));
 eval(fn("poolPageCounts"));
@@ -131,6 +132,20 @@ t("every listed run carries its category", () => {
   // attaching it the filters quietly fall back to raw type names.
   const slim = REC.slimJob({ draftId: "x", type: "services", payload: {} }, [], []);
   assert.strictEqual(slim.category, "service-pages");
+});
+
+// One TED client = one row, whatever repository its runs used (lib/ted-client-id.js).
+t("a run that knows its TED client is filed under that client, not its repo", () => {
+  assert.strictEqual(poolSiteKey({ ...buildJob, payload: { tedClientId: "2338" } }), "ted:2338");
+  // The same client's run on the shared team site lands on the same row.
+  assert.strictEqual(poolSiteKey({ type: "build", draftId: "331", repo: "G99agency/prodteam.gogroth.com", payload: { tedClientId: 2338 } }), "ted:2338");
+});
+t("a run started from TED carries the client only in siteId ted-<id>; that is enough", () => {
+  assert.strictEqual(poolSiteKey({ type: "perform-pr", draftId: "perform-pr-1", payload: { siteId: "ted-2264", githubRepo: "G99agency/prodteam.gogroth.com" } }), "ted:2264");
+});
+t("a run tied to no TED client keeps its repository row", () => {
+  assert.strictEqual(poolSiteKey(buildJob), REPO);
+  assert.strictEqual(poolSiteKey({ type: "build", draftId: "x", payload: { siteId: "man-prodteam" }, repo: "G99agency/prodteam.gogroth.com" }), "G99agency/prodteam.gogroth.com");
 });
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
