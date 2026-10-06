@@ -133,16 +133,17 @@ never emit a backslash escape anywhere in the file.
 | backslash escapes (`"\2192"`) | WordPress strips the backslash; the digits print | literal characters (`"→"`) |
 | grid without `grid_rows_grid` | Elementor defaults to 2 rows; a one-row grid gets an empty row as tall as the first | set rows to the real count per breakpoint, or use a flex row |
 
-## Header and footer live in the page — no Theme Builder without Elementor Pro
+## Header and footer: Theme Builder with Elementor Pro, inside the page without it
 
-- Every page carries the site's own header and footer as its first and last top-level containers, and the
-  page uses `page_template: elementor_canvas` (no theme header/footer around it).
-- Do **not** rely on Elementor Theme Builder (site-wide header/footer/single/archive templates) unless the
-  site has Elementor Pro (`elementor-pro/v1` in its `/wp-json/` namespaces). Without Pro those templates
-  never render, and the theme's bare header shows instead.
-- The same applies to anything outside the pages: blog posts and the blog page get an Elementor canvas
-  document of their own made from the front page's header, footer and page CSS (the build tool does this for
-  migrated blogs in `lib/blog/chrome.js`), so every URL of the site looks the same.
+- Check the site first: Elementor Pro is on when `elementor-pro/v1` is in its `/wp-json/` namespaces.
+- **With Pro**: the site-wide header, footer and single-post layout are Theme Builder templates
+  (`resources/templates/<slug>/`, `type: elementor_library`, `elementor_template_type` header / footer / single-post,
+  `conditions` `include/general` or `include/singular/post`). Their header/footer are copies of the front page's.
+  Posts then need nothing of their own; a blog page uses `page_template: elementor_header_footer` and Pro's `posts` widget.
+- **Without Pro**: never rely on Theme Builder — those templates never render. Every page carries the site's header
+  and footer as its first and last top-level containers with `page_template: elementor_canvas`, and so do blog posts
+  and the blog page (the build tool does this for migrated blogs, `lib/blog/chrome.js`), so every URL looks the same.
+- Pages with `elementor_canvas` keep their own header/footer either way; the Pro templates do not show on them.
 
 ## Page custom CSS
 

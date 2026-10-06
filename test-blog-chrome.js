@@ -79,5 +79,43 @@ t("a post that still fails goes back to the theme's template", () => {
   assert.ok(!fs.existsSync(path.join(dir, "resources/posts/peel/elementor.json")));
 });
 
+t("Pro: header, footer and single-post template resources in the exporter's format", () => {
+  const { dir } = site();
+  const made = CH.proTemplates(dir);
+  assert.deepStrictEqual(made.map((m) => m.type), ["header", "footer", "single-post"]);
+  const r = JSON.parse(fs.readFileSync(path.join(dir, "resources/templates/g99-single-post/resource.json"), "utf8"));
+  assert.deepStrictEqual([r.type, r.elementor_template_type, r.conditions, r.status], ["elementor_library", "single-post", ["include/singular/post"], "publish"]);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, "resources/templates/g99-header/resource.json"), "utf8")).conditions, ["include/general"]);
+});
+t("Pro: a site that already has a header template keeps it", () => {
+  const { dir, w } = site();
+  w("resources/templates/header/resource.json", { type: "elementor_library", elementor_template_type: "header", conditions: ["include/general"] });
+  assert.deepStrictEqual(CH.proTemplates(dir).map((m) => m.type), ["footer", "single-post"]);
+});
+t("Pro: the brief names the ids, the templates and the blog page", () => {
+  const { dir } = site();
+  const b = CH.proBrief({ repoDir: dir, front: "home", chrome: CH.chromeOf(home), templates: CH.proTemplates(dir), blogDir: "blogs" });
+  assert.match(b, /0804846, c000001, c000140/);
+  assert.match(b, /g99-header\/elementor\.json: \[<page CSS>, <header>\]/);
+  assert.match(b, /theme-post-content/);
+  assert.match(b, /elementor_header_footer/);
+});
+t("Pro: the check wants the copied header/footer, the post content widget and the blog page's posts widget", () => {
+  const { dir, w } = site();
+  const templates = CH.proTemplates(dir);
+  const chrome = CH.chromeOf(home);
+  let rows = CH.proCheck({ repoDir: dir, chrome, templates, blogDir: "blogs" });
+  assert.ok(rows.every((r) => r.problems.length), "nothing written yet");
+  w("resources/templates/g99-header/elementor.json", { elements: [home.elements[0], home.elements[1]] });
+  w("resources/templates/g99-footer/elementor.json", { elements: [home.elements[3]] });
+  w("resources/templates/g99-single-post/elementor.json", { elements: [el("s1", { elements: [{ id: "p1", elType: "widget", widgetType: "theme-post-content", settings: {}, elements: [] }] })] });
+  w("resources/pages/blogs/elementor.json", { elements: [el("b1", { elements: [{ id: "p2", elType: "widget", widgetType: "posts", settings: {}, elements: [] }] })] });
+  w("resources/pages/blogs/resource.json", { slug: "blogs", page_template: "elementor_header_footer" });
+  rows = CH.proCheck({ repoDir: dir, chrome, templates, blogDir: "blogs" });
+  assert.deepStrictEqual(rows.map((r) => r.problems), [[], [], [], []]);
+  w("resources/templates/g99-single-post/elementor.json", { elements: [] });
+  assert.match(CH.proCheck({ repoDir: dir, chrome, templates, blogDir: null })[2].problems[0], /theme-post-content/);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
