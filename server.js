@@ -3926,6 +3926,7 @@ async function crawlSiteInventory(siteUrl) {
   const { BROWSER_HEADERS } = require("./lib/designgen");
   let browser = null, page = null;
   const refused = [];
+  let plainOk = 0;                             // refused with browser headers, read with a plain request
   const viaBrowser = async (u) => {
     try {
       if (!page) {
@@ -3945,6 +3946,12 @@ async function crawlSiteInventory(siteUrl) {
       if (![403, 429, 503].includes(r.status)) return "";   // 404 and friends: the URL really is not there
       why = `HTTP ${r.status}`;
     } catch (e) { why = e.message; }
+    // Some bot walls refuse a Chrome User-Agent that does not come from Chrome and let a plain
+    // request through (skinsculpt-aesthetics.com: 403 with the browser headers, 200 with none).
+    try {
+      const r = await fetch(u, { redirect: "follow" });
+      if (r.ok) { plainOk++; return await r.text(); }
+    } catch (e) { /* fall through to the browser */ }
     const text = await viaBrowser(u);
     refused.push({ url: u, why, browser: !!text });
     return text;
@@ -3992,6 +3999,7 @@ async function crawlSiteInventory(siteUrl) {
   // blocked: the site refused us and the browser could not get past it either, so the list is
   // missing pages we were not allowed to see.
   const blocked = refused.some((x) => !x.browser);
+  if (plainOk) console.log(`crawl ${origin}: ${plainOk} request(s) refused with browser headers, read with a plain request`);
   if (refused.length) console.log(`crawl ${origin}: ${refused.length} request(s) refused (${refused[0].why}) — ${refused.filter((x) => x.browser).length} read through a browser${blocked ? ", the rest stayed blocked" : ""}`);
   return { origin, discoveredVia, sitemaps: sitemaps.length, total: list.length, pages: list, refused: refused.length, blocked };
   } finally {
