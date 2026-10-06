@@ -12374,6 +12374,9 @@ async function runJob(job) {
         // pool the core pages actually used, read off disk rather than trusting
         // in-memory job state that might not survive a restart.
         fs.writeFileSync(path.join(snapDir, "tokens.json"), JSON.stringify(ag.tokens));
+        // And on the build's record: the disk copy is gone after the next deploy, and the services
+        // job run days later needs the same fonts, colours and photos (plan A0, 2026-10-06).
+        job.agentTokens = ag.tokens;
       } catch (e) { console.warn("agent site snapshot failed (non-fatal):", e.message); }
       jobStep(job, 3, "done", "Assembled (agent engine)");
       // Service pages are a separate job (see runServicesJob) so the user sees
@@ -14967,7 +14970,11 @@ function cleanServiceList(raw) {
 }
 // Revenue-first, then growth, then the rest of services_offered; dedupe; slugify;
 // cap at MAX_SERVICE_PAGES. Returns {services:[{name,slug}], total, truncated}.
-function selectServices(A, cap = MAX_SERVICE_PAGES) {
+//
+// opts.has(slug) -> true skips a service the site already has, so a second run builds the NEXT ones
+// instead of the same first few again; opts.only = [slugs] builds exactly those. Slugs are worked out
+// over the whole list first, so a service keeps the same slug whichever run builds it.
+function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
   A = A || {};
   const norm = (s) => String(s).replace(/\s+/g, " ").trim();
   const ordered = []; const seen = new Set();
@@ -14977,14 +14984,16 @@ function selectServices(A, cap = MAX_SERVICE_PAGES) {
   cleanServiceList(A.revenue_services).forEach(push);
   cleanServiceList(A.growth_services).forEach(push);
   cleanServiceList(A.services_offered).forEach(push);
-  const used = new Set(BASE_SLUGS); const services = [];
+  const used = new Set(BASE_SLUGS); const all = [];
   for (const name of ordered) {
-    if (services.length >= cap) break;
     const base = slugify(name); if (!base) continue;
     let s = base, n = 2; while (used.has(s)) s = base + "-" + (n++);
-    used.add(s); services.push({ name, slug: s });
+    used.add(s); all.push({ name, slug: s });
   }
-  return { services, total: ordered.length, truncated: ordered.length > cap };
+  const only = Array.isArray(opts.only) && opts.only.length ? new Set(opts.only.map(String)) : null;
+  const wanted = all.filter((x) => (only ? only.has(x.slug) : !(opts.has && opts.has(x.slug))));
+  const services = wanted.slice(0, cap);
+  return { services, total: ordered.length, remaining: wanted.length, truncated: wanted.length > cap, all };
 }
 // Kept as a name the callers already use; the parsing lives in one place now.
 function deriveCity(location) {
@@ -15995,10 +16004,22 @@ async function pushServicePages(job, P, services, siteDir) {
   const STEP = 5;
   const skip = (why) => jobStep(job, STEP, "skipped", why);
   if ((process.env.SKIP_PUSH || "off").toLowerCase() === "on") return skip("SKIP_PUSH=on — not pushed");
+  // Every page carries its own header and footer (lib/gitops/compile.js), so a menu that gained links
+  // has to be pushed on every page it changed — the core pages and the services built earlier too —
+  // or WordPress keeps serving their old menu.
+  const CORE_TITLE = { "index.html": ["home", "Home"], "services.html": ["services", "Services"], "about.html": ["about", "About"], "contact.html": ["contact", "Contact"] };
   const pages = [
     ...services.map((s) => ({ file: `${s.slug}.html`, slug: s.slug, title: s.name })),
     { file: "services.html", slug: "services", title: "Services" },
-  ].filter((p) => fs.existsSync(path.join(siteDir, p.file)));
+  ];
+  for (const file of job.chromeTouched || []) {
+    if (pages.some((p) => p.file === file)) continue;
+    const slug = (CORE_TITLE[file] || [])[0] || file.replace(/\.html$/, "");
+    const title = (CORE_TITLE[file] || [])[1] || (((P.answers && selectServices(P.answers, Infinity).all) || []).find((x) => x.slug === slug) || {}).name || slug;
+    pages.push({ file, slug, title });
+  }
+  const pushList = pages.filter((p) => fs.existsSync(path.join(siteDir, p.file)));
+  pages.length = 0; pages.push(...pushList);
   // STOP_BEFORE_PR=on (local testing): convert the service pages too, then stop
   // before the push — same point as the core build stops.
   if (/^(1|on|true|yes)$/i.test(process.env.STOP_BEFORE_PR || "")) {
@@ -16008,7 +16029,8 @@ async function pushServicePages(job, P, services, siteDir) {
     }
     return jobStep(job, STEP, "done", `Stopped before the PR (STOP_BEFORE_PR=on) — ${pages.length} page(s) converted, nothing pushed`);
   }
-  const parent = JOBS.get(P.parentDraftId);
+  // The build may be long gone from memory (a remaining-services run days later): its stored record says the same.
+  const parent = JOBS.get(P.parentDraftId) || await HISTORY_DB.readJobRun(P.parentDraftId).catch(() => null);
   if (!parent || !parent.pushed || !parent.repo) return skip("the core build did not push, so there is no site to add these pages to");
   if (GITOPS_AGENT_WIDGETS) {
     try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
@@ -16120,6 +16142,21 @@ async function runServicesJob(job) {
     // service pages here means they land beside the 4 core pages in the SAME
     // folder, so the final zip/preview/push is one assembled site, not two.
     const siteDir = path.join(GEN, "exports", P.parentDraftId, "site");
+    let restored = "";
+    if (!fs.existsSync(path.join(siteDir, "index.html"))) {
+      // Deploys wipe the container's disk: the beta site's pages come back from the history database.
+      const key = HISTORY_DB.clientKey(P.betaSiteUrl || job.liveUrl || "");
+      const stored = key ? await HISTORY_DB.latestPages(key).catch(() => []) : [];
+      if (stored.length) {
+        const SITE_RESTORE = require("./lib/sitegen/site-restore.js");
+        const n = SITE_RESTORE.restoreSiteDir(siteDir, stored, (() => { try { return require("./lib/designgen").SITE_JS; } catch (e) { return ""; } })());
+        const parentRec = JOBS.get(P.parentDraftId) || await HISTORY_DB.readJobRun(P.parentDraftId).catch(() => null);
+        const tok = (parentRec && parentRec.agentTokens) || SITE_RESTORE.tokensFromPages(stored);
+        fs.writeFileSync(path.join(siteDir, "tokens.json"), JSON.stringify(tok));
+        restored = ` · ${n} page(s) restored from the history database (v${Math.max(...stored.map((p) => p.version || 0))}), tokens from ${parentRec && parentRec.agentTokens ? "the build" : "the home page"}`;
+        console.log(`[services ${job.draftId}] site folder was gone —${restored}`);
+      }
+    }
     const indexHtml = (() => { try { return fs.readFileSync(path.join(siteDir, "index.html"), "utf8"); } catch { return ""; } })();
     if (!indexHtml) throw new Error(`no core pages found at exports/${P.parentDraftId}/site — did the core build finish?`);
     let tokens;
@@ -16131,10 +16168,13 @@ async function runServicesJob(job) {
     if (!chrome.header || !chrome.footer) throw new Error("could not read a header/footer from the core pages");
 
     const A = P.answers || {};
-    const { services, total, truncated } = selectServices(A, MAX_NEW_SERVICE_PAGES);
+    const { services, total, truncated, remaining } = selectServices(A, MAX_NEW_SERVICE_PAGES,
+      { has: (slug) => fs.existsSync(path.join(siteDir, `${slug}.html`)), only: P.only });
     if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); jobStep(job, 5, "skipped", "no service pages to push"); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
     if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
-    jobStep(job, 0, "done", `${services.length} service page(s)${truncated ? ` (capped from ${total} — see server log)` : ""}`);
+    jobStep(job, 0, "done", `${services.length} service page(s)`
+      + (remaining < total && !P.only ? ` — the next ones: ${total - remaining} of ${total} already on the site` : "")
+      + (truncated ? ` (${remaining - services.length} more after this run)` : "") + restored);
     // Recorded here, not recomputed later: postBetaSiteComment() needs the exact
     // slug/name pairs this run actually chose, and selectServices() is not
     // guaranteed to return the same list twice (services_offered can change on
@@ -16223,6 +16263,10 @@ async function runServicesJob(job) {
     } else {
     jobStep(job, 2, "running", `Updating header/footer — ${missing.length} of ${services.length} service(s) missing…`);
     try {
+      // Every service page the site has after this run, the earlier ones included: told only about the
+      // missing ones, the model built a Services dropdown of just those and dropped the six already
+      // there (Skinsculpt, local run 2026-10-06).
+      const onSite = (selectServices(A, Infinity).all || []).filter((x) => fs.existsSync(path.join(siteDir, `${x.slug}.html`)));
       const chromePrompt = [
         "This site just gained new pages that its header/footer navigation doesn't",
         "know about yet. Add them in — use your own judgement for HOW (a dropdown under",
@@ -16232,6 +16276,13 @@ async function runServicesJob(job) {
         "",
         ...missing.map((s) => `  ${s.name}  ->  ${s.slug}.html`),
         "",
+        ...(onSite.length > missing.length ? [
+          "These are not the only service pages. After this change the site has ALL of these, and any",
+          "Services menu or list in the header/footer must link every one of them (the earlier ones may",
+          "already be there — keep them; add any that are missing):",
+          ...onSite.map((x) => `  ${x.name}  ->  ${x.slug}.html`),
+          "",
+        ] : []),
         `There are ${missing.length} of these. Do not add them as ${missing.length} separate`,
         "flat links in a row across the header — on a real screen that either wraps to",
         "multiple lines or pushes the call-to-action button off to a disconnected",
@@ -16257,7 +16308,7 @@ async function runServicesJob(job) {
         const fp = path.join(siteDir, f);
         const html = fs.readFileSync(fp, "utf8");
         const spliced = spliceChrome(html, updatedChrome.header, updatedChrome.footer);
-        if (spliced !== html) { fs.writeFileSync(fp, spliced); touched++; }
+        if (spliced !== html) { fs.writeFileSync(fp, spliced); touched++; (job.chromeTouched ||= []).push(f); }
       }
       jobStep(job, 2, "done", `Header/footer updated on ${touched} page(s) — added ${missing.length} missing link(s)`);
     } catch (e) {
@@ -28498,6 +28549,39 @@ const server = http.createServer(async (req, res) => {
     // Manual re-trigger for the service-pages job — same idea as /api/enrich-run
     // below, for ops/testing: point it at an already-finished core build's
     // draftId and it reuses that build's exports/ snapshot, no core rebuild.
+    // Plan A3. GET: the services a client's onboarding names that its beta site does not have yet.
+    // POST: build the next ones (up to ${MAX_NEW_SERVICE_PAGES}) on top of the latest finished build.
+    if (p === "/api/services-remaining") {
+      const body0 = req.method === "POST" ? JSON.parse(await readBody(req) || "{}") : {};
+      const key = HISTORY_DB.clientKey(body0.client || u.searchParams.get("client") || "");
+      if (!key) return json(res, 400, { error: "client (the beta site URL) is required" });
+      const builds = (await HISTORY_DB.listJobRuns({ clientKey: key, limit: 200 }).catch(() => []))
+        .filter((j) => j.type === "build" && j.status === "done" && j.pushed && j.payload && j.payload.answers);
+      builds.sort((a, b) => String(b.finishedAt || b.createdAt || "").localeCompare(String(a.finishedAt || a.createdAt || "")));
+      const parent = builds[0];
+      if (!parent) return json(res, 404, { error: "no finished build with onboarding answers for " + key });
+      const onSite = new Set((await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug));
+      const sel = selectServices(parent.payload.answers, MAX_NEW_SERVICE_PAGES, { has: (slug) => onSite.has(slug) });
+      const left = sel.all.filter((x) => !onSite.has(x.slug));
+      if (req.method !== "POST") {
+        return json(res, 200, { client: key, parentDraftId: parent.draftId, total: sel.total, built: sel.all.length - left.length,
+          remaining: left, nextRun: sel.services });
+      }
+      if (!left.length) return json(res, 409, { error: "every service already has a page" });
+      const asked = Array.isArray(body0.only) && body0.only.length ? new Set(body0.only.map(String)) : null;
+      const pick = asked ? left.filter((x) => asked.has(x.slug)).slice(0, MAX_NEW_SERVICE_PAGES) : sel.services;
+      if (!pick.length) return json(res, 400, { error: "none of those services is still missing" });
+      const running = [...JOBS.values()].find((j) => j.type === "services" && (j.status === "queued" || j.status === "running")
+        && j.payload && j.payload.parentDraftId === parent.draftId);
+      if (running) return json(res, 202, { jobId: running.draftId, dedupe: true, jobUrl: "/job?id=" + encodeURIComponent(running.draftId) });
+      const job = enqueueServicesJob({
+        parentDraftId: parent.draftId, businessName: parent.businessName, businessId: parent.businessId || null,
+        betaSiteRepo: parent.repo || null, betaSiteUrl: parent.liveUrl || null, tedClientId: TED_CLIENT.tedClientIdOf(parent) || undefined,
+        answers: parent.payload.answers, referenceUrl: parent.payload.referenceWebsite || "",
+        only: pick.map((x) => x.slug),
+      });
+      return json(res, 202, { jobId: job.draftId, building: pick.map((x) => x.name), jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
+    }
     if (p === "/api/services-run" && req.method === "POST") {
       const body0 = JSON.parse(await readBody(req) || "{}");
       const parent = JOBS.get(String(body0.parentDraftId || "")) || await HISTORY_DB.readJobRun(body0.parentDraftId);
