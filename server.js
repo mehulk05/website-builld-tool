@@ -10166,12 +10166,18 @@ async function runBlogMigrateJob(job) {
       // After the images (a post's image widget needs its media: ref) and after the Blog link (the copied header carries it).
       // The agent writes each post's (and the blog page's) Elementor document around the front page's header/footer;
       // code checks the frame and the words, gives one repair turn, and puts a post it still cannot frame back on the theme.
-      const wrap = await blogInSiteChrome(job, { repoDir, work, slugs: ok.map((x) => x.slug), blogDir: index.isPostsPage ? null : index.dir });
+      // With Elementor Pro: site-wide Theme Builder templates (header, footer, single post) — one set covers every post.
+      // Without: each post gets its own canvas document around the front page's header/footer.
+      const wrap = pro
+        ? await blogProTemplates(job, { repoDir, work, blogDir: index.isPostsPage ? null : index.dir })
+        : await blogInSiteChrome(job, { repoDir, work, slugs: ok.map((x) => x.slug), blogDir: index.isPostsPage ? null : index.dir });
       job.blog.chrome = { elementorPro: pro, ...wrap };
       jobStep(job, 3, "running", wrap.skipped ? `Posts left in the theme's template: ${wrap.skipped}`
-        : `${wrap.wrapped} post(s)${wrap.index ? ` and ${index.path}` : ""} in the site's header/footer (Elementor Pro ${pro === null ? "unknown" : pro ? "on" : "off"})`
+        : pro ? `Elementor Pro: ${wrap.templates.length ? `templates ${wrap.templates.join(", ")}` : "the site's own templates"}${wrap.index ? ` · ${index.path}` : ""}`
+          + (wrap.problems.length ? ` · not usable: ${wrap.problems.join("; ").slice(0, 200)}` : "")
+        : `${wrap.wrapped} post(s)${wrap.index ? ` and ${index.path}` : ""} in the site's header/footer (Elementor Pro ${pro === null ? "unknown" : "off"})`
           + (wrap.reverted.length ? ` · left on the theme: ${wrap.reverted.join(", ")}` : ""));
-      for (const p of ["resources/posts", "resources/media", "resources/pages", "resources/site.json"]) {
+      for (const p of ["resources/posts", "resources/media", "resources/pages", "resources/templates", "resources/site.json"]) {
         if (fs.existsSync(path.join(repoDir, p))) await sh(`git add -A "${p}"`, repoDir);
       }
       const staged = (await sh(`git diff --cached --name-only`, repoDir)).stdout.trim();
@@ -10209,6 +10215,42 @@ async function runBlogMigrateJob(job) {
 
 // Posts and the blog page in the site's own header/footer (lib/blog/chrome.js). Without Elementor Pro nothing else can
 // give a post the site's header, so the agent writes each one an Elementor canvas document; code only checks it.
+// Elementor Pro: Theme Builder header/footer/single-post templates written by the agent; code writes their
+// resource.json (format and conditions) and checks the documents. A template still unusable after one repair turn
+// is removed rather than shipped: Pro would render an empty or broken header site-wide.
+async function blogProTemplates(job, { repoDir, work, blogDir }) {
+  const CH = require("./lib/blog/chrome");
+  const front = CH.frontPageFile(repoDir);
+  let doc = null; try { doc = JSON.parse(fs.readFileSync(front.file, "utf8")); } catch (e) { /* none */ }
+  const chrome = CH.chromeOf(doc);
+  if (!chrome) return { templates: [], index: false, problems: [], skipped: "the front page has no Elementor header/footer to copy" };
+  const templates = CH.proTemplates(repoDir);
+  if (!templates.length && !blogDir) return { templates: [], index: false, problems: [], skipped: "" };
+  const rulesPath = path.join(work, "RULES.md");
+  try { fs.copyFileSync(path.join(__dirname, "lib", "gitops", "elementor-agent", "RULES.md"), rulesPath); } catch (e) { /* brief still works */ }
+  const call = (text) => CLAUDE.claudeCall([{ text }], { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 20 * 60 * 1000 })
+    .then(() => bumpUsage("claude"));
+  jobStep(job, 3, "running", `Elementor Pro: writing ${templates.map((t) => t.type).join(", ") || "no"} template(s)${blogDir ? " and the blog page" : ""}…`);
+  const brief = CH.proBrief({ repoDir, front: front.dir, chrome, templates, blogDir, rulesPath });
+  await call(brief);
+  let rows = CH.proCheck({ repoDir, chrome, templates, blogDir });
+  const bad = rows.filter((r) => r.problems.length);
+  if (bad.length) {
+    await call([brief, "", "These files fail the check — fix exactly these problems:", ...bad.map((r) => `  - ${r.file}: ${r.problems.join("; ")}`)].join("\n"));
+    rows = CH.proCheck({ repoDir, chrome, templates, blogDir });
+  }
+  for (const r of rows.filter((x) => x.problems.length)) {
+    const m = r.file.match(/^resources\/templates\/([^/]+)\//);
+    if (m) fs.rmSync(path.join(repoDir, "resources", "templates", m[1]), { recursive: true, force: true });
+  }
+  const failed = new Set(rows.filter((r) => r.problems.length).map((r) => r.file));
+  return {
+    templates: templates.filter((t) => !failed.has(`resources/templates/${t.slug}/elementor.json`)).map((t) => t.type),
+    index: !!blogDir && !failed.has(`resources/pages/${blogDir}/elementor.json`),
+    problems: rows.filter((r) => r.problems.length).map((r) => `${r.file}: ${r.problems.join("; ")}`), skipped: "",
+  };
+}
+
 async function blogInSiteChrome(job, { repoDir, work, slugs, blogDir }) {
   const CH = require("./lib/blog/chrome");
   const front = CH.frontPageFile(repoDir);
