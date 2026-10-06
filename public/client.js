@@ -488,7 +488,10 @@ function render(client, runs, strayed, arts, alerts) {
   const latest = newestFirst.find((j) => j.type === "build" && j.status === "done" && j._histVersion);
   const latestSite = latest ? urlKey(runKeys(latest).url || client.betaSite) : "";
   const latestHref = latest && latestSite ? `/preview/${encodeURIComponent(latestSite)}/v${encodeURIComponent(latest._histVersion)}/` : "";
-  const oldSite = (newestFirst.map((j) => j.existingWebsite || (j.payload || {}).existingWebsite).find(Boolean)) || "";
+  // TED's record of the client first: a run carries whatever site it was started with, and
+  // test runs started with another site (NUVO's clone showed ruma.com) would otherwise win.
+  const oldSite = client.tedLive
+    || (newestFirst.map((j) => j.existingWebsite || (j.payload || {}).existingWebsite).find(Boolean)) || "";
   // The stored scan, not the old live crawl (that one read the beta as the client's own site).
   const covHref = client.betaSite
     ? "/scan?" + new URLSearchParams({ client: client.betaSite, live: oldSite, name: client.client || "", repo: client.repo || "", ted: client.tedClientId || "" })
@@ -653,7 +656,11 @@ async function load() {
       ? getJSON("/api/artifact/list?client=" + encodeURIComponent(urlKey(client.betaSite)))
         .then((d) => d.artifacts || []).catch(() => [])
       : Promise.resolve([]);
+    const tedLive = client.tedClientId
+      ? getJSON("/api/coverage/live-site?ted=" + encodeURIComponent(client.tedClientId)).then((d) => d.liveUrl || "").catch(() => "")
+      : Promise.resolve("");
     const jobsRes = await getJSON("/api/jobs?" + scope).catch(() => ({ jobs: [] }));
+    client.tedLive = await tedLive;
     const runs = (jobsRes.jobs || []).filter((j) => belongsTo(j, client));
     // Runs carrying this client's name but pointing somewhere else. Two real causes,
     // both fixed for new runs: a build with no betaSiteUrl used to inherit a shared
