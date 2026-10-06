@@ -10124,7 +10124,13 @@ async function runBlogMigrateJob(job) {
       const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await sh(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
       const branch = `g99/blog-${Date.now()}`;
       let r = await sh(`git checkout -b "${branch}"`, repoDir);
+      // Featured images into resources/media as "media:<ref>" — the plugin rejects the commit otherwise.
+      const media = await BLOG.localiseFeaturedImages({ repoDir, slugs: ok.map((x) => x.slug),
+        encode: (buf) => webpUnderBudget(buf, IMG_MAX_BYTES) });
+      jobStep(job, 3, "running", `${media.localised} featured image(s) into resources/media`
+        + (media.dropped.length ? ` · not reachable, left without one: ${media.dropped.join(", ")}` : ""));
       await sh(`git add -A resources/posts`, repoDir);
+      if (fs.existsSync(path.join(repoDir, "resources", "media"))) await sh(`git add -A resources/media`, repoDir);
       const staged = (await sh(`git diff --cached --name-only`, repoDir)).stdout.trim();
       if (!staged) { jobStep(job, 3, "done", "Every post is already on the beta site as it is — nothing to push"); job.status = "done"; }
       else {
