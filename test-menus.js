@@ -130,5 +130,83 @@ t("the file keeps its own format: one rename, one changed line", () => {
   assert.strictEqual(b.filter((l, i) => l !== a[i]).length, 1);
 });
 
+console.log("\nmoving items");
+
+// A line moved in the view, the way a model moves one: cut it, paste it elsewhere.
+const lineOf = (view, id) => view.split("\n").find((l) => l.includes(`<!--G99 ${id} title-->`));
+const moveLine = (view, id, beforeId) => {
+  const line = lineOf(view, id), target = lineOf(view, beforeId);
+  const rest = view.split("\n").filter((l) => l !== line);
+  rest.splice(rest.indexOf(target), 0, line);
+  return rest.join("\n");
+};
+const top = (j, slug) => menu(j, slug).items.slice().sort((a, b) => a.menu_order - b.menu_order).filter((x) => !x.parent_source_id).map((x) => x.title);
+
+t("move to first: the moved line's item is first, the rest keep their order", () => {
+  const dir = site();
+  const r = G.writeVirtual(dir, REL, moveLine(G.readVirtual(dir, REL), "main-menu-12994", "main-menu-775"));
+  assert.deepStrictEqual(top(read(dir), "main-menu"), ["Shop", "About Us", "Treatments", "Memberships", "Gift Cards", "Reviews", "Contact Us"]);
+  assert.deepStrictEqual(r.moved, ["Shop"], "only the item that was moved counts as moved");
+  assert.deepStrictEqual(r.menuOrder["main-menu"].slice(0, 2), ["Shop", "About Us"]);
+  const items = menu(read(dir), "main-menu").items;
+  assert.deepStrictEqual(items.map((x) => x.menu_order), items.map((_, k) => k + 1), "renumbered 1..n");
+});
+t("a moved item keeps its link, its id and its type", () => {
+  const dir = site();
+  const was = item(read(dir), "main-menu", "Reviews");
+  G.writeVirtual(dir, REL, moveLine(G.readVirtual(dir, REL), "main-menu-779", "main-menu-775"));
+  const now = item(read(dir), "main-menu", "Reviews");
+  for (const k of ["source_id", "url", "type", "object", "object_git_id", "parent_source_id"]) assert.deepStrictEqual(now[k], was[k], k);
+});
+t("moving a dropdown parent keeps its sub-items under it", () => {
+  const dir = site();
+  G.writeVirtual(dir, REL, moveLine(G.readVirtual(dir, REL), "main-menu-776", "main-menu-775"));
+  const after = read(dir);
+  assert.deepStrictEqual(top(after, "main-menu").slice(0, 2), ["Treatments", "About Us"]);
+  assert.strictEqual(item(after, "main-menu", "Wellness").parent_source_id, 776);
+  assert.strictEqual(item(after, "main-menu", "Meet the Team").parent_source_id, 775);
+});
+t("a move in one menu leaves the other menus alone", () => {
+  const dir = site();
+  const before = read(dir);
+  G.writeVirtual(dir, REL, moveLine(G.readVirtual(dir, REL), "main-menu-780", "main-menu-775"));
+  assert.deepStrictEqual(menu(read(dir), "left-menu"), menu(before, "left-menu"));
+});
+t("lines the model left out keep their place", () => {
+  const dir = site();
+  let v = moveLine(G.readVirtual(dir, REL), "main-menu-780", "main-menu-775");
+  v = v.split("\n").filter((l) => !l.includes("<!--G99 main-menu-11388 title-->")).join("\n");
+  G.writeVirtual(dir, REL, v);
+  const sorted = (j) => menu(j, "main-menu").items.slice().sort((a, b) => a.menu_order - b.menu_order).map((x) => x.title);
+  assert.strictEqual(top(read(dir), "main-menu")[0], "Contact Us");
+  assert.strictEqual(sorted(read(dir)).indexOf("Gift Cards"), sorted(JSON.parse(FIXTURE)).indexOf("Gift Cards"), "Gift Cards stays in its slot");
+});
+t("add before a named item: first in the menu", () => {
+  const dir = site();
+  const view = G.readVirtual(dir, REL) + '\n<!--G99 new-main-menu item-->{"title":"Book Now","url":"/book/","before":"About Us"}<!--/G99 new-main-menu-->';
+  G.writeVirtual(dir, REL, view);
+  assert.strictEqual(top(read(dir), "main-menu")[0], "Book Now");
+});
+t("a before-item that is not in the menu is refused, not guessed", () => {
+  const dir = site();
+  const view = G.readVirtual(dir, REL) + '\n<!--G99 new-main-menu item-->{"title":"Book Now","url":"/book/","before":"Conditions"}<!--/G99 new-main-menu-->';
+  assert.throws(() => G.writeVirtual(dir, REL, view), /no menu item "Conditions"/);
+});
+t("styling written into one label is refused, not saved (TED 86154)", () => {
+  const dir = site();
+  const v = setMarker(G.readVirtual(dir, REL), "main-menu-780", "title", '<span style="font-size:20px">Contact Us</span>');
+  assert.throws(() => G.writeVirtual(dir, REL, v), /a menu label is words only/);
+  assert.strictEqual(item(read(dir), "main-menu", "Contact Us").title, "Contact Us");
+});
+t("a label that already had markup keeps it through a rename", () => {
+  const dir = site();
+  G.writeVirtual(dir, REL, setMarker(G.readVirtual(dir, REL), "main-menu-11205", "title", "Botox <sup>®</sup>"));
+  assert.ok(item(read(dir), "main-menu", "Botox <sup>®</sup>"));
+});
+t("the view says how to move an item", () => {
+  assert.match(G.readVirtual(site(), REL), /Move an item: move its whole line/);
+});
+
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

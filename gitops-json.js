@@ -14,6 +14,7 @@
 // A virtual path is "<real path>::<selector>", e.g.
 //   resources/pages/home/elementor.json::doc   every editable string on the page
 //   resources/pages/home/elementor.json::css   document_settings.custom_css
+//   resources/pages/home/elementor.json::style every element's Elementor Style settings
 //   resources/pages/home/seo.json::seo         the Rank Math fields
 //
 // Reading expands JSON into text; writing folds text back into the JSON at the
@@ -26,6 +27,7 @@ const path = require("path");
 const LAYOUT = require("./gitops-layout");
 const LINKS = require("./gitops-links");
 const IMAGES = require("./gitops-images");
+const STYLE = require("./gitops-style");
 
 const SEP = "::";
 
@@ -359,6 +361,7 @@ function readVirtual(root, rel) {
   const j = readJson(abs);
   if (base === "elementor.json") {
     if (s.sel === "css") return String((j.document_settings || {}).custom_css || "");
+    if (s.sel === "style") return STYLE.renderStyle(j, s.file, menuLabels(root));
     if (LAYOUT.parseSelector(s.sel)) return LAYOUT.renderLayout(root, rel, s.sel);
     if (s.sel === "links") return LINKS.renderLinks(root, s.file);
     if (IMAGES.parseSelector(s.sel)) return IMAGES.renderImages(root, rel, s.sel);
@@ -412,6 +415,8 @@ function writeVirtual(root, rel, content) {
       const added = String(content).split(/\r?\n/).filter((l) => !oldLines.has(l.trim())).join("\n");
       const changedIds = [...new Set([...added.matchAll(/\.elementor-element-([a-z0-9]{5,10})\b/gi)].map((m) => m[1]))];
       report = { updated: 1, changedIds };
+    } else if (s.sel === "style") {
+      report = STYLE.applyStyle(j, content, s.file);
     } else if (s.sel === "links") {
       report = LINKS.applyLinks(j, content, s.file);
     } else if (IMAGES.parseSelector(s.sel)) {
@@ -478,8 +483,10 @@ function menuView(j, file) {
     `     - Rename an item: change the text inside its title marker.`,
     `     - Relink an item: change the text inside its url marker. Use {{SITE_URL}}/path/ for a page on this site, or a full https:// URL for another site.`,
     `     - Remove an item: replace its title with ${REMOVE}. Items that were under it move up one level.`,
+    `     - Move an item: move its whole line to where it should be. The order of the lines IS the menu's order, so the first`,
+    `       line of a menu is its first item. An item stays under the item it was under; only its place among its neighbours changes.`,
     `     - Add an item: insert this block, with the menu's slug in both markers:`,
-    `       &lt;!--G99 new-SLUG item--&gt;{"title":"Blog","url":"{{SITE_URL}}/blog/","parent":"label of the item it goes under, or empty","after":"label of the item it comes after, or empty"}&lt;!--/G99 new-SLUG--&gt;`,
+    `       &lt;!--G99 new-SLUG item--&gt;{"title":"Blog","url":"{{SITE_URL}}/blog/","parent":"label of the item it goes under, or empty","after":"label of the item it comes after, or empty","before":"label of the item it comes before, or empty"}&lt;!--/G99 new-SLUG--&gt;`,
     `     - Never change a marker's id or key.`,
     `-->`,
     "",
@@ -488,12 +495,28 @@ function menuView(j, file) {
   ].join("\n");
 }
 
+// Each menu's top-level labels, so a menu widget in the ::style view says what it shows.
+function menuLabels(root) {
+  try {
+    const j = readJson(path.join(root, "resources", "menus.json"));
+    const out = {};
+    for (const menu of j.menus || []) {
+      const items = (menu.items || []).slice().sort((a, b) => (Number(a.menu_order) || 0) - (Number(b.menu_order) || 0));
+      out[menu.slug] = items.filter((x) => !x.parent_source_id).map((x) => x.title);
+    }
+    return out;
+  } catch (_) { return {}; }
+}
+
 function applyMenu(j, content, file) {
   const menus = j.menus || [];
   const byKey = new Map();
   for (const menu of menus) for (const it of menu.items || []) byKey.set(`${menu.slug}-${it.source_id}`, { menu, it });
   let seen = 0, changed = 0;
   const removed = [], adds = [];
+  // The order the lines came back in, per menu: a line moved in the view is an
+  // item moved in the menu (the plugin rebuilds the menu in menu_order).
+  const cameBack = new Map();
   MARK_RE.lastIndex = 0;
   let m;
   while ((m = MARK_RE.exec(content))) {
@@ -502,10 +525,21 @@ function applyMenu(j, content, file) {
     const hit = byKey.get(id);
     if (!hit) continue;
     seen++;
+    if (key === "title") {
+      const list = cameBack.get(hit.menu) || cameBack.set(hit.menu, []).get(hit.menu);
+      if (!list.includes(hit.it)) list.push(hit.it);
+    }
     const v = raw.trim();
     if (key === "title") {
       if (v === REMOVE) { removed.push(hit); changed++; }
-      else if (v && v !== hit.it.title) { hit.it.title = v; changed++; }
+      else if (v && v !== hit.it.title) {
+        // A label is words. Its look is set once on the menu widget, so markup
+        // added to one label ("<span style=font-size:20px>", TED 86154) is a
+        // style change faked in the words - refused, never written.
+        const tags = (x) => (String(x).match(/<[^>]*>/g) || []).map((t) => t.toLowerCase().replace(/s+/g, " ")).sort().join("");
+        if (tags(v) !== tags(hit.it.title)) throw new Error(`${file}: "${v.replace(/<[^>]*>/g, "").trim() || hit.it.title}" — a menu label is words only; how a menu item looks is set on the menu widget, not in its label`);
+        hit.it.title = v; changed++;
+      }
     } else if (key === "url") {
       const url = v.startsWith("/") ? "{{SITE_URL}}" + v : v;
       if (url && url !== (hit.it.url || "")) {
@@ -519,6 +553,24 @@ function applyMenu(j, content, file) {
   for (const { menu, it } of removed) {
     menu.items = (menu.items || []).filter((x) => x !== it);
     for (const child of menu.items) if (child.parent_source_id === it.source_id) child.parent_source_id = it.parent_source_id || 0;
+  }
+  // Moves. Lines that did not come back keep their slots; the ones that did
+  // fill the remaining slots in the order they came back.
+  const moved = [];
+  for (const [menu, back] of cameBack) {
+    const items = (menu.items || []).slice().sort((x, y) => (Number(x.menu_order) || 0) - (Number(y.menu_order) || 0));
+    const backSet = new Set(back.filter((x) => items.includes(x)));
+    const queue = back.filter((x) => backSet.has(x));
+    const next = items.map((x) => (backSet.has(x) ? queue.shift() : x));
+    if (next.every((x, i) => x === items[i])) continue;
+    // Which items moved: the ones outside the longest run still in their old
+    // order. Moving one item shifts its neighbours, and they did not move.
+    const old = next.map((x) => items.indexOf(x));
+    const keep = longestIncreasing(old);
+    next.forEach((x, i) => { if (!keep.has(i)) moved.push(x.title); });
+    next.forEach((x, i) => { x.menu_order = i + 1; });
+    menu.items = next;
+    changed++;
   }
   for (const a of adds) {
     const menu = menus.find((x) => x.slug === a.slug) || (menus.length === 1 ? menus[0] : null);
@@ -541,7 +593,9 @@ function applyMenu(j, content, file) {
       return i;
     };
     const after = find(spec.after);
-    const at = after ? familyEnd(after) : parent ? familyEnd(parent) : items.length;
+    const before = !after ? find(spec.before) : null;
+    if (String(spec.before || "").trim() && !after && !before) throw new Error(`${file}: there is no menu item "${spec.before}" to put "${title}" before`);
+    const at = after ? familyEnd(after) : before ? items.indexOf(before) : parent ? familyEnd(parent) : items.length;
     const sourceId = Math.max(0, ...menus.flatMap((mm) => (mm.items || []).map((x) => Number(x.source_id) || 0))) + 1;
     items.splice(at, 0, {
       source_id: sourceId, parent_source_id: parent ? parent.source_id : 0, menu_order: 0,
@@ -554,7 +608,27 @@ function applyMenu(j, content, file) {
   }
   if (!seen && !adds.length) throw new Error(`${file}: no menu items came back`);
   if (!changed) throw new Error(`${file}: nothing changed — every menu item came back as it was`);
-  return { updated: changed, removed: removed.length, added: adds.length };
+  // The top level of each menu as it now reads, for the after-deploy check of a move.
+  const order = {};
+  for (const menu of menus) {
+    order[menu.slug] = (menu.items || []).slice().sort((x, y) => (Number(x.menu_order) || 0) - (Number(y.menu_order) || 0))
+      .filter((x) => !x.parent_source_id).map((x) => x.title);
+  }
+  return { updated: changed, removed: removed.length, added: adds.length, moved, menuOrder: moved.length ? order : null };
+}
+
+// Indexes (into `seq`) of one longest strictly increasing run.
+function longestIncreasing(seq) {
+  const tails = [], prev = new Array(seq.length).fill(-1);
+  seq.forEach((v, i) => {
+    let lo = 0, hi = tails.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (seq[tails[mid]] < v) lo = mid + 1; else hi = mid; }
+    if (lo > 0) prev[i] = tails[lo - 1];
+    tails[lo] = i;
+  });
+  const keep = new Set();
+  for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = prev[i]) keep.add(i);
+  return keep;
 }
 
 function existsVirtual(root, rel) {

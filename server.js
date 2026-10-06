@@ -7406,19 +7406,26 @@ function tedItemFiles(root, it, pages) {
       if (fs.existsSync(tdir)) {
         for (const slug of fs.readdirSync(tdir)) {
           if (!slug.toLowerCase().includes(p)) continue;
-          out.push(`resources/templates/${slug}/elementor.json::doc`);
+          // A style item gets the Style settings only: offered the words too, the
+          // planner picked them and the editor had no size to change (TED 86154).
+          if (it.kind !== "style") out.push(`resources/templates/${slug}/elementor.json::doc`);
           if (it.kind === "link") out.push(`resources/templates/${slug}/elementor.json::links`);
           if (it.kind === "image-swap") out.push(`resources/templates/${slug}/elementor.json::images`);
+          // The header's and footer's look is set in Elementor's Style tab, on
+          // their own widgets — the menu's font size is one setting there.
+          if (/^(style|menu|layout|section|other)$/.test(it.kind)) out.push(`resources/templates/${slug}/elementor.json::style`);
         }
       }
-      if (p === "header") out.push("resources/menus.json::doc");
+      // The menu's labels and order - not for a style item, whose only honest
+      // place is the widget's Style settings (a label is never restyled).
+      if (p === "header" && it.kind !== "style") out.push("resources/menus.json::doc");
       continue;
     }
     const page = (pages || []).find((x) => x.path === p);
     const slug = (page && page.slug) || (p === "/" ? "home" : TED_INV.slugOf(p));
     const dir = TED_INV.repoDirFor(root, slug) || (p === "/" ? TED_INV.repoDirFor(root, "home") : null);
     if (!dir) continue;
-    out.push(`${dir}/elementor.json::doc`);
+    if (it.kind !== "style") out.push(`${dir}/elementor.json::doc`);
     if (it.kind === "link") out.push(`${dir}/elementor.json::links`);
     if (it.kind === "image-swap" || (it.publish || []).length) {
       // The same service at the other location, or a page the request links to,
@@ -7426,6 +7433,9 @@ function tedItemFiles(root, it, pages) {
       const imgRefs = TED_INV.relatedPages(it, pages).filter((slug) => TED_INV.repoDirFor(root, slug) && !dir.endsWith(`/${slug}`));
       out.push(`${dir}/elementor.json::images${imgRefs.length ? "@" + imgRefs.join(",") : ""}`);
     }
+    // A style change goes into the elements' own Style settings; the page's
+    // stylesheet stays for rules no setting can express (a screen-only rule).
+    if (it.kind === "style") out.push(`${dir}/elementor.json::style`);
     if (/^(style|layout|section)$/.test(it.kind)) out.push(`${dir}/elementor.json::css`);
     // The shared blocks this page shows — a CTA, a logo strip, a form, the
     // provider popups. Their words are not in the page's file, so without
@@ -7573,7 +7583,7 @@ const itemScreen = (it) => (it && ((it.devices || [])[0] || (it.seenOn || [])[0]
 async function tedVisualCheck(job) {
   const P = job.payload || {};
   let items = ((job.tedChecklist && job.tedChecklist.items) || [])
-    .filter((i) => i.action === "do" && i.result && i.result.status !== "not_done" && i.result.status !== "already");
+    .filter((i) => i.action === "do" && i.result && !["not_done", "already", "checked"].includes(i.result.status));
   if (!items.length || !P.liveUrl) return;
   if (browserCheckOn()) {
     try { items = await tedBrowserCheck(job, items); }
@@ -12456,12 +12466,14 @@ const THEME_CONVENTIONS = `This is a classic WordPress (Roots Bedrock) theme at 
 const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON, not as theme code. You are shown text views of it. Conventions you MUST follow:
 - A path ending "::doc" is a page's editable text: a series of blocks, each wrapped in <!--G99 <id> <key>--> … <!--/G99 <id>-->. Return the WHOLE view back, markers and all, with only the wording inside the blocks you were asked to change touched. Never invent, rename, reorder or drop a marker.
 - Inside a block whose key is "html" you are editing raw page HTML — headers, footers, sections and their inline styles all live there. Any other key is one Elementor field: plain text or light inline HTML only.
-- A path ending "::css" is that page's stylesheet. "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link — its header says how to rename, relink, remove ([[REMOVE]]) or add an item.
+- A path ending "::style" is the Elementor STYLE settings of every element on a page or template (the header and footer too) — font, size, weight, colour, spacing, alignment — one JSON object per element, exactly what Elementor's Style tab holds. Use it — not ::css — for a style change: change the element's own setting. A widget marked "ONE style for every item" (a menu, an icon list) has no setting for a single item. Never fake a style in the words (a <span style> or <font> in a label, heading or paragraph): how text looks is a Style setting.
+- A path ending "::css" is that page's stylesheet, only for a rule no Style setting can express. Never use it to make one item of a "ONE style for every item" widget look different, or to work around a setting ::style does not have.
+- "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link, in menu order — its header says how to rename, relink, remove ([[REMOVE]]), add, or MOVE an item (move its line: the order of the lines is the menu's order).
 - To ADD a section to a page, insert one new block using the literal id "new" and key "html", positioned after the block it should follow.
 - A path ending "::images" is every picture on a page — image widgets, section backgrounds, image boxes, slider and gallery items — with the file each shows, pictures on related pages it may borrow, and ATTACHED PHOTOS the sender asked to publish. Use it — never ::doc — to swap a picture, reuse one from another page or the media library, exchange two, publish an attached photo (with a lowercase-hyphen name and real alt text), or keep heads in view (POSITION top). Return the view with IMAGE / SWAP commands added at the end, exactly as its header shows. Never place a screenshot or a picture from a link.
 - A path ending "::links" is every link on a page (and every button, image or card that could have one) with where it goes; "resources/site.json::links" is the same for the WHOLE SITE, grouped by target. Use them — never ::doc — to change where something points, make an image or card clickable, open in the same or a new tab, remove a link, turn words in a paragraph into a link, or re-point every link to one target at once ("all Book Now buttons" → the site-wide view, one RELINK command). You do not rewrite the list: return the view with LINK / UNLINK / TAB / RELINK / LINK WORDS commands added at the end, exactly as its header shows. Write this site's own pages as {{SITE_URL}}/<path>/.
 - A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
-- SCREENS. A work-order line "ONLY ON THESE SCREENS" limits the change to phones, tablets or desktops; every other screen must look exactly as before. In ::doc a "shows on:" line above a block says where that copy is visible. Phone-only wording: change the copy that shows on mobile only. Phone-only style, size or spacing: add a rule to the page's ::css inside "@media (max-width: <mobile breakpoint>px)" aimed at ".elementor-element-<id>" (tablet: between the mobile and tablet breakpoints; desktop: above the tablet breakpoint). Phone-only show/hide: HIDE/SHOW in ::layout. If the only copy of wording that must differ by screen shows on every screen, change nothing for it and say why.
+- SCREENS. A work-order line "ONLY ON THESE SCREENS" limits the change to phones, tablets or desktops; every other screen must look exactly as before. In ::doc a "shows on:" line above a block says where that copy is visible. Phone-only wording: change the copy that shows on mobile only. Phone-only style, size or spacing: set the setting's _mobile key in ::style (tablet: its _tablet key); only when ::style is not offered, add a rule to the page's ::css inside "@media (max-width: <mobile breakpoint>px)" aimed at ".elementor-element-<id>" (tablet: between the mobile and tablet breakpoints; desktop: above the tablet breakpoint). Phone-only show/hide: HIDE/SHOW in ::layout. If the only copy of wording that must differ by screen shows on every screen, change nothing for it and say why.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
 - Do not touch image URLs, element ids, class names or the site's palette unless the request is explicitly about them.`;
 
@@ -13000,6 +13012,21 @@ async function editPlan(manifest, req, ai) {
   }
   return plan;
 }
+// A request is not agreed to because it asks. The editor is the one step that
+// sees the site as it is, so it checks the request against it first and says
+// what it found when the request does not fit (TED 86154: "make Facial
+// Aesthetics bigger than the rest" — the header menu has one font size for all
+// five items, so there is no such setting; a person decides what to do).
+const CHECKED_RE = /^\s*G99-CHECKED:\s*([\s\S]+)$/;
+const CHECK_FIRST = [
+  "",
+  "CHECK FIRST. Before changing anything, check the request against the CURRENT CONTENT above. Do not agree with a request just because it asks. Change nothing and reply with ONE line instead of the view when:",
+  "- what the sender says about the site now is not what this content shows;",
+  "- it is already the way they want it;",
+  "- it cannot be done as asked with what this view offers, without changing things nobody asked to change (for example making one item of a widget whose items share ONE style look different, or a size the site sets once for many elements).",
+  "That line is: G99-CHECKED: <what you found on the website, in plain words a non-technical person understands, with the real current values and what it would take - never about files, views or markers> — e.g. \"G99-CHECKED: All five menu items share one font size (11.5px), set once on the header menu; no setting makes Facial Aesthetics alone bigger.\"",
+  "Use it only for those reasons, never to skip a change this view can make. When part of the request fits and part does not, make the part that fits and leave the rest unchanged.",
+].join("\n");
 async function editFileContent(op, path_, instruction, currentContent, planContext, ai, req) {
   const p = [
     (req && req.gitops)
@@ -13015,6 +13042,7 @@ async function editFileContent(op, path_, instruction, currentContent, planConte
     op === "modify" ? `\nCURRENT CONTENT:\n-----\n${currentContent}\n-----` : "",
     `\nDO THIS TO ${path_}:\n${instruction}`,
     (req && req.imageCount) ? `\n${req.imageCount} REFERENCE IMAGE(S) ARE ATTACHED — screenshots of the current site marked up (arrow, circle or box) to show which element the request means. Read them to locate the element. They are not artwork: do not add them to the page and do not reference their filenames.` : "",
+    (req && req.checkFirst && op === "modify") ? CHECK_FIRST : "",
     op === "modify"
       // Spelled out because the plausible-sounding version of this failure is
       // the common one: asked to change one heading from 30 to 40, the model
@@ -13721,7 +13749,7 @@ async function runEditJob(job) {
         const itemSource = only ? source.filter((f) => only.has(f.rel)) : source;
         const one = { changes: [ch], constraints: [], unclear: [] };
         const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}${sharedNote(it)}${await screensNote(job, it)}`;
-        const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one) };
+        const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one), checkFirst: true };
         try {
           const p = await editPlan(itemManifest, { ...itemBrief,
             evidence: evidenceText(locateTerms(itemSource, requestTerms(itemPrompt, one))),
@@ -13777,6 +13805,14 @@ async function runEditJob(job) {
         }
         const cur = f.op === "modify" && srcExists(f.path) ? srcRead(f.path) : "";
         let content = await editFileContent(f.op, f.path, f.instruction || pl.summary, cur, planContext, ai, f.brief || wr || brief);
+        // The editor checked the request against the file and found it does not
+        // fit: nothing is written, and what it found goes back to the thread.
+        const checked = f.item && tedItems ? String(content || "").match(CHECKED_RE) : null;
+        if (checked) {
+          const it = tedItems.find((i) => i.n === f.item);
+          if (it) it.checked = (it.checked || []).concat(checked[1].replace(/\s+/g, " ").trim().slice(0, 600));
+          continue;
+        }
         if (!content || (/\.php$/i.test(f.path) && !content.includes("<?php") && cur.includes("<?php"))) throw new Error("AI returned empty/invalid content for " + f.path);
         // Pint (PER preset) requires files to end with exactly one trailing newline; Gemini's
         // output doesn't reliably include one, which fails CI on a style issue unrelated to the
@@ -13788,6 +13824,10 @@ async function runEditJob(job) {
         const owner = f.item && tedItems && tedItems.find((i) => i.n === f.item);
         const real = GJ.realPath(f.path);
         if (owner) (gateOwners.get(real) || gateOwners.set(real, new Set()).get(real)).add(owner);
+        if (owner) owner.wrote = (owner.wrote || 0) + 1;
+        // A menu move: the menu's new order, for the after-deploy check.
+        if (owner && wrote && wrote.menuOrder) { owner.menuOrder = wrote.menuOrder; owner.moved = (owner.moved || []).concat(wrote.moved || []); }
+        if (owner && wrote && Array.isArray(wrote.styled)) owner.styled = (owner.styled || []).concat(wrote.styled);
         if (wrote && Array.isArray(wrote.idsRemoved)) {
           const d = gateDeclared.get(real) || gateDeclared.set(real, { removed: new Set(), added: new Set() }).get(real);
           wrote.idsRemoved.forEach((x) => d.removed.add(x));
@@ -13866,6 +13906,9 @@ async function runEditJob(job) {
       ({ manifest, source } = scanTheme());
     };
     if (plan.files.length) await applyPlan(plan);
+    // An item the editor checked and changed nothing for is answered with what
+    // it found; one it changed in part keeps the note for the outcome.
+    if (tedItems) for (const it of tedItems) if (it.checked && !it.wrote && !it.result) it.result = { status: "checked", note: it.checked.join(" ") };
     await runGate();
     jobStep(job, 2, "done", plan.files.length
       ? `${plan.files.length} file(s) written`
@@ -13898,9 +13941,11 @@ async function runEditJob(job) {
       // One retry, for the items the diff shows no evidence of. A second miss
       // is reported rather than retried again: past one attempt this stops
       // converging and starts churning the same files.
-      if (check && check.missed) {
+      // An item the editor checked and left alone is answered, not missed.
+      const isChecked = (r) => !!(tedItems && tedItems[r.n - 1] && tedItems[r.n - 1].result && tedItems[r.n - 1].result.status === "checked");
+      if (check && check.missed && check.results.some((r) => r.done === false && !isChecked(r))) {
         jobStep(job, 3, "running", `${check.missed} of ${check.total} item(s) not done — trying once more…`);
-        const again = check.results.filter((r) => r.done === false);
+        const again = check.results.filter((r) => r.done === false && !isChecked(r));
         const retryWo = { changes: again.map((r) => ({ what: r.what, where: r.where, everywhere: !!(workOrder.changes[r.n - 1] || {}).everywhere, replaces: r.replaces, literal: r.literal })), constraints: workOrder.constraints, unclear: [] };
         const scan = scanTheme();     // the files as the first pass left them
         const retryBrief = {
@@ -13946,8 +13991,11 @@ async function runEditJob(job) {
       }
       if (!localRepo && !(await stagedDiff()).trim()) {
         jobStep(job, 3, "done", "Nothing changed");
+        const doItems = ((job.tedChecklist && job.tedChecklist.items) || []).filter((i) => i.action === "do");
         await finishWithoutChange(allAlready(job.tedChecklist && job.tedChecklist.items)
-          ? "Everything asked for is already on the site - nothing needed changing" : "None of the changes could be made");
+          ? "Everything asked for is already on the site - nothing needed changing"
+          : doItems.some((i) => i.result && i.result.status === "checked")
+            ? "Checked against the site - nothing could be changed as asked; what was found is on the task" : "None of the changes could be made");
         return;
       }
     }
@@ -29548,7 +29596,7 @@ module.exports = {
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
   applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, readableJson, sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
-  editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall,
+  editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
   tedClients, tedClientIdFor, tedSiteFields, tedRepoUsable, withTedFields, resolveClientSite,
