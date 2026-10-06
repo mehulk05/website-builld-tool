@@ -133,6 +133,17 @@ never emit a backslash escape anywhere in the file.
 | backslash escapes (`"\2192"`) | WordPress strips the backslash; the digits print | literal characters (`"→"`) |
 | grid without `grid_rows_grid` | Elementor defaults to 2 rows; a one-row grid gets an empty row as tall as the first | set rows to the real count per breakpoint, or use a flex row |
 
+## Header and footer live in the page — no Theme Builder without Elementor Pro
+
+- Every page carries the site's own header and footer as its first and last top-level containers, and the
+  page uses `page_template: elementor_canvas` (no theme header/footer around it).
+- Do **not** rely on Elementor Theme Builder (site-wide header/footer/single/archive templates) unless the
+  site has Elementor Pro (`elementor-pro/v1` in its `/wp-json/` namespaces). Without Pro those templates
+  never render, and the theme's bare header shows instead.
+- The same applies to anything outside the pages: blog posts and the blog page get an Elementor canvas
+  document of their own made from the front page's header, footer and page CSS (the build tool does this for
+  migrated blogs in `lib/blog/chrome.js`), so every URL of the site looks the same.
+
 ## Page custom CSS
 
 `document_settings.custom_css` is for what no control can express (font

@@ -10071,6 +10071,11 @@ async function runBlogMigrateJob(job) {
     fs.rmSync(work, { recursive: true, force: true });
     fs.mkdirSync(work, { recursive: true });
     await cloneDeployBranch(P.repo, repoDir, base);
+    // The beta site's own paths (its pages, its posts, the blog page): every internal link in a post has to land on one.
+    const blogSlug = await liveBlogSlug(P.liveOrigin);
+    const allowed = BLOG.knownPaths(repoDir, (P.posts || []).map((p) => p.slug || BLOG.slugOfPath(p.url)));
+    allowed.add(BLOG.normPath(blogSlug));
+    const sitePaths = [...allowed].sort();
     let read, unread = [];
     const prev = P.fromJobId ? (JOBS.get(P.fromJobId) || await HISTORY_DB.readJobRun(P.fromJobId)) : null;
     const prevRepo = prev && path.join(GEN, "exports", prev.draftId, "repo");
@@ -10099,7 +10104,7 @@ async function runBlogMigrateJob(job) {
       let doneBatches = 0;
       jobStep(job, 1, "running", `${read.length} post(s) in ${batches.length} batch(es)…`);
       await Promise.all(batches.map(async (posts) => {
-        await CLAUDE.claudeCall([{ text: BLOG.brief({ posts, srcDir, repoDir, liveOrigin: P.liveOrigin, betaOrigin: P.betaUrl, example }) }],
+        await CLAUDE.claudeCall([{ text: BLOG.brief({ posts, srcDir, repoDir, liveOrigin: P.liveOrigin, betaOrigin: P.betaUrl, example, sitePaths }) }],
           { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 25 * 60 * 1000 });
         bumpUsage("claude");
         jobStep(job, 1, "running", `${++doneBatches} of ${batches.length} batch(es) converted`);
@@ -10108,8 +10113,17 @@ async function runBlogMigrateJob(job) {
     }
     // 2 — check
     // A post that could not be read stays on the list, held back, so nobody takes 33 for all of them.
-    const rows = BLOG.check({ posts: read, repoDir })
-      .concat(unread.map((r) => ({ slug: r.slug, url: r.url, from: "none", ok: false, problems: ["could not be read from the live site — run again to retry"] })));
+    let rows = BLOG.check({ posts: read, repoDir, allowed });
+    // Links to pages the beta site does not have: the agent gets one turn to repoint them, then the check runs again.
+    const linkOnly = rows.filter((r) => !r.ok && (r.badLinks || []).length && r.problems.length === 1);
+    if (linkOnly.length) {
+      jobStep(job, 2, "running", `${linkOnly.length} post(s) link to pages the beta site does not have — repointing…`);
+      await CLAUDE.claudeCall([{ text: BLOG.linkRepairBrief({ rows: linkOnly, repoDir, sitePaths }) }],
+        { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 15 * 60 * 1000 });
+      bumpUsage("claude");
+      rows = BLOG.check({ posts: read, repoDir, allowed });
+    }
+    rows = rows.concat(unread.map((r) => ({ slug: r.slug, url: r.url, from: "none", ok: false, problems: ["could not be read from the live site — run again to retry"] })));
     const ok = rows.filter((r) => r.ok);
     job.blog = { rows, liveOrigin: P.liveOrigin, betaUrl: P.betaUrl, dryRun: !!P.dryRun };
     jobStep(job, 2, ok.length ? "done" : "error", `${ok.length} ready` + (rows.length > ok.length
@@ -10124,13 +10138,42 @@ async function runBlogMigrateJob(job) {
       const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await sh(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
       const branch = `g99/blog-${Date.now()}`;
       let r = await sh(`git checkout -b "${branch}"`, repoDir);
+      // The page the posts are listed on (the old site's own blog address), and a link to it in every page's header.
+      // Elementor Pro or not, posts and the blog page carry the site's header/footer inside their own Elementor
+      // document (lib/blog/chrome.js): GitOps cannot put a site-wide header on them without Pro's Theme Builder,
+      // and the same documents render identically with Pro. Recorded so the run says which site it was.
+      const pro = await betaHasElementorPro(P.betaUrl);
+      const index = BLOG.ensureBlogPage({ repoDir, slug: blogSlug });
+      let navMissing = index.path ? BLOG.pagesWithoutLink(repoDir, index.path) : [];
+      if (navMissing.length) {
+        jobStep(job, 3, "running", `Blog page ${index.path}${index.created ? " created" : ""} · adding it to the header of ${navMissing.length} page(s)…`);
+        await CLAUDE.claudeCall([{ text: BLOG.navBrief({ repoDir, blogPath: index.path, pages: navMissing }) }],
+          { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 15 * 60 * 1000 });
+        bumpUsage("claude");
+        // A page the agent left as invalid JSON goes back as it was: no Blog link beats a page that fails to import.
+        for (const d of navMissing) {
+          const rel = `resources/pages/${d}/elementor.json`;
+          try { JSON.parse(fs.readFileSync(path.join(repoDir, rel), "utf8")); } catch (e) { await sh(`git checkout -- "${rel}"`, repoDir); }
+        }
+        navMissing = BLOG.pagesWithoutLink(repoDir, index.path);
+      }
+      job.blog.index = { path: index.path, created: index.created, navMissing };
       // Featured images into resources/media as "media:<ref>" — the plugin rejects the commit otherwise.
       const media = await BLOG.localiseFeaturedImages({ repoDir, slugs: ok.map((x) => x.slug),
         encode: (buf) => webpUnderBudget(buf, IMG_MAX_BYTES) });
       jobStep(job, 3, "running", `${media.localised} featured image(s) into resources/media`
         + (media.dropped.length ? ` · not reachable, left without one: ${media.dropped.join(", ")}` : ""));
-      await sh(`git add -A resources/posts`, repoDir);
-      if (fs.existsSync(path.join(repoDir, "resources", "media"))) await sh(`git add -A resources/media`, repoDir);
+      // After the images (a post's image widget needs its media: ref) and after the Blog link (the copied header carries it).
+      // The agent writes each post's (and the blog page's) Elementor document around the front page's header/footer;
+      // code checks the frame and the words, gives one repair turn, and puts a post it still cannot frame back on the theme.
+      const wrap = await blogInSiteChrome(job, { repoDir, work, slugs: ok.map((x) => x.slug), blogDir: index.isPostsPage ? null : index.dir });
+      job.blog.chrome = { elementorPro: pro, ...wrap };
+      jobStep(job, 3, "running", wrap.skipped ? `Posts left in the theme's template: ${wrap.skipped}`
+        : `${wrap.wrapped} post(s)${wrap.index ? ` and ${index.path}` : ""} in the site's header/footer (Elementor Pro ${pro === null ? "unknown" : pro ? "on" : "off"})`
+          + (wrap.reverted.length ? ` · left on the theme: ${wrap.reverted.join(", ")}` : ""));
+      for (const p of ["resources/posts", "resources/media", "resources/pages", "resources/site.json"]) {
+        if (fs.existsSync(path.join(repoDir, p))) await sh(`git add -A "${p}"`, repoDir);
+      }
       const staged = (await sh(`git diff --cached --name-only`, repoDir)).stdout.trim();
       if (!staged) { jobStep(job, 3, "done", "Every post is already on the beta site as it is — nothing to push"); job.status = "done"; }
       else {
@@ -10141,6 +10184,9 @@ async function runBlogMigrateJob(job) {
         if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
         const bodyFile = path.join(work, "pr-body.md");
         fs.writeFileSync(bodyFile, `Blog posts copied from ${P.liveOrigin} by the build tool (job ${job.draftId}).\n\n`
+          + (wrap.wrapped ? `Posts${wrap.index ? " and the blog page" : ""} use the site's own header/footer (Elementor canvas documents).\n\n` : "")
+          + (index.path ? `Blog page: ${index.path}${index.created ? " (new)" : ""}`
+            + (navMissing.length ? ` · no header link on: ${navMissing.join(", ")}` : " · linked from the header") + "\n\n" : "")
           + ok.map((x) => `- ${x.title || x.slug} — ${x.words} words`).join("\n"));
         r = await runRetry(`gh pr create --repo ${P.repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, repoDir);
         job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
@@ -10159,6 +10205,59 @@ async function runBlogMigrateJob(job) {
   job.finishedAt = new Date().toISOString();
   COST_SINK = null;
   saveJobs();
+}
+
+// Posts and the blog page in the site's own header/footer (lib/blog/chrome.js). Without Elementor Pro nothing else can
+// give a post the site's header, so the agent writes each one an Elementor canvas document; code only checks it.
+async function blogInSiteChrome(job, { repoDir, work, slugs, blogDir }) {
+  const CH = require("./lib/blog/chrome");
+  const front = CH.frontPageFile(repoDir);
+  let doc = null; try { doc = JSON.parse(fs.readFileSync(front.file, "utf8")); } catch (e) { /* none */ }
+  const chrome = CH.chromeOf(doc);
+  if (!chrome) return { wrapped: 0, index: false, reverted: [], skipped: "the front page has no Elementor header/footer to copy" };
+  const rulesPath = path.join(work, "RULES.md");
+  try { fs.copyFileSync(path.join(__dirname, "lib", "gitops", "elementor-agent", "RULES.md"), rulesPath); } catch (e) { /* brief still works */ }
+  const call = (text) => CLAUDE.claudeCall([{ text }], { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 30 * 60 * 1000 })
+    .then(() => bumpUsage("claude"));
+  // Batches side by side, like the conversion: one call per BLOG_BATCH posts, the blog page with the first.
+  const batches = []; for (let i = 0; i < slugs.length; i += BLOG_BATCH) batches.push(slugs.slice(i, i + BLOG_BATCH));
+  if (!batches.length) batches.push([]);
+  jobStep(job, 3, "running", `Putting ${slugs.length} post(s) in the site's header/footer (${batches.length} batch(es))…`);
+  await Promise.all(batches.map((b, i) => call(CH.brief({ repoDir, front: front.dir, chrome, slugs: b, blogDir: i === 0 ? blogDir : null, rulesPath }))));
+  let rows = CH.check({ repoDir, chrome, slugs, blogDir });
+  const bad = rows.filter((r) => r.problems.length);
+  if (bad.length) {
+    jobStep(job, 3, "running", `${bad.length} document(s) need fixing — one repair turn…`);
+    await call([CH.brief({ repoDir, front: front.dir, chrome, slugs: bad.filter((r) => r.slug).map((r) => r.slug), blogDir: bad.some((r) => !r.slug) ? blogDir : null, rulesPath }),
+      "", "These files were written but fail the check — fix exactly these problems:", ...bad.map((r) => `  - ${r.file}: ${r.problems.join("; ")}`)].join("\n"));
+    rows = CH.check({ repoDir, chrome, slugs, blogDir });
+  }
+  const reverted = rows.filter((r) => r.slug && r.problems.length).map((r) => r.slug);
+  for (const s of reverted) CH.revert(repoDir, s);
+  const indexRow = rows.find((r) => !r.slug);
+  if (indexRow && indexRow.problems.length && blogDir) fs.rmSync(path.join(repoDir, "resources", "pages", blogDir, "elementor.json"), { force: true });
+  return { wrapped: slugs.length - reverted.length, index: !!indexRow && !indexRow.problems.length, reverted, skipped: "",
+    problems: rows.filter((r) => r.problems.length).map((r) => `${r.file}: ${r.problems.join("; ")}`) };
+}
+
+// Elementor Pro on the beta site: its REST namespace is listed at /wp-json/. null when the site does not answer.
+async function betaHasElementorPro(betaUrl) {
+  try {
+    const r = await fetch(String(betaUrl || "").replace(/\/+$/, "") + "/wp-json/", { signal: AbortSignal.timeout(20000) });
+    if (!r.ok) { try { await r.body?.cancel(); } catch (_) { /* drained */ } return null; }
+    return ((await r.json()).namespaces || []).some((n) => /^elementor-pro\//.test(n));
+  } catch (e) { return null; }
+}
+
+// Where the old site lists its posts, so the beta blog page keeps the same address: /blog/ followed through its
+// redirects (nuvo: /blog/ -> /blogs/). "blog" when it does not answer.
+async function liveBlogSlug(origin) {
+  try {
+    const r = await fetch(String(origin || "").replace(/\/+$/, "") + "/blog/",
+      { redirect: "follow", signal: AbortSignal.timeout(20000), headers: { "User-Agent": "Mozilla/5.0 G99BlogMigrate/1.0" } });
+    try { await r.body?.cancel(); } catch (_) { /* already drained */ }
+    return r.ok ? BLOG.blogSlugFrom(r.url) : "blog";
+  } catch (e) { return "blog"; }
 }
 
 // The design agent's fetch, for the blog reader: same headers and timeout.
