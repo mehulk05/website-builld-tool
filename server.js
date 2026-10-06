@@ -27098,6 +27098,16 @@ const server = http.createServer(async (req, res) => {
       await HISTORY_DB.closeReminders({ id: body.id, status: "dismissed" });
       return json(res, 200, { ok: true });
     }
+    // The client's live site as TED has it, for a scan page opened without one: a client
+    // whose builds never recorded an existing website still has it in TED (liveSiteUrl).
+    if (p === "/api/coverage/live-site") {
+      const ted = Number(u.searchParams.get("ted"));
+      if (!Number.isInteger(ted) || ted <= 0) return json(res, 400, { error: "ted (the TED client id) is required" });
+      const info = await tedGetClientInfo(ted);
+      const liveUrl = info ? String(info.liveSiteUrl || "").trim() : "";
+      return json(res, 200, { tedClientId: ted, liveUrl: liveUrl ? (/^https?:\/\//i.test(liveUrl) ? liveUrl : "https://" + liveUrl) : "" });
+    }
+
     if (p === "/api/coverage/latest") {
       const key = HISTORY_DB.clientKey(u.searchParams.get("client") || "");
       if (!key) return json(res, 400, { error: "client is required — the beta site URL" });

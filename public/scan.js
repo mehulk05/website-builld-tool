@@ -15,6 +15,7 @@ const CLIENT = {
   live: Q.get("live") || "",
   name: Q.get("name") || "",
   repo: Q.get("repo") || "",
+  ted: Q.get("ted") || "",
 };
 const host = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/\/+$/, "");
 
@@ -246,5 +247,10 @@ document.addEventListener("click", async (e) => {
 ensureAuth().then((ok) => {
   if (!ok) { $("wrap").innerHTML = '<p class="empty">Unauthorized — reload and enter the admin password.</p>'; return; }
   if (!CLIENT.beta && !CLIENT.live) { $("wrap").innerHTML = '<p class="empty">No client given. <a href="/">← all clients</a></p>'; return; }
-  load();
+  // No live site in the link: TED's record of the client says which site it is (before a past
+  // scan's, which may have been run against the wrong site).
+  const fromTed = !CLIENT.live && CLIENT.ted
+    ? getJSON("/api/coverage/live-site?ted=" + encodeURIComponent(CLIENT.ted)).then((r) => { if (r && r.liveUrl) CLIENT.live = r.liveUrl; }).catch(() => {})
+    : Promise.resolve();
+  fromTed.then(load);
 });

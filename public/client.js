@@ -491,7 +491,7 @@ function render(client, runs, strayed, arts, alerts) {
   const oldSite = (newestFirst.map((j) => j.existingWebsite || (j.payload || {}).existingWebsite).find(Boolean)) || "";
   // The stored scan, not the old live crawl (that one read the beta as the client's own site).
   const covHref = client.betaSite
-    ? "/scan?" + new URLSearchParams({ client: client.betaSite, live: oldSite, name: client.client || "", repo: client.repo || "" })
+    ? "/scan?" + new URLSearchParams({ client: client.betaSite, live: oldSite, name: client.client || "", repo: client.repo || "", ted: client.tedClientId || "" })
     : "";
   const status = active
     ? { icon: I.running, label: "Running", sub: `${active} run${active === 1 ? "" : "s"} in progress` }

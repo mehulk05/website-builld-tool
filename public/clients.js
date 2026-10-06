@@ -57,7 +57,7 @@ function row(r) {
   // A TED client whose current site was never scanned shows the scan of its other site (scanSite).
   const scanOf = r.scanSite ? `https://${r.scanSite}` : r.betaSite;
   const coverage = scanOf
-    ? "/scan?" + new URLSearchParams({ client: scanOf, name: r.client || "", repo: r.repo || "" })
+    ? "/scan?" + new URLSearchParams({ client: scanOf, name: r.client || "", repo: r.repo || "", ted: r.tedClientId || "" })
     : "";
   // The row itself opens this client's generation history. The beta site URL is
   // the history key, so a client with no beta site yet has no history to open
