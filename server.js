@@ -9701,9 +9701,17 @@ async function startCoverageScan({ liveUrl, betaUrl, repo, business }) {
   })
     .then(async ({ result, totals }) => {
       await HISTORY_DB.finishScan(id, { status: "done", result, totals });
-      await remindPagesPending(key, betaUrl, totals, business);
+      await unremind({ clientKey: key, kind: "scan_failed" });
+      await remindScanIncomplete(key, { liveUrl, betaUrl, business, totals });
+      // An incomplete list is not a to-do count: the incomplete notice above says what to do instead.
+      if (totals && totals.incomplete) await unremind({ clientKey: key, kind: "pages_pending" });
+      else await remindPagesPending(key, betaUrl, totals, business);
     })
-    .catch((e) => { console.warn(`scan ${id} failed:`, e.message); return HISTORY_DB.finishScan(id, { status: "error", error: e.message }); })
+    .catch(async (e) => {
+      console.warn(`scan ${id} failed:`, e.message);
+      await HISTORY_DB.finishScan(id, { status: "error", error: e.message });
+      await remindScanFailed(key, { liveUrl, betaUrl, business, error: e.message });
+    })
     .catch((e) => console.warn(`scan ${id}: could not record the outcome:`, e.message));
   return { key, id, done };
 }
@@ -9714,6 +9722,23 @@ async function startCoverageScan({ liveUrl, betaUrl, repo, business }) {
 const remind = (r) => HISTORY_DB.raiseReminder(r).catch((e) => console.warn(`reminder ${r.kind} for ${r.clientKey}:`, e.message));
 const unremind = (r) => HISTORY_DB.closeReminders(r).catch((e) => console.warn(`closing ${r.kind} for ${r.clientKey}:`, e.message));
 const scanLink = (betaUrl, business) => "/scan?" + new URLSearchParams({ client: betaUrl || "", name: business || "" });
+
+// A page coverage scan that failed, or that the live site only let partly through, is the
+// site's to-do too: without a scan nobody knows which pages the beta site still owes.
+const scanLinkLive = (betaUrl, liveUrl, business) => "/scan?" + new URLSearchParams({ client: betaUrl || "", live: liveUrl || "", name: business || "" });
+async function remindScanFailed(key, { liveUrl, betaUrl, business, error }) {
+  return remind({ clientKey: key, kind: "scan_failed",
+    title: "Page coverage scan failed — take a look",
+    message: `The scan of ${String(liveUrl || "the live site").replace(/^https?:\/\//, "")} did not finish: ${String(error || "unknown error").slice(0, 240)}. Scan again from the coverage page.`,
+    link: scanLinkLive(betaUrl, liveUrl, business), meta: { liveUrl: liveUrl || "", business: business || "" } });
+}
+async function remindScanIncomplete(key, { liveUrl, betaUrl, business, totals }) {
+  if (!totals || !totals.incomplete) return unremind({ clientKey: key, kind: "scan_incomplete" });
+  return remind({ clientKey: key, kind: "scan_incomplete",
+    title: "Page coverage scan is incomplete — the live site blocked it or could not be reached",
+    message: `${String(liveUrl || "The live site").replace(/^https?:\/\//, "")} blocked or did not answer part of the scan, so only ${totals.urls != null ? totals.urls : totals.pages} URL(s) were found. Check the address, then scan again; if it keeps happening the site is blocking our server.`,
+    link: scanLinkLive(betaUrl, liveUrl, business), meta: { liveUrl: liveUrl || "", business: business || "", urls: totals.urls } });
+}
 
 async function remindPagesPending(key, betaUrl, t, business) {
   const left = (t.missing || 0) + (t.partial || 0);
@@ -9835,34 +9860,51 @@ async function healInterruptedRuns() {
   }
   if (healed.length) console.log(`job runs: closed ${healed.length} run(s) interrupted by a restart`);
   const scans = await HISTORY_DB.interruptStaleScans(PROCESS_STARTED);
+  for (const s of scans) remindScanFailed(s.client_key, { liveUrl: s.live_url, betaUrl: s.beta_url, error: "interrupted by a server restart" });
   if (scans.length) console.log(`scans: closed ${scans.length} scan(s) interrupted by a restart (${scans.map((s) => `${s.id} ${s.client_key}`).join(", ")})`);
 }
 
 // After every job: a failure is a reminder, and a finished beta build or
 // service-pages run is scanned so the reminder can say how many pages are left.
 // Building those pages stays a button — nothing here builds anything.
-function afterJobReminders(job) {
-  const P = job.payload || {};
-  const beta = job.liveUrl || P.betaSiteUrl || "";
-  // A restyle or page build carries its client key; a build carries its beta URL.
-  const key = HISTORY_DB.clientKey(beta) || String(P.clientKey || "");
-  if (!key || !HISTORY_DB.enabled()) return;
-  if (job.status === "error" && job.type !== "content-plan") {
-    remind({ clientKey: key, kind: "job_failed", ref: job.draftId,
-      title: `${categoryLabel(job.type)} failed`, message: String(job.error || "").slice(0, 300),
-      link: "/job?id=" + encodeURIComponent(job.draftId), meta: { type: job.type } });
-  }
-  if (job.status === "done" && (job.type === "build" || job.type === "services") && !testRunFlag(job)) {
-    const liveUrl = job.existingWebsite || P.existingWebsite || "";
-    if (/^https?:\/\//i.test(liveUrl)) {
-      startCoverageScan({ liveUrl, betaUrl: beta, repo: job.repo || P.betaSiteRepo, business: job.businessName })
-        .catch((e) => console.warn(`auto-scan after ${job.draftId}:`, e.message));
+//
+// Jobs started from TED (edit, perform-pr, restore, content-plan, some services runs) carry only a
+// TED client id: their site and live site come from TED (14 days to 2026-10-06: 25 failed runs had
+// no client key and reached nobody). The auto-scan reads TED's live site first — services runs carry
+// an existing website in 3 of 41 — and the job's own after that.
+async function afterJobReminders(job) {
+  try {
+    if (!HISTORY_DB.enabled() || !(job.status === "error" || job.status === "done")) return;
+    const P = job.payload || {};
+    const wantsScan = job.status === "done" && (job.type === "build" || job.type === "services") && !testRunFlag(job);
+    let beta = job.liveUrl || P.betaSiteUrl || "";
+    // A restyle or page build carries its client key; a build carries its beta URL.
+    let key = HISTORY_DB.clientKey(beta) || String(P.clientKey || "");
+    const tedId = TED_CLIENT.tedClientIdOf(job);
+    const info = tedId && (!key || wantsScan) ? await tedGetClientInfo(tedId) : null;
+    if (!key && info && info.betaSiteUrl) { beta = info.betaSiteUrl; key = HISTORY_DB.clientKey(beta); }
+    if (!key) return;
+    if (job.status === "error") {
+      remind({ clientKey: key, kind: "job_failed", ref: job.draftId,
+        title: `${categoryLabel(job.type)} failed`, message: String(job.error || "").slice(0, 300),
+        link: "/job?id=" + encodeURIComponent(job.draftId), meta: { type: job.type, business: job.businessName || "" } });
     }
-  }
+    if (wantsScan) {
+      const tedLive = info && String(info.liveSiteUrl || "").trim();
+      const liveUrl = (tedLive && (/^https?:\/\//i.test(tedLive) ? tedLive : "https://" + tedLive)) || job.existingWebsite || P.existingWebsite || "";
+      if (/^https?:\/\//i.test(liveUrl)) {
+        startCoverageScan({ liveUrl, betaUrl: beta, repo: job.repo || P.betaSiteRepo, business: job.businessName })
+          .catch((e) => console.warn(`auto-scan after ${job.draftId}:`, e.message));
+      } else {
+        console.log(`auto-scan after ${job.draftId}: skipped — no live site in TED or on the job`);
+      }
+    }
+  } catch (e) { console.warn(`reminders after ${job && job.draftId}:`, e.message); }
 }
 function categoryLabel(type) {
   return ({ build: "Beta site build", services: "Service pages", restyle: "Restyle from mockup",
-    enhancement: "Designer upload", edit: "Website edit" })[type] || ("Run · " + type);
+    enhancement: "Designer upload", edit: "Website edit", "perform-pr": "TED change request", restore: "Undo a change",
+    "content-plan": "Content plan", "blog-migrate": "Blog migration", "build-pages": "Build pages" })[type] || ("Run · " + type);
 }
 
 // ---- The Design Agent (lib/design-agent) --------------------------------------

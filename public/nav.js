@@ -754,6 +754,8 @@
     .g99head .bellmenu .kic.restyle_ready { background: var(--good-soft); color: var(--good-ink); }
     .g99head .bellmenu .kic.upload_to_approve { background: var(--accent-soft); color: var(--accent); }
     .g99head .bellmenu .kic.job_failed { background: var(--bad-soft); color: var(--bad-ink); }
+    .g99head .bellmenu .kic.scan_failed { background: var(--bad-soft); color: var(--bad-ink); }
+    .g99head .bellmenu .kic.scan_incomplete { background: var(--warn-soft); color: var(--warn-ink); }
     .g99head .bellmenu a.item .top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
     .g99head .bellmenu a.item b { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 600; line-height: 1.35; color: var(--ink); }
     .g99head .bellmenu a.item.unread b { font-weight: 700; }
@@ -955,6 +957,8 @@
     restyle_ready: '<path stroke-linecap="round" stroke-linejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4M13 3l2.3 6.9L22 12l-6.7 2.1L13 21l-2.3-6.9L4 12l6.7-2.1L13 3z"/>',
     upload_to_approve: '<path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12l-4 4m4-4l4 4"/>',
     job_failed: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
+    scan_failed: '<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M10 17a7 7 0 110-14 7 7 0 010 14zM8 8l4 4m0-4l-4 4"/>',
+    scan_incomplete: '<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M10 17a7 7 0 110-14 7 7 0 010 14zM10 7v3m0 3h.01"/>',
   };
   const kic = (k) => `<span class="kic ${esc(k)}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${KIND_ICON[k] || KIND_ICON.pages_pending}</svg></span>`;
   // The client page's Alerts section draws the same icons.

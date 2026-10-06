@@ -424,6 +424,7 @@ function alertActions(a) {
   if (a.kind === "pages_pending") return (n ? `<button type="button" class="c-btn c-primary" data-build="${a.id}">Build next ${n} page${n === 1 ? "" : "s"}</button>` : "") + link("View scan", n ? "" : " c-primary");
   if (a.kind === "restyle_ready") return (a.meta && a.meta.jobId ? `<button type="button" class="c-btn c-primary" data-ship="${esc(a.meta.jobId)}">Ship to beta site</button>` : "") + link("Preview ↗", "", true);
   if (a.kind === "upload_to_approve") return link("Review upload", " c-primary");
+  if (a.kind === "scan_failed" || a.kind === "scan_incomplete") return link("Open the scan", " c-primary");
   return link("Open the run", "");
 }
 
