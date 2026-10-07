@@ -540,7 +540,9 @@ const OLLAMA_MODELS = [
   { id: "glm-5.2:cloud",      label: "GLM 5.2" },
   { id: "kimi-k3:cloud",      label: "Kimi K3" },
   { id: "gemma4:31b-cloud",   label: "Gemma 4 31B" },
-  { id: "qwen3.5:397b-cloud", label: "Qwen 3.5 397B" },
+  // qwen3.5:397b was retired by Ollama on 2026-09-25 (410); DeepSeek V4.1 Flash sees
+  // pictures and scored 6/6 three times on the Onboarding QA picture test (2026-10-07).
+  { id: "deepseek-v4.1-flash:cloud", label: "DeepSeek V4.1 Flash" },
 ];
 const isOllamaModel = (m) => OLLAMA_MODELS.some((x) => x.id === m);
 
@@ -3798,7 +3800,8 @@ const LIVE_URL = process.env.WP_LIVE_URL || "https://prodteam.gogroth.com/";
 
 // Persist jobs so /jobs survives a process restart/crash (best-effort; on
 // Render's ephemeral disk it survives in-deploy restarts, not a fresh deploy).
-const JOBS_FILE = path.join(DIR, "jobs.json");
+// JOBS_FILE: tests point it at a temp file so their jobs never land in the real one.
+const JOBS_FILE = process.env.JOBS_FILE || path.join(DIR, "jobs.json");
 let saveTimer = null;
 // The last shape each job was written to Postgres in. saveJobs() is called from
 // sixty-odd places, almost none of which know which job they touched, so rather
@@ -9694,7 +9697,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob, "onboarding-qa": runOnboardingQaJob };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) {
     console.error("job runner crashed:", e);
@@ -15071,7 +15074,7 @@ function writeEditReport(job) {
   return "/reports/" + job.draftId + ".html";
 }
 
-const JOB_TYPE_LABEL = { edit: "Edit", enrich: "Enrich", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "perform-pr": "Perform PR", "wireframe-audit": "Wireframe QA", "mockup-capture": "Mockup capture" };
+const JOB_TYPE_LABEL = { edit: "Edit", enrich: "Enrich", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "perform-pr": "Perform PR", "wireframe-audit": "Wireframe QA", "mockup-capture": "Mockup capture", "onboarding-qa": "Onboarding QA" };
 // ---- fallback report for any job type that doesn't build its own (SEO, restore,
 // enrich, wireframe-audit, pre-release, for now) — every job carries steps[],
 // payload, error and status regardless of type, which is enough to answer the same
@@ -18972,6 +18975,31 @@ const PRE_RELEASE_CHECKLIST = [
     labels: ["WooCommerce emails"], slugs: ["woo-emails"] },
 ].map((it) => ({ ...it, what: it.verify }));
 
+// ---- Onboarding QA checklist ---------------------------------------------------
+// A second TED task beside pre-release, one subtask per area (user, 2026-10-06):
+// Responsive, Images & Videos, Client Info Match, Forms & Interactive,
+// Walkthrough Videos. It reports only, and skips what the pre-release checks
+// already cover. The client's details come from the task description (lib/qa/intake).
+// Areas are added here as they are built.
+const ONBOARDING_QA_CHECKLIST = [
+  { key: "responsive", title: "Responsive - Phone, Tablet & Computer Layout Check",
+    task: "Check every page of the site looks right on phones, tablets and computers, at every common screen size.",
+    verify: "Every page is opened in a real browser and measured at ten screen widths: phones down to 320 px, tablets, computers up to 1,920 px, and one pixel either side of each of the site's own layout breakpoints (where layouts most often break). At each width: the page must not scroll sideways; no words may be cut off or sit on top of other words; on phones, text is at least 12 px and links and buttons at least 24 x 24 px (or spaced apart); the header stays on screen while scrolling. Headings shown on a computer but hidden on a phone are listed for a person to confirm. The phone menu is opened once per header design and must reach every link of the computer menu. Problems in the shared header, footer or a template are listed once. Each item names its screenshot, attached to this task, with the problem outlined in red.",
+    fix: "Nothing is changed automatically. A person fixes each item in Elementor's matching device view, following its Action." },
+  { key: "images", title: "Images & Videos - Right Picture, Watermark, Blur, Stretch, Crop & Video Check",
+    task: "Check every picture and video on the site looks right and belongs where it is, on a computer and on a phone.",
+    verify: "Every page is opened in a real browser on a computer (1440 px) and a phone (380 px). Measured: pictures stretched or squashed out of shape; small picture files shown big (they look soft); videos that do not load, have no fallback picture while loading, are stretched, or take more than 3 seconds to show at the top of a page; YouTube or Vimeo videos that are private or removed. Looked at by AI, which must say what each picture shows: each service page's own main picture is specific to that service (the team's medspa image rules - a picture that would fit any other service page is wrong); no watermark; no other business's name or logo; not blurry; no face or subject cut off by how it is framed on each screen. Each item shows the picture. File size, format and names are the pre-release Image Optimization check.",
+    fix: "Nothing is changed automatically. A person replaces or re-frames each picture listed, following its Action." },
+  { key: "forms", title: "Forms & Interactive - Contact Form, Floating Buttons, Accordions, Tabs, Sliders & Pop-ups Check",
+    task: "Check the contact form, the Growth99 floating buttons (Book Now, Contact, Reviews, chatbot, virtual consultation) and everything a visitor clicks to open or move works, on a computer and on a phone.",
+    verify: "Every page is opened in a real browser on a computer and on a phone. Nothing is ever sent: the check stops every outgoing form request inside the browser. Checked: 1) the Growth99 contact form loads, shows on both screens, fits its box (no cut-off fields), and refuses an empty submission with error messages; 2) every page carries the Growth99 business ID and script, all the same business, and the form belongs to that business; 3) the floating buttons show on both screens, and their settings allow both the beta and the live domain (a domain not on the list shows no buttons), with Book Now going to the confirmed booking link; 4) chatbot and virtual consultation are switched on (or listed for a person to confirm); 5) every accordion and tab opens its content, every slider's arrow moves it, every pop-up link opens its pop-up and the pop-up closes. Shared header, footer and template parts are tried once.",
+    fix: "Nothing is changed automatically. A person fixes each item listed, following its Action - form and floating-button settings are in the Growth99 app." },
+  { key: "client-info", title: "Client Info Match - Phone, Email, Address, Booking, Social, Services, Brand & CTA Check",
+    task: "Check the site uses the client details written in the Onboarding QA task description.",
+    verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products, plus the header, footer, pop-ups and Call Now button. It is compared with the task description: 1) the phone number and email are the confirmed ones, and no other number or email appears; 2) the confirmed address is on the site; 3) every Book / Schedule / Appointment button goes to the confirmed booking link; 4) social icons go to the client's own accounts; 5) every confirmed service has its own page, and every service page is a confirmed service; 6) brand names are written exactly as the trademark rules say (for example Botox®); 7) booking, call and contact buttons use the approved CTA wording. A detail missing from the task description is listed under Needs Verification instead of being guessed.",
+    fix: "Nothing is changed automatically. A person updates each item listed, following its Action. To check a missing detail, add it to the task description as 'Label: value' and run the QA again." },
+].map((it) => ({ ...it, what: it.verify }));
+
 // ---- phase 0: the client's current live site ---------------------------------
 // Their real site is the beta domain with the Growth99 staging label taken out:
 // brew-aesthetics.gogroth.com -> brew-aesthetics.com. Per product decision the
@@ -20276,6 +20304,379 @@ async function checkClickableContact(docs, betaUrl, getPage) {
   const order = { broken: 0, mismatch: 1, plain: 2 };
   const list = [...groups.values()].sort((a, b) => order[a.kind] - order[b.kind] || Number(b.at.some((x) => x.siteWide)) - Number(a.at.some((x) => x.siteWide)) || b.at.length - a.at.length);
   return { groups: list, counts, pagesChecked: checked, unread, links, docs: (docs || []).length };
+}
+
+// ---- Onboarding QA: client info match (report only) ---------------------------
+// The site against the details the client confirmed, as written in the
+// Onboarding QA task description (lib/qa/intake). The pre-release Business
+// Details check can only compare the site with itself - "two phone numbers,
+// which is right?" - because it has no trusted values. This one has them, so it
+// says which value is wrong and what it should be.
+//
+// Read off the rendered pages (readRenderedSite): every page, service page, blog
+// post and product, the header, footer, pop-ups, Call Now button and Rank Math's
+// business details listed once each. Nothing is changed.
+//
+// Business name spellings stay with the pre-release Business Details check
+// (user, 2026-10-06: QA skips what pre-release covers). Figma is used by the
+// Responsive check, not here.
+const QA_INTAKE = require("./lib/qa/intake");
+// The theme check's BOOKING_HOSTS, plus systems it does not list (Aesthetic Record's app.
+// domain is what prodteam links to).
+const QA_MORE_BOOKING_HOSTS = /(^|\.)(aestheticrecord\.com|blvd\.app|booker\.com|phorest\.com|meevo\.com|schedulicity\.com|setmore\.com|simplybook\.me|as\.me)$/i;
+const isBookingHost = (h) => QA_MORE_BOOKING_HOSTS.test(h) || BOOKING_HOSTS.some(([, re]) => re.test(h));
+// Words that ask to book. "Consultation" alone does not: "DEKA Consultation" is a
+// service's name (btyco.gogroth.com), "Request a consultation" is a booking.
+const BOOK_WORDS = /\b(book|booking|schedule|appointment|reserve)\b|\b(request|get|claim)\s+(a\s+|an\s+|your\s+)?(free\s+)?consult(ation)?\b/i;
+const CTA_FAMILIES = [["book", BOOK_WORDS], ["call", /\bcall\b/i], ["contact", /\b(contact|get in touch|reach out)\b/i]];
+// Accounts that are never the client's: the agency, the page builder, a theme shop.
+const NOT_CLIENT_SOCIAL = /^(growth99|growth99inc|elementor|envato|themeforest|wordpress|wpbeginner|facebook|instagram)$/i;
+
+// Every link in a stretch of HTML: address, the words on it, its attributes.
+function anchorsIn(html) {
+  const out = [];
+  for (const m of String(html || "").matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const attrs = m[1];
+    const href = ((attrs.match(/\bhref\s*=\s*["']([^"']*)["']/i) || [])[1] || "").replace(/&amp;/g, "&").trim();
+    const text = visibleText(m[2]).replace(/\s+/g, " ").trim() || ((attrs.match(/\baria-label\s*=\s*["']([^"']*)["']/i) || [])[1] || "").trim();
+    out.push({ href, text, attrs });
+  }
+  return out;
+}
+const ctaNorm = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+// A booking address as host + path + query, for "is this the confirmed link?".
+function bookingKey(u, origin) {
+  try {
+    const x = new URL(u, origin + "/");
+    return { host: x.hostname.toLowerCase().replace(/^www\./, ""), path: decodeURIComponent(x.pathname).toLowerCase().replace(/\/+$/, ""), params: x.searchParams, href: x.href };
+  } catch (_) { return null; }
+}
+// Same booking page: same host and path (a deeper path - one service's booking
+// page - counts), and every parameter the confirmed link carries.
+function sameBooking(site, conf) {
+  if (!site || !conf || site.host !== conf.host) return false;
+  if (site.path !== conf.path && !site.path.startsWith(conf.path + "/")) return false;
+  for (const [k, v] of conf.params) if (site.params.get(k) !== v) return false;
+  return true;
+}
+// A service name as words to compare: no ®, no "in Raleigh, NC", singular.
+const SVC_STOP = new Set(["and", "the", "of", "for", "with", "a", "an", "our", "service", "services", "treatment", "treatments"]);
+function serviceTokens(s) {
+  return String(s || "").replace(/[®™]/g, "").replace(/\s+(in|near)\s+.+$/i, "").toLowerCase().replace(/&/g, " ")
+    .split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !SVC_STOP.has(w)).map((w) => (w.length > 3 && /[^s]s$/.test(w) ? w.slice(0, -1) : w));
+}
+function serviceMatches(a, b) {
+  const A = serviceTokens(a), B = new Set(serviceTokens(b));
+  if (!A.length || !B.size) return false;
+  return A.every((w) => B.has(w)) || [...B].every((w) => A.includes(w));
+}
+// The services a page lists ("List all out from below page <treatments page>"):
+// its links to the site's own pages, by their words - the treatments page links
+// each service card. With no such links, its sub-headings. Each comes back as
+// { name, path } - path is the page the card opens ("" for a heading), so a
+// card that opens another service's page can be told apart from a missing one.
+function listedServices(html, pageUrl) {
+  let body = String(html || "").replace(/<head\b[\s\S]*?<\/head>/i, " ");
+  for (const c of siteWideRegions(body)) if (!c.keep) body = body.replace(c.html, " ");
+  let here;
+  try { here = new URL(pageUrl); } catch (_) { return []; }
+  const host = here.hostname.replace(/^www\./, ""), self = here.pathname.replace(/\/+$/, "");
+  const tidy = (t) => t.replace(/\s+/g, " ").replace(/\s+([®™])/g, "$1").trim();
+  const out = [];
+  const add = (name, path) => { if (!out.some((x) => x.name === name)) out.push({ name, path }); };
+  for (const a of anchorsIn(body)) {
+    if (!a.text || /^(tel|mailto|sms):|^#|^javascript:/i.test(a.href)) continue;
+    let u;
+    try { u = new URL(a.href, pageUrl); } catch (_) { continue; }
+    if (u.hostname.replace(/^www\./, "") !== host || u.pathname.replace(/\/+$/, "") === self) continue;
+    if (a.text.split(/\s+/).length > 8 || BOOK_WORDS.test(a.text) || CTA_WORDS.test(a.text) || /^(read|learn|view|see|explore|discover)\b|\bmore\b|skip to/i.test(a.text)) continue;
+    add(tidy(a.text), u.pathname.replace(/\/+$/, "") + "/");
+  }
+  if (!out.length) {
+    for (const m of body.matchAll(/<h([2-4])\b[^>]*>([\s\S]*?)<\/h\1>/gi)) {
+      const t = tidy(visibleText(m[2]));
+      if (t && t.split(/\s+/).length <= 8 && !BOOK_WORDS.test(t)) add(t, "");
+    }
+  }
+  return out;
+}
+// An approved CTA written as a pattern: "Book + Service name for service page",
+// "Book <service name>", "Book [Service]". Returns null for plain wording.
+function ctaTemplate(c) {
+  const servicePages = /\s+(for|on)\s+(the\s+|each\s+|a\s+|every\s+)?service\s+pages?\s*$/i;
+  const core = String(c).replace(servicePages, "").trim();
+  const m = core.match(/^(.*?)\s*\+?\s*[<[{]?\s*service(?:\s+name)?\s*[>\]}]?\s*\+?\s*(.*)$/i);
+  if (!m || !/\+|[<[{]|service\s+name/i.test(core)) return null;
+  return { text: c, before: ctaNorm(m[1]), after: ctaNorm(m[2]), servicePages: servicePages.test(c),
+    show: `"${[m[1].trim(), "<service name>", m[2].trim()].filter(Boolean).join(" ")}"${servicePages.test(c) ? " on service pages" : ""}` };
+}
+
+// info: lib/qa/intake parseClientInfo(). Resolves to { items, passed, missing, ... }
+// where each item is { level: 1 must fix | 2 should fix | 3 needs verification,
+// area, name, at: [{ label, url, siteWide, near }], action }.
+async function checkClientInfo(docs, betaUrl, info, opts = {}) {
+  const site = await readRenderedSite(docs, betaUrl, opts.getPage);
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const siteHost = (() => { try { return new URL(origin).hostname.toLowerCase().replace(/^www\./, ""); } catch (_) { return ""; } })();
+  const f = { ...info.fields }, missing = new Set(info.missing);
+  // minor: lines counted, not listed (MINOR POLISH, like the pre-release content check).
+  // sources: where a list came from when the description pointed at a page.
+  const out = { items: [], passed: [], minor: [], sources: [], missing: info.missing.filter((k) => k !== "figma" && k !== "name" && k !== "businessId"), labels: info.labels,
+    counts: site.counts, pagesChecked: site.pagesChecked, unread: site.unread, docs: (docs || []).length };
+  const item = (level, area, name, at, action) => out.items.push({ level, area, name, at: at || [], action });
+  // Services and brand names given as a page to read: read it now. Brand names
+  // are the marked ones (Botox®, SkinVive™) in the services it lists.
+  for (const key of ["services", "trademark"]) {
+    const links = (info.fromPage || {})[key] || [];
+    if (!links.length) continue;
+    const listed = [];
+    for (const u of links) {
+      const html = await (opts.getPage ? opts.getPage(u) : fetch(u, { redirect: "follow", headers: { "User-Agent": "G99PerformPR/1.0" }, signal: AbortSignal.timeout(20000) })
+        .then((r) => (r.ok ? r.text() : null)).catch(() => null));
+      if (html) listed.push(...listedServices(html, u).map((x) => ({ ...x, from: u })));
+      else item(3, key, `The page the task description points to could not be opened: ${u}`, [], `Open it and check the ${key === "services" ? "services" : "brand names"} by hand, or list them in the task description.`);
+    }
+    const names = [...new Set(listed.map((x) => x.name))];
+    f[key] = key === "services" ? names : names.filter((n) => /[®™]/.test(n));
+    if (key === "services") f.serviceLinks = listed;
+    if (!f[key].length) { missing.add(key); continue; }
+    out.sources.push(key === "services" ? `Services: ${plural(f[key].length, "service")} listed on ${links.join(", ")}` : `Brand names: the marked names (® ™) in the services listed on ${links.join(", ")}`);
+  }
+  const place = (p, near) => ({ label: p.label, url: p.url, siteWide: !!p.siteWide, kind: p.kind, near: near || "" });
+  const addTo = (map, key, init, pl) => {
+    if (!map.has(key)) map.set(key, { ...init, at: [], count: 0 });
+    const g = map.get(key);
+    g.count++;
+    if (!g.at.some((x) => x.label === pl.label)) g.at.push(pl);
+    return g;
+  };
+  const texts = site.parts.map((p) => ({ p, text: visibleText(p.html) }));
+
+  // Phone, email, address.
+  const values = { phones: new Map(), emails: new Map(), addresses: new Map() };
+  for (const p of site.parts) {
+    const found = identityIn(p.html, null);
+    for (const kind of ["phones", "emails", "addresses"]) for (const v of found[kind]) addTo(values[kind], v.key, { shown: v.shown }, place(p, v.near));
+  }
+  for (const [kind, key, noun, fmt] of [["phones", "phone", "phone number", fmtPhone], ["emails", "email", "email address", (e) => e]]) {
+    if (missing.has(key)) continue;
+    const conf = new Set(f[key]);
+    const onSite = f[key].filter((v) => values[kind].has(v));
+    for (const v of f[key]) if (!values[kind].has(v)) item(1, key, `Confirmed ${noun} not on the site: ${fmt(v)}`, [], `Add ${fmt(v)} to the header, footer and contact page${key === "phone" ? " as a call link" : ""}.`);
+    for (const [v, g] of values[kind]) {
+      if (conf.has(v)) continue;
+      item(onSite.length ? 2 : 1, key, `${noun[0].toUpperCase() + noun.slice(1)} not in the task description: ${g.shown}`, g.at, onSite.length
+        ? `Confirm ${g.shown} belongs to the client${key === "phone" ? " (for example a text line or fax)" : ""}; if not, replace it with ${fmt(f[key][0])}.`
+        : `Replace it with ${fmt(f[key][0])}.`);
+    }
+    if (onSite.length === f[key].length && [...values[kind].keys()].every((v) => conf.has(v))) out.passed.push(`${noun[0].toUpperCase() + noun.slice(1)}: ${f[key].map(fmt).join(", ")} - the only ${noun}${f[key].length > 1 ? "s" : ""} on the site`);
+  }
+  if (!missing.has("address")) {
+    // House number + ZIP: the two parts every way of writing an address keeps.
+    const confKeys = [];
+    for (const a of f.address) {
+      const num = (a.match(/\b(\d{2,6})\b/) || [])[1], zip = (a.match(/\b(\d{5})(?:-\d{4})?\b(?!.*\b\d{5}\b)/) || [])[1];
+      if (!num || !zip) { item(3, "address", `Address could not be read: "${a}"`, [], "Write the address with its house number and ZIP code in the task description (e.g. 1110 Mercantile Dr, Raleigh, NC 27603)."); continue; }
+      confKeys.push(`${num}|${zip}`);
+      const near = new RegExp(`\\b${num}\\b[\\s\\S]{0,160}?\\b${zip}\\b`);
+      const at = texts.filter((t) => near.test(t.text)).map((t) => place(t.p));
+      if (!at.length) item(1, "address", `Confirmed address not on the site: ${a}`, [], "Add the address to the footer and contact page.");
+      else out.passed.push(`Address: ${a} - on ${at.length === 1 ? at[0].label : plural(at.length, "page")}`);
+    }
+    for (const [k, g] of values.addresses) if (!confKeys.includes(k)) item(2, "address", `Address not in the task description: ${g.shown}`, g.at, "Confirm this address is one of the client's locations; if not, replace or remove it.");
+  }
+
+  // Booking: every Book / Schedule / Appointment link and every link to a booking system.
+  {
+    const confs = (f.booking || []).map((u) => bookingKey(u, origin)).filter(Boolean);
+    const wrong = new Map(), viaPage = new Map();
+    let ok = 0, popups = 0, total = 0;
+    const pageByPath = new Map(site.parts.filter((p) => !p.siteWide).map((p) => [new URL(p.url).pathname.replace(/\/+$/, ""), p]));
+    for (const p of site.parts) for (const a of anchorsIn(p.html)) {
+      if (/^(tel|mailto|sms):/i.test(a.href)) continue;
+      const k = a.href && !/^(#|javascript:)/i.test(a.href) ? bookingKey(a.href, origin) : null;
+      const byHost = k && k.host !== siteHost && isBookingHost(k.host);
+      const byWords = a.text && a.text.split(/\s+/).length <= 6 && BOOK_WORDS.test(a.text);
+      if (!byHost && !byWords) continue;
+      total++;
+      const pl = place(p, a.text);
+      if (!k) { popups++; continue; }   // opens a pop-up (Boulevard, Elementor) - nothing to compare
+      if (!confs.length) continue;
+      if (confs.some((c) => sameBooking(k, c))) { ok++; continue; }
+      if (k.host !== siteHost) { addTo(wrong, k.href, { href: k.href }, pl); continue; }
+      // A button to the site's own page: fine when that page carries the booking link.
+      const target = pageByPath.get(k.path) || [...pageByPath.entries()].find(([pp]) => pp.toLowerCase() === k.path)?.[1];
+      const carries = target && confs.some((c) => new RegExp(`(href|src)\\s*=\\s*["'][^"']*${(c.host + c.path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(target.body || target.html));
+      if (carries) { ok++; continue; }
+      addTo(viaPage, k.href, { href: k.href, page: target ? target.label : "" }, pl);
+    }
+    if (missing.has("booking")) {
+      if (total) out.items.push({ level: 3, area: "booking", name: `${plural(total, "booking button")} not compared - no booking link in the task description`, at: [], action: "Add 'Booking Link: <link>' to the task description to check them." });
+    } else {
+      for (const g of wrong.values()) item(1, "booking", `Booking button goes to a different booking link: ${g.href}`, g.at, `Point it to ${f.booking[0]}.`);
+      for (const g of viaPage.values()) item(3, "booking", `Booking button opens ${g.page || "a page"} (${g.href}), which does not show the booking link`, g.at, `Confirm this is intended; if not, point it to ${f.booking[0]}.`);
+      if (!ok && !wrong.size) item(1, "booking", `The confirmed booking link is not used on the site: ${f.booking[0]}`, [], "Point the Book / Schedule buttons to it.");
+      if (ok && !wrong.size && !viaPage.size) out.passed.push(`Booking: all ${plural(ok, "booking button")} go to ${f.booking[0]}${popups ? ` (${popups} more open a booking pop-up)` : ""}`);
+      else if (popups) out.passed.push(`Booking: ${plural(popups, "button")} open a booking pop-up - not compared`);
+    }
+  }
+
+  // Social links.
+  {
+    const conf = f.social || [];
+    const groups = new Map();
+    for (const p of site.parts) for (const a of anchorsIn(p.html)) {
+      const s = QA_INTAKE.socialFromUrl(a.href);
+      if (!s || s.share) continue;
+      addTo(groups, `${s.platform}|${s.handle}`, { ...s }, place(p));
+    }
+    const name = (pf) => ({ x: "X (Twitter)", youtube: "YouTube", tiktok: "TikTok", linkedin: "LinkedIn" }[pf] || pf[0].toUpperCase() + pf.slice(1));
+    const okSet = new Map();   // "platform|handle" -> the link as the site has it
+    for (const g of groups.values()) {
+      const confFor = conf.filter((c) => c.platform === g.platform);
+      const matches = conf.some((c) => c.handle === g.handle && (!c.platform || c.platform === g.platform));
+      if (!g.handle) item(1, "social", `${name(g.platform)} link goes to ${name(g.platform)}'s home page, not the client's account: ${g.url}`, g.at, missing.has("social") ? "Point it to the client's account." : `Point it to ${(confFor[0] && (confFor[0].url || "@" + confFor[0].handle)) || "the client's account"}.`);
+      else if (NOT_CLIENT_SOCIAL.test(g.handle) && !matches) item(1, "social", `${name(g.platform)} link goes to "${g.handle}", not the client: ${g.url}`, g.at, `Point it to ${(confFor[0] && (confFor[0].url || "@" + confFor[0].handle)) || "the client's account"}.`);
+      else if (missing.has("social")) continue;
+      else if (matches) okSet.set(`${g.platform}|${g.handle}`, g.url);
+      else if (confFor.length) item(1, "social", `${name(g.platform)} link goes to a different account: @${g.handle}`, g.at, `Point it to ${confFor[0].url || "@" + confFor[0].handle}.`);
+      else item(3, "social", `${name(g.platform)} account not in the task description: @${g.handle} (${g.url})`, g.at, "Confirm it is the client's account; if not, remove the link.");
+    }
+    if (missing.has("social")) {
+      const accounts = [...groups.values()].filter((g) => g.handle && !NOT_CLIENT_SOCIAL.test(g.handle));
+      if (accounts.length) out.items.push({ level: 3, area: "social", name: `Social links not compared - none in the task description. The site links to: ${accounts.map((g) => `${name(g.platform)} ${g.url}`).join(", ")}`, at: [], action: "Confirm these are the client's accounts, or add 'Social Media Links:' to the task description." });
+    } else {
+      for (const c of conf) {
+        const found = [...groups.values()].some((g) => g.handle === c.handle && (!c.platform || g.platform === c.platform));
+        if (!found) item(2, "social", `Confirmed ${c.platform ? name(c.platform) + " " : ""}account not linked on the site: ${c.url || "@" + c.handle}`, [], "Add it to the social icons in the header or footer.");
+      }
+      if (okSet.size && !out.items.some((i) => i.area === "social")) out.passed.push(`Social links: ${[...okSet].map(([k, url]) => `${name(k.split("|")[0])} ${url.split("?")[0]}`).join(", ")}`);
+    }
+  }
+
+  // Services: each confirmed service has its own page; each service page is a confirmed service.
+  if (!missing.has("services")) {
+    const titled = site.parts.filter((p) => !p.siteWide && (p.kind === "service" || p.kind === "page"));
+    const svcPages = site.parts.filter((p) => p.kind === "service");
+    const used = new Set();
+    let withPage = 0;
+    const pathOf = (u) => { try { return new URL(u).pathname.replace(/\/+$/, "") + "/"; } catch (_) { return ""; } };
+    for (const s of f.services) {
+      const pages = titled.filter((p) => serviceMatches(s, p.label));
+      pages.forEach((p) => used.add(p.url));
+      // Read from a services page: the card's own link is the page it means. A
+      // card titled one service that opens another's page is a question for a person.
+      const card = (f.serviceLinks || []).find((x) => x.name === s && x.path);
+      const opened = card && site.parts.find((p) => !p.siteWide && pathOf(p.url) === card.path);
+      if (opened) {
+        used.add(opened.url);
+        if (!serviceMatches(s, opened.label)) item(3, "services", `"${s}" on ${card.from} opens a different service's page: ${opened.label}`, [place(opened)], `Confirm the card's title and link: give it the right page, or the right title.`);
+      }
+      if (pages.length || opened) { withPage++; continue; }
+      const phrase = s.replace(/[®™]/g, "").toLowerCase().trim();
+      const mentions = texts.filter((t) => t.text.toLowerCase().includes(phrase)).map((t) => place(t.p));
+      // Where it is mentioned is evidence, not a to-do: website and service pages
+      // are listed, blog posts and products only counted.
+      const shown = mentions.filter((m) => m.siteWide || m.kind === "page" || m.kind === "service");
+      const posts = mentions.filter((m) => m.kind === "blog").length, products = mentions.filter((m) => m.kind === "product").length;
+      const elsewhere = [posts ? plural(posts, "blog post") : "", products ? plural(products, "product") : ""].filter(Boolean).join(" and ");
+      if (mentions.length) item(3, "services", `No own page for ${s} - mentioned on ${[shown.length ? plural(shown.length, "page") : "", elsewhere].filter(Boolean).join(" and ")}`, shown, `Confirm ${s} needs its own service page; if so, add it.`);
+      else item(2, "services", `Service not on the site: ${s}`, [], `Add ${s} (a service page, and a line on the services page), or confirm with the client it is no longer offered.`);
+    }
+    const extra = svcPages.filter((p) => !used.has(p.url) && !f.services.some((s) => serviceMatches(s, p.label)));
+    if (extra.length) item(3, "services", `${plural(extra.length, "service page")} not in the task description's services list`, extra.map((p) => place(p)), "Confirm each is a service the client offers; if not, unpublish it.");
+    if (withPage === f.services.length && !extra.length) out.passed.push(`Services: all ${plural(f.services.length, "service")} have a page`);
+  }
+
+  // Trademark / brand naming: each term written exactly, with its symbol.
+  if (!missing.has("trademark") && f.trademark.length) {
+    const { terms: all, unread } = QA_INTAKE.trademarkTerms(f.trademark);
+    // One term once: "BBL® HEROic™ + Moxi®" and "Moxi® Laser Skin Rejuvenation" both name Moxi®.
+    const terms = all.filter((t, i) => all.findIndex((x) => x.term === t.term) === i);
+    for (const r of unread) item(3, "trademark", `Brand rule to check by hand: "${r}"`, [], "Check this rule on the pages by hand - it could not be turned into a word to search for.");
+    for (const t of terms) {
+      const bits = t.base.split(/(?<=[a-z])(?=[A-Z])|\s+/).filter(Boolean).map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      const re = new RegExp(`\\b${bits.join("[\\s-]?")}\\b(\\s?(®|™|\\(R\\)|\\(TM\\)))?`, "gi");
+      const spelled = new Map();
+      // The symbol, per page: a page that never carries it is listed; a page
+      // where only some mentions lack it is counted (style varies - first
+      // mention only, headings without - and the rule rarely says which).
+      const never = [], some = [];
+      let right = 0, someTimes = 0, neverTimes = 0;
+      for (const { p, text } of texts) {
+        let marked = 0, bare = 0, firstBare = "";
+        for (const m of `${text}\n${p.title || ""}`.matchAll(re)) {
+          const word = m[0].replace(/\s?(®|™|\(R\)|\(TM\))$/i, "");
+          const exact = word === t.base || word === t.base.toUpperCase();
+          const markOk = !t.mark || (m[2] && m[2].replace(/\(R\)/i, "®").replace(/\(TM\)/i, "™") === t.mark);
+          const near = around(text, Math.max(0, m.index), m[0].length);
+          if (!exact) addTo(spelled, word, { shown: word }, place(p, near));
+          else if (!markOk) { bare++; if (!firstBare) firstBare = near; }
+          else { marked++; right++; }
+        }
+        if (bare && !marked) { never.push(place(p, firstBare)); neverTimes += bare; }
+        else if (bare) { some.push(p); someTimes += bare; }
+      }
+      for (const g of spelled.values()) item(2, "trademark", `"${g.shown}" should be written "${t.term}" (${plural(g.count, "time")})`, g.at, `Change it to ${t.term}.`);
+      if (never.length) item(2, "trademark", `${t.base} never written with ${t.mark} on ${plural(never.length, "page")} (${plural(neverTimes, "mention")})`, never, `Write it as ${t.term}, as the brand rule in the task description asks.`);
+      if (some.length) out.minor.push(`${t.base}: ${plural(someTimes, "mention")} without ${t.mark} on ${plural(some.length, "page")} where other mentions have it`);
+      if (!spelled.size && !never.length && !some.length && right) out.passed.push(`Brand naming: ${t.term} written correctly ${plural(right, "time")}`);
+    }
+  }
+
+  // Approved CTA wording: buttons of the same kind (book / call / contact) use it.
+  if (!missing.has("cta")) {
+    const tpls = f.cta.map(ctaTemplate).filter(Boolean);
+    const approved = new Set(f.cta.filter((c) => !ctaTemplate(c)).map(ctaNorm));
+    const families = new Set(f.cta.flatMap((c) => CTA_FAMILIES.filter(([, re]) => re.test(c)).map(([k]) => k)));
+    // "Book + Service name": the button on a service page names that page's
+    // service. A trailing "Now"/"Today" is accepted when the pattern ends at the
+    // name ("Book BOTOX® Now" on the Botox page).
+    const fitsTemplate = (text, p) => !p.siteWide && tpls.some((t) => {
+      if (t.servicePages && p.kind !== "service") return false;
+      const n = ctaNorm(text);
+      if (t.before && !n.startsWith(t.before + " ")) return false;
+      let rest = t.before ? n.slice(t.before.length + 1) : n;
+      if (t.after) { if (!rest.endsWith(" " + t.after)) return false; rest = rest.slice(0, -(t.after.length + 1)); }
+      else rest = rest.replace(/\s+(now|today)$/, "");
+      return !!rest && serviceMatches(rest, p.label);
+    });
+    const off = new Map();
+    let ok = 0;
+    // Buttons on website and service pages, the header, footer and pop-ups. A
+    // link inside a blog post's text ("book your consultation today") is part of
+    // a sentence, and a shop's "Pre-book" button is WooCommerce's, not a CTA.
+    for (const p of site.parts.filter((x) => x.siteWide || x.kind === "page" || x.kind === "service")) for (const a of anchorsIn(p.html)) {
+      if (!a.text || a.text.split(/\s+/).length > 6) continue;
+      if (!/elementor-button|\bbtn\b|\bbutton\b/i.test(a.attrs)) continue;
+      const fam = CTA_FAMILIES.find(([, re]) => re.test(a.text));
+      if (!fam || !families.has(fam[0])) continue;
+      if (approved.has(ctaNorm(a.text)) || fitsTemplate(a.text, p)) { ok++; continue; }
+      // "Book BOTOX® Now" on the Botox page and "Book Kybella® Now" on the Kybella
+      // page are one wording, "Book <service name> Now": one item, every page listed.
+      let shown = a.text;
+      const svc = !p.siteWide && String(p.label || "").replace(/\s+(in|near)\s+.+$/i, "").trim();
+      if (svc && svc.length > 2 && a.text.toLowerCase().includes(svc.toLowerCase())) {
+        const at = a.text.toLowerCase().indexOf(svc.toLowerCase());
+        shown = a.text.slice(0, at) + "<service name>" + a.text.slice(at + svc.length);
+      }
+      addTo(off, ctaNorm(shown.replace("<service name>", "service_name")), { shown }, place(p));
+    }
+    const want = (fam) => f.cta.filter((c) => CTA_FAMILIES.find(([k]) => k === fam)[1].test(c)).map((c) => (ctaTemplate(c) || {}).show || `"${c}"`).join(" or ");
+    for (const g of off.values()) {
+      const fam = CTA_FAMILIES.find(([, re]) => re.test(g.shown))[0];
+      item(2, "cta", `Button says "${g.shown}" - approved wording is ${want(fam)} (${plural(g.count, "button")})`, g.at, `Change the button text to ${want(fam)}.`);
+    }
+    if (ok && !off.size) out.passed.push(`CTA wording: all ${plural(ok, "button")} use the approved wording`);
+  }
+
+  // Business name: the pre-release Business Details check compares the site with
+  // the TED client name. Say so when the task description names it differently.
+  if (f.name && opts.tedClientName && f.name.trim().toLowerCase() !== String(opts.tedClientName).trim().toLowerCase()) {
+    item(3, "name", `The business name in the task description ("${f.name}") is not the TED client name ("${opts.tedClientName}")`, [], `Confirm the right name. The pre-release Business Details check compares the site with "${opts.tedClientName}".`);
+  }
+  out.items.sort((a, b) => a.level - b.level);
+  return out;
 }
 
 // ---- spelling & content: report only -----------------------------------------
@@ -24751,6 +25152,820 @@ const CHECK_FINDING_TASKS = {
   "Page audit": ["page-audit"], "PageSpeed": ["pagespeed"],
 };
 // The report for one checklist line.
+// The client info check: MUST FIX, SHOULD FIX and NEEDS VERIFICATION, one block
+// per problem with every place it appears and an Action; what matched is one
+// line each under Passed. Details missing from the task description come last.
+function clientInfoItemReport(job, item, verdict) {
+  const c = job.clientInfoCheck || { items: [], passed: [], missing: [], counts: {}, unread: [] };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  const where = AREAS.map(([k, l]) => `${l} (${(c.counts || {})[k] || 0})`).join(", ");
+  const at = (n) => c.items.filter((i) => i.level === n);
+  const ASK = { phone: "Contact Number", email: "Email Address", address: "Business Address", booking: "Booking Link", social: "Social Media Links", services: "Services/Treatments", trademark: "Trademark / Brand Naming", cta: "Approved CTA" };
+  const notGiven = (c.missing || []).filter((k) => ASK[k]);
+  const count = (n) => at(n).length + (n === 3 ? notGiven.length : 0);
+  const intro = [
+    `We compared the header, footer, pop-ups and ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - with the client details in the Onboarding QA task description.`,
+    `Must fix before launch: ${count(1) ? plural(count(1), "item") : "nothing"}. Should fix: ${count(2) ? plural(count(2), "item") : "nothing"}. Needs verification: ${count(3) ? plural(count(3), "item") : "nothing"}.${(c.minor || []).length ? " Minor polish: counted at the end." : ""}`,
+    "The business name spelling is checked by the pre-release Business Details check.",
+    ...(c.sources || []).map((s) => `Read from the page the task description points to - ${s}.`),
+  ];
+  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
+  const placeLine = (p) => (p.siteWide ? `${p.label} (${everyWhat(p.label)})` : `${p.label} - ${p.url}`) + (p.near && !/^Google business details/.test(p.label) ? ` - "${p.near}"` : "");
+  const blocks = [];
+  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
+    if (!count(n)) continue;
+    blocks.push({ head: true, name: `${word} (${count(n)})`, lines: [] });
+    for (const i of at(n)) blocks.push({ name: i.name, lines: [...i.at.map(placeLine), `Action: ${i.action}`] });
+    if (n === 3) for (const k of notGiven) blocks.push({ name: `${ASK[k]} - not in the task description`, lines: [`Action: Add a line "${ASK[k]}: ..." to the Onboarding QA task description so this can be checked.`] });
+  }
+  if ((c.minor || []).length) {
+    blocks.push({ head: true, name: "MINOR POLISH (counts only)", lines: [] });
+    blocks.push({ name: "Not listed one by one: fix them when the page is next edited.", lines: c.minor });
+  }
+  if ((c.passed || []).length) blocks.push({ name: `Passed (${c.passed.length})`, lines: c.passed });
+  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: Open these pages and compare them with the task description by hand."] });
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  const stamp = runStamp(job);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) {
+    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
+    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
+  }
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+const clientInfoVerdict = (c) => (c.items.length || (c.missing || []).length ? "Needs attention" : "Pass");
+
+// ---- Onboarding QA: responsive (report only) ----------------------------------
+// lib/qa/responsive measures every page at every width; this turns its findings
+// into the Must / Should / Needs verification items the comment lists.
+const QA_RESPONSIVE = require("./lib/qa/responsive");
+async function checkResponsive(docs, betaUrl, opts = {}) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
+  const r = await QA_RESPONSIVE.runResponsive({ pages, concurrency: opts.concurrency, shots: opts.shots, onProgress: opts.onProgress });
+  return { ...r, items: responsiveItems(r), counts: (docs || []).reduce((m, d) => ((m[d.kind] = (m[d.kind] || 0) + 1), m), {}) };
+}
+// Widths people actually use; a problem only at 320 px or one pixel past a
+// breakpoint is real but rarer, so it is Should fix rather than Must fix.
+const COMMON_WIDTHS = new Set([380, 440, 768, 1320, 1440]);
+const DEVICE_WORD = { phone: "phones", tablet: "tablets", desktop: "computers" };
+// Words past their box, by what the visitor sees (lib/qa/responsive spillShows).
+const HOW_ORDER = ["next item", "floating buttons", "off-centre"];
+const CUT_HOW = {
+  "next item": "Words stick out of their box onto the next item",
+  "floating buttons": "Words stick out of their box and go under the floating buttons",
+  "off-centre": "Words stick out of their box, so the text is not centred",
+};
+function responsiveItems(r) {
+  const items = [];
+  const elText = (el, ids2) => {
+    if (!el) return "";
+    const what = el.widget ? `${el.widget.replace(/[._-]/g, " ")} widget` : `<${el.tag}>`;
+    const ids = ids2 && ids2.length > 1 ? ` (Elementor element ${ids2.map((x) => `${x.id} on ${x.page}`).join(", ")})` : el.id ? ` (Elementor element ${el.id})` : "";
+    return `${el.text ? `"${el.text}" - ` : ""}${what}${ids}`;
+  };
+  // The same element and problem at several widths and devices is one item - and
+  // so is the same Elementor element on many pages: a page copied 30 times (each
+  // team member's page) keeps its element ids, so its one problem is one item.
+  const merged = new Map();
+  // Words that push the page sideways are said once, in the sideways item (the
+  // user: "Page scrolls sideways but also the text is overflowing" - one problem).
+  const sideAt = new Set();
+  // Per page: a template element is on many pages (btyco's product title), and one
+  // page's sideways scroll must not hide another page's item.
+  for (const f of r.findings || []) if (f.type === "sidescroll") for (const el of [f.el, ...(f.others || [])]) if (el && el.id) for (const w of f.widths) for (const p of f.pages) sideAt.add(`${el.id}|${w}|${p.url}`);
+  const findings = [];
+  for (const f of r.findings || []) {
+    if (f.type !== "cut" || !f.el || !f.el.id) { findings.push(f); continue; }
+    const widths = f.widths.filter((w) => !f.pages.every((p) => sideAt.has(`${f.el.id}|${w}|${p.url}`)));
+    if (widths.length) findings.push({ ...f, widths });
+  }
+  for (const f of findings) {
+    const byId = f.el && f.el.id;
+    const key = [f.type, byId ? "" : f.where.key, byId || "", byId || f.where.siteWide ? "" : f.el && f.el.text, f.other ? f.other.id || f.other.text : "", f.why || ""].join("|");
+    if (!merged.has(key)) merged.set(key, { ...f, seen: [], pages: [] });
+    const m = merged.get(key);
+    m.seen.push({ device: f.device, widths: f.widths });
+    for (const p of f.pages) if (!m.pages.some((x) => x.url === p.url)) m.pages.push(p);
+    m.shot = m.shot || f.shot;
+    m.maxOver = Math.max(m.maxOver || 0, f.maxOver || 0);
+    m.words = m.words || f.words;
+    m.negMargin = Math.max(m.negMargin || 0, f.negMargin || 0);
+    if (f.wide && (!m.wide || f.wide.box > m.wide.box)) m.wide = f.wide;
+    if (f.how && (!m.how || HOW_ORDER.indexOf(f.how) < HOW_ORDER.indexOf(m.how))) m.how = f.how;
+    if (f.el && f.el.id && !(m.ids || []).some((x) => x.id === f.el.id)) m.ids = [...(m.ids || []), { id: f.el.id, page: (f.pages[0] || {}).label || "" }];
+  }
+  // The same card built separately on two pages (btyco's SkinPen flip box on Laser
+  // and on Treatments: same words, its own element id on each) is one item too.
+  const sameLook = new Map();
+  for (const [k, m] of merged) {
+    if (!/^(sidescroll|cut)$/.test(m.type) || m.where.siteWide || !m.el || String(m.el.text || "").length < 6) continue;
+    const g = [m.type, m.el.widget || m.el.tag, m.el.text, m.why || ""].join("|");
+    if (!sameLook.has(g)) { sameLook.set(g, k); continue; }
+    const first = merged.get(sameLook.get(g));
+    for (const p of m.pages) if (!first.pages.some((x) => x.url === p.url)) first.pages.push(p);
+    for (const x of m.ids || []) if (!(first.ids || []).some((y) => y.id === x.id)) first.ids = [...(first.ids || []), x];
+    first.seen.push(...m.seen);
+    first.shot = first.shot || m.shot;
+    first.maxOver = Math.max(first.maxOver || 0, m.maxOver || 0);
+    first.words = first.words || m.words;
+    first.negMargin = Math.max(first.negMargin || 0, m.negMargin || 0);
+    if (m.how && (!first.how || HOW_ORDER.indexOf(m.how) < HOW_ORDER.indexOf(first.how))) first.how = m.how;
+    merged.delete(k);
+  }
+  // Words cut off in several widgets of the same kind on the same page (13 brand
+  // cards on the Shop page) are one item listing each.
+  const cutGroups = new Map();
+  for (const [k, m] of merged) {
+    if (m.type !== "cut" || m.where.siteWide) continue;
+    const g = `${m.pages.map((p) => p.url).sort().join(",")}|${(m.el && m.el.widget) || ""}|${m.why}|${m.how || ""}`;
+    if (!cutGroups.has(g)) cutGroups.set(g, []);
+    cutGroups.get(g).push(k);
+  }
+  for (const keys of cutGroups.values()) {
+    if (keys.length < 2) continue;
+    const first = merged.get(keys[0]);
+    for (const k of keys.slice(1)) {
+      const m = merged.get(k);
+      first.also = [...(first.also || []), m.el];
+      for (const s of m.seen) first.seen.push(s);
+      first.shot = first.shot || m.shot;
+      merged.delete(k);
+    }
+    // One "Seen at" line per device, widths combined.
+    const byDev = new Map();
+    for (const s of first.seen) byDev.set(s.device, [...new Set([...(byDev.get(s.device) || []), ...s.widths])].sort((a, b) => a - b));
+    first.seen = [...byDev].map(([device, widths]) => ({ device, widths }));
+  }
+  for (const m of merged.values()) {
+    // One "Seen at" entry per device, widths combined (the same element on many pages).
+    const byDevice = new Map();
+    for (const s of m.seen) byDevice.set(s.device, [...new Set([...(byDevice.get(s.device) || []), ...s.widths])].sort((a, b) => a - b));
+    const ORDER = { phone: 0, tablet: 1, desktop: 2 };
+    m.seen = [...byDevice].sort((a, b) => ORDER[a[0]] - ORDER[b[0]]).map(([device, widths]) => ({ device, widths }));
+    const widths = m.seen.flatMap((s) => s.widths);
+    const seenAt = m.seen.map((s) => `${DEVICE_WORD[s.device]} ${s.widths.join(", ")} px`).join("; ");
+    const devices = [...new Set(m.seen.map((s) => s.device))];
+    const view = devices.map((d) => ({ phone: "Mobile", tablet: "Tablet", desktop: "Desktop" }[d])).join(" and ");
+    // A product / blog template element: each page was checked on its own (its own
+    // title), and they are one item here - one fix in the template - listing every
+    // page it showed on (user, 2026-10-07: 9 product-title items were noise).
+    const tpl = m.where.siteWide && /template/i.test(m.where.label);
+    if (tpl && m.pages.length > 1 && m.el) m.el = { ...m.el, text: "" };
+    const where = tpl && m.pages.length <= 10 ? [{ label: `${m.where.label}, on ${plural(m.pages.length, "page")}:`, url: "", heading: true }, ...m.pages.map((p) => ({ label: p.label, url: p.url }))]
+      : m.where.siteWide ? [{ label: m.where.label, url: "", siteWide: true, pages: m.pages.length, example: m.pages[0] }] : m.pages;
+    const common = widths.some((w) => COMMON_WIDTHS.has(w));
+    const base = { at: where, seenAt, shot: m.shot, element: elText(m.el, m.ids) };
+    const on = devices.map((d) => DEVICE_WORD[d]).join(" and ");
+    const px = m.maxOver ? ` (${m.maxOver} px)` : "";
+    const edge = common ? "" : " - only at the edge sizes listed";
+    // Say what the visitor sees go past the edge (user, 2026-10-07: "why does it say
+    // the page scrolls sideways - it is the text overflowing").
+    if (m.type === "sidescroll") items.push({ ...base, level: common ? 1 : 2, area: "sidescroll",
+      name: m.wide ? `A section is set ${m.wide.box} px wide on a ${m.wide.screen} px screen (${on}), so the page scrolls sideways${edge}`
+        : m.negMargin ? `A section is wider than the screen on ${on}, so the page scrolls sideways${px}${edge}`
+        : m.words ? `Text runs past the screen edge on ${on} ("${m.words}"), so the page scrolls sideways${px}${edge}`
+        : `Page scrolls sideways on ${on}${px}${edge}`,
+      action: m.wide ? `In Elementor's ${view} view, set this section's width to 100% (Layout > Width; now ${m.wide.box} px).`
+        : m.negMargin ? `In Elementor's ${view} view, set this section's side margins to 0 (now -${m.negMargin} px).`
+        : m.words ? `In Elementor's ${view} view, make the text smaller or the box wider so the words wrap inside the box.`
+        : `In Elementor's ${view} view, reduce this element's width, or its side margins and padding, so it fits the screen.` });
+    else if (m.type === "cut") items.push({ ...base, level: 2, area: "cut",
+      name: `${m.why === "screen edge" ? "Words run off the edge of the screen" : m.why === "outside its box" ? CUT_HOW[m.how] || CUT_HOW["next item"] : "Words cut off by the box they sit in"}${m.also ? ` (${m.also.length + 1} elements)` : ""}`,
+      element: [m.el, ...(m.also || [])].map((e, i) => elText(e, i ? null : m.ids)).join("; "),
+      action: m.why === "screen edge" ? `Let the text wrap, or make it smaller, in Elementor's ${view} view so all of it shows.`
+        : m.why === "outside its box" ? `In Elementor's ${view} view, make the text smaller or let it wrap so it stays inside its box.`
+        : `Give the box more room or let the text wrap, in Elementor's ${view} view, so no words are hidden.` });
+    else if (m.type === "overlap") items.push({ ...base, level: 2, area: "overlap", name: `Words sit on top of other words: "${(m.el.text || "").slice(0, 50)}" and "${(m.other.text || "").slice(0, 50)}"`,
+      element: `${elText(m.el)}; ${elText(m.other)}`, action: `Add space between them in Elementor's ${view} view so they no longer overlap.` });
+    else if (m.type === "smalltext") items.push({ ...base, level: 2, area: "smalltext", name: `Text smaller than 12 px on phones (${m.size} px)`,
+      action: "Set this text to at least 12 px in Elementor's Mobile view (Style > Typography > Size)." });
+    else if (m.type === "smalltarget") items.push({ ...base, level: 2, area: "smalltarget", name: `Link or button too small to tap on phones (${m.size} px, packed close to others)`,
+      action: "Make it at least 24 x 24 px in Elementor's Mobile view, or give it more space from the links next to it." });
+  }
+  for (const s of r.sticky || []) for (const [dev, list] of [["desktop", s.desktop], ["phone", s.phone]]) {
+    if (!list.length) continue;
+    items.push({ level: 2, area: "sticky", name: `Header does not stay on screen when scrolling down on ${DEVICE_WORD[dev]}`, seenAt: `${list.length} of ${s.pages} pages with this header`,
+      // A few pages: name them, so there is something to open (one btyco page on 2026-10-07).
+      at: list.length <= 3 ? list.map((p) => ({ label: p.label, url: p.url })) : [{ label: `Header ${s.header}`, url: "", siteWide: true, pages: list.length, example: list[0] }], element: "",
+      action: `Make the header sticky: Elementor > the header template > Advanced > Motion Effects > Sticky: Top, on ${dev === "phone" ? "Mobile" : "Desktop"}.` });
+  }
+  for (const m of r.menus || []) {
+    const pl = [{ label: `Header ${m.header} - phone menu, tried on ${m.page.label}`, url: m.page.url, siteWide: false }];
+    if (m.error && !m.phone.length) items.push({ level: 3, area: "menu", name: "The phone menu could not be checked", at: pl, seenAt: "", element: "", action: `Open the site on a phone and check the menu by hand (${m.error}).` });
+    else if (!m.button && m.desktop.length >= 3) items.push({ level: 1, area: "menu", name: "No menu button on phones", at: pl, seenAt: "phones", element: "", action: "Add a menu (hamburger) button to the phone header so visitors can reach the menu." });
+    else if (m.button && !m.opens) items.push({ level: 1, area: "menu", name: "The phone menu button does not open the menu", at: pl, seenAt: "phones", element: "", action: "Fix the menu button so tapping it opens the menu." });
+    else if (m.missing.length) items.push({ level: 2, area: "menu", name: `Phone menu is missing ${plural(m.missing.length, "link")} the computer menu has: ${m.missing.map((l) => l.text || l.href).join(", ")}`,
+      at: pl, seenAt: "phones", element: m.missing.map((l) => `${l.text || "(icon)"} - ${l.href}`).join("; "), action: "Add these to the phone menu so phone visitors can reach them too." });
+  }
+  for (const g of r.headingGaps || []) items.push({ level: 3, area: "hidden", name: `${plural(g.headings.length, "heading")} shown on computers but not on phones`,
+    at: [{ label: g.label, url: g.url }], seenAt: "", element: g.headings.map((h) => `"${h}"`).join(", "), action: "Confirm these sections are meant to be hidden on phones; if not, turn on Show on Mobile (Elementor > Advanced > Responsive)." });
+  return items.sort((a, b) => a.level - b.level);
+}
+function responsiveItemReport(job, item, verdict) {
+  const c = job.responsiveCheck || { items: [], counts: {}, unread: [], widths: [] };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  const where = AREAS.map(([k, l]) => `${l} (${(c.counts || {})[k] || 0})`).join(", ");
+  const byDev = (d) => (c.widths || []).filter((w) => w.device === d).map((w) => w.w).sort((a, b) => a - b).join(", ");
+  const at = (n) => c.items.filter((i) => i.level === n);
+  const bp = c.breakpoints || {};
+  const intro = [
+    `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - in a real browser and measured each at five screen sizes: phones 380 and 440 px, tablet 768 px, laptop 1320 px, desktop 1440 px.${bp.mobile ? ` The site's own layouts: phone up to ${bp.mobile} px, tablet up to ${bp.tablet} px, computer above${bp.tablet >= 1320 ? " - so a 1320 px laptop gets the tablet layout" : ""}.` : ""}`,
+    `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
+    ...((c.shots || []).length ? [`Each item shows a screenshot, taken on a fresh page at that size, with the problem outlined in red (where it can be seen on screen).`] : []),
+  ];
+  // The picture sits under its own item (user, 2026-10-06), not in the task's
+  // Reference files: TED renders an <img> data URI in an AI comment like an upload.
+  const shotById = new Map((c.shots || []).filter((s) => s && s.buf).map((s) => [s.id, s]));
+  const placeLine = (p) => (p.heading ? p.label : p.siteWide ? `${p.label} (${p.pages > 1 ? `${p.pages} pages` : "1 page"})${p.example && p.example.url ? `, e.g. ${p.example.label} - ${p.example.url}` : ""}` : `${p.label} - ${p.url}`);
+  const blocks = [];
+  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
+    if (!at(n).length) continue;
+    blocks.push({ head: true, name: `${word} (${at(n).length})`, lines: [] });
+    for (const i of at(n)) blocks.push({ name: i.name, lines: [...i.at.map(placeLine),
+      ...(i.seenAt ? [`Seen at: ${i.seenAt}`] : []), ...(i.element ? [`Element: ${i.element}`] : []), ...(i.shot ? [`Screenshot: ${i.shot}`] : []), `Action: ${i.action}`] });
+  }
+  const passed = [];
+  if (!c.items.some((i) => i.area === "sidescroll")) passed.push("No page scrolls sideways at any width.");
+  if (!c.items.some((i) => i.area === "sticky") && (c.sticky || []).length) passed.push("The header stays on screen while scrolling, on computers and phones.");
+  if ((c.menus || []).length && !c.items.some((i) => i.area === "menu")) passed.push(`The phone menu opens and reaches every link of the computer menu (${(c.menus || []).map((m) => plural(m.desktop.length, "link")).join(", ")}).`);
+  if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
+  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages on a phone, a tablet and a computer and check them by hand."] });
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  const stamp = runStamp(job);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) {
+    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
+    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
+  }
+  H.push(`<p>${esc(stamp)}</p>`);
+  // Each "Screenshot: R3" line becomes the picture itself.
+  // (Action always follows, so the line ends in <br>.)
+  const html = H.join("").replace(/Screenshot: (R\d+)<br>/g, (all, id) => {
+    const s = shotById.get(id);
+    return s ? `</p><img src="data:image/jpeg;base64,${s.buf.toString("base64")}" data-attachment-type="image" data-filename="${esc(s.name)}" /><p>` : all;
+  });
+  return { text: T.join("\n"), html };
+}
+const responsiveVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
+
+// ---- Onboarding QA: images & videos (report only) ------------------------------
+// lib/qa/media measures and (with a vision model) looks at every picture and
+// video; this turns that into items, each carrying the picture as evidence.
+const QA_MEDIA = require("./lib/qa/media");
+// The models that judge pictures, in order (user, 2026-10-07). Measured on six btyco
+// pictures with known answers: deepseek-v4.1-flash 6/6 three runs (~10 s a batch),
+// kimi-k3 5/6 (~40 s, misses watermarks), gemma4:31b 4/6, mistral-large-3 3/6;
+// Gemini returned 429 on this key. After the Ollama models, the usual chain
+// (Claude if the server has it, else Gemini). QA_VISION_MODELS overrides the list.
+const QA_VISION_MODELS = String(process.env.QA_VISION_MODELS || "deepseek-v4.1-flash:cloud,kimi-k3:cloud").split(",").map((s) => s.trim()).filter(Boolean);
+async function qaVisionCall(parts, opts, used) {
+  // Each model twice: a dropped connection ("terminated", "fetch failed") is usually
+  // gone a moment later - the first live try lost a whole batch to one.
+  if (OLLAMA_API_KEY) for (const model of QA_VISION_MODELS) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const t = await ollamaCall(parts, { ...opts, model });
+        if (used) used(model);
+        return t;
+      } catch (e) {
+        console.warn(`qa vision: ${model} failed (${String(e.message || e).slice(0, 140)})${attempt === 1 ? " - retrying once" : " - trying the next model"}`);
+        if (attempt === 1) await sleep(3000);
+      }
+    }
+  }
+  const t = await aiCall(parts, opts);
+  if (used) used(CLAUDE_ENABLED && await CLAUDE.available().catch(() => false) ? "claude (fallback)" : "gemini (fallback)");
+  return t;
+}
+async function checkMedia(docs, betaUrl, opts = {}) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
+  // Which model judged the pictures, batch by batch: the report and the job say so.
+  const modelsUsed = {};
+  const ai = opts.ai === false ? null : (opts.ai || ((parts, o) => qaVisionCall(parts, o, (m) => { modelsUsed[m] = (modelsUsed[m] || 0) + 1; })));
+  const r = await QA_MEDIA.runMedia({ pages, ai, parseJson: TED_UNDERSTAND.parseJsonLoose, client: opts.clientName, concurrency: opts.concurrency, onProgress: opts.onProgress, onVisionProgress: opts.onVisionProgress });
+  r.visionModels = modelsUsed;
+  if (Object.keys(modelsUsed).length) console.log("qa vision: models used -", Object.entries(modelsUsed).map(([m, n]) => `${m} x${n}`).join(", "));
+  return { ...r, items: mediaItems(r), counts: (docs || []).reduce((m, d) => ((m[d.kind] = (m[d.kind] || 0) + 1), m), {}) };
+}
+function mediaItems(r) {
+  const items = [], passed = [];
+  const DEV = { desktop: "computers", phone: "phones" };
+  const short = (u) => { try { return decodeURIComponent(new URL(u).pathname.split("/").pop()); } catch (_) { return String(u).slice(-60); } };
+  // Measured: one item per picture/video and kind, every place it is.
+  const MEAS = {
+    stretched: { level: 2, name: "Picture stretched or squashed out of shape", action: "In Elementor, set the image to keep its shape (Object Fit: Cover) or give the box the picture's own proportions." },
+    enlarged: { level: 2, name: "Small picture file shown big - it looks soft", action: "Replace it with a larger version of the picture (at least the size it is shown at)." },
+    "video-broken": { level: 1, name: "Video does not load", action: "Re-upload the video or fix its link." },
+    "video-no-poster": { level: 2, name: "Video has no fallback picture while it loads", action: "Set a fallback picture (Poster / Background Fallback in Elementor) so the space is not empty while the video loads." },
+    "video-stretched": { level: 2, name: "Video stretched out of shape", action: "Set the video to keep its shape (Object Fit: Cover) in Elementor." },
+    "video-slow": { level: 2, name: "Hero video slow to appear", action: "Use a smaller, compressed video file (and a fallback picture) so the top of the page shows at once." },
+    "embed-unavailable": { level: 1, name: "YouTube/Vimeo video cannot be watched", action: "Check the video is public, or replace the link." },
+  };
+  const byKey = new Map();
+  for (const f of r.findings || []) {
+    const shared = f.at && f.at[0] && f.at[0].siteWide;
+    const k = `${f.type}|${f.src}|${shared ? f.at[0].label : ""}`;
+    if (!byKey.has(k)) byKey.set(k, { f, devices: new Set(), at: [] });
+    const g = byKey.get(k);
+    g.devices.add(f.device);
+    for (const p of f.at || []) if (!g.at.some((q) => q.label === p.label)) g.at.push(p);
+  }
+  for (const { f, devices, at } of byKey.values()) {
+    const M = MEAS[f.type];
+    items.push({ level: M.level, area: f.type, name: `${M.name}${f.src ? `: ${short(f.src)}` : ""}`, at, seenAt: [...devices].map((d) => DEV[d]).join(" and "),
+      detail: `${f.detail}${f.near ? ` - in the section "${f.near}"` : ""}`, src: f.src, action: M.action });
+  }
+  // Looked at by AI. Every item quotes what the picture shows.
+  let failed = 0, ok = 0, heroes = 0, heroesOk = 0;
+  for (const q of r.judged || []) {
+    const v = q.verdict;
+    if (!v || v.failed) { failed++; continue; }
+    // A picture file is looked at once and lists every page it is on; a service
+    // page's "is it this service?" look is its own entry, read for that alone.
+    const where = q.places && q.places.length ? q.places : [q.where];
+    const shows = v.shows ? `Shows: ${v.shows}` : "";
+    const pic = q.thumb;
+    let flagged = false;
+    if (!q.hero && v.watermark) { flagged = true; items.push({ level: 1, area: "watermark", name: "Watermark on a picture", at: where, detail: shows, buf: pic, src: q.src, action: "Replace it with a picture without the watermark." }); }
+    if (!q.hero && v.otherBusiness) { flagged = true; items.push({ level: 1, area: "other-business", name: `Another business's name in a picture ("${v.otherBusiness}")`, at: where, detail: shows, buf: pic, src: q.src, action: "Replace it with a picture without the other business's name." }); }
+    if (q.hero) {
+      heroes++;
+      const known = !!(QA_MEDIA.referenceFor(q.service) || null);
+      // The body area in the service's name is checked in code, from the area the
+      // AI reports - not left to its yes/no (HydraFacial Body page, facial picture).
+      const wrongArea = QA_MEDIA.areaMismatch(q.service, v.area);
+      if (wrongArea && v.matches !== "no") { v.matches = "no"; v.reason = `${wrongArea}${v.reason ? ` (${v.reason})` : ""}`; }
+      // The AI's own "no" stands only when a second, independent look agrees; two
+      // looks that disagree are a question for a person, with both answers quoted.
+      else if (v.matches === "no" && !wrongArea && v.second !== undefined && v.second !== "no") {
+        flagged = true;
+        items.push({ level: 3, area: "wrong-picture", name: `Main picture may not show ${q.service} (two AI looks disagree)`, at: where,
+          detail: shows, buf: pic, src: q.src, action: "Look at it and confirm it shows this service." });
+        v.matches = "disputed";
+      }
+      if (v.matches === "no") { flagged = true; items.push({ level: known ? 1 : 3, area: "wrong-picture", name: `Main picture doesn't show ${q.service}${known ? "" : " (service not in the image rules - check by eye)"}`, at: where, detail: `${shows}${wrongArea ? ` - ${wrongArea}` : ""}`, buf: pic, src: q.src, action: `Use a picture of ${q.service} itself (the treatment, device or body area).` }); }
+      else if (v.matches === "unclear") { flagged = true; items.push({ level: 3, area: "wrong-picture", name: `Main picture may not show ${q.service} (AI not sure)`, at: where, detail: shows, buf: pic, src: q.src, action: "Look at it and confirm it shows this service." }); }
+      else if (v.matches === "yes") heroesOk++;
+    }
+    // A small file shown small (a 100 px product thumbnail) is not "blurry" - the AI
+    // sees it blown up. A small file shown big is the measured "enlarged" item.
+    const tiny = q.natural && q.natural.w && Math.max(q.natural.w, q.natural.h) < 300;
+    if (!q.hero && v.blurry && !tiny) { flagged = true; items.push({ level: 2, area: "blurry", name: "Blurry picture", at: where, detail: shows, buf: pic, src: q.src, action: "Replace it with a sharp version." }); }
+    // A close-up photo framed tight by the photographer is not "cut off" by the screen.
+    for (const c of q.crops || []) if (c.v && /cut/i.test(c.v.crop || "") && !v.closeUp) { flagged = true; items.push({ level: 2, area: "crop", name: `Face cut off on ${c.dev === "phone" ? "phones" : "computers"}`, at: where, detail: c.v.shows ? `On screen: ${c.v.shows}` : "", buf: c.buf, src: q.src, action: `Move the picture's focus point (Elementor > Image > Position / Object Position) in the ${c.dev === "phone" ? "Mobile" : "Desktop"} view so the face or subject stays in frame.` }); }
+    if (!flagged && !q.hero) ok++;
+  }
+  if (failed) items.push({ level: 3, area: "unjudged", name: `${plural(failed, "picture")} could not be looked at by the AI`, at: [], detail: "", action: "Run the QA again; if it repeats, look at these pages' pictures by hand." });
+  const c = r.counts || {};
+  passed.push(`Measured: ${plural(c.images || 0, "picture")}, ${plural(c.backgrounds || 0, "background picture")}, ${plural(c.videos || 0, "video")}, ${plural(c.embeds || 0, "YouTube/Vimeo video")} (counted on computers).`);
+  if (ok) passed.push(`Looked at by AI: ${plural(ok, "picture")} with nothing to fix.`);
+  const vm = Object.entries(r.visionModels || {});
+  if (vm.length) passed.push(`AI model: ${vm.map(([m, n]) => `${m.replace(/:cloud$/, "")} (${plural(n, "batch", "batches")})`).join(", ")}.`);
+  if (heroes) passed.push(`Service pages' main pictures: ${heroesOk} of ${heroes} clearly show their service.`);
+  items.sort((a, b) => a.level - b.level);
+  items.passed = passed;
+  return items;
+}
+function mediaItemReport(job, item, verdict) {
+  const c = job.mediaCheck || { items: [], counts: {}, unread: [] };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const at = (n) => c.items.filter((i) => i.level === n);
+  const intro = [
+    `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} in a real browser, on a computer (1440 px) and a phone (380 px), measured every picture and video, and had an AI look at each picture - it must say what the picture shows, and that is quoted with each item.`,
+    `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
+    "File size, format and names are checked by the pre-release Image Optimization check.",
+    ...(c.visionScope === "lean" ? ["The AI looked at the pictures on website and service pages (and the header and footer), with crops checked on phones; product and blog pictures were measured only."]
+      : c.visionScope === "service" ? ["The AI looked only at each service page's main picture; every other picture was measured only."] : []),
+  ];
+  const placeLine = (p) => (p.url ? `${p.label} - ${p.url}` : p.example ? `${p.label} (every page it is on), e.g. ${p.example.label} - ${p.example.url}` : `${p.label} (every page it is on)`);
+  const blocks = [];
+  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
+    if (!at(n).length) continue;
+    blocks.push({ head: true, name: `${word} (${at(n).length})`, lines: [] });
+    for (const i of at(n)) blocks.push({ name: i.name, buf: i.buf, lines: [...i.at.map(placeLine), ...(i.seenAt ? [`Seen on: ${i.seenAt}`] : []), ...(i.detail ? [i.detail] : []), ...(i.src ? [`Picture: ${i.src}`] : []), `Action: ${i.action}`] });
+  }
+  const passed = c.items.passed || [];
+  if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
+  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Look at these pages' pictures and videos by hand."] });
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  const stamp = runStamp(job);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;,)]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) {
+    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
+    // The picture itself under its item, small (the AI's copy, or the on-screen crop).
+    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
+    if (b.buf) H.push(`<img src="data:image/jpeg;base64,${b.buf.toString("base64")}" data-attachment-type="image" data-filename="qa-picture.jpg" />`);
+  }
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+const mediaVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
+
+// ---- Onboarding QA: forms & interactive (report only) -------------------------
+// lib/qa/interactive tries every page on a computer and a phone with outgoing
+// requests stopped; this turns what it saw into items. opts.booking: the
+// confirmed booking link (task description); opts.liveUrl: TED's live site.
+const QA_INTERACTIVE = require("./lib/qa/interactive");
+async function checkFormsInteractive(docs, betaUrl, opts = {}) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
+  const r = await QA_INTERACTIVE.runInteractive({ pages, concurrency: opts.concurrency, onProgress: opts.onProgress });
+  return { ...r, items: formsItems(r, { betaUrl: origin, liveUrl: opts.liveUrl, booking: opts.booking, businessId: opts.businessId }), counts: (docs || []).reduce((m, d) => ((m[d.kind] = (m[d.kind] || 0) + 1), m), {}) };
+}
+function formsItems(r, o = {}) {
+  const items = [], passed = [];
+  const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch (_) { return String(u || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "").toLowerCase(); } };
+  const DEV = { desktop: "computers", phone: "phones" };
+  const pl = (p) => ({ label: p.label, url: p.url });
+  const pages = r.perPage || [];
+  // Nothing read is nothing known: never "no form anywhere" from zero pages.
+  if (!pages.length) {
+    items.push({ level: 3, area: "unread", name: "No page could be opened, so nothing was checked", at: [], action: "Check the beta site is up, then run the QA again." });
+    items.passed = passed;
+    return items;
+  }
+  const devNames = (r.devices || []).map((d) => d.name);
+  const inv = (p, d) => (p.devices || {})[d] || {};
+  const any = (p, fn) => devNames.some((d) => fn(inv(p, d)));
+
+  // The Growth99 script and business ID, on every page and all the same.
+  const withScript = pages.filter((p) => any(p, (v) => v.integration));
+  const ids = new Map();
+  for (const p of pages) { const b = (inv(p, devNames[0]).business); if (b) { if (!ids.has(b)) ids.set(b, []); ids.get(b).push(p); } }
+  // The client's Growth99 business: the "Growth99 Business ID" line of the task
+  // description (user, 2026-10-07). Without it, the ID most pages use - which can
+  // only catch a page that differs from the rest, never a whole site set wrong.
+  const expected = o.businessId ? String(o.businessId) : "";
+  const majority = [...ids.entries()].sort((a, b) => b[1].length - a[1].length)[0];
+  const business = expected ? [expected, ids.get(expected) || []] : majority;
+  if (!expected && majority) items.push({ level: 3, area: "script", name: `Growth99 Business ID not in the task description - compared with the ID most pages use (${majority[0]})`, at: [], action: "Add a line \"Growth99 Business ID: ...\" (from the Growth99 app) to the task description, so the site is checked against the client's real business." });
+  if (!withScript.length) items.push({ level: 1, area: "script", name: "The Growth99 floating buttons script is not on the site", at: [], action: "Add the Growth99 script (business ID + integration.js) to the site, as for every Growth99 website." });
+  else {
+    const noScript = pages.filter((p) => !any(p, (v) => v.integration));
+    if (noScript.length) items.push({ level: 2, area: "script", name: `${plural(noScript.length, "page")} without the Growth99 script (no floating buttons there)`, at: noScript.map(pl), action: "Make sure the Growth99 script loads on every page (it is usually added once, for the whole site)." });
+    const noId = withScript.filter((p) => !inv(p, devNames[0]).business);
+    if (noId.length) items.push({ level: 1, area: "script", name: `${plural(noId.length, "page")} load the Growth99 script without the business ID - the script then shows business 1413's buttons, not this client's`, at: noId.map(pl), action: "Add the business ID element (<div id=\"buisness-id\" data-id=\"...\">) next to the script on these pages." });
+  }
+  if (business && (expected || ids.size > 1)) for (const [b, list] of [...ids.entries()].filter(([b]) => b !== business[0])) {
+    items.push({ level: 1, area: "script", at: list.map(pl),
+      name: expected ? `Business ID ${b} on ${plural(list.length, "page")} - the client's Growth99 Business ID is ${expected} (task description)` : `Business ID ${b} on ${plural(list.length, "page")} - the rest of the site uses ${business[0]}`,
+      action: expected ? `Use business ID ${expected} on these pages.` : `Use business ID ${business[0]} on every page (or confirm which is this client's).` });
+  }
+  if (expected && ids.size === 1 && ids.has(expected)) passed.push(`Every page uses the client's Growth99 Business ID ${expected} (task description).`);
+
+  // Floating buttons: the settings the page itself asked Growth99 for.
+  const f = r.features;
+  if (withScript.length && !f) items.push({ level: 3, area: "buttons", name: "The floating buttons' settings could not be read", at: [], action: "Open the site and check the floating buttons by hand (Growth99 app > Website > Cliffhanger settings)." });
+  if (f) {
+    const allowed = (f.allowedDomains || []).map(hostOf);
+    const feats = ((f.map && f.map.features) || []).flatMap((x) => Object.entries(x)).map(([k, v]) => ({ key: k, ...(v || {}) }));
+    const beta = hostOf(o.betaUrl), live = o.liveUrl ? hostOf(o.liveUrl) : "";
+    const allowedBeta = !beta || allowed.includes(beta);
+    if (!allowedBeta) items.push({ level: 1, area: "buttons", name: `The floating buttons are not allowed on ${beta} - they do not show on this site`, at: [], action: `Add ${beta} to the floating buttons' allowed domains in the Growth99 app (now: ${allowed.join(", ") || "none"}).` });
+    if (live && !allowed.includes(live)) items.push({ level: 1, area: "buttons", name: `The live domain ${live} is not in the floating buttons' allowed domains - after launch the buttons will not show`, at: [], action: `Add https://${live}/ to the allowed domains in the Growth99 app before launch.` });
+    const appt = feats.find((x) => /appointment|book/i.test(x.key));
+    if (appt && o.booking && o.booking.length) {
+      const k = bookingKey(appt.url || "", o.betaUrl);
+      if (!o.booking.some((b) => sameBooking(k, bookingKey(b, o.betaUrl)))) items.push({ level: 1, area: "buttons", name: `The floating "${appt.displayName || "Book Now"}" button goes to a different booking link: ${appt.url}`, at: [], action: `Set it to ${o.booking[0]} in the Growth99 app.` });
+    }
+    const cf = feats.find((x) => /contact/i.test(x.key));
+    if (cf && business) { const b = String((cf.url || "").match(/bid=([^&]+)/) ? Buffer.from(decodeURIComponent(cf.url.match(/bid=([^&]+)/)[1]), "base64").toString() : ""); if (b && /^\d+$/.test(b) && b !== business[0]) items.push({ level: 1, area: "buttons", name: `The floating Contact button opens business ${b}'s form, not this site's (${business[0]})`, at: [], action: "Point the Contact button to this business's form in the Growth99 app." }); }
+    const has = (re) => feats.some((x) => re.test(x.key) || re.test(x.displayName || ""));
+    if (!has(/chat/i)) items.push({ level: 3, area: "buttons", name: "The chatbot is not switched on in the floating buttons", at: [], action: "Confirm the client's plan has no chatbot; if it has, switch it on in the Growth99 app and check the chatbot shows the site's logo." });
+    else items.push({ level: 3, area: "buttons", name: "Chatbot: check its logo by hand", at: [], action: "Open the chatbot on a computer and a phone and confirm it shows the site's logo (Basecamp QA item)." });
+    if (!has(/virtual|consult/i)) items.push({ level: 3, area: "buttons", name: "Virtual consultation is not switched on in the floating buttons", at: [], action: "Confirm the client's plan has no virtual consultation; if it has, switch it on in the Growth99 app." });
+    passed.push(`Floating buttons switched on: ${feats.map((x) => `${x.displayName || x.key}`).join(", ") || "none"}; allowed on ${allowed.join(", ") || "no domain"}.`);
+    // Shown on every page and screen (only meaningful when this domain is allowed).
+    if (allowedBeta) for (const d of devNames) {
+      const missing = withScript.filter((p) => !(inv(p, d).buttons || []).some((b) => b.shown));
+      if (missing.length) items.push({ level: 2, area: "buttons", name: `Floating buttons do not show on ${DEV[d]} on ${plural(missing.length, "page")}`, at: missing.map(pl), action: `Check why the floating buttons are hidden on ${DEV[d]} on these pages (custom CSS, or a page setting that hides them).` });
+    }
+  }
+
+  // The Growth99 contact form.
+  const formPages = pages.filter((p) => any(p, (v) => (v.g99Forms || []).length));
+  const fids = new Set(formPages.flatMap((p) => devNames.flatMap((d) => (inv(p, d).g99Forms || []).map((x) => x.fid))));
+  if (!formPages.length) items.push({ level: 1, area: "form", name: "No Growth99 contact form anywhere on the site", at: [], action: "Add the client's Growth99 contact form (at least on the Contact page)." });
+  const notLoaded = [], hidden = { desktop: [], phone: [] }, cut = new Map(), otherBiz = [];
+  for (const p of formPages) for (const d of devNames) for (const x of inv(p, d).g99Forms || []) {
+    if (!x.loaded && x.shown) { if (!notLoaded.some((q) => q.url === p.url)) notLoaded.push(p); }
+    if (!x.shown && (hidden[d] || []).every((q) => q.url !== p.url)) (hidden[d] = hidden[d] || []).push(p);
+    if (x.cut) { const k = `${d}|${x.doc ? x.doc.type + x.doc.id : p.url}`; if (!cut.has(k)) cut.set(k, { d, h: x.h, content: x.contentHeight, pages: [] }); cut.get(k).pages.push(p); }
+    if (business && x.bid && x.bid !== business[0] && !otherBiz.some((q) => q.url === p.url)) otherBiz.push({ ...p, bid: x.bid });
+  }
+  if (notLoaded.length) items.push({ level: 1, area: "form", name: `The contact form does not load on ${plural(notLoaded.length, "page")}`, at: notLoaded.map(pl), action: "Open these pages and check the form; its link (bid/fid) may be wrong." });
+  if (otherBiz.length) items.push({ level: 1, area: "form", name: `The contact form belongs to another business (${[...new Set(otherBiz.map((q) => q.bid))].join(", ")}) on ${plural(otherBiz.length, "page")}`, at: otherBiz.map(pl), action: `Use business ${business[0]}'s form.` });
+  for (const d of devNames) {
+    // A page with one copy of a form per device (each hidden on the other) is fine:
+    // flagged only when a form shown on the other device has no visible copy here.
+    const shownElsewhere = (hidden[d] || []).filter((p) => {
+      const here = new Set((inv(p, d).g99Forms || []).filter((x) => x.shown).map((x) => x.fid));
+      return devNames.some((o2) => o2 !== d && (inv(p, o2).g99Forms || []).some((x) => x.shown && !here.has(x.fid)));
+    });
+    if (shownElsewhere.length) items.push({ level: 2, area: "form", name: `The contact form is hidden on ${DEV[d]} on ${plural(shownElsewhere.length, "page")} (it shows on the other screen)`, at: shownElsewhere.map(pl), action: `Confirm it is meant to be hidden on ${DEV[d]}; if not, turn on Show on ${d === "phone" ? "Mobile" : "Desktop"} for it in Elementor.` });
+  }
+  for (const c of cut.values()) items.push({ level: 2, area: "form", name: `The contact form is taller than its box on ${DEV[c.d]} (form ${c.content} px, box ${c.h} px) - the bottom (submit button) is cut off or needs scrolling inside the box`, at: c.pages.map(pl), action: `Make the form's box at least ${c.content + 20} px tall in Elementor's ${c.d === "phone" ? "Mobile" : "Desktop"} view.` });
+  for (const t of r.formTests || []) {
+    const where = [{ label: t.page.label, url: t.page.url }];
+    if (t.error) items.push({ level: 3, area: "form", name: `The empty-form test could not run on ${DEV[t.device]}`, at: where, action: `Press the form's submit button with nothing filled in, on ${DEV[t.device]}, and check it shows errors.` });
+    else if (!t.pressed) items.push({ level: 1, area: "form", name: `No submit button found in the contact form on ${DEV[t.device]}`, at: where, action: "Check the form has a visible submit button." });
+    else if (t.triedToSend) items.push({ level: 1, area: "form", name: `The contact form tries to send with nothing filled in on ${DEV[t.device]} (the check stopped it)`, at: where, action: "Make the name, email and phone fields required in the form's settings (Growth99 app)." });
+    else if (!t.invalid && !(t.shownErrors > t.errorsBefore)) items.push({ level: 3, area: "form", name: `The contact form shows no error message for an empty submission on ${DEV[t.device]}`, at: where, action: "Press submit with nothing filled in and confirm a visitor is told what is missing." });
+    else passed.push(`Contact form (form ${t.fid}) refuses an empty submission on ${DEV[t.device]} and says what is missing.`);
+  }
+  if (formPages.length) passed.push(`Growth99 contact form on ${plural(formPages.length, "page")}${fids.size ? ` (form ${[...fids].join(", ")})` : ""}.`);
+
+  // Other forms (an Elementor form, WPForms ...): someone should know where they send.
+  const others = new Map();
+  for (const p of pages) for (const d of devNames) for (const x of inv(p, d).otherForms || []) {
+    // Shop and account forms (add to cart, log in) are WooCommerce's, not a contact form.
+    if (x.fields < 2 || /cart|woocommerce|variations|checkout|login|register|comment/i.test(`${x.id} ${x.action}`) || /woocommerce|wc-|add-to-cart|product/i.test(x.widget || "") || /\/(my-account|cart|checkout|login|lost-password)\b/i.test(p.url)) continue;
+    const k = x.doc && /header|footer|popup/.test(x.doc.type) ? `${x.doc.type}${x.doc.id}` : `${p.url}|${x.id}`;
+    if (!others.has(k)) others.set(k, { x, pages: [] });
+    if (!others.get(k).pages.some((q) => q.url === p.url)) others.get(k).pages.push(p);
+  }
+  for (const { x, pages: ps } of others.values()) items.push({ level: 3, area: "form", name: `Another form (${x.widget || "form"}${x.id ? ` "${x.id}"` : ""}, ${plural(x.fields, "field")}) - not the Growth99 form`, at: ps.map(pl), action: "Confirm this form is meant to be here and that its messages reach the client." });
+
+  // Accordions, tabs, sliders, pop-ups.
+  const KIND = { accordion: "accordion", tab: "tab", slider: "slider", popup: "pop-up link" };
+  const broken = new Map();
+  for (const t of r.interactive || []) {
+    if (t.ok) continue;
+    const k = `${t.kind}|${t.key}`;
+    if (!broken.has(k)) broken.set(k, { t, devices: new Set(), pages: [] });
+    const b = broken.get(k);
+    b.devices.add(t.device);
+    if (!b.pages.some((q) => q.url === t.page.url)) b.pages.push(t.page);
+  }
+  for (const { t, devices, pages: ps } of broken.values()) {
+    const where = t.shared ? [{ label: `${{ header: "Header", footer: "Footer", popup: "Popup" }[t.doc.type] || "Template"} ${t.doc.id}`, url: "" }] : ps.map(pl);
+    items.push({ level: t.kind === "slider" ? 2 : 1, area: t.kind, name: `${KIND[t.kind][0].toUpperCase() + KIND[t.kind].slice(1)} does not work on ${[...devices].map((d) => DEV[d]).join(" and ")}: ${t.why}`,
+      at: where, element: `${t.text ? `"${t.text}" - ` : ""}Elementor element ${t.id}`, action: t.kind === "popup" ? "Check the link's pop-up action and the pop-up's settings in Elementor." : `Check the ${KIND[t.kind]} in Elementor - its content should open/move when clicked.` });
+  }
+  const tally = {};
+  for (const t of r.interactive || []) { tally[t.kind] = tally[t.kind] || { ok: 0, all: 0 }; tally[t.kind].all++; if (t.ok) tally[t.kind].ok++; }
+  const tl = Object.entries(tally).map(([k, v]) => `${plural(v.all, KIND[k])} (${v.ok} work)`).join(", ");
+  if (tl) passed.push(`Tried on computers and phones: ${tl}.`);
+  const auto = new Map();
+  for (const p of pages) for (const d of devNames) for (const id of inv(p, d).autoPopups || []) { if (!auto.has(id)) auto.set(id, []); if (!auto.get(id).some((q) => q.url === p.url)) auto.get(id).push(p); }
+  for (const [id, ps] of auto) items.push({ level: 3, area: "popup", name: `Popup ${id} opens by itself when the page loads`, at: ps.map(pl), action: "Confirm it is meant to open on its own on these pages." });
+  if ((r.attempted || []).length) passed.push(`Nothing was sent: ${plural(r.attempted.length, "outgoing request")} (forms, tracking) stopped inside the browser.`);
+  items.sort((a, b) => a.level - b.level);
+  items.passed = passed;
+  return items;
+}
+function formsItemReport(job, item, verdict) {
+  const c = job.formsCheck || { items: [], counts: {}, unread: [] };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  const where = AREAS.map(([k, l]) => `${l} (${(c.counts || {})[k] || 0})`).join(", ");
+  const at = (n) => c.items.filter((i) => i.level === n);
+  const intro = [
+    `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - in a real browser, on a computer (${((c.devices || [])[0] || {}).w || 1440} px) and a phone (${((c.devices || [])[1] || {}).w || 390} px), and tried the contact form, the floating buttons, accordions, tabs, sliders and pop-ups. Nothing was sent: every outgoing form request was stopped inside the browser.`,
+    `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
+  ];
+  const placeLine = (p) => (p.url ? `${p.label} - ${p.url}` : `${p.label} (every page it is on)`);
+  const blocks = [];
+  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
+    if (!at(n).length) continue;
+    blocks.push({ head: true, name: `${word} (${at(n).length})`, lines: [] });
+    for (const i of at(n)) blocks.push({ name: i.name, lines: [...i.at.map(placeLine), ...(i.element ? [`Element: ${i.element}`] : []), `Action: ${i.action}`] });
+  }
+  const passed = c.items.passed || c.passed || [];
+  if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
+  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages and try their forms and buttons by hand."] });
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  const stamp = runStamp(job);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;,)]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) {
+    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
+    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
+  }
+  H.push(`<p>${esc(stamp)}</p>`);
+  return { text: T.join("\n"), html: H.join("") };
+}
+const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
+
+// ---- Onboarding QA: the job -------------------------------------------------------
+// Started by ticking "Assign to AI" on a TED task titled "QA Onboarding" /
+// "Onboarding QA" (user, 2026-10-06), or by /api/onboarding-qa-run. Reads the
+// client's details from the task description, refuses a beta site that is not the
+// one the repository deploys, makes (or reuses) one subtask per check, runs the
+// checks one after another and posts each report on its subtask as it finishes,
+// then an index on the task. Report only: nothing on the site is changed.
+//
+// The checks' full results (screenshots, picture thumbnails) are kept in memory
+// for the report and dropped; the job record keeps verdicts and report text only,
+// so jobs.json never carries megabytes of pictures.
+const ONBOARDING_QA_TITLE = /^\s*(qa\s+onboarding|onboarding\s+qa)\b/i;
+const ONBOARDING_QA_STEPS = ["Read the task and the client", "Check the beta site", "Read the site's pages",
+  "Responsive", "Images & Videos", "Forms & Interactive", "Client Info Match", "Post the index"];
+SIDE_LANE_TYPES.add("onboarding-qa");
+function newOnboardingQaJob(payload) {
+  return {
+    type: "onboarding-qa", draftId: String(payload.jobId), businessId: null,
+    businessName: payload.businessName || "Site", status: "queued", currentStep: 0,
+    steps: ONBOARDING_QA_STEPS.map((label) => ({ label, status: "pending", detail: "" })), payload,
+    qa: {}, qaSubtasks: {}, reportUrl: null, error: null,
+    cost: { gemini: 0, stitch: 0 }, cancelRequested: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+  };
+}
+function enqueueOnboardingQaJob(payload) {
+  const job = newOnboardingQaJob(payload);
+  JOBS.set(job.draftId, job);
+  JOB_QUEUE.push(job.draftId);
+  saveJobs();
+  processJobQueue();
+  return job;
+}
+// TED's comment text must be ASCII-safe; HTML entities render the same.
+const qaAsciiHtml = (html) => String(html || "").replace(/[^\x00-\x7e]/gu, (c) => `&#${c.codePointAt(0)};`);
+const tedTaskLink = (id) => `${TED_BASE}/dashboard/tasks/${id}`;
+
+// One subtask per check, titled "QA: <check>". A re-run lands on the subtasks the
+// last run made (people may have assigned or commented on them), never on a new set.
+async function createOnboardingQaSubtasks(job, parentTaskId, items) {
+  const made = { ...(job.qaSubtasks || {}) };
+  let clientName, dueDate, existing = new Map();
+  try {
+    const parent = await tedFetchJson(`/api/tasks/${parentTaskId}`);
+    if (parent && parent.clientName && String(parent.clientName) !== "[]") clientName = parent.clientName;
+    if (parent && parent.dueDate) dueDate = parent.dueDate;
+  } catch (e) { console.warn(`onboarding-qa: could not read task ${parentTaskId} (${e.message})`); }
+  try { existing = reusableChecklistSubtasks(await tedListSubtasks(parentTaskId)); }
+  catch (e) { console.warn(`onboarding-qa: could not list subtasks of ${parentTaskId} (${e.message})`); }
+  for (const item of items) {
+    const title = `QA: ${item.title}`;
+    if (existing.has(title)) {
+      made[item.key] = existing.get(title);
+      await tedUpdateTask(made[item.key], { description: tedAscii(checklistDescription(item)) }).catch(() => {});
+      continue;
+    }
+    made[item.key] = await tedCreateSubtask({ businessName: job.businessName, parent: String(parentTaskId), clientName, dueDate, title, description: checklistDescription(item) });
+    if (!made[item.key]) console.warn(`onboarding-qa: subtask "${title}" was not created`);
+  }
+  job.qaSubtasks = made;
+  saveJobs();
+  return made;
+}
+
+async function runOnboardingQaJob(job) {
+  job.status = "running";
+  job.startedAt = new Date().toISOString();
+  COST_SINK = job.cost;
+  const P = job.payload;
+  const taskId = String(P.tedTaskId || "");
+  const tmp = path.join(os.tmpdir(), "g99qa-" + Date.now());
+  const only = new Set((P.only || []).map(String));
+  const items = ONBOARDING_QA_CHECKLIST.filter((i) => !only.size || only.has(i.key));
+  const say = (html, key) => (P.dryRun || !taskId ? Promise.resolve(false) : tedSayAsAi(taskId, qaAsciiHtml(html), `onboarding-qa:${taskId}:${key}:${job.draftId}`, { rawHtml: true }).catch(() => false));
+  try {
+    // 1. The task, its client, and the details written in its description.
+    jobStep(job, 0, "running", `TED task ${taskId}`);
+    const task = await tedFetchJson(`/api/tasks/${taskId}`);
+    const clientId = String(P.tedClientId || (task && task.clientId) || "");
+    if (!clientId) throw new Error(`TED task ${taskId} has no client`);
+    const site = await tedClientSite(clientId, task && task.clientName);
+    // A manual run may name another beta site and its repository (TED's Beauty Co
+    // points at the prodteam sandbox; the 86207 answers describe btyco.gogroth.com).
+    // The site-connection check below still has to agree the two belong together.
+    if (P.betaUrl) site.liveUrl = String(P.betaUrl);
+    if (P.githubRepo) site.githubRepo = String(P.githubRepo);
+    job.businessName = site.businessName;
+    const info = QA_INTAKE.parseClientInfo(task && task.description);
+    job.qa.intake = { given: info.given, missing: info.missing, fromPage: info.fromPage };
+    jobStep(job, 0, "done", `${site.businessName} - beta ${site.liveUrl}; ${info.given.length}/${QA_INTAKE.FIELDS.length} details in the description`);
+    if (!site.liveUrl) throw new Error(`TED client ${clientId} has no beta site URL`);
+
+    // 2. The beta site must be the one this repository deploys, or every check reads the wrong website.
+    jobStep(job, 1, "running", site.liveUrl);
+    const base = await resolveDeployBranch(site.githubRepo);
+    const conn = await checkSiteConnection(site.liveUrl, site.githubRepo, base);
+    job.siteConnection = conn;
+    if (!conn.ok) {
+      await say(`<p><strong>Onboarding QA did not run for ${esc(site.businessName)}</strong></p><p>${esc(conn.why)}</p><p>[automated: Growth99 Studio]</p>`, "wrong-site");
+      throw new Error("Stopped before checking: " + conn.why);
+    }
+    jobStep(job, 1, "done", `${site.liveUrl} deploys ${site.githubRepo} (${base})`);
+
+    // 3. Every published page, from the repository the site deploys.
+    jobStep(job, 2, "running", "Cloning " + site.githubRepo);
+    await cloneDeployBranch(site.githubRepo, tmp, base, { retry: async (c) => { let r; for (let i = 1; i <= 3; i++) { r = await sh(c); if (!r.code) return r; await sleep(3000 * i); } return r; } });
+    const docs = GP.publishedDocs(tmp);
+    jobStep(job, 2, "done", `${docs.length} pages`);
+    if (taskId && !P.dryRun) await createOnboardingQaSubtasks(job, taskId, items).catch((e) => console.warn(`onboarding-qa: subtasks not created (${e.message})`));
+
+    // 4-7. The checks, one after another; each report is posted the moment it is ready.
+    const view = { draftId: job.draftId, startedAt: job.startedAt, payload: { liveUrl: site.liveUrl } };
+    const progress = (i) => (n, t) => { if (n === t || n % 10 === 0) jobStep(job, i, "running", `${n}/${t} pages`); };
+    const RUN = {
+      responsive: { step: 3, prop: "responsiveCheck", go: () => checkResponsive(docs, site.liveUrl, { onProgress: progress(3) }), report: responsiveItemReport, verdict: responsiveVerdict },
+      images: { step: 4, prop: "mediaCheck", go: () => checkMedia(docs, site.liveUrl, { clientName: info.fields.name || site.businessName, onProgress: progress(4), onVisionProgress: (n, t) => { if (n === t || n % 60 < 6) jobStep(job, 4, "running", `AI looked at ${n}/${t} pictures`); } }), report: mediaItemReport, verdict: mediaVerdict },
+      forms: { step: 5, prop: "formsCheck", go: () => checkFormsInteractive(docs, site.liveUrl, { liveUrl: site.existingSiteUrl, booking: info.fields.booking, businessId: info.fields.businessId, onProgress: progress(5) }), report: formsItemReport, verdict: formsVerdict },
+      "client-info": { step: 6, prop: "clientInfoCheck", go: () => checkClientInfo(docs, site.liveUrl, info, { tedClientName: site.businessName }), report: clientInfoItemReport, verdict: clientInfoVerdict },
+    };
+    for (const item of ONBOARDING_QA_CHECKLIST) {
+      const R = RUN[item.key];
+      if (!R) continue;
+      if (!items.includes(item)) { jobStep(job, R.step, "skipped", "not in this run"); continue; }
+      jobStep(job, R.step, "running", "");
+      try {
+        const c = await R.go();
+        const verdict = R.verdict(c);
+        const rep = R.report({ ...view, [R.prop]: c }, item, verdict);
+        const n = (lvl) => (c.items || []).filter((i) => i.level === lvl).length;
+        job.qa[item.key] = { verdict, must: n(1), should: n(2), verify: n(3), pages: c.pagesChecked, text: rep.text.slice(0, 200000), htmlBytes: rep.html.length };
+        // The full report with its pictures, for the job page and for a dry run.
+        try { const dir = path.join(GEN, "onboarding-qa", job.draftId); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, `${item.key}.html`), rep.html); } catch (_) { /* the TED comment is the record */ }
+        const sub = (job.qaSubtasks || {})[item.key];
+        if (sub && !P.dryRun) {
+          const r = await tedAiComment(sub, qaAsciiHtml(rep.html), `onboarding-qa:${sub}:${job.draftId}`, { rawHtml: true });
+          job.qa[item.key].posted = !!r.ok;
+          if (!r.ok) console.warn(`onboarding-qa: report for ${item.key} not posted on ${sub} (${r.reason})`);
+        }
+        jobStep(job, R.step, "done", `${VERDICT_WORDS[verdict] || verdict}: ${n(1)} must, ${n(2)} should, ${n(3)} to verify`);
+      } catch (e) {
+        job.qa[item.key] = { verdict: "Not run", error: String(e.message || e).slice(0, 300) };
+        jobStep(job, R.step, "error", String(e.message || e).slice(0, 160));
+        const sub = (job.qaSubtasks || {})[item.key];
+        if (sub && !P.dryRun) await tedAiComment(sub, qaAsciiHtml(`<p><strong>QA: ${esc(item.title)}: could not run</strong></p><p>${esc(String(e.message || e).slice(0, 300))}</p><p>It runs again when the task is assigned to AI again.</p>`), `onboarding-qa:${sub}:error:${job.draftId}`, { rawHtml: true }).catch(() => {});
+      }
+      saveJobs();
+    }
+
+    // 8. The index on the task: one line per check, linked to its subtask.
+    jobStep(job, 7, "running", "");
+    const rows = items.map((i) => {
+      const q = job.qa[i.key] || {}, sub = (job.qaSubtasks || {})[i.key];
+      const counts = q.error ? `could not run (${q.error})` : `${q.must || 0} must fix, ${q.should || 0} should fix, ${q.verify || 0} to verify`;
+      return `<li><strong>${esc(i.title)}</strong>: ${esc(VERDICT_WORDS[q.verdict] || q.verdict || "Not checked")} - ${esc(counts)}${sub ? ` - <a href="${tedTaskLink(sub)}">${tedTaskLink(sub)}</a>` : ""}</li>`;
+    }).join("");
+    const missing = (info.missing || []).filter((k) => k !== "figma").map((k) => info.labels[k]);
+    // noIndex: a re-run of some checks leaves the task's index to whoever posts the full one.
+    if (!P.noIndex) await say(`<p><strong>Onboarding QA for ${esc(site.businessName)} - ${esc(site.liveUrl)}</strong></p><p>${docs.length} pages checked. Report only: nothing on the site was changed. Each check's full report is on its subtask.</p><ul>${rows}</ul>${missing.length ? `<p>Details missing from this task's description (listed as Needs Verification): ${esc(missing.join(", "))}.</p>` : ""}<p>Run ${esc(job.draftId)}. [automated: Growth99 Studio]</p>`, "index");
+    jobStep(job, 7, "done", P.dryRun ? "test run - nothing posted" : P.noIndex ? "index not posted (re-run of some checks)" : "posted");
+    job.status = "done";
+  } catch (e) {
+    job.status = "error";
+    job.error = String(e.message || e).slice(0, 2000);
+    console.error(`onboarding-qa ${job.draftId}:`, job.error);
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    COST_SINK = null;
+    fs.rm(tmp, { recursive: true, force: true }, () => {});
+    saveJobs();
+  }
+}
+
+// From a TED event: is this an Onboarding QA task, assigned to AI, not already running?
+async function startOnboardingQaFromTed(taskId, opts = {}) {
+  // Already running for this task: the same run, without asking TED again.
+  const busy = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
+  if (busy) return { dedupe: true, jobId: busy.draftId };
+  const task = await tedFetchJson(`/api/tasks/${taskId}`);
+  if (!task || !task.id) { const e = new Error(`task ${taskId} could not be read`); e.ignore = true; throw e; }
+  // A subtask first: the QA run's own "QA: ..." subtasks must never start a run.
+  if (task.parentId) { const e = new Error("a subtask, not the Onboarding QA task itself"); e.ignore = true; throw e; }
+  if (!ONBOARDING_QA_TITLE.test(String(task.title || ""))) { const e = new Error(`"${task.title}" is not an Onboarding QA task`); e.ignore = true; throw e; }
+  if (task.aiAssigned === false && !opts.force) { const e = new Error("not assigned to AI"); e.ignore = true; throw e; }
+  const running = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
+  if (running) return { dedupe: true, jobId: running.draftId };
+  const job = enqueueOnboardingQaJob({ jobId: (opts.dryRun ? "onboarding-qa-dry-" : "onboarding-qa-") + Date.now(), tedTaskId: String(taskId),
+    tedClientId: String(task.clientId || ""), businessName: task.clientName || "", dryRun: !!opts.dryRun, only: opts.only || [],
+    ...(opts.betaUrl ? { betaUrl: String(opts.betaUrl) } : {}), ...(opts.githubRepo ? { githubRepo: String(opts.githubRepo) } : {}), ...(opts.noIndex ? { noIndex: true } : {}) });
+  return { jobId: job.draftId };
+}
+
 function checklistItemReport(job, item) {
   const dry = !!(job.payload && job.payload.dryRun);
   const tasks = (job.prTasks || []).filter((t) => item.labels.includes(t.label));
@@ -26548,6 +27763,45 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // Onboarding QA from TED: "Assign to AI" ticked on a task titled "QA Onboarding"
+    // (user, 2026-10-06). Same secret and payload shapes as the revision webhook; a
+    // TED subscription for task updates points here. Anything that is not an
+    // Onboarding QA task assigned to AI is answered 200 and ignored.
+    if (p === "/api/webhook/onboarding-qa" && req.method === "POST") {
+      const secret = webhookSecret("TED_SUBTASK_WEBHOOK_SECRET");
+      if (!secret) return json(res, 401, { error: "webhook not configured on this deployment" });
+      const sent = String(req.headers["x-ted-webhook-secret"] || req.headers["x-webhook-secret"] || req.headers["x-ted-secret"]
+        || String(req.headers["authorization"] || "").replace(/^Bearer\s+/i, "")).trim();
+      if (sent !== secret) return json(res, 401, { error: "bad webhook secret" });
+      let body = {};
+      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      const { taskId, isPing } = tedSubtaskIdFromPayload(body);
+      if (!taskId) return isPing ? json(res, 200, { ok: true, test: true, message: "Endpoint reachable and authenticated." }) : json(res, 422, { error: "no task id in payload" });
+      if (String(body.event || body.eventType || body.type || "").toUpperCase() === "TASK_COMMENT_ADDED") return json(res, 200, { ignored: true, taskId, reason: "comments do not start a QA run" });
+      const why = tedWebhookSkip(body);
+      if (why) return json(res, 200, { ignored: true, taskId, reason: why });
+      try {
+        const out = await startOnboardingQaFromTed(taskId, { dryRun: !!body.dryRun });
+        return json(res, 202, { accepted: true, taskId, ...out });
+      } catch (e) {
+        if (e && e.ignore) return json(res, 200, { ignored: true, taskId, reason: e.message });
+        return json(res, 502, { error: `could not start Onboarding QA for ${taskId}: ${e.message}` });
+      }
+    }
+    // Manual Onboarding QA run (testing): { tedTaskId, dryRun?, only?: ["responsive", ...] }.
+    // dryRun posts nothing to TED; the reports are written under generated/onboarding-qa/<job>/.
+    if (p === "/api/onboarding-qa-run" && req.method === "POST") {
+      // siteUrl + githubRepo: check this beta site instead of the one TED has for the client.
+      const { tedTaskId, dryRun, only, siteUrl, githubRepo } = JSON.parse(await readBody(req) || "{}");
+      if (!tedTaskId) return json(res, 400, { error: "tedTaskId is required" });
+      const valid = ONBOARDING_QA_CHECKLIST.map((i) => i.key);
+      const bad = (only || []).filter((k) => !valid.includes(k));
+      if (bad.length) return json(res, 400, { error: "unknown check key(s): " + bad.join(", "), valid });
+      try {
+        const out = await startOnboardingQaFromTed(String(tedTaskId), { dryRun: !!dryRun, only: only || [], force: true, betaUrl: siteUrl, githubRepo });
+        return json(res, 202, { ...out, dryRun: !!dryRun, monitor: "/jobs" });
+      } catch (e) { return json(res, e && e.ignore ? 409 : 502, { error: e.message }); }
+    }
     if (p === "/api/webhook/ted-subtask" && req.method === "POST") {
       // Refuses outright when no secret is configured, rather than running open
       // — the same rule /api/webhook/email-change and
@@ -30347,6 +31601,7 @@ module.exports = {
   editReportHtml, writeEditReport, genericJobReportHtml, writeGenericJobReport,
   detectAttachmentKind, unzipEntry, extractDocxText, extractPdfText, isLegacyOfficeFile,
   PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport, scopedKeys, CHECK_KEY_BY_LABEL,
+  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, createOnboardingQaSubtasks, runOnboardingQaJob,
   srcRead, srcWrite, findingsGitopsFavicon, fixGitops404, fixGitopsCallNow, fixGitopsBlogSidebar,
   gitopsFixImages, gitopsImageTargets, gitopsRewriteImages, webpUnderBudget,
   PRE_RELEASE_AUTOFIX, gitopsGroomLocalMedia, localMediaRefs, gitopsOptimiseImages, gitopsRepointExternal, encodeImageForSop, settleImageFindings,

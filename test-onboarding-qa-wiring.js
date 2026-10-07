@@ -1,0 +1,76 @@
+// Onboarding QA wiring: which TED tasks start a run, and the subtasks it makes.
+// A fake TED - real credentials and the real TED are never touched (the
+// variables are set before server.js reads .env, which never overrides them).
+process.env.TED_API_TOKEN = "test-token";
+process.env.TED_AI_API_KEY = "test-ai-key";
+process.env.TED_SUBTASK_POLL_MS = "0";
+// Jobs this test starts go to a temp file, never the real jobs.json.
+process.env.JOBS_FILE = require("path").join(require("os").tmpdir(), "g99-test-jobs-" + process.pid + ".json");
+
+const assert = require("assert");
+const http = require("http");
+
+let pass = 0, fail = 0;
+const tests = [];
+const t = (name, fn) => tests.push([name, fn]);
+
+// The fake TED: a few tasks, subtask creation and listing, recorded calls.
+const TASKS = {
+  "500": { id: "500", title: "QA Onboarding", clientId: "2264", clientName: "Beauty Co", aiAssigned: true, parentId: null, description: "<p>1. What is the Business Name? - BeautyCo</p>" },
+  "501": { id: "501", title: "Onboarding QA - second site", clientId: "2264", clientName: "Beauty Co", aiAssigned: false, parentId: null },
+  "502": { id: "502", title: "QA: Responsive - Phone, Tablet & Computer Layout Check", clientId: "2264", aiAssigned: true, parentId: "500" },
+  "503": { id: "503", title: "Complete website pre-release development", clientId: "2264", aiAssigned: true, parentId: null },
+};
+const SUBS = { "500": [{ id: "601", title: "QA: Responsive - Phone, Tablet & Computer Layout Check" }] };
+const calls = [];
+let nextId = 700;
+const ted = http.createServer(async (req, res) => {
+  let body = ""; for await (const c of req) body += c;
+  calls.push({ method: req.method, url: req.url, body });
+  const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
+  let m;
+  if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)$/))) return TASKS[m[1]] ? send(200, TASKS[m[1]]) : send(404, { error: "no" });
+  if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)\/subtasks/))) return send(200, SUBS[m[1]] || []);
+  if (req.method === "POST" && /subtasks|\/api\/tasks$/.test(req.url)) return send(200, { id: String(nextId++) });
+  if (req.method === "PUT" && /^\/api\/tasks\/\d+$/.test(req.url)) return send(200, { ok: true });
+  return send(200, { ok: true });
+});
+
+let S;
+t("the title decides: 'QA Onboarding' and 'Onboarding QA ...' start a run, nothing else does", async () => {
+  for (const s of ["QA Onboarding", "Onboarding QA", "qa onboarding - Beauty Co", "Onboarding QA: second round"]) assert.ok(S.ONBOARDING_QA_TITLE.test(s), s);
+  for (const s of ["Pre-Release: QA", "QA: Responsive - Phone", "Complete website pre-release development", "Onboarding"]) assert.ok(!S.ONBOARDING_QA_TITLE.test(s), s);
+});
+t("refused, without a run: a subtask, a task not assigned to AI, a task with another title", async () => {
+  for (const [id, re] of [["502", /subtask/], ["501", /not assigned to AI/], ["503", /not an Onboarding QA task/]]) {
+    await assert.rejects(S.startOnboardingQaFromTed(id), (e) => e.ignore && re.test(e.message), id);
+  }
+});
+t("an Onboarding QA task assigned to AI starts one run; a second event while it runs is the same run", async () => {
+  const a = await S.startOnboardingQaFromTed("500", { dryRun: true });
+  assert.ok(/^onboarding-qa-dry-/.test(a.jobId), JSON.stringify(a));
+  const b = await S.startOnboardingQaFromTed("500", { dryRun: true });
+  assert.ok(b.dedupe && b.jobId === a.jobId, JSON.stringify(b));
+});
+t("subtasks: the existing 'QA: Responsive ...' is reused, the other checks are created under the task", async () => {
+  const job = { businessName: "Beauty Co", qaSubtasks: {} };
+  const before = calls.length;
+  const made = await S.createOnboardingQaSubtasks(job, "500", S.ONBOARDING_QA_CHECKLIST);
+  assert.strictEqual(made.responsive, "601");
+  assert.deepStrictEqual(Object.keys(made).sort(), ["client-info", "forms", "images", "responsive"]);
+  const created = calls.slice(before).filter((c) => c.method === "POST");
+  assert.strictEqual(created.length, 3, JSON.stringify(calls.slice(before).map((c) => c.method + " " + c.url)));
+  assert.ok(created.every((c) => /QA: /.test(c.body)), "titled 'QA: <check>'");
+});
+
+(async () => {
+  await new Promise((r) => ted.listen(0, "127.0.0.1", r));
+  process.env.TED_BASE = `http://127.0.0.1:${ted.address().port}`;
+  S = require("./server.js");
+  for (const [name, fn] of tests) {
+    try { await fn(); console.log(`  ok   ${name}`); pass++; }
+    catch (e) { console.log(`  FAIL ${name}\n       ${e.message.slice(0, 600)}`); fail++; }
+  }
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();
