@@ -18,6 +18,28 @@ assert.equal(HEAD.extractGoogleTag(`${tag}${tag}`), null, "ambiguous duplicate t
 assert.equal(HEAD.isHeadVerificationItem({ title: "Add Google verification tag via WPCode Header" }), true);
 assert.equal(HEAD.isHeadVerificationItem({ title: "Change the visible site header color" }), false);
 
+// TED 86584: the understanding model asked "which page?" for a site-wide head tag.
+// It must reach the deterministic handler even when the model did not mark it "do".
+const questioned = [{
+  n: 1, action: "question", kind: "other", owner: "engineer", pages: [],
+  title: "Add Google site verification meta tag to <head>",
+  quote: "Add the required Google Site Verification HTML meta tag to Elementor Custom Code on <head>.",
+  question: "Which page should this change be made on?",
+}];
+const quotedRequest = `Add Google verification tag to Elementor custom code\n\nHere is the verification code\n\n"${tag}"`;
+assert.equal(typeof HEAD.promoteTedItems, "function", "the TED routing guard is available");
+assert.equal(HEAD.promoteTedItems(quotedRequest, questioned), 1);
+assert.equal(questioned[0].action, "do");
+assert.equal(questioned[0].question, "");
+assert.equal(questioned[0].owner, "");
+assert.equal(HEAD.promoteTedItems(quotedRequest, questioned), 0, "retry does not change an already actionable item");
+const unrelated = [{ action: "question", title: "Change the header color", question: "Which page?" }];
+assert.equal(HEAD.promoteTedItems(quotedRequest, unrelated), 0);
+assert.equal(unrelated[0].action, "question");
+const noTag = [{ action: "question", title: questioned[0].title, question: "Which page?" }];
+assert.equal(HEAD.promoteTedItems("Add a Google verification tag", noTag), 0);
+assert.equal(noTag[0].action, "question");
+
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "g99-head-verification-"));
 try {
   const first = HEAD.upsertGoogleSnippet(root, tag);
@@ -45,6 +67,9 @@ try {
   assert.equal(routed.swaps[0].files[0].rel, first.path);
   assert.equal(items[0].headVerificationTag, tag);
   assert.equal(items[1].headVerificationTag, undefined);
+  const fromQuestion = HEAD.applyTedItems(root, quotedRequest, questioned.filter((item) => item.action === "do"));
+  assert.deepEqual([...fromQuestion.handled], [1]);
+  assert.equal(questioned[0].result.status, "checked", "the already-written snippet is recognized after promotion");
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
