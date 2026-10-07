@@ -76,6 +76,22 @@ function isEditableText(v) {
 const SCREENS = ["desktop", "tablet", "mobile"];
 const hiddenOnScreens = (settings) => SCREENS.filter((d) => settings && settings[`hide_${d}`] === `hidden-${d}`);
 
+// Elementor can render a heading from a dynamic current-year tag while its
+// ordinary title is empty. Offer the rendered words as one editable marker,
+// but write changes back to the tag's before/after fields so the year stays live.
+function currentYearTag(settings) {
+  const tag = settings && settings.__dynamic__ && settings.__dynamic__.title;
+  if (typeof tag !== "string" || !/name="current-date-time"/.test(tag)) return null;
+  const match = tag.match(/settings="([^"]+)"/);
+  if (!match) return null;
+  try {
+    const parts = JSON.parse(decodeURIComponent(match[1]));
+    if (parts.date_format !== "custom" || parts.custom_format !== "Y" ||
+        typeof parts.before !== "string" || typeof parts.after !== "string") return null;
+    return { tag, encoded: match[1], parts, year: String(new Date().getFullYear()) };
+  } catch (_) { return null; }
+}
+
 function collectBlocks(doc) {
   const out = [];
   const elements = Array.isArray(doc && doc.elements) ? doc.elements : [];
@@ -91,6 +107,8 @@ function collectBlocks(doc) {
         for (const key of TEXT_KEYS) {
           if (isEditableText(settings[key])) entries.push({ key, value: settings[key] });
         }
+        const dynamicYear = currentYearTag(settings);
+        if (dynamicYear) entries.push({ key: "dynamic.title", value: dynamicYear.parts.before + dynamicYear.year + dynamicYear.parts.after });
         for (const [key, val] of Object.entries(settings)) {
           if (!Array.isArray(val)) continue;
           val.forEach((row, i) => {
@@ -134,6 +152,8 @@ function docHeader(rel) {
     "     - Leave any block you were not asked to change exactly as it is.",
     "     - A block whose key is 'html' is raw page HTML: edit it as HTML.",
     "       Any other key is a single Elementor field: plain text or inline HTML.",
+    "     - A dynamic.title block previews a live current-year heading. Keep the",
+    "       year unchanged; edits around it preserve the dynamic date tag.",
     "     - To ADD a new section, insert a new block after the one it should",
     "       follow, using the literal id 'new' and the key 'html':",
     "       &lt;!--G99 new html--&gt; ...your HTML... &lt;!--/G99 new--&gt;",
@@ -155,6 +175,15 @@ function renderDoc(rel, entries) {
 
 // ---- writing an Elementor document ------------------------------------------
 function setSetting(el, key, value) {
+  if (key === "dynamic.title") {
+    const dynamicYear = currentYearTag(el.settings);
+    if (!dynamicYear) return false;
+    const at = value.indexOf(dynamicYear.year);
+    if (at < 0 || value.indexOf(dynamicYear.year, at + dynamicYear.year.length) >= 0) return false;
+    const parts = { ...dynamicYear.parts, before: value.slice(0, at), after: value.slice(at + dynamicYear.year.length) };
+    el.settings.__dynamic__.title = dynamicYear.tag.replace(dynamicYear.encoded, encodeURIComponent(JSON.stringify(parts)));
+    return true;
+  }
   const parts = key.split(".");
   if (parts.length === 1) { el.settings[key] = value; return true; }
   const [head, idx, sub] = parts;

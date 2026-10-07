@@ -13666,6 +13666,13 @@ function literalPresent(literal, haystack) {
   return alnum(lit).length >= 6 && alnum(hay).includes(alnum(lit));
 }
 
+function requestedOriginalPresent(replaces, literal, here) {
+  const oldSymbols = (String(replaces || "").match(/[@©]/g) || []).join("");
+  const newSymbols = (String(literal || "").match(/[@©]/g) || []).join("");
+  const loose = LOOSE.find(here, replaces).length || LOOSE.find(readableJson(here), replaces).length;
+  if (oldSymbols !== newSymbols) return !!loose;
+  return literalPresent(replaces, here) || literalPresent(replaces, readableJson(here)) || !!loose;
+}
 // One verdict per work-order item. Exact-text items are settled by search; the
 // rest go to the model, and a "done" it cannot back with a real changed line is
 // downgraded — that quote is checked against the diff here, not taken on trust.
@@ -14014,7 +14021,7 @@ async function runEditJob(job) {
           // Read the way a visitor reads it too: on Mercer (TED 86140) the words
           // sat between <span>s, behind "&amp;" and around a link, and four of
           // five items were reported "not on the page" while they were.
-          if (!literalPresent(it.replaces, here) && !literalPresent(it.replaces, readableJson(here)) && !LOOSE.find(here, it.replaces).length) {
+          if (!requestedOriginalPresent(it.replaces, it.literal, here)) {
             it.result = { status: "not_done", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""} in this site's files, so nothing was changed for it. The page may show a different site's content, or the wording may differ.` };
           }
         }
@@ -30272,7 +30279,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, looseAlready, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,

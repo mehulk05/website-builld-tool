@@ -107,6 +107,18 @@ t("the presence check reads through markup (was: 'is not on / in this site's fil
   assert.ok(S.literalPresent("Terms & Condition", S.readableJson(FOOTER)));
   assert.ok(L.find(VISIT, VISIT_OLD).length === 1);
 });
+t("a copyright-symbol replacement cannot match only the already-correct duplicate", () => {
+  const old = "@ 2026 Beautycoraleigh. All Rights Reserved.";
+  const next = "© 2026 Beautycoraleigh. All Rights Reserved.";
+  assert.strictEqual(S.requestedOriginalPresent(old, next, `<!--G99 duplicate html-->${next}<!--/G99 duplicate-->`), false);
+  assert.strictEqual(S.requestedOriginalPresent(old, next, `<!--G99 original title-->${old}<!--/G99 original-->`), true);
+});
+t("the original dynamic copyright is found through its policy links", () => {
+  const old = "@ 2026 Beautycoraleigh. All Rights Reserved. Privacy Policy | Terms & Conditions";
+  const next = old.replace("@", "©");
+  const source = '<!--G99 089135c dynamic.title-->@ 2026 Beautycoraleigh.  All Rights Reserved.  <a href="/privacy-policy/">Privacy Policy</a> | <a href="/terms-condition/">Terms &amp; Conditions</a><!--/G99 089135c-->';
+  assert.strictEqual(S.requestedOriginalPresent(old, next, source), true);
+});
 
 console.log("\n3. a Page Title widget's heading is the page's title");
 

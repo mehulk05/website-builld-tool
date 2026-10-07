@@ -91,6 +91,27 @@ console.log("\ndoc view");
   ok("layout settings are not exposed", !view.includes("header_size") && !view.includes("padding"));
 }
 
+console.log("\ndynamic date text");
+{
+  const doc = readJson("resources/pages/home/elementor.json");
+  const tag = '[elementor-tag id="date1" name="current-date-time" settings="' +
+    encodeURIComponent(JSON.stringify({ date_format: "custom", custom_format: "Y", before: "@ ", after: ' Beautycoraleigh. <a href="/privacy/">Privacy Policy</a>' })) + '"]';
+  doc.elements[1].elements.push({ id: "date000", elType: "widget", widgetType: "heading",
+    settings: { title: "", __dynamic__: { title: tag } }, elements: [] });
+  const view = G.renderDoc("footer/elementor.json", G.collectDoc(doc));
+  ok("dynamic copyright is offered for editing", view.includes(`@ ${new Date().getFullYear()} Beautycoraleigh. <a href="/privacy/">Privacy Policy</a>`));
+  const changed = view.replace(`@ ${new Date().getFullYear()} Beautycoraleigh.`, `© ${new Date().getFullYear()} Beautycoraleigh.`);
+  const report = G.applyDoc(doc, changed);
+  eq("dynamic copyright updates one widget", report.updated, 1);
+  const match = doc.elements[1].elements[2].settings.__dynamic__.title.match(/settings="([^"]+)"/);
+  const settings = match && JSON.parse(decodeURIComponent(match[1]));
+  eq("dynamic date before text changed", settings && settings.before, "© ");
+  eq("dynamic date link preserved", settings && settings.after, ' Beautycoraleigh. <a href="/privacy/">Privacy Policy</a>');
+  eq("dynamic year format preserved", settings && settings.custom_format, "Y");
+  const invalid = G.renderDoc("footer/elementor.json", G.collectDoc(doc)).replace(String(new Date().getFullYear()), "1999");
+  eq("changing the dynamic year is refused", G.applyDoc(doc, invalid).updated, 0);
+}
+
 console.log("\nwriteback: the ordinary case");
 {
   let view = G.readVirtual(root, DOC);
