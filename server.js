@@ -25786,7 +25786,10 @@ const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs 
 // The checks' full results (screenshots, picture thumbnails) are kept in memory
 // for the report and dropped; the job record keeps verdicts and report text only,
 // so jobs.json never carries megabytes of pictures.
-const ONBOARDING_QA_TITLE = /^\s*(qa\s+onboarding|onboarding\s+qa)\b/i;
+// The task a PM makes by hand: a parent task whose title starts "QA Onboarding"
+// ("QA Onboarding", "QA Onboarding 2", ...), the client's answers in its
+// description, Assign to AI ticked. No TED template key - the title is the key.
+const ONBOARDING_QA_TITLE = /^\s*qa\s+onboarding\b/i;
 const ONBOARDING_QA_STEPS = ["Read the task and the client", "Check the beta site", "Read the site's pages",
   "Responsive", "Images & Videos", "Forms & Interactive", "Client Info Match", "Post the index"];
 SIDE_LANE_TYPES.add("onboarding-qa");
@@ -25947,6 +25950,26 @@ async function runOnboardingQaJob(job) {
   }
 }
 
+// Onboarding QA runs after pre-release: every "Pre-Release: ..." subtask the
+// pre-release run made for this client must be Completed in TED first. They hang
+// off whichever task started that run - release.pre_dev or
+// beta_site.release_approval - so both are read.
+const QA_PRERELEASE_KEYS = ["release.pre_dev", "beta_site.release_approval"];
+async function qaPreReleaseState(clientId) {
+  const wf = await tedFetchJson(`/api/clients/${encodeURIComponent(clientId)}/workflow`);
+  const subs = [];
+  for (const key of QA_PRERELEASE_KEYS) {
+    const step = (wf && wf.steps || []).find((s) => s && s.templateKey === key);
+    if (!step || !step.taskId) continue;
+    const list = await tedFetchJson(`/api/tasks/${step.taskId}/subtasks`);
+    for (const s of (Array.isArray(list) ? list : (list && (list.data || list.items)) || [])) {
+      if (!/^\s*pre-release:/i.test(String(s.title || ""))) continue;
+      subs.push({ id: String(s.id), title: String(s.title).replace(/^\s*pre-release:\s*/i, ""), status: String(s.status || "").trim() });
+    }
+  }
+  return { total: subs.length, open: subs.filter((s) => !/^completed$/i.test(s.status)) };
+}
+
 // From a TED event: is this an Onboarding QA task, assigned to AI, not already running?
 async function startOnboardingQaFromTed(taskId, opts = {}) {
   // Already running for this task: the same run, without asking TED again.
@@ -25960,6 +25983,20 @@ async function startOnboardingQaFromTed(taskId, opts = {}) {
   if (task.aiAssigned === false && !opts.force) { const e = new Error("not assigned to AI"); e.ignore = true; throw e; }
   const running = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
   if (running) return { dedupe: true, jobId: running.draftId };
+  // Not before pre-release is done. A manual run (force) is for testing and skips this.
+  if (!opts.force) {
+    const pre = await qaPreReleaseState(String(task.clientId || ""));
+    if (!pre.total || pre.open.length) {
+      const why = !pre.total ? "pre-release has not run for this client yet"
+        : `${pre.open.length} of ${pre.total} Pre-Release tasks are not Completed`;
+      const list = pre.open.map((s) => `<li>${esc(s.title)} - ${esc(s.status || "no status")}</li>`).join("");
+      if (!opts.dryRun) {
+        await tedSayAsAi(String(taskId), qaAsciiHtml(`<p><strong>Onboarding QA did not start:</strong> ${esc(why)}.</p>${list ? `<ul>${list}</ul>` : ""}<p>Mark every Pre-Release task Completed, then untick and tick Assign to AI on this task again.</p><p>[automated: Growth99 Studio]</p>`),
+          `onboarding-qa:${taskId}:waiting:${pre.open.length}:${pre.total}`, { rawHtml: true }).catch(() => {});
+      }
+      const e = new Error(`waiting for pre-release: ${why}`); e.ignore = true; e.preRelease = pre; throw e;
+    }
+  }
   const job = enqueueOnboardingQaJob({ jobId: (opts.dryRun ? "onboarding-qa-dry-" : "onboarding-qa-") + Date.now(), tedTaskId: String(taskId),
     tedClientId: String(task.clientId || ""), businessName: task.clientName || "", dryRun: !!opts.dryRun, only: opts.only || [],
     ...(opts.betaUrl ? { betaUrl: String(opts.betaUrl) } : {}), ...(opts.githubRepo ? { githubRepo: String(opts.githubRepo) } : {}), ...(opts.noIndex ? { noIndex: true } : {}) });
@@ -27778,6 +27815,12 @@ const server = http.createServer(async (req, res) => {
       const { taskId, isPing } = tedSubtaskIdFromPayload(body);
       if (!taskId) return isPing ? json(res, 200, { ok: true, test: true, message: "Endpoint reachable and authenticated." }) : json(res, 422, { error: "no task id in payload" });
       if (String(body.event || body.eventType || body.type || "").toUpperCase() === "TASK_COMMENT_ADDED") return json(res, 200, { ignored: true, taskId, reason: "comments do not start a QA run" });
+      // This subscription has no template key to narrow it (QA Onboarding tasks are
+      // made by hand), so it hears every task update in TED. When the event names
+      // the task, a title that is not "QA Onboarding ..." is turned away here,
+      // without a TED call - TED allows the tool 120 calls a minute.
+      const evTitle = [body.data, body.trigger, body.task, body.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle : "").find(Boolean);
+      if (evTitle && !ONBOARDING_QA_TITLE.test(String(evTitle))) return json(res, 200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA Onboarding task` });
       const why = tedWebhookSkip(body);
       if (why) return json(res, 200, { ignored: true, taskId, reason: why });
       try {
