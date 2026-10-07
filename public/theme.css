@@ -2,7 +2,7 @@
    Single source of tokens: pages don't define their own :root.
    Older pages (wizard, dashboard) still read --panel/--bg-2/--primary/--display,
    so those stay as aliases onto the new scale rather than being deleted. */
-@import url("https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap");
 
 :root {
   --bg: #f7f7f5; --surface: #ffffff; --surface-2: #fbfbf9;
@@ -24,8 +24,8 @@
   --shadow: 0 6px 22px rgba(20, 20, 30, .07), 0 1px 3px rgba(20, 20, 30, .05);
   --shadow-lg: 0 24px 60px rgba(20, 20, 30, .16);
 
-  --sans: "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, monospace;
+  --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Consolas, monospace;
 
   /* back-compat aliases for pages not yet on the new primitives */
   --bg-2: var(--surface-2); --panel: var(--surface);

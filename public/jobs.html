@@ -4,88 +4,139 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Growth99 · Activity</title>
-<link rel="stylesheet" href="/theme.css?v=10">
+<link rel="stylesheet" href="/theme.css?v=11">
 <style>
-  .wrap { max-width: 1200px; margin: 0 auto; padding: 30px 34px 90px; display: flex; flex-direction: column; gap: 20px; animation: g99fadeup .32s ease both; }
+  /* Same look as Clients: cool greys, bordered cards with tinted icon tiles, one table card. */
+  body { background: #fcfcfd; }
+  :root { --line: #ededf0; --line-2: #f4f4f5; }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 28px 32px 90px; display: flex; flex-direction: column; gap: 20px; }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+  .ph { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .ph .ic { width: 46px; height: 46px; border-radius: 12px; background: #eef0ff; color: #4f46e5; display: grid; place-items: center; flex: none; }
+  .ph h1 { margin: 0; font-size: 26px; font-weight: 600; color: #18181b; letter-spacing: -.02em; }
+  .ph p { margin: 2px 0 0; color: #71717a; font-size: 14px; }
+  .ph .grow { flex: 1; min-width: 220px; }
+  .livedot { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #15803d; }
+  .livedot i { width: 7px; height: 7px; border-radius: 50%; background: #16a34a; }
 
-  .bar-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .bar-row .search { max-width: 260px; flex: 1; margin-left: auto; }
+  .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 1200px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 640px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi { display: block; padding: 18px; background: #fff; border: 1px solid var(--line); border-radius: 10px; color: #18181b; cursor: pointer; font: inherit; text-align: left; }
+  .kpi:hover, .kpi.on { border-color: color-mix(in srgb, #4f46e5 40%, var(--line)); }
+  .kpi .top { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+  .tile { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; flex: none; }
+  .kpi .lb { flex: 1; min-width: 0; font-weight: 500; font-size: 13.5px; line-height: 1.25; }
+  .kpi .v { font-size: 30px; font-weight: 500; line-height: 1.1; }
+  .kpi .s { color: #71717a; font-size: 13px; margin-top: 4px; }
+  .t-indigo { background: #eef0ff; color: #4f46e5; } .t-green { background: #ecfdf3; color: #15803d; }
+  .t-violet { background: #f5f3ff; color: #7c3aed; } .t-red { background: #fef2f2; color: #dc2626; }
+  .t-orange { background: #fff7ed; color: #c2410c; } .t-grey { background: #f4f4f5; color: #52525b; } .t-amber { background: #fffbeb; color: #b45309; }
+  .v-red { color: #b91c1c; } .v-amber { color: #b45309; }
 
-  .run { display: flex; flex-direction: column; gap: 10px; padding: 15px 0; border-top: 1px solid var(--line-2); text-decoration: none; color: inherit; }
-  .run .hd { display: flex; align-items: center; gap: 12px; }
-  .run .nm { font-size: 13.5px; font-weight: 700; }
-  .run .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .run .mt { display: flex; align-items: center; gap: 12px; }
-  .run .eta { font-size: 11.5px; color: var(--ink-3); font-weight: 600; white-space: nowrap; }
-  .run .cost { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
-  .run.compact { flex-direction: row; align-items: center; padding: 14px 0; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+  .types { padding: 20px 22px; }
+  .types h2, .card-h h2 { margin: 0; font-size: 15.5px; font-weight: 600; }
+  .types h2 span { font-weight: 400; color: #71717a; font-size: 13px; }
+  .tgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 16px; }
+  .tbox { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; background: #fff; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+  .tbox:hover, .tbox.on { border-color: color-mix(in srgb, #4f46e5 45%, var(--line)); }
+  .trow { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .trow .tile { width: 32px; height: 32px; }
+  .trow b { font-weight: 500; flex: 1; }
+  .trow .n { font-size: 19px; font-weight: 500; }
+  .bar { height: 5px; border-radius: 3px; background: var(--line-2); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 3px; }
+  .tfoot { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12.5px; color: #71717a; }
 
-  /* client info carried in from the onboarding form / HubSpot deal */
-  .cmeta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-  .cm {
-    font-size: 11px; font-weight: 600; color: var(--ink-3);
-    background: var(--surface-2); border: 1px solid var(--line);
-    border-radius: 6px; padding: 2px 8px; white-space: nowrap;
-    max-width: 260px; overflow: hidden; text-overflow: ellipsis;
-  }
-  /* The filter row is wider than a phone screen. Scroll it on its own rather
-     than letting it widen the page: a sideways-scrolling Activity list made the
-     run rows impossible to read on mobile. */
-  #filters { overflow-x: auto; scrollbar-width: none; max-width: 100%; }
-  #sources { overflow-x: auto; scrollbar-width: none; max-width: 100%; }
-  #sources::-webkit-scrollbar { display: none; }
-  #sources button { flex: none; }
-  #filters::-webkit-scrollbar { display: none; }
-  #filters button { flex: none; }
+  .card-h { display: flex; align-items: center; gap: 10px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+  .cnt { font-family: var(--mono); font-size: 12px; padding: 1px 8px; border-radius: 999px; background: #f5f3ff; color: #6d28d9; }
+  .arow { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--line-2); color: inherit; text-decoration: none; }
+  .arow:last-child { border-bottom: 0; }
+  .arow:hover { background: #fcfcfd; color: inherit; }
+  .arow .main { flex: 1 1 320px; min-width: 0; }
+  .arow .nm { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .arow .sub { font-size: 13px; color: #71717a; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .arow .prog { flex: 0 1 240px; min-width: 180px; }
+  .arow .prog .l { display: flex; justify-content: space-between; font-size: 12.5px; color: #71717a; margin-bottom: 6px; }
+  .arow .cost { font-family: var(--mono); font-size: 12.5px; color: #71717a; min-width: 60px; }
+  .empty { color: #71717a; text-align: center; padding: 28px 20px; font-size: 13.5px; line-height: 1.7; margin: 0; }
+
+  .tabs { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--line); overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+  .tabs button { display: flex; align-items: center; gap: 6px; height: 48px; padding: 0 10px; border: 0; background: none; font: inherit; font-size: 13.5px; color: #71717a; cursor: pointer; white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tabs button:hover { color: #18181b; }
+  .tabs button.on { color: #18181b; font-weight: 600; border-bottom-color: #18181b; }
+  .tabs .c { font-family: var(--mono); font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: #f4f4f5; color: #71717a; }
+  .tabs button.on .c { background: #18181b; color: #fff; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 14px 16px; }
+  .sbox { display: flex; align-items: center; gap: 8px; border: 1px solid #e4e4e7; border-radius: 10px; padding: 0 12px; height: 40px; flex: 1 1 260px; max-width: 400px; background: #fff; }
+  .sbox:focus-within { border-color: #4f46e5; box-shadow: 0 0 0 3px #eef0ff; }
+  .sbox input { border: 0; outline: 0; font: inherit; font-size: 13.5px; flex: 1; min-width: 0; background: none; box-shadow: none; padding: 0; }
+  .seg2 { display: flex; gap: 2px; padding: 3px; background: #f4f4f5; border-radius: 10px; }
+  .seg2 button { height: 34px; padding: 0 10px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; background: none; color: #71717a; cursor: pointer; display: flex; align-items: center; gap: 5px; }
+  .seg2 button.on { background: #fff; color: #18181b; font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .seg2 .c { font-family: var(--mono); font-size: 11px; color: #a1a1aa; }
+  .fbtn { position: relative; height: 40px; padding: 0 12px; border-radius: 10px; border: 1px dashed #d4d4d8; background: #fff; font: inherit; font-size: 13.5px; color: #52525b; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .fbtn:hover { border-color: #a1a1aa; color: #18181b; }
+  .fbtn.set { border-style: solid; border-color: #18181b; color: #18181b; font-weight: 600; }
+  .dd { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; min-width: 200px; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-lg); padding: 6px; display: none; }
+  .dd.open { display: block; }
+  .dd button { display: flex; width: 100%; padding: 8px 10px; border: 0; background: none; border-radius: 8px; font: inherit; font-size: 13.5px; color: #18181b; cursor: pointer; text-align: left; }
+  .dd button:hover { background: #f4f4f5; }
+  .dd .sel { color: #4f46e5; font-weight: 600; }
+
+  #list.busy .tablewrap, #list.busy .empty { opacity: .45; pointer-events: none; transition: opacity .15s; }
+  #list.busy .tabs { background-image: linear-gradient(90deg, transparent, #4f46e5, transparent); background-size: 40% 2px; background-repeat: no-repeat; background-position-y: 100%; animation: busy 1s linear infinite; }
+  @keyframes busy { from { background-position-x: -40%; } to { background-position-x: 140%; } }
+  .tablewrap { overflow-x: auto; }
+  table { width: 100%; min-width: 1040px; border-collapse: collapse; font-size: 13.5px; }
+  th { text-align: left; font-size: 13px; color: #71717a; font-weight: 500; padding: 12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { padding-left: 18px; } th:last-child, td:last-child { padding-right: 18px; }
+  td { padding: 13px 12px; border-bottom: 1px solid var(--line-2); vertical-align: middle; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tr.rowlink { cursor: pointer; } tr.rowlink:hover td { background: #fcfcfd; }
+  .rt { font-weight: 500; max-width: 440px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; color: #18181b; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
+  .chip { font-family: var(--mono); font-size: 11.5px; color: #52525b; background: #f4f4f5; padding: 1px 7px; border-radius: 6px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .via { font-size: 12px; color: #71717a; }
+  .cl { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .mono-av { width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 11px; font-weight: 600; }
+  .cl span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+  .tb { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px 0 8px; border-radius: 999px; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+  .st { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; white-space: nowrap; }
+  .st small { display: block; font-weight: 400; color: #71717a; font-size: 12px; }
+  .s-good { color: #15803d; } .s-bad { color: #dc2626; } .s-run { color: #7c3aed; } .s-mute { color: #71717a; } .s-warn { color: #b45309; }
+  .badge { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; }
+  .b-bad { color: #b91c1c; background: #fef2f2; } .b-good { color: #15803d; background: #ecfdf3; }
+  .took { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 6px; background: #f4f4f5; color: #3f3f46; font-weight: 500; font-size: 12.5px; }
+  .when { white-space: nowrap; } .when small { display: block; color: #71717a; font-size: 12.5px; margin-top: 4px; }
+  .acts { display: flex; gap: 6px; justify-content: flex-end; }
+  .btn2 { height: 34px; padding: 0 12px; border-radius: 9px; border: 1px solid #e4e4e7; background: #fff; display: inline-flex; align-items: center; gap: 5px; font: inherit; font-size: 13px; color: #18181b; text-decoration: none; cursor: pointer; white-space: nowrap; }
+  .btn2:hover { border-color: #a1a1aa; color: #18181b; }
+  .btn2.stop { color: #b91c1c; border-color: #fecaca; }
+  .btn2.dark { background: #18181b; color: #fff; border-color: #18181b; }
+  .foot { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; color: #71717a; font-size: 13px; border-top: 1px solid var(--line); }
+  .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid #c7d2fe; border-top-color: #4f46e5; border-radius: 50%; animation: spin 1s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 720px) { .wrap { padding: 22px 16px 80px; } }
 </style>
 </head>
 <body data-title="Activity">
 <main class="wrap" id="g99main">
-  <div class="page-h">
-    <div>
-      <h1>Activity</h1>
-      <p id="sub">Everything running across your sites, live — plus what shipped recently.</p>
-    </div>
+  <div class="ph"><span class="ic" id="phIcon"></span>
+    <div class="grow"><h1>Activity</h1><p id="sub">Everything running across your sites, plus what shipped recently.</p></div>
+    <span class="livedot"><i></i>Live</span>
   </div>
-
-  <div class="bar-row">
-    <div class="seg" id="filters" role="group" aria-label="Filter runs">
-      <button data-f="all" class="on" aria-pressed="true">All</button>
-      <button data-f="beta" aria-pressed="false">Beta site</button>
-      <button data-f="service-pages" aria-pressed="false">Service pages</button>
-      <button data-f="content" aria-pressed="false">Content</button>
-      <button data-f="revision" aria-pressed="false">Revisions</button>
-      <button data-f="attention" aria-pressed="false">Needs you</button>
-    </div>
-    <!-- The channel a revision arrived through. Only meaningful once Revisions is
-         selected, so it is hidden until then; this is the whole of what used to be
-         its own Revisions screen. -->
-    <div class="seg" id="sources" role="group" aria-label="Filter revisions by source" hidden>
-      <button data-s="all" class="on" aria-pressed="true">Any source</button>
-      <button data-s="ted" aria-pressed="false">TED</button>
-      <button data-s="email" aria-pressed="false">Email</button>
-      <button data-s="studio" aria-pressed="false">Edit with AI</button>
-      <button data-s="undo" aria-pressed="false">Undo</button>
-    </div>
-    <label for="search" class="vh">Search runs by site</label>
-    <div class="search">
-      <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/></svg>
-      <input id="search" type="search" placeholder="Search by site…">
-    </div>
-  </div>
-
-  <div class="card pad" style="padding-bottom:6px">
-    <div class="card-h"><h2>In progress</h2><span class="pill accent" id="activeCount">0 running</span></div>
+  <section class="kpis" id="kpis" aria-label="Summary"></section>
+  <section class="card types" id="types"></section>
+  <section class="card" id="activeCard">
+    <div class="card-h"><h2>In progress</h2><span class="cnt" id="activeCount">0 running</span></div>
     <div id="active"><p class="empty"><span class="spin"></span>Loading runs…</p></div>
-  </div>
-
-  <div class="card pad" style="padding-bottom:10px">
-    <div class="card-h"><h2>Recently completed</h2><span class="pill" id="doneCount">0</span></div>
-    <div id="done"></div>
-  </div>
+  </section>
+  <section class="card" id="list" style="overflow:visible"></section>
 </main>
 <div class="toast" id="toast"></div>
-<script src="/nav.js"></script>
-<script src="/jobs.js"></script>
+<script src="/nav.js?v=3"></script>
+<script src="/jobs.js?v=2"></script>
 </body>
 </html>

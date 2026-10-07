@@ -149,7 +149,22 @@ const STATUS_FILTERS = [
 const PAGE = 8;          // rows per category tab before "Load more"
 const PREVIEW_ROWS = 3;  // rows per group on "All jobs"
 
-const S = { tab: "all", view: "runs", status: "any", limit: {} };
+const S = { tab: "all", view: "runs", status: "any", q: "", limit: {} };
+const svg = window.G99.svg;
+// Light pastel monograms, as on the Clients list.
+const MONO = [["#eef0ff", "#4338ca"], ["#e6f6f3", "#0f766e"], ["#f3efff", "#6d28d9"], ["#fff3e8", "#c2410c"], ["#fdeef5", "#be185d"], ["#e8f4fd", "#0369a1"]];
+const monoOf = (name) => { let h = 0; for (const c of String(name || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0; return MONO[h % MONO.length]; };
+const TYPE_LOOK = {
+  beta: { icon: "build", tile: "t-indigo" }, "service-pages": { icon: "pages", tile: "t-violet" },
+  content: { icon: "edit", tile: "t-green" }, revision: { icon: "refresh", tile: "t-orange" },
+  other: { icon: "dots", tile: "t-grey" }, uploads: { icon: "upload", tile: "t-violet" }, elsewhere: { icon: "ext", tile: "t-grey" },
+};
+// Search over what a row shows: its title, the run id, the type.
+function matchesQuery(x) {
+  if (!S.q) return true;
+  const hay = [x.editSummary, x.payload && x.payload.prompt, x.draftId, x.type, x.fileName, x.status, x.type && runTitle(x)].filter(Boolean).join(" ").toLowerCase();
+  return S.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+}
 let DATA = null;         // { client, runs, strayed, arts, alerts }
 
 const newest = (a, b) => String(b.receivedAt || b.createdAt || "").localeCompare(String(a.receivedAt || a.createdAt || ""));
@@ -201,9 +216,14 @@ function runRow(j) {
     ? `<a class="c-rtitle c-diff" href="${href}"><span class="c-before" title="${esc(pairs[0].before)}">${esc(pairs[0].before)}</span>${I.arrow}<span class="c-after" title="${esc(pairs[0].after)}">${esc(pairs[0].after)}</span></a>`
     : `<div class="c-rtitle"><a href="${href}">${esc(runTitle(j))}</a>${ver ? `<span class="c-ver">V${esc(ver)}</span>` : ""}</div>`;
   const warns = [...(j.agentWarnings || []), ...(j.serviceWarnings || [])].map(String);
+  // How long the agent took, said plainly; a run still going says how long it has been at it.
+  const ran = took(j);
+  const going = (j.status === "running" || j.status === "queued") && (j.startedAt || j.createdAt)
+    ? took({ startedAt: j.startedAt || j.createdAt, finishedAt: new Date().toISOString() }) : "";
   const meta = [
     when ? `<span>${esc(stamp(when))}</span>` : "",
-    took(j) ? `<span>${esc(took(j))}</span>` : "",
+    ran ? `<span class="c-took" title="Time the agent spent on this run">${svg("clock", 13)}Took ${esc(ran)}</span>`
+      : going ? `<span class="c-took run">${svg("clock", 13)}Running for ${esc(going)}</span>` : "",
     pages ? `<span>${pages} page${pages === 1 ? "" : "s"}</span>` : "",
     j.engine ? `<span>by ${esc(j.engine)}</span>` : "",
     pairs.length > 1 ? `<span>+${pairs.length - 1} more change${pairs.length === 2 ? "" : "s"}</span>` : "",
@@ -307,23 +327,83 @@ function strayRow(j) {
   </div>`;
 }
 
-// The groups behind the tabs, each with everything it holds (before the status filter).
+// ── Runs, paged on the server ───────────────────────────────────────────────
+// A client's runs are no longer fetched all at once (NUVO had ninety-nine and grows daily). The
+// counts behind the tabs and cards come from /api/jobs facets; each group's rows come a page at a
+// time, already filtered by status and search on the server (?part=own|elsewhere&cat=&status=&q=).
+const SV = { facets: null, elseTotal: 0, groups: {}, latest: null, lastAt: null };
+
+function scopeParams() {
+  const c = DATA.client;
+  const p = new URLSearchParams();
+  if (c.tedClientId) p.set("ted", String(c.tedClientId));
+  if (c.betaSite) p.set("client", c.betaSite);
+  if (c.client) p.set("name", c.client);
+  return p;
+}
+function runsURL(extra) {
+  const p = scopeParams();
+  for (const [k, v] of Object.entries(extra)) if (v !== "" && v != null) p.set(k, String(v));
+  if (S.status !== "any") p.set("status", S.status);
+  if (S.q) p.set("q", S.q);
+  return "/api/jobs?" + p;
+}
+const catCount = (id) => (SV.facets && SV.facets.categories[id] ? SV.facets.categories[id].runs : 0);
+
+/** One page of one group. `per` is 3 for the All-jobs previews, PAGE on the group's own tab. */
+async function fetchGroup(id, page, per) {
+  const d = await getJSON(runsURL(id === "elsewhere" ? { part: "elsewhere", page, per } : { part: "own", cat: id, page, per }));
+  const g = SV.groups[id];
+  const items = page > 1 && g ? g.items.concat((d.jobs || []).filter((j) => !g.items.some((x) => x.draftId === j.draftId))) : (d.jobs || []);
+  SV.groups[id] = { items, total: d.total || 0, page, per };
+}
+
+/** The rows the current tab needs. */
+async function fetchRuns() {
+  if (S.view !== "runs") return;
+  if (S.tab === "uploads") return;
+  if (S.tab === "all") {
+    const ids = CATEGORIES.map((c) => c.id).filter((id) => catCount(id) > 0);
+    if (SV.elseTotal > 0) ids.push("elsewhere");
+    SV.groups = {};
+    await Promise.all(ids.map((id) => fetchGroup(id, 1, PREVIEW_ROWS)));
+  } else {
+    await fetchGroup(S.tab, 1, PAGE);
+  }
+}
+
+/** Counts for the tabs and cards (they follow the search, not the status filter), newest run, latest build. */
+async function fetchSummary() {
+  const [own, other, builds] = await Promise.all([
+    getJSON(runsURL({ part: "own", facets: 1, per: 1, status: "" }).replace(/&status=[^&]*/, "")),
+    getJSON(runsURL({ part: "elsewhere", per: 1 }).replace(/&status=[^&]*/, "")),
+    SV.latest ? null : getJSON((() => { const p = scopeParams(); p.set("part", "own"); p.set("cat", "beta"); p.set("status", "done"); p.set("per", "10"); return "/api/jobs?" + p; })()).catch(() => null),
+  ]);
+  SV.facets = own.facets || SV.facets;
+  if (!S.q && own.jobs && own.jobs[0]) SV.lastAt = own.jobs[0].finishedAt || own.jobs[0].receivedAt || own.jobs[0].createdAt;
+  SV.elseTotal = other.total || 0;
+  if (builds) SV.latest = (builds.jobs || []).find((j) => j.type === "build" && j.status === "done" && j._histVersion) || null;
+}
+
+// The groups behind the tabs: one per category with runs, designer uploads, and filed-elsewhere.
 function groups() {
-  const { runs, strayed, arts } = DATA;
   const out = [];
   for (const c of CATEGORIES) {
-    const items = runs.filter((j) => inCategory(j, c)).sort(newest);
-    if (c.id === "other" && !items.length) continue;   // only worth a group when something lands in it
-    out.push({ id: c.id, kind: "run", items });
+    const n = catCount(c.id);
+    if (c.id === "other" && !n) continue;   // only worth a group when something lands in it
+    const g = SV.groups[c.id];
+    out.push({ id: c.id, kind: "run", items: g ? g.items : [], total: g ? g.total : n, count: n });
   }
-  if (arts.length) out.push({ id: "uploads", kind: "art", items: markReplaced(arts) });
-  if (strayed.length) out.push({ id: "elsewhere", kind: "stray", items: [...strayed].sort(newest) });
+  const arts = DATA.arts || [];
+  if (arts.length) { const items = markReplaced(arts); out.push({ id: "uploads", kind: "art", items, total: items.length, count: items.length }); }
+  if (SV.elseTotal) { const g = SV.groups.elsewhere; out.push({ id: "elsewhere", kind: "stray", items: g ? g.items : [], total: g ? g.total : SV.elseTotal, count: SV.elseTotal }); }
   return out;
 }
 
+// Runs arrive already filtered by the server; designer uploads are few and filtered here.
 function filtered(g) {
-  if (g.kind === "art") return S.status === "any" ? g.items : [];
-  return g.items.filter(matchesStatus);
+  if (g.kind === "art") return S.status === "any" ? g.items.filter(matchesQuery) : [];
+  return g.items;
 }
 
 function rowOf(g, x) { return g.kind === "art" ? artifactRow(x) : g.kind === "stray" ? strayRow(x) : runRow(x); }
@@ -331,23 +411,24 @@ function rowOf(g, x) { return g.kind === "art" ? artifactRow(x) : g.kind === "st
 function groupCard(g, all) {
   const st = GROUP_STYLE[g.id] || { name: g.id, desc: "", dot: "#A8A29E" };
   const items = filtered(g);
-  const shown = all ? items.slice(0, PREVIEW_ROWS) : items.slice(0, S.limit[g.id] || PAGE);
-  const viewAll = all && items.length > shown.length
-    ? `<button type="button" class="c-link" data-open="${esc(g.id)}">View all ${items.length}</button>` : "";
-  const foot = !all && items.length > shown.length
-    ? `<div class="c-gfoot"><span>Showing ${shown.length} of ${items.length}</span><button type="button" class="c-btn c-sm" data-more="${esc(g.id)}">Load more</button></div>` : "";
+  const total = g.kind === "art" ? items.length : g.total;
+  const shown = all ? items.slice(0, PREVIEW_ROWS) : items;
+  const viewAll = all && total > shown.length
+    ? `<button type="button" class="c-link" data-open="${esc(g.id)}">View all ${total}</button>` : "";
+  const foot = !all && total > shown.length
+    ? `<div class="c-gfoot"><span>Showing ${shown.length} of ${total}</span><button type="button" class="c-btn c-sm" data-more="${esc(g.id)}"${S.loadingMore ? " disabled" : ""}>${S.loadingMore ? "Loading…" : "Load more"}</button></div>` : "";
   const empty = !items.length
-    ? `<p class="c-none">${S.status === "any" ? `No ${st.name.toLowerCase()} runs for this client yet.` : "No runs with this status."}</p>` : "";
+    ? `<p class="c-none">${S.q ? `No runs match <b>${esc(S.q)}</b>.` : S.status === "any" ? `No ${st.name.toLowerCase()} runs for this client yet.` : "No runs with this status."}</p>` : "";
   return `<section class="c-group">
-    <div class="c-ghead"><span class="c-dot" style="background:${st.dot}"></span><h2>${esc(st.name)}</h2><span class="c-n">${items.length}</span><span class="c-desc">${esc(st.desc)}</span><span class="c-grow"></span>${viewAll}</div>
+    <div class="c-ghead"><span class="c-dot" style="background:${st.dot}"></span><h2>${esc(st.name)}</h2><span class="c-n">${total}</span><span class="c-desc">${esc(st.desc)}</span><span class="c-grow"></span>${viewAll}</div>
     ${shown.map((x) => rowOf(g, x)).join("")}${empty}${foot}
   </section>`;
 }
 
 function tabsHTML() {
   const gs = groups();
-  const tabs = [{ id: "all", label: "All jobs", count: DATA.runs.length }]
-    .concat(gs.map((g) => ({ id: g.id, label: (GROUP_STYLE[g.id] || {}).name || g.id, count: g.items.length })));
+  const tabs = [{ id: "all", label: "All jobs", count: SV.facets ? SV.facets.all : 0 }]
+    .concat(gs.map((g) => ({ id: g.id, label: (GROUP_STYLE[g.id] || {}).name || g.id, count: g.count })));
   return tabs.map((t) => `<button type="button" class="c-tab" role="tab" data-tab="${esc(t.id)}" aria-selected="${t.id === S.tab}">${esc(t.label)}<span class="c-count">${t.count}</span></button>`).join("");
 }
 
@@ -355,8 +436,8 @@ function listHTML() {
   const gs = groups();
   if (S.tab === "all") {
     // On "All jobs" a group with nothing under the current filter is left out.
-    const cards = gs.filter((g) => S.status === "any" ? g.id !== "elsewhere" || g.items.length : filtered(g).length).map((g) => groupCard(g, true));
-    return cards.length ? cards.join("") : `<p class="c-emptylist">No runs with this status.</p>`;
+    const cards = gs.filter((g) => filtered(g).length).map((g) => groupCard(g, true));
+    return cards.length ? cards.join("") : `<p class="c-emptylist">${S.q ? `No runs match <b>${esc(S.q)}</b>.` : S.status === "any" ? "No runs for this client yet." : "No runs with this status."}</p>`;
   }
   const g = gs.find((x) => x.id === S.tab);
   return g ? groupCard(g, false) : `<p class="c-emptylist">Nothing here.</p>`;
@@ -490,12 +571,15 @@ function wireAlerts(alerts) {
 }
 
 // ── Page ────────────────────────────────────────────────────────────────────
-function render(client, runs, strayed, arts, alerts) {
-  DATA = { client, runs, strayed, arts, alerts };
+function render(client, arts, alerts) {
+  DATA = { client, arts, alerts };
   const color = avatarColor(client.client || KEY);
-  const failed = runs.filter((j) => j.status === "error").length;
-  const active = runs.filter(isActiveJob).length;
-  const last = runs.map((j) => j.finishedAt || j.receivedAt || j.createdAt).filter(Boolean).sort().pop();
+  // Totals from the server's facets, not from rows held here (the rows are paged).
+  const F = SV.facets || { all: 0, running: 0, categories: {} };
+  const runs = { length: F.all };
+  const failed = Object.values(F.categories).reduce((n, c) => n + (c.failed || 0), 0);
+  const active = F.running || 0;
+  const last = SV.lastAt;
   const covPct = client.coveragePct != null ? client.coveragePct : null;
   const cov = covPct != null ? `${covPct}%` : (client.pagesBuilt != null ? String(client.pagesBuilt) : "—");
   const covSub = client.pagesBuilt != null && client.pagesPlanned != null ? `${client.pagesBuilt} of ${client.pagesPlanned} pages` : "not scanned yet";
@@ -503,14 +587,13 @@ function render(client, runs, strayed, arts, alerts) {
   // Of six "Done" builds, which one is the beta site now? The newest finished build
   // with a stored version. "Latest build", not "live": a later edit or designer
   // upload can change the site without a new build.
-  const newestFirst = [...runs].sort((a, b) => String(b.finishedAt || b.createdAt || "").localeCompare(String(a.finishedAt || a.createdAt || "")));
-  const latest = newestFirst.find((j) => j.type === "build" && j.status === "done" && j._histVersion);
+  const latest = SV.latest;
   const latestSite = latest ? urlKey(runKeys(latest).url || client.betaSite) : "";
   const latestHref = latest && latestSite ? `/preview/${encodeURIComponent(latestSite)}/v${encodeURIComponent(latest._histVersion)}/` : "";
   // TED's record of the client first: a run carries whatever site it was started with, and
   // test runs started with another site (NUVO's clone showed ruma.com) would otherwise win.
   const oldSite = client.tedLive
-    || (newestFirst.map((j) => j.existingWebsite || (j.payload || {}).existingWebsite).find(Boolean)) || "";
+    || (latest && (latest.existingWebsite || (latest.payload || {}).existingWebsite)) || "";
   // The stored scan, not the old live crawl (that one read the beta as the client's own site).
   const covHref = client.betaSite
     ? "/scan?" + new URLSearchParams({ client: client.betaSite, live: oldSite, name: client.client || "", repo: client.repo || "", ted: client.tedClientId || "" })
@@ -518,23 +601,53 @@ function render(client, runs, strayed, arts, alerts) {
   const status = active
     ? { icon: I.running, label: "Running", sub: `${active} run${active === 1 ? "" : "s"} in progress` }
     : client.status && client.status !== "done"
-      ? { icon: I.queued, label: client.status.charAt(0).toUpperCase() + client.status.slice(1), sub: "No runs in progress" }
+      ? { icon: I.queued, label: ({ error: "Last run failed", cancelled: "Last run cancelled", interrupted: "Interrupted", paused: "Paused", queued: "Queued" })[client.status] || (client.status.charAt(0).toUpperCase() + client.status.slice(1)), sub: "No runs in progress" }
       : { icon: I.done, label: "Idle — all done", sub: "No runs in progress" };
+
+  const [mbg, mfg] = monoOf(client.client || KEY);
+  void color;
+  // The client's current site (its old site, live today) is what a beta build is made from.
+  // client.currentSite === "" means TED answered that there is none; then the next beta build fails.
+  const currentSite = oldSite || client.currentSite || "";
+  const abs = (u) => (/^https?:\/\//.test(u) ? u : `https://${u}`);
+  const sites = [
+    client.betaSite
+      ? `<a class="c-sb" href="${esc(client.betaSite)}" target="_blank" rel="noopener" title="Beta site">${svg("beaker", 13)}<b>Beta</b><span>${esc(host(client.betaSite))}</span></a>`
+      : `<span class="c-sb plain">No beta site recorded</span>`,
+    client.repo ? `<a class="c-sb" href="https://github.com/${esc(client.repo)}" target="_blank" rel="noopener" title="${esc(client.repo)}">${svg("code", 13)}<b>Repo</b><span>${esc(client.repo)}</span></a>` : "",
+    currentSite
+      ? `<a class="c-sb" href="${esc(abs(currentSite))}" target="_blank" rel="noopener" title="Current site — the source for the beta build">${svg("globe", 13)}<b>Current</b><span>${esc(host(currentSite))}</span></a>`
+      : client.currentSite === "" ? `<span class="c-sb miss" title="TED has no current site for this client — its beta build will fail">${svg("linkoff", 13)}<b>Current</b><span>Missing — beta build will fail</span></span>` : "",
+  ].filter(Boolean).join("");
+
+  // Runs per type, for the type card. Clicking a box opens that tab.
+  const typeBoxes = groups().filter((g) => g.kind === "run" || g.id === "elsewhere").map((g) => {
+    const st = GROUP_STYLE[g.id] || { name: g.id, desc: "" };
+    const look = TYPE_LOOK[g.id] || TYPE_LOOK.other;
+    const n = g.count;
+    const bad = g.id === "elsewhere" ? 0 : ((F.categories[g.id] || {}).failed || 0);
+    const pct = runs.length ? Math.round((n / runs.length) * 100) : 0;
+    return `<button type="button" class="c-tbox${S.tab === g.id ? " on" : ""}" data-tab="${esc(g.id)}">
+      <div class="c-trow"><span class="c-tile ${look.tile}">${svg(look.icon, 16)}</span><b>${esc(st.name)}</b><span class="n">${n}</span></div>
+      <div class="c-tbar"><i style="width:${pct}%"></i></div>
+      <div class="c-tfoot"><span>${pct}% of runs</span><span class="${bad ? "bad" : ""}">${bad ? `${bad} failed` : "none failed"}</span></div>
+    </button>`;
+  }).join("");
 
   $("wrap").innerHTML = `
     <section class="c-head">
-      <div class="c-logo" style="background:${color}">${esc(initials(client.client || "?"))}</div>
+      <div class="c-logo" style="background:${mbg};color:${mfg}">${esc(initials(client.client || "?"))}</div>
       <div class="c-info">
         <div class="c-titlerow">
           <h1>${esc(client.client || KEY)}</h1>
           ${latest && client.betaSite ? `<span class="c-pill-live"><i></i>Beta live · V${esc(latest._histVersion)}</span>` : ""}
         </div>
         <div class="c-metalinks">
-          ${client.betaSite ? `<a href="${esc(client.betaSite)}" target="_blank" rel="noopener">${I.globe}${esc(host(client.betaSite))}</a>` : `<span>No beta site recorded</span>`}
-          ${client.repo ? `<a href="https://github.com/${esc(client.repo)}" target="_blank" rel="noopener">${I.branch}${esc(client.repo)}</a>` : ""}
-          ${oldSite ? `<span title="The client's own website, which the beta site was built from">Current site <a href="${esc(oldSite)}" target="_blank" rel="noopener">${esc(host(oldSite))}</a></span>` : ""}
+          ${client.tedClientId ? `<span>TED client <b style="font-family:'Geist Mono',monospace;font-weight:500">#${esc(String(client.tedClientId))}</b></span>` : ""}
           ${latest ? `<span>Latest build <b>V${esc(latest._histVersion)}</b> · ${esc(stamp(latest.finishedAt || latest.startedAt || latest.createdAt))}</span>` : ""}
+          ${last ? `<span>Last run ${esc(relTime(last))}</span>` : ""}
         </div>
+        <div class="c-sites">${sites}</div>
       </div>
       <div class="c-actions">
         ${latestHref ? `<a class="c-btn" href="${latestHref}" target="_blank" rel="noopener">${I.eye}Preview V${esc(latest._histVersion)}</a>` : ""}
@@ -551,19 +664,23 @@ function render(client, runs, strayed, arts, alerts) {
     </section>
 
     <section class="c-stats" aria-label="Summary">
-      <div class="c-stat"><span class="c-label">Total runs</span><span class="c-value">${runs.length}</span><span class="c-sub">${active ? `${active} running now` : last ? `Last run ${esc(relTime(last))}` : "No runs yet"}</span></div>
-      <div class="c-stat"><span class="c-label">Failed</span><span class="c-value">${failed}</span><span class="c-sub ${failed ? "bad" : runs.length ? "ok" : ""}">${failed ? `${Math.round((failed / Math.max(1, runs.length)) * 100)}% of runs` : runs.length ? "All runs succeeded" : "Nothing run yet"}</span></div>
-      <div class="c-stat">
-        <span class="c-label">Page coverage</span>
+      <div class="c-stat"><div class="c-stop"><span class="c-tile t-violet">${svg("activity", 18)}</span><span class="c-label">Total runs</span></div>
+        <span class="c-value">${runs.length}</span><span class="c-sub">${active ? `${active} running now` : last ? `Last run ${esc(relTime(last))}` : "No runs yet"}</span></div>
+      <div class="c-stat"><div class="c-stop"><span class="c-tile t-red">${svg("warn", 18)}</span><span class="c-label">Failed</span></div>
+        <span class="c-value${failed ? " bad" : ""}">${failed}</span><span class="c-sub ${failed ? "bad" : runs.length ? "ok" : ""}">${failed ? `${Math.round((failed / Math.max(1, runs.length)) * 100)}% of runs` : runs.length ? "All runs succeeded" : "Nothing run yet"}</span></div>
+      <div class="c-stat"><div class="c-stop"><span class="c-tile t-indigo">${svg("pages", 18)}</span><span class="c-label">Page coverage</span></div>
         <div class="c-covrow"><span class="c-value">${esc(cov)}</span><span class="c-sub">${esc(covSub)}</span></div>
         ${covPct != null ? `<div class="c-bar"><span style="width:${Math.min(100, Math.max(0, covPct))}%"></span></div>` : ""}
       </div>
-      <div class="c-stat"><span class="c-label">Status</span><span class="c-statusval">${status.icon}${esc(status.label)}</span><span class="c-sub">${esc(status.sub)}</span></div>
+      <div class="c-stat"><div class="c-stop"><span class="c-tile ${active ? "t-violet" : client.status === "error" ? "t-red" : "t-green"}">${svg(active ? "refresh" : client.status === "error" ? "warn" : "check", 18)}</span><span class="c-label">Status</span></div>
+        <span class="c-statusval">${esc(status.label)}</span><span class="c-sub">${esc(status.sub)}</span></div>
     </section>
 
     ${alertsHTML(alerts)}
 
-    <section class="c-jobs">
+    ${typeBoxes ? `<section class="c-types"><h2>Runs by type <span>· share of ${runs.length} runs</span></h2><div class="c-tgrid">${typeBoxes}</div></section>` : ""}
+
+    <section class="c-jobs c-runcard">
       <div class="c-jobsbar">
         <div class="c-tabs" role="tablist" aria-label="Job type" id="c-tabs">${tabsHTML()}</div>
         <div class="c-barright">
@@ -571,11 +688,14 @@ function render(client, runs, strayed, arts, alerts) {
             <button type="button" data-view="runs" aria-pressed="${S.view === "runs"}">Runs</button>
             <button type="button" data-view="versions" aria-pressed="${S.view === "versions"}">Versions</button>
           </div>
-          <div class="c-menu">
-            <button type="button" class="c-btn c-sm" data-menu="status" aria-expanded="false" id="c-statusbtn">${I.filter}${esc(STATUS_FILTERS.find((f) => f.id === S.status).label)}</button>
-            <div class="c-menu-list c-right" data-menu-list="status" hidden>
-              ${STATUS_FILTERS.map((f) => `<button type="button" data-status="${f.id}" aria-pressed="${f.id === S.status}">${esc(f.label)}</button>`).join("")}
-            </div>
+        </div>
+      </div>
+      <div class="c-tools">
+        <label class="c-search">${svg("search", 16)}<input id="c-q" type="search" placeholder="Search runs, pages or run ID" autocomplete="off" aria-label="Search runs" value="${esc(S.q)}"></label>
+        <div class="c-menu">
+          <button type="button" class="c-btn c-sm c-dash${S.status !== "any" ? " set" : ""}" data-menu="status" aria-expanded="false" id="c-statusbtn">${I.filter}${esc(STATUS_FILTERS.find((f) => f.id === S.status).label)}</button>
+          <div class="c-menu-list" data-menu-list="status" hidden>
+            ${STATUS_FILTERS.map((f) => `<button type="button" data-status="${f.id}" aria-pressed="${f.id === S.status}">${esc(f.label)}</button>`).join("")}
           </div>
         </div>
       </div>
@@ -584,7 +704,7 @@ function render(client, runs, strayed, arts, alerts) {
 
     <p class="c-foot">${client.tedClientId
       ? `Runs are matched to this client by its TED client (${esc(String(client.tedClientId))}), whatever repository or beta site they used.`
-      : "Runs are matched to this client by their build target — the repository, or the beta site URL when a run carries no repository."}${strayed.length ? " A run that carried the wrong target, or none, is listed under Filed elsewhere rather than hidden." : ""}</p>
+      : "Runs are matched to this client by their build target — the repository, or the beta site URL when a run carries no repository."}${SV.elseTotal ? " A run that carried the wrong target, or none, is listed under Filed elsewhere rather than hidden." : ""}</p>
   `;
   document.title = "Growth99 · " + (client.client || "Client");
   wirePage();
@@ -597,6 +717,8 @@ function redrawJobs() {
   const sb = $("c-statusbtn");
   sb.innerHTML = I.filter + esc(STATUS_FILTERS.find((f) => f.id === S.status).label);
   sb.disabled = S.view === "versions";
+  sb.classList.toggle("set", S.status !== "any");
+  for (const b of document.querySelectorAll(".c-tbox")) b.classList.toggle("on", b.dataset.tab === S.tab && S.view === "runs");
   for (const b of document.querySelectorAll("[data-status]")) b.setAttribute("aria-pressed", String(b.dataset.status === S.status));
   $("c-list").innerHTML = S.view === "versions" ? versionsHTML() : listHTML();
 }
@@ -626,10 +748,18 @@ function wirePage() {
     const view = e.target.closest("[data-view]");
     const more = e.target.closest("[data-more]");
     const status = e.target.closest("[data-status]");
-    if (tab) { S.tab = tab.dataset.tab; S.view = "runs"; redrawJobs(); }
-    else if (open) { S.tab = open.dataset.open; S.view = "runs"; redrawJobs(); $("c-tabs").scrollIntoView({ block: "nearest" }); }
-    else if (more) { S.limit[more.dataset.more] = (S.limit[more.dataset.more] || PAGE) + PAGE; redrawJobs(); }
-    else if (status) { S.status = status.dataset.status; closeMenus(); redrawJobs(); }
+    if (tab) { S.tab = tab.dataset.tab; S.view = "runs"; refetchRuns(); }
+    else if (open) { S.tab = open.dataset.open; S.view = "runs"; refetchRuns(); $("c-tabs").scrollIntoView({ block: "nearest" }); }
+    else if (more) {
+      const id = more.dataset.more;
+      if (id === "__versions") { S.limit.__versions = (S.limit.__versions || PAGE) + PAGE; redrawJobs(); return; }
+      const g = SV.groups[id];
+      if (!g || S.loadingMore) return;
+      S.loadingMore = true; redrawJobs();
+      try { await fetchGroup(id, g.page + 1, PAGE); } catch (err) { toast("Could not load more: " + err.message, true); }
+      S.loadingMore = false; redrawJobs();
+    }
+    else if (status) { S.status = status.dataset.status; closeMenus(); refetchRuns(); }
     else if (view) {
       S.view = view.dataset.view;
       redrawJobs();
@@ -637,6 +767,34 @@ function wirePage() {
     }
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
+  // Search runs on the server over all of this client's runs; debounced, so typing a word is one call.
+  let typing = null;
+  document.addEventListener("input", (e) => {
+    if (e.target.id !== "c-q") return;
+    S.q = e.target.value.trim();
+    if (S.view !== "runs") { S.view = "runs"; }
+    clearTimeout(typing);
+    typing = setTimeout(() => refetchRuns(true), 250);
+  });
+}
+
+// Re-read the rows (and, after a search, the counts) for the current tab and filters. The newest
+// request wins; the list dims meanwhile so a click visibly landed.
+let runSeq = 0;
+async function refetchRuns(withSummary) {
+  const my = ++runSeq;
+  redrawJobs();
+  const card = document.querySelector(".c-runcard");
+  if (card) card.classList.add("c-busy");
+  try {
+    if (withSummary) await fetchSummary();
+    await fetchRuns();
+  } catch (e) {
+    if (my === runSeq) toast("Could not load runs: " + e.message, true);
+  }
+  if (my !== runSeq) return;
+  if (card) card.classList.remove("c-busy");
+  redrawJobs();
 }
 
 async function load() {
@@ -661,15 +819,10 @@ async function load() {
       $("wrap").innerHTML = `<p class="empty">No client in the pool for <b>${esc(KEY)}</b>.<br><a href="/clients">← all clients</a></p>`;
       return;
     }
-    // Scoped in the database, not here. Asking for every run and sifting in the
-    // browser meant 1.9MB and about three seconds before this screen drew
-    // anything, and it grew with every client the tool took on. `name` is sent
-    // as well as the site so runs that carried this client's name but went
-    // somewhere else still arrive — they are listed under "Filed elsewhere".
-    const scope = new URLSearchParams({ per: "all" });
-    if (client.tedClientId) scope.set("ted", String(client.tedClientId));
-    if (client.betaSite) scope.set("client", client.betaSite);
-    if (client.client) scope.set("name", client.client);
+    // Runs are paged on the server: counts from facets, then only the rows the open tab shows
+    // (a page of each group). Runs that carried this client's name but went somewhere else are
+    // their own part ("Filed elsewhere"), split in the database rather than here.
+    DATA = { client, arts: [], alerts: [] };
     // Asked for alongside the runs, not after them. A failure here costs the
     // uploads section and nothing else.
     const arts = client.betaSite
@@ -679,19 +832,15 @@ async function load() {
     const tedLive = client.tedClientId
       ? getJSON("/api/coverage/live-site?ted=" + encodeURIComponent(client.tedClientId)).then((d) => d.liveUrl || "").catch(() => "")
       : Promise.resolve("");
-    const jobsRes = await getJSON("/api/jobs?" + scope).catch(() => ({ jobs: [] }));
+    const alertsP = client.betaSite
+      ? getJSON("/api/reminders?limit=100&client=" + encodeURIComponent(urlKey(client.betaSite))).then((d) => d.reminders || []).catch(() => [])
+      : Promise.resolve([]);
+    await fetchSummary();
+    DATA.arts = await arts;
+    await fetchRuns();
     client.tedLive = await tedLive;
-    const runs = (jobsRes.jobs || []).filter((j) => belongsTo(j, client));
-    // Runs carrying this client's name but pointing somewhere else. Two real causes,
-    // both fixed for new runs: a build with no betaSiteUrl used to inherit a shared
-    // default site, and a services run used to carry no target at all. Showing them
-    // beats a page that quietly omits work somebody remembers starting.
-    const strayed = (jobsRes.jobs || []).filter((j) =>
-      !runs.includes(j) && j.businessName && client.client && j.businessName === client.client);
-    const alerts = client.betaSite
-      ? await getJSON("/api/reminders?limit=100&client=" + encodeURIComponent(urlKey(client.betaSite))).then((d) => d.reminders || []).catch(() => [])
-      : [];
-    render(client, runs, strayed, await arts, alerts);
+    const alerts = await alertsP;
+    render(client, DATA.arts, alerts);
     servicesLeft(client);
     wireAlerts(alerts);
     // Seeing this site's alerts here is reading them.

@@ -321,6 +321,14 @@
     upload: `<path stroke-linecap="round" stroke-linejoin="round" d="M12 15V3m0 0l-4 4m4-4l4 4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>`,
     logout: `<path stroke-linecap="round" stroke-linejoin="round" d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>`,
     minus: `<path stroke-linecap="round" d="M5 12h14"/>`,
+    dots: `<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>`,
+    history: `<path stroke-linecap="round" stroke-linejoin="round" d="M3 3v5h5M3.05 13A9 9 0 106 5.3L3 8M12 7v5l3 2"/>`,
+    eye: `<path stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>`,
+    filter: `<path stroke-linecap="round" stroke-linejoin="round" d="M4 5h16l-6 8v5l-4 2v-7L4 5z"/>`,
+    linkoff: `<path stroke-linecap="round" stroke-linejoin="round" d="M9 15l-1.5 1.5a3.5 3.5 0 01-5-5L4 10m6-6l1.5-1.5a3.5 3.5 0 015 5L15 9M3 3l18 18"/>`,
+    sort: `<path stroke-linecap="round" stroke-linejoin="round" d="M7 4v16m0 0l-3-3m3 3l3-3M17 20V4m0 0l-3 3m3-3l3 3"/>`,
+    beaker: `<path stroke-linecap="round" stroke-linejoin="round" d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 001.3 2h12.4a1.5 1.5 0 001.3-2L14 9V3M7 15h10"/>`,
+    pages: `<path stroke-linecap="round" stroke-linejoin="round" d="M8 7h8M8 11h8M8 15h5M6 3h12a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V5a2 2 0 012-2z"/>`,
   };
   // svg(name) → a 1em icon; svg(name, 18) → sized.
   const svg = (name, size, sw) =>
@@ -594,7 +602,7 @@
   const active = CHILD[path] || (NAV.find((n) => (n.exact ? path === n.href || path === "/index.html" : path.startsWith(n.href))) || {}).href;
 
   const css = `
-    :root { --g99rail: 252px; --g99head: 60px; }
+    :root { --g99rail: 240px; --g99head: 64px; }
     body { padding-left: var(--g99rail); padding-top: var(--g99head); }
 
     /* The shell is injected into legacy pages too, and those re-declare a
@@ -604,57 +612,59 @@
 
     .g99rail {
       position: fixed; left: 0; top: 0; bottom: 0; width: var(--g99rail);
-      background: var(--surface-2); border-right: 1px solid var(--line);
-      padding: 16px 14px; display: flex; flex-direction: column; gap: 3px;
+      background: var(--surface); border-right: 1px solid var(--line);
+      padding: 18px 14px; display: flex; flex-direction: column; gap: 2px;
       z-index: 60; font-family: var(--sans);
     }
-    .g99rail .brand { display: flex; align-items: center; gap: 10px; padding: 8px 8px 18px; }
+    .g99rail .brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 22px; }
     .g99rail .brand .lg {
-      width: 28px; height: 28px; border-radius: 8px; flex: none;
+      width: 34px; height: 34px; border-radius: 9px; flex: none;
       background: var(--ink-btn); color: var(--ink-btn-ink);
-      display: grid; place-items: center; font-weight: 800; font-size: 14px;
+      display: grid; place-items: center; font-weight: 600; font-size: 15px;
     }
-    .g99rail .brand b { display: block; font-weight: 800; font-size: 15px; color: var(--ink); letter-spacing: -.02em; }
-    .g99rail .brand i { display: block; font-style: normal; font-size: 11px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+    .g99rail .brand b { display: block; font-weight: 600; font-size: 14px; color: #18181b; letter-spacing: -.01em; line-height: 1.2; }
+    .g99rail .brand i { display: block; font-style: normal; font-size: 12.5px; color: #71717a; font-weight: 400; line-height: 1.2; }
     .g99rail a {
-      display: flex; align-items: center; gap: 11px; padding: 9px 11px;
-      border-radius: 10px; text-decoration: none; color: var(--ink-2);
-      font-size: 13.5px; font-weight: 600; transition: background .14s, color .14s;
+      display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px;
+      border-radius: 10px; text-decoration: none; color: #3f3f46;
+      font-size: 14px; font-weight: 500; transition: background .14s, color .14s;
     }
-    .g99rail a:hover { background: var(--line-2); color: var(--ink); }
-    .g99rail a.on { background: var(--accent-soft); color: var(--accent); }
+    .g99rail a.on { font-weight: 500; }
+    .g99rail a:hover { background: #f4f4f5; color: #18181b; }
+    .g99rail a.on { background: #eef0ff; color: #4f46e5; }
     .g99rail .sp { flex: 1; }
     .g99rail .me {
       display: flex; align-items: center; gap: 10px; padding: 9px 8px;
-      border-top: 1px solid var(--line); margin-top: 6px;
+      border-top: 1px solid #ededf0; margin-top: 6px; padding-top: 12px;
     }
     .g99rail .me .av {
-      width: 28px; height: 28px; border-radius: 8px; flex: none; color: #fff;
-      background: linear-gradient(135deg, #5b4df0, #c64c6c);
+      width: 34px; height: 34px; border-radius: 9px; flex: none; color: #fff;
+      background: #7c3aed;
       display: grid; place-items: center; font-weight: 700; font-size: 12px;
     }
-    .g99rail .me b { display: block; font-size: 12.5px; font-weight: 700; color: var(--ink); }
-    .g99rail .me i { display: block; font-style: normal; font-size: 10.5px; color: var(--muted); font-weight: 600; }
+    .g99rail .me b { display: block; font-size: 13.5px; font-weight: 500; color: #18181b; line-height: 1.25; }
+    .g99rail .me i { display: block; font-style: normal; font-size: 12px; color: #71717a; font-weight: 400; }
 
     .g99head {
       position: fixed; top: 0; left: var(--g99rail); right: 0; height: var(--g99head);
-      display: flex; align-items: center; gap: 14px; padding: 0 34px; z-index: 55;
-      background: color-mix(in srgb, var(--bg) 80%, transparent);
-      backdrop-filter: blur(12px); border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; gap: 12px; padding: 0 32px; z-index: 55;
+      background: var(--surface); border-bottom: 1px solid var(--line);
     }
-    .g99head .ttl { font-weight: 700; font-size: 15px; letter-spacing: -.01em; color: var(--ink); }
+    .g99head .ttl { font-weight: 500; font-size: 14.5px; color: #18181b; }
+    .g99head button, .g99rail button, .g99pal button, .g99pal input { font-family: var(--sans); }
+    .g99head .newsite { height: 40px; padding: 0 16px; border-radius: 10px; font-weight: 500; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; background: #18181b; }
     .g99head .searchbtn {
-      margin-left: auto; display: flex; align-items: center; gap: 9px; width: 300px;
+      margin-left: auto; display: flex; align-items: center; gap: 8px; width: 300px; height: 40px;
       background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
-      padding: 8px 11px; color: var(--muted); font: inherit; font-size: 13px;
-      cursor: pointer; box-shadow: var(--shadow-sm); transition: border-color .14s;
+      padding: 0 10px; color: #71717a; font: inherit; font-size: 13.5px; border-color: #e4e4e7 !important;
+      cursor: pointer; box-shadow: none; transition: border-color .14s;
     }
     .g99head .searchbtn:hover { border-color: var(--ink-3); }
     .g99head .searchbtn span { flex: 1; text-align: left; }
     .g99head kbd {
-      font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+      font-family: var(--mono); font-size: 11px; font-weight: 500;
       background: var(--line-2); border: 1px solid var(--line);
-      border-radius: 6px; padding: 2px 6px; color: var(--ink-3);
+      border-radius: 5px; padding: 1px 6px; color: #71717a; background: #f4f4f5 !important; border-color: transparent !important;
     }
     /* Profile — avatar + name button, always rightmost, after "New site". Clicking it opens a
        small popover with just the logout action, so the header shows who's signed in at a glance
@@ -662,19 +672,19 @@
     .g99head .profile { position: relative; flex: none; }
     .g99head .profile .avbtn {
       display: flex; align-items: center; gap: 8px; flex: none; max-width: 200px;
-      border: 1px solid var(--line); background: var(--surface); padding: 4px 10px 4px 4px;
-      border-radius: 999px; cursor: pointer; box-shadow: var(--shadow-sm);
+      border: 1px solid #e4e4e7; background: var(--surface); padding: 3px 10px 3px 3px;
+      border-radius: 999px; cursor: pointer; box-shadow: none;
       transition: border-color .14s, background .14s;
     }
     .g99head .profile .avbtn:hover { background: var(--line-2); }
     .g99head .profile .avbtn[aria-expanded="true"] { border-color: var(--accent); }
     .g99head .profile .av {
-      width: 26px; height: 26px; border-radius: 50%; flex: none; object-fit: cover;
-      background: linear-gradient(135deg, #5b4df0, #c64c6c); color: #fff;
-      display: grid; place-items: center; font-weight: 700; font-size: 11.5px;
+      width: 32px; height: 32px; border-radius: 50%; flex: none; object-fit: cover;
+      background: #e4e4e7; color: #18181b;
+      display: grid; place-items: center; font-weight: 600; font-size: 12px;
     }
     .g99head .profile .nm {
-      font-size: 12.5px; font-weight: 700; color: var(--ink); min-width: 0;
+      font-size: 14px; font-weight: 500; color: #18181b; min-width: 0;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .g99head .profile .avbtn .chev {
@@ -694,9 +704,9 @@
     /* Notifications panel: open reminders, grouped by site, unread first-class, paged on scroll. */
     .g99head .bell { position: relative; flex: none; }
     .g99head .bellbtn {
-      position: relative; display: grid; place-items: center; width: 36px; height: 36px;
-      border: 1px solid var(--line); background: var(--surface); border-radius: 10px;
-      color: var(--ink-2); cursor: pointer; box-shadow: var(--shadow-sm);
+      position: relative; display: grid; place-items: center; width: 40px; height: 40px;
+      border: 1px solid #e4e4e7; background: var(--surface); border-radius: 10px;
+      color: var(--ink-2); cursor: pointer; box-shadow: none;
     }
     .g99head .bellbtn:hover, .g99head .bellbtn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
     .g99head .bellbtn .count {
@@ -864,7 +874,7 @@
   function profileChipHtml() {
     const userName = localStorage.getItem("g99UserName") || "";
     const userPhoto = localStorage.getItem("g99UserPhoto") || "";
-    const initial = (userName.trim()[0] || "G").toUpperCase();
+    const initial = (userName.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("") || "G").toUpperCase();
     return `
       ${userPhoto ? `<img class="av" src="${esc(userPhoto)}" alt="" referrerpolicy="no-referrer">` : `<span class="av" aria-hidden="true">${esc(initial)}</span>`}
       <span class="nm">${esc(userName || "Growth99 team")}</span>
@@ -881,7 +891,7 @@
   head.innerHTML = `
     <button class="menu" id="g99menu" aria-label="Open navigation" aria-expanded="false" aria-controls="g99rail">${svg("menu", 18)}</button>
     <div class="ttl">${esc(title)}</div>
-    <button class="searchbtn" id="g99search" aria-label="Search sites and actions">${svg("search", 15)}<span>Search sites, actions…</span><kbd>⌘K</kbd></button>
+    <button class="searchbtn" id="g99search" aria-label="Search sites and actions">${svg("search", 15)}<span>Search sites, actions…</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd></button>
     ${onBuild ? "" : `<a class="btn primary newsite" href="/dashboard">${svg("plus", 15, 2.2)}<span>New site</span></a>`}
     <div class="bell">
       <button class="bellbtn" id="g99bell" aria-haspopup="true" aria-expanded="false" aria-label="Reminders">${svg("bell", 17)}<span class="count" id="g99bellcount" hidden></span></button>

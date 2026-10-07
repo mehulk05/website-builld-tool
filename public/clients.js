@@ -1,273 +1,305 @@
-// Growth99 Website Studio — the client pool. Every onboarding that ever reached this
-// tool, with how far its beta site got and how many pages are built vs pending.
-// Backed by NocoDB, so unlike /jobs it survives a redeploy.
+// Growth99 Website Studio — the client pool. Every client that reached this tool: its sites, how far
+// its beta site got, how many pages are built vs pending, and its newest run.
+// Searching, filtering, sorting and paging all happen on the server (/api/pool): the list is paged,
+// and a filter applied in the browser could only ever find rows already on screen.
 "use strict";
 
 const { esc, relTime, getJSON, ensureAuth, svg } = window.G99;
 const $ = (id) => document.getElementById(id);
+const host = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+const href = (u) => (/^https?:\/\//.test(u) ? u : `https://${u}`);
 
+// Status of the client's newest pool run. "done" means its beta site is up.
 const STATUS = {
-  done: ["good", "Live"],
-  running: ["accent", "Building"],
-  queued: ["", "Queued"],
-  error: ["bad", "Failed"],
-  cancelled: ["", "Cancelled"],
-  interrupted: ["warn", "Interrupted"],
+  done: ["s-good", "check", "Beta live"],
+  running: ["s-run", null, "Building"],
+  queued: ["s-run", "clock", "Queued"],
+  error: ["s-bad", "warn", "Failed"],
+  cancelled: ["s-mute", "close", "Cancelled"],
+  interrupted: ["s-warn", "warn", "Interrupted"],
 };
+const CAT = {
+  beta: { label: "Beta site", icon: "build", color: "#4f46e5", tile: "t-indigo" },
+  "service-pages": { label: "Service pages", icon: "pages", color: "#7c3aed", tile: "t-violet" },
+  content: { label: "Content", icon: "edit", color: "#15803d", tile: "t-green" },
+  revision: { label: "Revisions", icon: "refresh", color: "#c2410c", tile: "t-orange" },
+};
+// Light pastel monograms: soft background, darker ink of the same hue.
+const MONO = [["#eef0ff", "#4338ca"], ["#e6f6f3", "#0f766e"], ["#f3efff", "#6d28d9"], ["#fff3e8", "#c2410c"], ["#fdeef5", "#be185d"], ["#e8f4fd", "#0369a1"]];
+const monoOf = (name) => { let h = 0; for (const c of String(name || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0; return MONO[h % MONO.length]; };
+const initials = (name) => String(name || "?").replace(/[^\w\s]/g, " ").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
 
-function summary(t, storedIn, poolError) {
-  // Four figures, not six: "pages built" and "pages pending" repeated what the
-  // Pages column already shows per row, so they were noise at the top.
-  return `
-    <div class="sum">
-      <div><b>${t.clients}</b><span>Clients onboarded</span></div>
-      <div class="good"><b>${t.done}</b><span>Sites live</span></div>
-      <div class="accent"><b>${t.running}</b><span>Building now</span></div>
-      <div class="bad"><b>${t.failed}</b><span>Failed</span></div>
-    </div>
-    <div class="store${poolError ? " degraded" : ""}">
-      <span class="dot"></span>
-      ${poolError
-        ? `Pool store unreachable \u2014 showing only what is still in memory (${esc(poolError)}). History will be incomplete until it recovers.`
-        : `Stored in <b>${esc(storedIn)}</b> \u2014 this list survives redeploys.`}
-    </div>`;
+const VIEWS = [
+  ["all", "All clients", "sites"], ["live", "Beta live", "beaker"], ["building", "Building", "refresh"],
+  ["failed", "Needs attention", "warn"], ["pending", "Pages pending", "pages"], ["nosite", "No current site", "linkoff"],
+];
+const FILTERS = {
+  type: { label: "Job type", icon: "build", head: "Newest run is", opts: Object.entries(CAT).map(([v, c]) => [v, c.label]) },
+  pages: { label: "Pages", icon: "pages", head: "Pages", opts: [["pending", "Pages pending"], ["complete", "All pages built"], ["unscanned", "Not scanned"]] },
+  arrived: { label: "Arrived", icon: "clock", head: "Beta site built", opts: [["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]] },
+};
+const SORTS = [["", "Newest run"], ["activity", "Last activity"], ["arrived", "Newest arrived"], ["pending", "Most pages pending"], ["name", "Name A–Z"]];
+
+// The state lives here, not in the DOM: the list reloads every ten seconds and a re-render must not
+// drop what someone is halfway through typing, or which filter they picked.
+const state = { query: "", view: "all", type: "", pages: "", arrived: "", sort: "", page: 1 };
+const PER = 25;
+let data = null;
+let loadSeq = 0;              // newest load wins
+let loading = false;          // a refresh never stacks on a load still in flight (a slow pool would never render)
+let awaitingDesigner = new Map();
+let openMenu = null;
+
+function kpis(t) {
+  const card = (view, tile, icon, label, v, sub, vcls = "") => `
+    <button class="kpi${state.view === view ? " on" : ""}" type="button" data-view="${view}">
+      <div class="top"><span class="tile ${tile}">${svg(icon, 19)}</span><span class="lb">${label}</span></div>
+      <div class="v num ${vcls}">${v}</div><div class="s">${sub}</div>
+    </button>`;
+  return `<section class="kpis" aria-label="Summary">
+    ${card("all", "t-indigo", "sites", "Clients", t.clients, "In the builder")}
+    ${card("live", "t-green", "beaker", "Beta sites live", t.betaLive ?? t.done, "Beta site built")}
+    ${card("building", "t-violet", "refresh", "Building now", t.running, "Runs in progress")}
+    ${card("failed", "t-red", "warn", "Last run failed", t.failed, "Need a look", t.failed ? "v-red" : "")}
+    ${card("nosite", "t-orange", "linkoff", "No current site", t.noCurrentSite ?? 0, "Beta build will fail", t.noCurrentSite ? "v-orange" : "")}
+    ${card("pending", "t-grey", "pages", "Pages pending", t.pagesPending || 0, `across ${t.pagesPendingClients ?? 0} clients`)}
+  </section>`;
+}
+
+function types(stats) {
+  if (!stats || !stats.length) return "";
+  const sev = (p) => (p > 20 ? "#b91c1c" : p >= 10 ? "#d97706" : "#a1a1aa");
+  const worst = stats.reduce((m, s) => (s.runs && s.failedPct > (m ? m.failedPct : 20) ? s : m), null);
+  return `<section class="card types">
+    <h2>Jobs by type <span>· last 30 days, share that failed</span></h2>
+    <div class="tgrid">${stats.map((s) => {
+      const c = CAT[s.id] || { label: s.label, icon: "build", tile: "t-grey" };
+      return `<div>
+        <div class="trow"><span class="tile ${c.tile}">${svg(c.icon, 17)}</span><b>${esc(c.label)}</b>
+          ${worst && worst.id === s.id ? `<span class="flag">Most failures</span>` : ""}<span class="n num">${s.runs}</span></div>
+        <div class="bar split"><i class="ok" style="width:${100 - s.failedPct}%"></i><i style="width:${s.failedPct}%;background:${sev(s.failedPct)}"></i></div>
+        <div class="tfoot"><span>${s.failed} failed of ${s.runs}</span><span class="num" style="color:${sev(s.failedPct)};font-weight:500">${s.failedPct}% failed</span></div>
+      </div>`;
+    }).join("")}</div>
+    <div class="legend"><span><i style="background:#a1a1aa"></i>Under 10%</span><span><i style="background:#d97706"></i>10–20%</span><span><i style="background:#b91c1c"></i>Over 20%</span></div>
+  </section>`;
+}
+
+function sites(r) {
+  const out = [];
+  out.push(r.betaSite
+    ? `<a class="sb" href="${esc(href(r.betaSite))}" target="_blank" rel="noopener" title="Beta site · ${esc(host(r.betaSite))}">${svg("beaker", 13)}<b>Beta</b><span>${esc(host(r.betaSite))}</span></a>`
+    : `<span class="sb none">${svg("beaker", 13)}No beta site yet</span>`);
+  if (r.repo) out.push(`<a class="sb" href="https://github.com/${esc(r.repo)}" target="_blank" rel="noopener" title="${esc(r.repo)}">${svg("code", 13)}<b>Repo</b></a>`);
+  // The client's current site — its old site, live today, which the beta build is made from.
+  // "" means TED answered that there is none; undefined means TED has not answered yet.
+  if (r.currentSite) out.push(`<a class="sb" href="${esc(href(r.currentSite))}" target="_blank" rel="noopener" title="Current site · source for the beta build">${svg("globe", 13)}<b>Current</b><span>${esc(host(r.currentSite))}</span></a>`);
+  else if (r.currentSite === "") out.push(`<span class="sb miss" title="TED has no current site for this client — its beta build will fail">${svg("linkoff", 13)}<b>Current</b><span>Missing</span></span>`);
+  return `<div class="sites">${out.join("")}</div>`;
+}
+
+function status(r) {
+  const [cls, icon, label] = STATUS[r.status] || ["s-mute", null, r.status || "Unknown"];
+  const live = r.live && ["running", "queued"].includes(r.status) && r.step;
+  return `<div class="st ${cls}">${icon ? svg(icon, 15, 2.2) : `<span class="pulse"></span>`}${esc(label)}</div>
+    ${live ? `<div class="st"><small>${esc(r.step)}</small></div>` : ""}`;
 }
 
 function pages(r) {
-  if (r.pagesPlanned == null) {
-    return `<span class="pgnone">not scanned</span>`;
-  }
-  const pct = r.coveragePct != null ? r.coveragePct
-    : r.pagesPlanned ? Math.round(((r.pagesBuilt || 0) / r.pagesPlanned) * 100) : 0;
-  return `<div class="pgbar"><i style="width:${pct}%"></i></div>
-    <div class="pgtxt">${r.pagesBuilt || 0} / ${r.pagesPlanned} built${r.pagesPartial ? ` \u00b7 ${r.pagesPartial} partly` : ""}${r.pagesPending ? ` \u00b7 ${r.pagesPending} left` : ""}</div>`;
+  if (r.pagesPlanned == null) return `<div class="pg"><span class="none">Not scanned</span></div>`;
+  const total = r.pagesPlanned || 0, built = r.pagesBuilt || 0, part = r.pagesPartial || 0;
+  const pct = (n) => (total ? (n / total) * 100 : 0);
+  return `<div class="pg">
+    <div class="l"><b class="num" style="font-weight:500">${built} / ${total}</b><span>${r.pagesPending ? `${r.pagesPending} left` : "all built"}</span></div>
+    <div class="bar"><i class="b" style="width:${pct(built)}%"></i><i class="p" style="width:${pct(part)}%"></i></div>
+  </div>`;
 }
 
-const host = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+function lastJob(r) {
+  const j = r.lastJob;
+  if (!j) return `<span class="when"><small>${r.receivedAt ? esc(relTime(r.receivedAt)) : "—"}</small></span>`;
+  const c = CAT[j.category] || { label: j.label || "Other", color: "#a1a1aa" };
+  const failed = j.status === "error";
+  return `<div class="when"><span class="jt"><i style="background:${c.color}"></i>${esc(c.label)}</span>
+    <small style="${failed ? "color:#dc2626" : ""}">${failed ? "failed " : ""}${j.at ? esc(relTime(j.at)) : ""}</small></div>`;
+}
 
-// Searching and paging both happen on the server now — see /api/pool. The
-// browser used to hold every client and filter locally, which was fine at
-// forty and would not be at four thousand; more to the point, filtering a page
-// in the browser can only ever find rows that are already on screen.
-
-function row(r) {
-  const [cls, label] = STATUS[r.status] || ["", r.status || "unknown"];
-  // The stored scan. The old /coverage?url= crawled the BETA site as if it were
-  // the client's own, so its numbers described the wrong website.
-  // A TED client whose current site was never scanned shows the scan of its other site (scanSite).
-  const scanOf = r.scanSite ? `https://${r.scanSite}` : r.betaSite;
-  const coverage = scanOf
-    ? "/scan?" + new URLSearchParams({ client: scanOf, name: r.client || "", repo: r.repo || "", ted: r.tedClientId || "" })
-    : "";
-  // The row itself opens this client's generation history. The beta site URL is
-  // the history key, so a client with no beta site yet has no history to open
-  // and its row stays inert rather than landing on an empty screen.
-  const hist = r.betaSite ? `/history?client=${encodeURIComponent(r.betaSite)}` : "";
-  // Hand a designer's zip back for this client. Needs a run to attach to — the
-  // artifact carries the repo and beta URL it will ship to, and those live on
-  // the run, not on the client row.
-  const upload = r.draftId ? `/artifact?draftId=${encodeURIComponent(r.draftId)}` : "";
-  // Waiting on a designer is a state somebody has to be able to see without
-  // opening every job.
-  const waiting = awaitingDesigner.get(host(r.betaSite || "")) || 0;
-  // Beta site and repo share one column now. They were spending 651px of 1267px
-  // between them while the client name wrapped over four lines in 114px.
-  const site = r.betaSite
-    ? `<a class="trunc" href="${esc(r.betaSite)}" target="_blank" rel="noopener" title="${esc(r.betaSite)}">${esc(host(r.betaSite))}</a>`
-    : `<span class="trunc" style="color:var(--muted)">no beta site yet</span>`;
-  const repo = r.repo
-    ? `<small class="trunc"><a href="https://github.com/${esc(r.repo)}" target="_blank" rel="noopener" title="${esc(r.repo)}">${esc(r.repo)}</a></small>`
-    : "";
-  // The row opens the client, not one of their reports. Generation history is
-  // one of several things about a client and was never the obvious landing.
+function row(r, i) {
   const clientHref = `/client?key=${encodeURIComponent(r.siteKey || r.repo || r.betaSite || "")}`;
+  const scanOf = r.scanSite ? `https://${r.scanSite}` : r.betaSite;
+  const coverage = scanOf ? "/scan?" + new URLSearchParams({ client: scanOf, name: r.client || "", repo: r.repo || "", ted: r.tedClientId || "" }) : "";
+  const hist = r.betaSite ? `/history?client=${encodeURIComponent(r.betaSite)}` : "";
+  const upload = r.draftId ? `/artifact?draftId=${encodeURIComponent(r.draftId)}` : "";
+  const waiting = awaitingDesigner.get(host(r.betaSite || "")) || 0;
+  const [bg, fg] = monoOf(r.client);
   return `<tr class="rowlink" data-href="${esc(clientHref)}" tabindex="0" role="link" aria-label="Open ${esc(r.client || "this client")}">
-    <td class="client">
-      <b class="trunc" title="${esc(r.client || "Client")}">${esc(r.client || "Client")}</b>
-      ${waiting ? `<small class="pill accent" style="margin-top:4px;display:inline-block" title="A designer's upload passed checks and has not been approved to ship">designer upload: ${waiting} to approve</small>` : ""}
-      <small class="trunc">${esc(r.draftId)}${r.builds > 1 ? ` \u00b7 ${r.builds} runs` : ""}</small></td>
-    <td class="site">${site}${repo}</td>
-    <td><span class="pill ${cls}">${esc(label)}</span>
-      ${r.live && ["running", "queued"].includes(r.status)
-        ? `<span class="live"><span class="pulse"></span><span class="trunc">${esc(r.step || "")}</span></span>` : ""}</td>
+    <td><div class="cl"><span class="mono-av" style="background:${bg};color:${fg}" aria-hidden="true">${esc(initials(r.client))}</span>
+      <div style="min-width:0"><b title="${esc(r.client || "Client")}">${esc(r.client || "Client")}</b>
+        <small>${r.tedClientId ? `<span class="num">#${esc(r.tedClientId)}</span> · ` : ""}${r.builds || 0} run${r.builds === 1 ? "" : "s"}</small>
+        ${waiting ? `<span class="await" title="A designer's upload passed checks and has not been approved to ship">Designer upload: ${waiting} to approve</span>` : ""}</div></div></td>
+    <td>${sites(r)}</td>
+    <td>${status(r)}</td>
     <td>${pages(r)}</td>
-    <td class="when">${r.receivedAt ? esc(relTime(r.receivedAt)) : "\u2014"}</td>
+    <td>${lastJob(r)}</td>
+    <td class="when">${r.scannedAt ? esc(relTime(r.scannedAt)) : `<span style="color:#a1a1aa">Never</span>`}</td>
+    <td class="when">${r.arrivedAt ? esc(new Date(r.arrivedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })) : `<span style="color:#a1a1aa">—</span>`}</td>
     <td><div class="acts">
-      ${coverage ? `<a href="${esc(coverage)}">Pages</a>` : ""}
-      ${hist ? `<a href="${esc(hist)}">History</a>` : ""}
-      ${upload ? `<a href="${esc(upload)}" title="Upload a designer's zip for this client">Upload</a>` : ""}
-      <a class="primary" href="${esc(clientHref)}">Open</a>
+      <a class="btn2" href="${esc(clientHref)}">${svg("ext", 15)}Open</a>
+      <button class="btn2 icon" type="button" data-menu="row${i}" aria-label="More actions for ${esc(r.client || "this client")}" aria-haspopup="true">${svg("dots", 17)}</button>
+      <div class="dd right" id="row${i}" role="menu">
+        ${coverage ? `<a href="${esc(coverage)}" role="menuitem">${svg("pages", 16)}Pages &amp; scan</a>` : `<span class="muted" style="display:flex;gap:10px;padding:8px 10px;font-size:13.5px">${svg("pages", 16)}Pages · no beta site</span>`}
+        ${hist ? `<a href="${esc(hist)}" role="menuitem">${svg("history", 16)}History</a>` : ""}
+        ${upload ? `<a href="${esc(upload)}" role="menuitem">${svg("upload", 16)}Upload artifact</a>` : ""}
+        ${r.betaSite ? `<a href="${esc(href(r.betaSite))}" target="_blank" rel="noopener" role="menuitem">${svg("eye", 16)}Open preview</a>` : ""}
+      </div>
     </div></td>
   </tr>`;
 }
 
-const SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
-
-// The query lives here rather than in the DOM: the list reloads every ten
-// seconds, and a re-render must not drop what someone is halfway through typing.
-let query = "";
-let data = null;
-let page = 1;
-const PER = 25;
-// One in-flight load at a time, and the newest wins. Typing fires a load per
-// keystroke-burst while a ten-second refresh is also running, and without this
-// an early reply can land after a later one and repaint the wrong page.
-let loadSeq = 0;
-// client_key -> how many uploaded artifacts have not shipped. Fetched once
-// per load and merged in at render time, so a slow or absent artifact
-// endpoint costs the list nothing.
-let awaitingDesigner = new Map();
-
-/**
- * Prev / Next plus the range, or nothing at all on a single page.
- *
- * The range is spelled out ("26–50 of 92") rather than "page 2 of 4" because
- * the number people want is how far down the list they are, not which slice
- * they were handed.
- */
-function pager(d) {
-  if (d.pages <= 1) return "";
-  const from = (d.page - 1) * d.per + 1;
-  const to = Math.min(d.page * d.per, d.matched);
-  return `<div class="pager">
-    <button class="btn sm" type="button" data-pg="${d.page - 1}"${d.page <= 1 ? " disabled" : ""}>Previous</button>
-    <span>${from}–${to} of ${d.matched}${d.matched === d.total ? "" : ` matching · ${d.total} total`}</span>
-    <button class="btn sm" type="button" data-pg="${d.page + 1}"${d.page >= d.pages ? " disabled" : ""}>Next</button>
-  </div>`;
+function filterBtn(key) {
+  const f = FILTERS[key];
+  const cur = state[key];
+  const curLabel = cur ? (f.opts.find(([v]) => v === cur) || [, cur])[1] : "";
+  return `<span style="position:relative">
+    <button class="fbtn${cur ? " set" : ""}" type="button" data-menu="f-${key}" aria-haspopup="true">${svg(f.icon, 16)}${cur ? `${f.label}: ${esc(curLabel)}` : f.label}</button>
+    <div class="dd" id="f-${key}" role="menu"><div class="hd">${esc(f.head)}</div>
+      ${f.opts.map(([v, l]) => `<button type="button" data-set="${key}" data-val="${v}" class="${cur === v ? "sel" : ""}">${esc(l)}</button>`).join("")}
+      ${cur ? `<hr><button type="button" data-set="${key}" data-val="" class="muted">${svg("close", 14)}Clear</button>` : ""}
+    </div></span>`;
 }
 
 function table(d) {
   const rows = d.rows || [];
-  if (!rows.length) {
-    return `<div class="card-t"><p class="empty">${d.total
-      ? `No client matches <b>${esc(query)}</b>.<br>Searches cover the name, draft id, beta site, repo and status.`
-      : "No clients yet. When an onboarding form is submitted, its row appears here and stays."}</p></div>`;
-  }
-  return `<div class="card-t">
-    <header>
-      <h2>Client pool</h2>
-      <span class="count">${d.matched === d.total
-        ? `${d.total} client${d.total === 1 ? "" : "s"}`
-        : `${d.matched} of ${d.total}`}</span>
-    </header>
-    <div class="tablewrap"><table>
-      <colgroup><col class="c-client"><col class="c-site"><col class="c-status"><col class="c-pages"><col class="c-when"><col class="c-acts"></colgroup>
-      <thead><tr>
-        <th>Client</th><th>Beta site &amp; repo</th><th>Status</th>
-        <th>Pages</th><th>Arrived</th><th></th>
-      </tr></thead>
-      <tbody>${rows.map(row).join("")}</tbody>
-    </table></div>
-    ${pager(d)}</div>`;
+  const vc = d.viewCounts || {};
+  const sortLabel = (SORTS.find(([v]) => v === state.sort) || SORTS[0])[1];
+  const filtered = state.query || state.type || state.pages || state.arrived || state.view !== "all";
+  const from = (d.page - 1) * d.per + 1, to = Math.min(d.page * d.per, d.matched);
+  return `<section class="card" style="overflow:visible">
+    <div class="tabs" role="tablist" aria-label="Views">${VIEWS.map(([v, l, ic]) =>
+      `<button type="button" role="tab" aria-selected="${state.view === v}" class="${state.view === v ? "on" : ""}" data-view="${v}">${svg(ic, 16)}${l}<span class="c">${vc[v] ?? ""}</span></button>`).join("")}</div>
+    <div class="tools">
+      <label class="sbox${state.query ? " has" : ""}" id="sbox">${svg("search", 17)}
+        <input id="q" type="search" placeholder="Search client, TED ID, domain or repo" autocomplete="off" spellcheck="false" aria-label="Search clients" value="${esc(state.query)}">
+        <button class="clear" id="clearq" type="button" aria-label="Clear search">×</button></label>
+      ${filterBtn("type")}${filterBtn("pages")}${filterBtn("arrived")}
+      <span class="grow"></span>
+      <span style="position:relative">
+        <button class="fbtn sortbtn" type="button" data-menu="f-sort" aria-haspopup="true">${svg("sort", 16)}<em>Sort:</em> ${esc(sortLabel)}${svg("chevron", 14)}</button>
+        <div class="dd right" id="f-sort" role="menu">${SORTS.map(([v, l]) => `<button type="button" data-set="sort" data-val="${v}" class="${state.sort === v ? "sel" : ""}">${esc(l)}</button>`).join("")}</div>
+      </span>
+    </div>
+    ${rows.length ? `<div class="tablewrap"><table>
+      <thead><tr><th>Client</th><th>Sites</th><th>Status</th><th>Pages</th><th>Last job</th><th>Last scan</th><th>Arrived</th><th><span style="position:absolute;left:-9999px">Actions</span></th></tr></thead>
+      <tbody>${rows.map(row).join("")}</tbody></table></div>
+      <div class="pager"><span>${from}–${to} of ${d.matched}${d.matched === d.total ? "" : ` matching · ${d.total} total`}</span>
+        <div><button type="button" data-pg="${d.page - 1}" aria-label="Previous page"${d.page <= 1 ? " disabled" : ""}>${svg("back", 16)}</button>
+        <button type="button" data-pg="${d.page + 1}" aria-label="Next page"${d.page >= d.pages ? " disabled" : ""}>${svg("arrow", 16)}</button></div></div>`
+    : `<p class="empty">${filtered ? `No client matches these filters.<br><button class="fbtn" type="button" data-reset style="margin-top:10px">Clear filters</button>` : "No clients yet. When an onboarding form is submitted, its row appears here and stays."}</p>`}
+  </section>`;
 }
 
-/** Re-render only the table — leaves the search box, and its caret, alone. */
-function paint() {
-  $("rows").innerHTML = table(data);
+function paintAll() {
+  const d = data;
+  $("kpis").innerHTML = kpis(d.totals || {});
+  $("types").innerHTML = types(d.jobStats);
+  $("list").innerHTML = table(d);
+  $("list").classList.remove("busy");
+  bindSearch();
+  if (openMenu && $(openMenu)) $(openMenu).classList.add("open");
 }
 
 function render(d) {
   data = d;
   $("wrap").innerHTML = `
-    <div class="head">
-      <div>
-        <h1>Clients</h1>
-        <p>Every onboarding that reached the builder \u2014 which beta site it produced, and how far it got.</p>
-      </div>
-      <div class="search${query ? " has" : ""}" id="search">
-        ${SEARCH_ICON}
-        <input id="q" type="search" placeholder="Search clients, sites, repos\u2026" autocomplete="off"
-          spellcheck="false" aria-label="Search clients" value="${esc(query)}">
-        <button class="clear" id="clearq" type="button" aria-label="Clear search">\u00d7</button>
-      </div>
+    <div class="ph"><span class="ic">${svg("sites", 24)}</span>
+      <div class="grow"><h1>Clients</h1><p>${d.totals.clients} clients in the builder · ${d.totals.betaLive ?? d.totals.done} beta sites live</p></div>
+      <div class="store${d.poolError ? " degraded" : ""}"><i></i>${d.poolError ? `Pool store unreachable — showing what is in memory (${esc(d.poolError)})` : `Stored in ${esc(d.storedIn)}`}</div>
     </div>
-    ${summary(d.totals, d.storedIn, d.poolError)}
-    <div id="rows"></div>
-    <p class="foot">Click a row to see everything that client has generated.
-      \u201cPages\u201d counts the page plan built from the client's existing site \u2014 rows marked
-      <b>not scanned</b> were built before page planning existed.</p>`;
-  paint();
-
-  const q = $("q");
-  // Debounced, because every keystroke is now a request. 220ms is short enough
-  // to feel immediate and long enough that typing a client name is one call.
-  let typing = null;
-  q.addEventListener("input", () => {
-    query = q.value.trim();
-    $("search").classList.toggle("has", !!q.value);
-    clearTimeout(typing);
-    // A new search starts at the top: staying on page 3 of the old result set
-    // would show an empty table for a query that has matches.
-    typing = setTimeout(() => { page = 1; load(); }, 220);
-  });
-  q.addEventListener("keydown", (e) => { if (e.key === "Escape") { q.value = ""; q.dispatchEvent(new Event("input")); } });
-  $("clearq").addEventListener("click", () => { q.value = ""; q.dispatchEvent(new Event("input")); q.focus(); });
+    <div id="kpis"></div><div id="types"></div><div id="list"></div>`;
+  paintAll();
 }
 
-// "/" focuses the search from anywhere on the page, the way every list UI does.
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "/" || e.metaKey || e.ctrlKey) return;
-  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+function bindSearch() {
   const q = $("q");
-  if (q) { e.preventDefault(); q.focus(); q.select(); }
-});
+  if (!q || q.dataset.bound) return;
+  q.dataset.bound = "1";
+  let typing = null;
+  q.addEventListener("input", () => {
+    state.query = q.value.trim();
+    $("sbox").classList.toggle("has", !!q.value);
+    clearTimeout(typing);
+    typing = setTimeout(() => { state.page = 1; $("list").classList.add("busy"); load(); }, 220);
+  });
+  q.addEventListener("keydown", (e) => { if (e.key === "Escape") { q.value = ""; q.dispatchEvent(new Event("input")); } });
+  $("clearq").addEventListener("click", (e) => { e.preventDefault(); q.value = ""; q.dispatchEvent(new Event("input")); q.focus(); });
+}
 
 async function load() {
   const seq = ++loadSeq;
-  const url = `/api/pool?page=${page}&per=${PER}${query ? `&q=${encodeURIComponent(query)}` : ""}`;
+  loading = true;
+  const p = new URLSearchParams({ page: state.page, per: PER });
+  for (const k of ["query", "view", "type", "pages", "arrived", "sort"]) {
+    if (state[k] && !(k === "view" && state[k] === "all")) p.set(k === "query" ? "q" : k, state[k]);
+  }
   try {
-    // In parallel, not in sequence. The badge query was waiting for the pool
-    // list to come back before it even started, which added its whole latency
-    // to every one of the ten-second refreshes for the sake of one pill.
     const [d, a] = await Promise.all([
-      getJSON(url),
-      // Best effort: the list must render whether or not this answers.
+      getJSON(`/api/pool?${p}`),
       getJSON("/api/artifact/awaiting").catch(() => ({ awaiting: [] })),
     ]);
-    if (seq !== loadSeq) return; // a newer load already answered
+    if (seq !== loadSeq) return;
     awaitingDesigner = new Map((a.awaiting || []).map((x) => [x.clientKey, x.pending]));
-    // First load builds the page; the ten-second refresh only repaints the
-    // table, so the search box keeps its value, its focus and its caret.
-    if ($("q")) { data = d; paint(); } else { render(d); }
+    if (!$("list")) return render(d);
+    // A refresh repaints everything but the search box, so typing keeps its focus and caret.
+    const focused = document.activeElement && document.activeElement.id === "q";
+    const caret = focused ? $("q").selectionStart : null;
+    data = d; paintAll();
+    if (focused) { const q = $("q"); q.focus(); try { q.setSelectionRange(caret, caret); } catch (_) {} }
   } catch (e) {
     if (seq !== loadSeq) return;
-    if (!$("q")) $("wrap").innerHTML = `<p class="empty">Could not read the client pool: ${esc(e.message)}</p>`;
+    if (!$("list")) $("wrap").innerHTML = `<p class="empty">Could not read the client pool: ${esc(e.message)}</p>`;
+  } finally {
+    if (seq === loadSeq) loading = false;
   }
 }
 
-// Paging, delegated for the same reason the rows are: the table is replaced
-// wholesale every ten seconds and nothing here should need rebinding.
-document.addEventListener("click", (e) => {
-  const b = e.target.closest("button[data-pg]");
-  if (!b || b.disabled) return;
-  const n = Number(b.dataset.pg);
-  if (!n || n === page) return;
-  page = n;
+function setState(patch) {
+  Object.assign(state, patch, { page: patch.page || 1 }); openMenu = null;
+  // The pool can take seconds to answer: show that the click landed instead of a frozen table.
+  if ($("list")) { $("list").classList.add("busy"); paintAll(); $("list").classList.add("busy"); }
   load();
-});
+}
 
-// A clickable row, delegated once so the 10-second refresh never has to rebind.
-// Delegation also keeps the row's own links working: a click that started on an
-// <a> is the link's, not the row's.
 document.addEventListener("click", (e) => {
-  if (e.target.closest("a, button")) return;
+  const menuBtn = e.target.closest("[data-menu]");
+  if (menuBtn) {
+    e.preventDefault(); e.stopPropagation();
+    const id = menuBtn.dataset.menu;
+    document.querySelectorAll(".dd.open").forEach((m) => { if (m.id !== id) m.classList.remove("open"); });
+    const m = $(id); const open = !m.classList.contains("open");
+    m.classList.toggle("open", open); openMenu = open ? id : null;
+    return;
+  }
+  const set = e.target.closest("[data-set]");
+  if (set) { e.stopPropagation(); return setState({ [set.dataset.set]: set.dataset.val }); }
+  const v = e.target.closest("[data-view]");
+  if (v) return setState({ view: v.dataset.view });
+  if (e.target.closest("[data-reset]")) return setState({ query: "", view: "all", type: "", pages: "", arrived: "" });
+  const pg = e.target.closest("button[data-pg]");
+  if (pg && !pg.disabled) return setState({ page: Number(pg.dataset.pg) });
+  if (!e.target.closest(".dd")) { document.querySelectorAll(".dd.open").forEach((m) => m.classList.remove("open")); openMenu = null; }
+  if (e.target.closest("a, button, label, input")) return;
   const tr = e.target.closest("tr.rowlink");
-  if (!tr) return;
-  const href = tr.getAttribute("data-href");
-  if (href) location.href = href;
+  if (tr && tr.dataset.href) location.href = tr.dataset.href;
 });
-// Keyboard reaches it too — the row announces itself as a link, so it has to behave like one.
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Enter" && e.key !== " ") return;
-  const tr = e.target.closest && e.target.closest("tr.rowlink");
-  if (!tr) return;
-  e.preventDefault();
-  const href = tr.getAttribute("data-href");
-  if (href) location.href = href;
+  if (e.key === "Escape") { document.querySelectorAll(".dd.open").forEach((m) => m.classList.remove("open")); openMenu = null; }
+  if (e.key === "/" && !e.metaKey && !e.ctrlKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && $("q")) { e.preventDefault(); $("q").focus(); $("q").select(); }
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches("tr.rowlink")) { e.preventDefault(); location.href = e.target.dataset.href; }
 });
 
 ensureAuth().then((ok) => {
   if (!ok) { $("wrap").innerHTML = '<p class="empty">Unauthorized — reload and enter the admin password.</p>'; return; }
   load();
-  setInterval(load, 10000);
+  // Not while a menu is open: a repaint would close it under someone's cursor.
+  setInterval(() => { if (!openMenu && !loading) load(); }, 10000);
 });

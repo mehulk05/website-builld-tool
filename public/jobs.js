@@ -1,31 +1,42 @@
-// Growth99 Website Studio — Activity. Every build and edit run, split into
-// what's in flight and what recently landed. Polls while anything is live.
+// Growth99 Website Studio — Activity. Every build and edit run: what is in flight, and every run
+// before it. The list is paged on the server and so are its filters (category, status, search,
+// revision channel): ?cat=&status=&q=&src= on /api/jobs. A filter applied in the browser could only
+// ever find runs already loaded. Polls while anything is live.
 "use strict";
 
-const { esc, avatarColor, initials, relTime, getJSON, postJSON, toast, ensureAuth,
+const { esc, relTime, getJSON, postJSON, toast, ensureAuth, svg,
         jobState, jobProgress, jobCost, jobStepLabel, isActiveJob, emitHops,
         confirm: confirmAction } = window.G99;
-
 const $ = (id) => document.getElementById(id);
 
-let JOBS = [], FILTER = "all", SOURCE = "all", QUERY = "", timer;
-// One SERVER page. The old "Show more" grew a slice of an already-fetched
-// array, which cost nothing to click and nothing to load — the whole table
-// had already crossed the wire. Now a page is a request.
-const PAGE = 25;
-let loadedPages = 1;      // how many server pages are in JOBS
-let totalRuns = 0;        // what the server says exists, not what we hold
-let loadingMore = false;
+const PER = 25;
+// The filter state lives here; a refresh never resets it.
+const state = { cat: "all", status: "", q: "", src: "all" };
+let rows = [];            // the table: server pages 1..loaded under the current filters
+let loaded = 0, total = 0, facets = null;
+let seq = 0, loadingMore = false, openMenu = null, timer = null;
 
-// isActiveJob guards against a stale awaitingApproval flag on a run that has
-// already ended — a finished job can't be waiting for you.
-// A build paused for a missing repo / beta URL (server.js pauseBuild) waits on a person too.
+const CATS = [
+  ["all", "All", "sites"], ["beta", "Beta site", "build"], ["service-pages", "Service pages", "pages"],
+  ["content", "Content", "edit"], ["revision", "Revisions", "refresh"], ["attention", "Needs you", "warn"],
+];
+const LOOK = {
+  beta: { label: "Beta site", icon: "build", bg: "#eef0ff", fg: "#4338ca", tile: "t-indigo" },
+  "service-pages": { label: "Service pages", icon: "pages", bg: "#f5f3ff", fg: "#6d28d9", tile: "t-violet" },
+  content: { label: "Content", icon: "edit", bg: "#ecfdf3", fg: "#15803d", tile: "t-green" },
+  revision: { label: "Revision", icon: "refresh", bg: "#fff7ed", fg: "#c2410c", tile: "t-orange" },
+  other: { label: "Other", icon: "dots", bg: "#f4f4f5", fg: "#52525b", tile: "t-grey" },
+};
+const SOURCES = [["all", "Any source"], ["ted", "TED"], ["email", "Email"], ["studio", "Edit with AI"], ["review", "Content review"], ["undo", "Undo"]];
+const STATUSES = [["", "Any result"], ["done", "Done"], ["failed", "Failed"], ["running", "Running or queued"], ["cancelled", "Cancelled"]];
+const MONO = [["#eef0ff", "#4338ca"], ["#e6f6f3", "#0f766e"], ["#f3efff", "#6d28d9"], ["#fff3e8", "#c2410c"], ["#fdeef5", "#be185d"], ["#e8f4fd", "#0369a1"]];
+const monoOf = (n) => { let h = 0; for (const c of String(n || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0; return MONO[h % MONO.length]; };
+const initials = (n) => String(n || "?").replace(/[^\w\s]/g, " ").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
+
+// A build paused for a missing repo / beta URL waits on a person; so does an approval.
 const needsYou = (j) => j.status === "paused" || (j.awaitingApproval && !j.approved && isActiveJob(j));
-// Named by what the run does. Everything unnamed used to read "Build <client>",
-// which made a restyle or a page build look like a second beta build.
 const NAMED = { restyle: "Restyle from mockup", "restyle-ship": "Ship the new design", "build-pages": "Build missing pages", "blog-migrate": "Migrate blog posts",
   services: "Service pages", enhancement: "Designer upload" };
-// A Content Agent run reads as what it is (request # and the plan's own summary), not a list of swaps.
 const agentTitle = (j) => {
   const P = j.payload || {};
   if (j.type !== "content-plan" && P.source !== "ted-content") return "";
@@ -35,214 +46,249 @@ const agentTitle = (j) => {
 };
 const title = (j) => agentTitle(j) || window.G99.plain(j.editSummary) || (j.payload && j.payload.prompt) || (j.type === "edit" ? "Website edit" : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName
   : NAMED[j.type] ? NAMED[j.type] + " — " + j.businessName : "Build " + j.businessName);
-
-// Client info the onboarding form brought with it: the build target from the
-// HubSpot deal, plus when the submission actually arrived. Shown on every row so
-// you can tell which client and which site a run belongs to without opening it.
-const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return String(u || "").replace(/^https?:\/\//, "").replace(/\/+$/, ""); } };
-function clientMeta(j) {
-  const repo = j.repo || (j.payload && (j.payload.githubRepo || j.payload.betaSiteRepo)) || null;
-  const beta = j.liveUrl || (j.payload && j.payload.betaSiteUrl) || null;
-  const when = j.receivedAt || j.createdAt;
-  const bits = [
-    beta ? `<span class="cm" title="Beta site">${esc(hostOf(beta))}</span>` : "",
-    repo ? `<span class="cm" title="Repository">${esc(repo)}</span>` : "",
-    when ? `<span class="cm" title="Form received ${esc(when)}">${esc(relTime(when))}</span>` : "",
-  ].filter(Boolean).join("");
-  return bits ? `<div class="cmeta">${bits}</div>` : "";
+const outcome = (j) => j.type === "build" ? "Generated & deployed" : j.type === "enrich" ? "Service pages + brand guide" : j.type === "pre-release" ? "Mobile release check" : j.prUrl ? "Change shipped" : j.status === "error" ? "Run ended" : "Run ended";
+const repoOf = (j) => j.repo || (j.payload && (j.payload.githubRepo || j.payload.betaSiteRepo)) || "";
+function took(j) {
+  const a = Date.parse(j.startedAt || j.createdAt || ""), b = Date.parse(j.finishedAt || "");
+  if (!a || !b || b < a) return "";
+  const m = Math.round((b - a) / 60000);
+  return m < 1 ? "under a minute" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
-// The chips name the four kinds of work people talk about. Which category a run
-// belongs to is decided once on the server (lib/history/record.js categoryOf) and
-// carried on the run itself, so this screen and the client page cannot drift —
-// which is how two chips ended up matching nothing that is ever run.
-function match(j) {
-  if (QUERY && !((j.businessName || "") + " " + title(j)).toLowerCase().includes(QUERY)) return false;
-  if (FILTER === "all") return true;
-  if (FILTER === "attention") return needsYou(j) || j.status === "error";
-  // The run's own category, with the raw type as a fallback so an older bookmark
-  // or a hand-typed ?f=build keeps working.
-  if (j.category !== FILTER && j.type !== FILTER) return false;
-  // Within Revisions, which channel the request came through. This is what the
-  // Revisions screen used to be; it lives here now so the rail carries one entry
-  // for runs instead of two.
-  if (FILTER === "revision" && SOURCE !== "all") return j.revisionSource === SOURCE;
-  return true;
+// A build can finish and still fail to tell anyone; say so on the row.
+const emitFailed = (j) => { const a = emitHops(j); return !!(a && a.failed); };
+
+// ── Summary ──────────────────────────────────────────────────────────────────
+function kpisHTML(f) {
+  const card = (cat, tile, icon, label, v, sub, cls = "") => `<button class="kpi${state.cat === cat && cat !== "all" ? " on" : ""}" type="button" data-cat="${cat}">
+    <div class="top"><span class="tile ${tile}">${svg(icon, 18)}</span><span class="lb">${label}</span></div>
+    <div class="v num ${cls}">${v}</div><div class="s">${sub}</div></button>`;
+  return card("all", "t-violet", "refresh", "Running now", f.running, "In progress")
+    + card("attention", "t-amber", "warn", "Needs you", f.attention, "Failed or waiting for approval", f.attention ? "v-amber" : "")
+    + card("all", "t-green", "check", "Done today", f.doneDay, `${f.doneWeek} this week`)
+    + card("all", "t-red", "warn", "Failed today", f.failedDay, `${f.failedWeek} this week`, f.failedDay ? "v-red" : "")
+    + card("all", "t-grey", "history", "Runs recorded", f.all, "All time");
 }
 
-
-// A build can finish perfectly and still fail to tell anyone. Surface that on the row —
-// otherwise the only way to find it is to open all thirty runs one at a time.
-function emitBadge(j) {
-  const a = emitHops(j);
-  if (!a || !a.failed) return "";
-  return `<span class="pill bad" style="margin-right:8px" title="A status callback failed \u2014 open the run for the error">Event not delivered</span>`;
+function typesHTML(f) {
+  const sev = (p) => (p > 20 ? "#b91c1c" : p >= 10 ? "#d97706" : "#a1a1aa");
+  const boxes = ["beta", "service-pages", "content", "revision"].map((id) => {
+    const c = f.categories[id] || { runs: 0, failed: 0, week: 0, weekFailed: 0 };
+    const L = LOOK[id];
+    const pct = c.runs ? Math.round((c.failed / c.runs) * 100) : 0;
+    return `<button class="tbox${state.cat === id ? " on" : ""}" type="button" data-cat="${id}">
+      <div class="trow"><span class="tile ${L.tile}">${svg(L.icon, 16)}</span><b>${L.label}</b><span class="n num">${c.runs}</span></div>
+      <div class="bar"><i style="width:${pct}%;background:${sev(pct)}"></i></div>
+      <div class="tfoot"><span>${c.failed} failed of ${c.runs} · ${c.week} this week</span><span class="num" style="color:${sev(pct)};font-weight:500">${pct}% failed</span></div>
+    </button>`;
+  }).join("");
+  return `<h2>Runs by type <span>· all time, share that failed</span></h2><div class="tgrid">${boxes}</div>`;
 }
 
+// ── In progress ──────────────────────────────────────────────────────────────
 function activeRow(j) {
   const st = jobState(j);
   const pct = jobProgress(j);
-  return `<a class="run" href="/job?id=${encodeURIComponent(j.draftId)}">
-    <div class="hd">
-      <span class="ava" style="background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
-      <div style="flex:1;min-width:0">
-        <div class="nm trunc">${esc(title(j))}</div>
-        <div class="sub trunc">${esc(j.businessName)} · ${esc(j.status === "paused" ? "Paused: waiting for the GitHub repo and beta site URL in TED — nothing built" : jobStepLabel(j))}</div>
-        ${clientMeta(j)}
-      </div>
-      ${needsYou(j) && j.status !== "paused" ? `<span class="btn warn sm">Review &amp; approve</span>` : ""}
-      ${(j.status === "running" || j.status === "queued") && !j.cancelRequested ? `<button class="btn danger sm" data-cancel="${esc(j.draftId)}" data-name="${esc(j.businessName)}">Stop</button>` : ""}
-      ${j.cancelRequested && j.status === "running" ? `<span class="pill bad">Stopping…</span>` : ""}
-      ${emitBadge(j)}
-      <span class="pill ${st.cls}">${esc(st.label)}</span>
-    </div>
-    <div class="mt">
-      <div class="bar${needsYou(j) ? " still" : ""}"><i style="width:${pct}%;background:${st.bar}"></i></div>
-      <span class="eta">${pct}%</span>
-      <span class="cost">${esc(jobCost(j))}</span>
-    </div>
+  const L = LOOK[j.category] || LOOK.other;
+  const step = j.status === "paused" ? "Paused: waiting for the GitHub repo and beta site URL in TED — nothing built" : jobStepLabel(j);
+  return `<a class="arow" href="/job?id=${encodeURIComponent(j.draftId)}">
+    <span class="tile ${L.tile}" style="width:44px;height:44px">${svg(L.icon, 20)}</span>
+    <div class="main"><div class="nm">${esc(title(j))}</div><div class="sub">${esc(j.businessName || "")} · ${esc(L.label)} · ${esc(step || "")}</div></div>
+    <div class="prog"><div class="l"><span>${esc(st.label)}</span><span class="num" style="color:#18181b">${pct}%</span></div>
+      <div class="bar"><i style="width:${pct}%;background:${needsYou(j) ? "#d97706" : "#7c3aed"}"></i></div></div>
+    <span class="cost">${esc(jobCost(j))}</span>
+    ${emitFailed(j) ? `<span class="badge b-bad">Event not delivered</span>` : ""}
+    ${needsYou(j) && j.status !== "paused" ? `<span class="btn2 dark">${svg("check", 15)}Review &amp; approve</span>` : ""}
+    ${(j.status === "running" || j.status === "queued") && !j.cancelRequested ? `<button class="btn2 stop" type="button" data-cancel="${esc(j.draftId)}" data-name="${esc(j.businessName || "")}">${svg("close", 14)}Stop</button>` : ""}
+    ${j.cancelRequested && j.status === "running" ? `<span class="badge b-bad">Stopping…</span>` : ""}
   </a>`;
 }
 
-function doneRow(j) {
+// ── Table ────────────────────────────────────────────────────────────────────
+function rowHTML(j) {
   const st = jobState(j);
-  const sub = j.type === "build" ? "Generated & deployed" : j.type === "enrich" ? "Service pages + brand guide" : j.type === "pre-release" ? "Mobile release check" : j.prUrl ? "Change shipped" : "Run ended";
-  return `<a class="run compact" href="/job?id=${encodeURIComponent(j.draftId)}">
-    <span class="ava" style="background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
-    <div style="flex:1;min-width:0;margin-left:12px">
-      <div class="nm trunc">${esc(title(j))}</div>
-      <div class="sub trunc">${esc(j.businessName)} · ${esc(sub)} · ${esc(relTime(j.finishedAt || j.createdAt))}</div>
-      ${clientMeta(j)}
+  const L = LOOK[j.category] || LOOK.other;
+  const [bg, fg] = monoOf(j.businessName);
+  const cls = st.key === "done" ? "s-good" : st.key === "error" ? "s-bad" : st.key === "running" ? "s-run" : st.key === "approval" ? "s-warn" : "s-mute";
+  const ico = st.key === "done" ? "check" : st.key === "error" ? "warn" : st.key === "running" ? "refresh" : "clock";
+  const t = took(j);
+  const href = `/job?id=${encodeURIComponent(j.draftId)}`;
+  return `<tr class="rowlink" data-href="${esc(href)}">
+    <td><a class="rt" href="${esc(href)}" title="${esc(title(j))}">${esc(title(j))}</a>
+      <div class="chips">${repoOf(j) ? `<span class="chip">${esc(repoOf(j))}</span>` : ""}${j.revisionSource ? `<span class="via">via ${esc((SOURCES.find(([v]) => v === j.revisionSource) || [, j.revisionSource])[1])}</span>` : ""}</div></td>
+    <td><div class="cl"><span class="mono-av" style="background:${bg};color:${fg}">${esc(initials(j.businessName))}</span><span title="${esc(j.businessName || "")}">${esc(j.businessName || "—")}</span></div></td>
+    <td><span class="tb" style="background:${L.bg};color:${L.fg}">${svg(L.icon, 14)}${L.label}</span></td>
+    <td><span class="st ${cls}">${svg(ico, 15, 2.2)}${esc(st.label)}</span>
+      <div class="chips"><span class="via">${esc(outcome(j))}</span>
+        ${j.delta != null ? `<span class="badge ${j.delta >= 0 ? "b-good" : "b-bad"}">CRO ${j.delta >= 0 ? "+" : ""}${j.delta}</span>` : ""}
+        ${emitFailed(j) ? `<span class="badge b-bad">Event not delivered</span>` : ""}</div></td>
+    <td class="when">${esc(relTime(j.finishedAt || j.createdAt))}${t ? `<small><span class="took">${svg("clock", 13)}Took ${esc(t)}</span></small>` : ""}</td>
+    <td><div class="acts">${j.prUrl ? `<a class="btn2" href="${esc(j.prUrl)}" target="_blank" rel="noopener">${svg("code", 14)}PR</a>` : ""}<a class="btn2" href="${esc(href)}">${svg("ext", 14)}Open</a></div></td>
+  </tr>`;
+}
+
+function listHTML() {
+  const f = facets || { all: 0, attention: 0, categories: {}, channels: {} };
+  const cnt = (id) => id === "all" ? f.all : id === "attention" ? f.attention : ((f.categories[id] || {}).runs || 0);
+  const stLabel = (STATUSES.find(([v]) => v === state.status) || STATUSES[0])[1];
+  const done = rows.filter((j) => !isActiveJob(j) || state.status === "running");
+  const more = total > rows.length;
+  return `<div class="tabs" role="tablist" aria-label="Run type">${CATS.map(([id, l, ic]) =>
+      `<button type="button" role="tab" aria-selected="${state.cat === id}" class="${state.cat === id ? "on" : ""}" data-cat="${id}">${svg(ic, 15)}${l}<span class="c">${facets ? cnt(id) : ""}</span></button>`).join("")}</div>
+    <div class="tools">
+      <label class="sbox">${svg("search", 16)}<input id="q" type="search" placeholder="Search by client, run or repo" autocomplete="off" aria-label="Search runs" value="${esc(state.q)}"></label>
+      ${state.cat === "revision" ? `<div class="seg2" role="group" aria-label="Revision source">${SOURCES.map(([v, l]) =>
+        `<button type="button" class="${state.src === v ? "on" : ""}" data-src="${v}">${l}${v !== "all" && f.channels[v] ? `<span class="c">${f.channels[v]}</span>` : ""}</button>`).join("")}</div>` : ""}
+      <span style="position:relative"><button class="fbtn${state.status ? " set" : ""}" type="button" data-menu="dd-status">${svg("filter", 15)}${state.status ? "Result: " + esc(stLabel) : "Result"}</button>
+        <div class="dd" id="dd-status">${STATUSES.map(([v, l]) => `<button type="button" data-status="${v}" class="${state.status === v ? "sel" : ""}">${esc(l)}</button>`).join("")}</div></span>
     </div>
-    ${emitBadge(j)}
-    ${j.delta != null ? `<span class="pill ${j.delta >= 0 ? "good" : "bad"}" style="margin-right:8px">CRO ${j.delta >= 0 ? "+" : ""}${j.delta}</span>` : ""}
-    <span class="pill ${st.cls}">${esc(st.label)}</span>
-  </a>`;
+    ${done.length ? `<div class="tablewrap"><table>
+      <thead><tr><th>Run</th><th>Client</th><th>Type</th><th>Result</th><th>Finished</th><th></th></tr></thead>
+      <tbody>${done.map(rowHTML).join("")}</tbody></table></div>`
+      : `<p class="empty">${state.q || state.status || state.cat !== "all" ? "No runs match these filters." : "No runs yet."}</p>`}
+    <div class="foot"><span>Showing ${done.length} of ${total} run${total === 1 ? "" : "s"}</span>
+      ${more ? `<button class="btn2" type="button" id="showMore"${loadingMore ? " disabled" : ""}>${loadingMore ? `<span class="spin"></span>Loading…` : `Load ${Math.min(PER, total - rows.length)} more`}</button>` : total > PER ? "<span>All loaded</span>" : ""}</div>`;
 }
 
-function render() {
-  const shown = JOBS.filter(match);
-  const active = shown.filter((j) => isActiveJob(j) || needsYou(j));
-  const done = shown.filter((j) => !isActiveJob(j) && !needsYou(j));
-
-  const waiting = active.filter((j) => j.status === "paused").length;
-  $("activeCount").textContent = `${active.length - waiting} running` + (waiting ? ` · ${waiting} paused` : "");
-  $("doneCount").textContent = String(done.length);
-  $("active").innerHTML = active.length ? active.map(activeRow).join("")
-    : `<p class="empty">Nothing in flight. Start a build or an edit and it appears here live.</p>`;
-
-  // More to fetch is a fact about the server, not about this array — and a
-  // filter must not hide the button, or a search that matches nothing on page
-  // one would look like a search that matches nothing at all.
-  const holding = loadedPages * PAGE;
-  const serverHasMore = totalRuns > JOBS.length && JOBS.length >= holding - PAGE;
-  $("done").innerHTML = done.length || serverHasMore
-    ? done.map(doneRow).join("") +
-      (serverHasMore
-        ? `<div style="padding:14px 0 4px;display:flex;align-items:center;gap:12px;border-top:1px solid var(--line-2)">
-             <span style="font-size:12.5px;color:var(--muted)">Showing ${JOBS.length} of ${totalRuns} run(s)</span>
-             <button class="btn sm" id="showMore" style="margin-left:auto"${loadingMore ? " disabled" : ""}>${loadingMore ? "Loading…" : `Load ${Math.min(PAGE, totalRuns - JOBS.length)} more`}</button>
-           </div>`
-        : (totalRuns > PAGE ? `<div style="padding:14px 0 4px;font-size:12.5px;color:var(--muted);border-top:1px solid var(--line-2)">All ${totalRuns} loaded</div>` : ""))
-    : `<p class="empty">${JOBS.length ? "No completed runs match this filter." : "No runs yet."}</p>`;
-  const more = $("showMore");
-  if (more) more.onclick = loadMore;
-
-  const live = JOBS.filter(isActiveJob).length;
-  $("sub").textContent = live
-    ? `${live} run${live === 1 ? "" : "s"} in flight · ${totalRuns} total`
-    : `${totalRuns} run${totalRuns === 1 ? "" : "s"} recorded · nothing running right now`;
+function paintList() {
+  const focused = document.activeElement && document.activeElement.id === "q";
+  const caret = focused ? $("q").selectionStart : null;
+  $("list").innerHTML = listHTML();
+  $("list").classList.remove("busy");
+  if (openMenu && $(openMenu)) $(openMenu).classList.add("open");
+  if (focused) { const q = $("q"); q.focus(); try { q.setSelectionRange(caret, caret); } catch (_) {} }
 }
 
-/** Merge a page of runs into JOBS by draftId, newest first. */
-function mergeIn(rows) {
-  const byId = new Map(JOBS.map((j) => [j.draftId, j]));
-  for (const j of rows || []) if (j && j.draftId) byId.set(j.draftId, j);
-  JOBS = [...byId.values()].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+function paintSummary() {
+  if (!facets) return;
+  $("kpis").innerHTML = kpisHTML(facets);
+  $("types").innerHTML = typesHTML(facets);
+  $("sub").textContent = facets.running
+    ? `${facets.running} run${facets.running === 1 ? "" : "s"} in flight · ${facets.all} recorded`
+    : `${facets.all} runs recorded · nothing running right now`;
+}
+
+// ── Data ─────────────────────────────────────────────────────────────────────
+function query(page, extra = {}) {
+  const p = new URLSearchParams({ page, per: PER, ...extra });
+  if (state.cat !== "all") p.set("cat", state.cat);
+  if (state.status) p.set("status", state.status);
+  if (state.q) p.set("q", state.q);
+  if (state.cat === "revision" && state.src !== "all") p.set("src", state.src);
+  return `/api/jobs?${p}`;
+}
+
+/** Page one under the current filters, with the tab counts. Replaces the table. */
+async function loadList() {
+  const my = ++seq;
+  try {
+    const d = await getJSON(query(1, { facets: "1" }));
+    if (my !== seq) return;
+    rows = d.jobs || []; loaded = 1; total = d.total || 0;
+    if (d.facets) facets = d.facets;
+    paintSummary(); paintList();
+  } catch (e) {
+    if (my !== seq) return;
+    $("list").classList.remove("busy");
+    $("list").innerHTML = `<p class="empty">Could not load runs: ${esc(e.message)}</p>`;
+  }
 }
 
 async function loadMore() {
   if (loadingMore) return;
-  loadingMore = true;
-  render();
+  loadingMore = true; paintList();
+  const my = seq;
   try {
-    const d = await getJSON(`/api/jobs?page=${loadedPages + 1}&per=${PAGE}`);
-    loadedPages++;
-    totalRuns = d.total != null ? d.total : totalRuns;
-    mergeIn(d.jobs);
-  } catch (e) { /* the button comes back on the next render */ }
-  loadingMore = false;
-  render();
+    const d = await getJSON(query(loaded + 1));
+    if (my === seq) {
+      const have = new Set(rows.map((j) => j.draftId));
+      rows = rows.concat((d.jobs || []).filter((j) => !have.has(j.draftId)));
+      loaded++; total = d.total != null ? d.total : total;
+    }
+  } catch (e) { toast("Could not load more: " + e.message); }
+  loadingMore = false; paintList();
 }
 
-async function load() {
+/** What is running now, whatever the filters say — and a fresh count for the summary. */
+async function loadActive() {
   try {
-    // The poll refetches page ONE and merges. Replacing JOBS outright would
-    // throw away every page the reader had loaded, four seconds after they
-    // loaded it.
-    const d = await getJSON(`/api/jobs?page=1&per=${PAGE}`);
-    totalRuns = d.total != null ? d.total : (d.jobs || []).length;
-    mergeIn(d.jobs);
-    render();
-    // Always keep polling — a run can START at any time (e.g. the enrichment that
-    // auto-fires after a build), and the page must pick it up without a refresh.
-    // Fast cadence while something is in flight, slower when idle.
+    const [run, wait] = await Promise.all([
+      getJSON("/api/jobs?page=1&per=50&status=running"),
+      getJSON("/api/jobs?page=1&per=50&cat=attention"),
+    ]);
+    const byId = new Map();
+    for (const j of [...(run.jobs || []), ...(wait.jobs || [])]) if (isActiveJob(j) || needsYou(j)) byId.set(j.draftId, j);
+    const active = [...byId.values()].sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+    const paused = active.filter((j) => j.status === "paused").length;
+    $("activeCount").textContent = `${active.length - paused} running` + (paused ? ` · ${paused} paused` : "");
+    $("active").innerHTML = active.length ? active.map(activeRow).join("")
+      : `<p class="empty">Nothing in flight. Start a build or an edit and it appears here live.</p>`;
     clearInterval(timer);
-    timer = setInterval(load, JOBS.some(isActiveJob) ? 4000 : 10000);
+    timer = setInterval(tick, active.length ? 4000 : 10000);
   } catch (e) {
     $("active").innerHTML = `<p class="empty">Could not load runs: ${esc(e.message)}</p>`;
-    clearInterval(timer);
-    timer = setInterval(load, 10000);   // keep trying after a transient failure
   }
 }
 
-function press(group, b) {
-  [...group.children].forEach((x) => {
-    const on = x === b;
-    x.classList.toggle("on", on);
-    x.setAttribute("aria-pressed", String(on));
-  });
+// The poll refreshes what is running and the counts; it re-reads the table only when the reader is
+// on page one and not mid-menu, so a page they loaded never jumps under them.
+async function tick() {
+  await loadActive();
+  if (loaded <= 1 && !openMenu && !loadingMore) loadList();
 }
-$("filters").onclick = (e) => {
-  const b = e.target.closest("button[data-f]");
-  if (!b) return;
-  FILTER = b.dataset.f;
-  press($("filters"), b);
-  // The source row is only an answer to a question Revisions asks. Leaving it on
-  // screen under "Beta site" would invite a filter combination that means nothing.
-  const sources = $("sources");
-  const show = FILTER === "revision";
-  sources.hidden = !show;
-  if (!show && SOURCE !== "all") { SOURCE = "all"; press(sources, sources.firstElementChild); }
-  render();
-};
-$("sources").onclick = (e) => {
-  const b = e.target.closest("button[data-s]");
-  if (!b) return;
-  SOURCE = b.dataset.s;
-  press($("sources"), b);
-  render();
-};
-$("search").oninput = (e) => { QUERY = e.target.value.toLowerCase().trim(); render(); };
 
-// Stop button on active rows (delegated — rows re-render on every poll). The row
-// itself is a link, so swallow the navigation before cancelling.
-$("active").addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-cancel]");
-  if (!b) return;
-  e.preventDefault(); e.stopPropagation();
-  const ok = await confirmAction({
-    title: "Stop this run?",
-    body: "The run stops at the next step boundary. Work already pushed stays on its branch — nothing is rolled back.",
-    details: { Site: b.dataset.name, Run: b.dataset.cancel },
-    confirmLabel: "Stop run", tone: "danger",
-  });
-  if (!ok) return;
-  b.disabled = true;
-  try { await postJSON("/api/job-cancel", { id: b.dataset.cancel }); toast("Stopping — the run ends at the next step boundary."); load(); }
-  catch (err) { b.disabled = false; toast("Could not stop: " + err.message); }
+function setState(patch) {
+  Object.assign(state, patch);
+  if (state.cat !== "revision") state.src = "all";
+  openMenu = null;
+  paintList();
+  $("list").classList.add("busy");
+  loadList();
+}
+
+// ── Events ───────────────────────────────────────────────────────────────────
+document.addEventListener("click", async (e) => {
+  const cancel = e.target.closest("[data-cancel]");
+  if (cancel) {
+    e.preventDefault(); e.stopPropagation();
+    const ok = await confirmAction({
+      title: "Stop this run?",
+      body: "The run stops at the next step boundary. Work already pushed stays on its branch — nothing is rolled back.",
+      details: { Site: cancel.dataset.name, Run: cancel.dataset.cancel },
+      confirmLabel: "Stop run", tone: "danger",
+    });
+    if (!ok) return;
+    cancel.disabled = true;
+    try { await postJSON("/api/job-cancel", { id: cancel.dataset.cancel }); toast("Stopping — the run ends at the next step boundary."); loadActive(); }
+    catch (err) { cancel.disabled = false; toast("Could not stop: " + err.message); }
+    return;
+  }
+  const menu = e.target.closest("[data-menu]");
+  if (menu) { e.stopPropagation(); const m = $(menu.dataset.menu); const open = !m.classList.contains("open"); document.querySelectorAll(".dd.open").forEach((x) => x.classList.remove("open")); m.classList.toggle("open", open); openMenu = open ? m.id : null; return; }
+  const st = e.target.closest("[data-status]");
+  if (st) return setState({ status: st.dataset.status });
+  const cat = e.target.closest("[data-cat]");
+  if (cat) return setState({ cat: cat.dataset.cat === state.cat && cat.classList.contains("tbox") ? "all" : cat.dataset.cat });
+  const src = e.target.closest("[data-src]");
+  if (src) return setState({ src: src.dataset.src });
+  if (e.target.closest("#showMore")) return loadMore();
+  if (!e.target.closest(".dd")) { document.querySelectorAll(".dd.open").forEach((x) => x.classList.remove("open")); openMenu = null; }
+  if (e.target.closest("a, button, input, label")) return;
+  const tr = e.target.closest("tr.rowlink");
+  if (tr) location.href = tr.dataset.href;
 });
+let typing = null;
+document.addEventListener("input", (e) => {
+  if (e.target.id !== "q") return;
+  state.q = e.target.value.trim();
+  clearTimeout(typing);
+  typing = setTimeout(() => { $("list").classList.add("busy"); loadList(); }, 250);
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { document.querySelectorAll(".dd.open").forEach((x) => x.classList.remove("open")); openMenu = null; } });
 
+$("phIcon").innerHTML = svg("activity", 24);
 ensureAuth().then((ok) => {
   if (!ok) { $("active").innerHTML = '<p class="empty">Unauthorized — reload and enter the admin password.</p>'; return; }
-  load();
+  $("list").innerHTML = `<p class="empty"><span class="spin"></span>Loading runs…</p>`;
+  loadList();
+  loadActive();
 });

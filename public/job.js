@@ -528,7 +528,7 @@ function actions(j) {
   return b.join("");
 }
 
-const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload", "blog-migrate": "Blog migration" };
+const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload", "blog-migrate": "Blog migration", "perform-pr": "Pre-release", restyle: "Restyle", "restyle-ship": "Ship design", "build-pages": "Build pages", "content-plan": "Content plan", feedback: "Content revision" };
 
 // ---- SEO run detail ----------------------------------------------------------
 // What the run decided, page by page, plus the two things it deliberately did
@@ -788,12 +788,12 @@ function blogKpis(j) {
   const start = Date.parse(j.startedAt || j.createdAt || ""), end = j.finishedAt ? Date.parse(j.finishedAt) : Date.now();
   const mins = Number.isFinite(start) ? Math.max(0, Math.round((end - start) / 60000)) : null;
   const calls = (j.claudeCalls || []).length;
-  const tile = (k, v, sub, cls = "") => `<div class="kpi ${cls}"><span class="kk">${esc(k)}</span><b class="kv2">${v}</b><span class="ks">${esc(sub)}</span></div>`;
+  const tile = kpiTile;
   return `<div class="kpis">
     ${tile("Ready", `${ok} of ${rows.length}`, b.dryRun ? "dry run" : "pushed")}
     ${tile("Held back", String(held), held ? "not sent" : "none", held ? "warn" : "")}
     ${tile("Words kept", src ? `${Math.round((got / src) * 1000) / 10}%` : "—", src ? `${got.toLocaleString()} of ${src.toLocaleString()}` : "")}
-    ${tile("Time", mins == null ? "—" : mins + "m", calls ? `${calls} Claude call${calls === 1 ? "" : "s"}` : "")}
+    ${tile("Time taken", mins == null ? "—" : mins + " min", calls ? `${calls} Claude call${calls === 1 ? "" : "s"}` : "")}
   </div>`;
 }
 
@@ -950,13 +950,13 @@ function kpiStrip(j) {
   // No start, or a run that ended before it ever did anything: nothing to time.
   const mins = Number.isFinite(start) && end ? Math.max(0, Math.round((end - start) / 60000)) : null;
   const calls = (j.claudeCalls || []).length;
-  const tile = (k, v, sub, cls = "") => `<div class="kpi ${cls}"><span class="kk">${esc(k)}</span><b class="kv2">${v}</b><span class="ks">${esc(sub)}</span></div>`;
+  const tile = kpiTile;
   return `<div class="kpis">
     ${tile("Run completion", `${done} of ${steps.length}`, `${pct}% completed`)}
     ${isAgentJob(j) ? tile("Changes", String(((agentBrief(j).plan || {}).changes || []).length), j.type === "content-plan" ? "in the plan" : "applied to the beta site") : tile("CRO score", `${before == null ? "—" : before} → ${after == null ? "—" : after}`,
       after != null ? (j.delta >= 0 ? `+${j.delta} after deploy` : `${j.delta} after deploy`) : before != null ? "after-audit pending" : "not audited")}
     ${tile("Warnings", String(w.list.length), w.list.length ? `across ${files} file${files === 1 ? "" : "s"}` : "none reported", w.list.length ? "warn" : "")}
-    ${tile("Elapsed / cost", `${mins == null ? "—" : mins + "m"} · ${esc(jobCost(j))}`, calls ? `${calls} Claude call${calls === 1 ? "" : "s"}` : "estimated")}
+    ${tile("Time taken", mins == null ? "—" : mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`, `${jobCost(j)}${calls && !/Claude/.test(jobCost(j)) ? ` · ${calls} Claude call${calls === 1 ? "" : "s"}` : ""}`)}
   </div>`;
 }
 
@@ -1043,7 +1043,7 @@ function render() {
 
     <div class="hero">
       <div class="hero-top">
-        <span class="ava lg" style="width:42px;height:42px;border-radius:11px;font-size:15px;background:${avatarColor(j.businessName)}">${esc(initials(j.businessName))}</span>
+        <span class="ava lg" style="width:44px;height:44px;border-radius:50%;font-size:15px;font-weight:600;background:${pastelOf(j.businessName)[0]};color:${pastelOf(j.businessName)[1]}">${esc(initials(j.businessName))}</span>
         <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : j.type === "blog-migrate" ? (j.blog && j.blog.dryRun ? "Blog dry run — " : "Blog migration — ") + j.businessName : "Build " + j.businessName))}</h1>
@@ -1294,6 +1294,9 @@ async function load() {
     try { GENPROG = await getJSON("/api/generate-progress"); } catch (e) { /* keep last */ }
   }
   document.title = "Growth99 · " + JOB.businessName;
+  // Top-bar breadcrumb, as in the mockup: "Activity / Build job". Display only.
+  const ttl = document.querySelector(".g99head .ttl");
+  if (ttl) ttl.textContent = `Activity / ${isAgentJob(JOB) ? "Content Agent" : TYPE_LABEL[JOB.type] || "Build"} job`;
   render();
   renderLogDrawer(JOB);
   // Keep polling while anything can still change. A build can be "done" while its
@@ -1761,3 +1764,22 @@ document.addEventListener("click", async (e) => {
     location.href = r.jobUrl;
   } catch (err) { b.disabled = false; b.textContent = "Push to the beta site"; toast(err.message || "could not start the push", true); }
 });
+
+// A summary card: tinted icon tile, label, mono number, one line under it (the look the Clients and
+// Activity screens use). The icon follows the label so both KPI rows above share one helper.
+function kpiTile(k, v, sub, cls = "") {
+  const LOOK = {
+    "Run completion": ["check", "kt-indigo"], Changes: ["edit", "kt-violet"], "CRO score": ["chart", "kt-green"],
+    Warnings: ["warn", "kt-amber"], "Time taken / cost": ["clock", "kt-grey"], Ready: ["check", "kt-green"],
+    "Held back": ["warn", "kt-amber"], "Words kept": ["file", "kt-violet"], "Time taken": ["clock", "kt-grey"],
+  };
+  const [icon, tint] = LOOK[k] || ["activity", "kt-grey"];
+  return `<div class="kpi ${cls}"><div class="ktop"><span class="ktile ${tint}">${window.G99.svg(icon, 18)}</span><span class="kk">${esc(k)}</span></div><b class="kv2">${v}</b><span class="ks">${esc(sub)}</span></div>`;
+}
+
+// Light pastel monogram, the same as the Clients and Activity screens.
+function pastelOf(name) {
+  const M = [["#eef0ff", "#4338ca"], ["#e6f6f3", "#0f766e"], ["#f3efff", "#6d28d9"], ["#fff3e8", "#c2410c"], ["#fdeef5", "#be185d"], ["#e8f4fd", "#0369a1"]];
+  let h = 0; for (const c of String(name || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return M[h % M.length];
+}

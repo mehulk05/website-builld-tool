@@ -8552,6 +8552,19 @@ const G99_STATUS_SECRET = process.env.G99_STATUS_SECRET || process.env.WEBHOOK_S
 // migrations/). With BUILDTOOL_DATABASE_URL unset or the RDS unreachable it is
 // a set of no-ops and the tool behaves exactly as before it existed.
 const HISTORY = require("./lib/history/record");
+const POOL_EXTRAS = require("./lib/pool-extras");
+const RUN_FILTERS = require("./lib/run-filters");
+const POOL_SITES = POOL_EXTRAS.createSiteCache({ fetchInfo: (id) => tedGetClientInfo(id) });
+// The Clients screen asks for these on every filter change and every ten-second refresh; they move
+// with runs, not with clicks, so a minute old is fine and saves two queries per request.
+const POOL_EXTRA_CACHE = new Map();
+async function poolExtrasCached(key, load, ttlMs = 60000) {
+  const hit = POOL_EXTRA_CACHE.get(key);
+  if (hit && Date.now() - hit.at < ttlMs) return hit.value;
+  const value = await load();
+  POOL_EXTRA_CACHE.set(key, { at: Date.now(), value });
+  return value;
+}
 const HISTORY_DB = require("./lib/history/db");
 // Page registry events (pages added / changed / removed / edited outside) go to TED.
 HISTORY_DB.registry.setOnEvent(sendContentEvent);
@@ -26664,15 +26677,32 @@ const server = http.createServer(async (req, res) => {
       const clientName = String(u.searchParams.get("name") || "").trim();
       // ?ted=<id>: a TED client's runs, whatever repository or beta site they used.
       const tedClientId = Number(u.searchParams.get("ted")) > 0 ? Number(u.searchParams.get("ted")) : null;
-      const [stored, total] = await Promise.all([
+      // Category / status / search / revision channel, filtered in the database: the list is paged,
+      // so a filter in the browser could only find runs already loaded (see lib/run-filters.js).
+      const filters = RUN_FILTERS.parseRunFilters(u.searchParams, HISTORY.CATEGORY_OF);
+      const filtered = RUN_FILTERS.isFiltered(filters);
+      // ?part=own|elsewhere: the client screen pages its own runs and its "Filed elsewhere" runs apart.
+      const part = ["own", "elsewhere"].includes(u.searchParams.get("part")) && (clientKey || clientName || tedClientId) ? u.searchParams.get("part") : "";
+      const scope = { key: clientKey, businessName: clientName, tedClientId, part };
+      const wantFacets = u.searchParams.get("facets") === "1";
+      const [stored, total, facetRows] = await Promise.all([
         HISTORY_DB.listJobRuns({ limit: all ? 500 : per, offset: all ? 0 : (page - 1) * per, slim: true,
-          clientKey, businessName: clientName, tedClientId }),
-        HISTORY_DB.countJobRuns(clientKey, clientName, tedClientId),
+          clientKey, businessName: clientName, tedClientId, filters: filtered ? filters : null, part }),
+        filtered || part ? HISTORY_DB.countFilteredRuns(scope, filters) : HISTORY_DB.countJobRuns(clientKey, clientName, tedClientId),
+        wantFacets ? HISTORY_DB.jobRunFacets(scope, filters.q).catch(() => null) : null,
       ]);
       // The same scope has to be applied to jobs still in memory, or a filtered
       // request would hand back every running job in the tool alongside the few
       // stored ones it asked for.
+      const own = (j) => {
+        if (tedClientId) return TED_CLIENT.tedClientIdOf(j) === tedClientId;
+        const P = j.payload || {};
+        const host = (x) => String(x || "").replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
+        return Boolean(clientKey && host(j.liveUrl || P.betaSiteUrl) === host(clientKey));
+      };
       const mine = (j) => {
+        if (part === "own") return own(j);
+        if (part === "elsewhere") return Boolean(clientName && j.businessName === clientName && !own(j));
         if (!clientKey && !clientName && !tedClientId) return true;
         if (tedClientId && TED_CLIENT.tedClientIdOf(j) === tedClientId) return true;
         const P = j.payload || {};
@@ -26682,6 +26712,7 @@ const server = http.createServer(async (req, res) => {
       };
       const live = page === 1 || all
         ? [...JOBS.values()].filter(mine).map((j) => HISTORY.slimJob(j, HISTORY_DB.LIST_OMIT, HISTORY_DB.PAYLOAD_OMIT))
+          .filter((j) => !filtered || RUN_FILTERS.matchesRun(j, filters))
         : [];
       const list = HISTORY.mergeJobRuns(stored, live);
       // Reports are written to this container's disk and do not survive a
@@ -26703,6 +26734,7 @@ const server = http.createServer(async (req, res) => {
         running: JOB_RUNNING, queued: JOB_QUEUE.length, jobs: list,
         page: all ? 1 : page, per: all ? total : per, total,
         pages: all ? 1 : Math.max(1, Math.ceil(total / per)),
+        facets: facetRows ? RUN_FILTERS.summarizeFacets(facetRows, HISTORY.categoryOf) : undefined,
         // Say what was left out, so a screen that needs one of these knows to
         // fetch the record instead of quietly rendering a blank.
         omitted: HISTORY_DB.LIST_OMIT,
@@ -27730,6 +27762,27 @@ const server = http.createServer(async (req, res) => {
           r.pagesPartial = t.partial; r.coveragePct = t.incomplete ? null : t.coveragePct; r.scannedAt = t.scannedAt;
         }
       } catch (e) { console.warn("pool: could not read page scans:", e.message); }
+      // Beside each row: when the client arrived (first good beta build), its newest run, and its
+      // current site — the client's old site, which a beta build is made from.
+      try {
+        const extras = await poolExtrasCached("extras", () => HISTORY_DB.poolClientExtras());
+        for (const r of bySite.values()) {
+          const x = r.tedClientId ? extras.get(Number(r.tedClientId)) : null;
+          if (!x) continue;
+          r.arrivedAt = x.firstBuildAt ? new Date(x.firstBuildAt).toISOString() : null;
+          r.lastJob = POOL_EXTRAS.lastJobView(x, HISTORY.categoryOf);
+        }
+      } catch (e) { console.warn("pool: could not read client run details:", e.message); }
+      try {
+        const sites = await POOL_SITES.get([...bySite.values()].map((r) => r.tedClientId).filter(Boolean));
+        for (const r of bySite.values()) {
+          if (!r.tedClientId || !sites.has(Number(r.tedClientId))) continue;
+          r.currentSite = sites.get(Number(r.tedClientId)) || "";   // "" = TED has none: the beta build will fail
+        }
+      } catch (e) { console.warn("pool: could not read current sites from TED:", e.message); }
+      let jobStats = null;
+      try { jobStats = POOL_EXTRAS.summarizeTypeStats(await poolExtrasCached("stats", () => HISTORY_DB.jobTypeStats(30)), HISTORY.categoryOf); }
+      catch (e) { console.warn("pool: could not read job stats:", e.message); }
       const claiming = [...bySite.values()]
         .filter((r) => ["running", "queued"].includes(r.status) && !live.has(String(r.draftId)));
       if (claiming.length) {
@@ -27761,16 +27814,56 @@ const server = http.createServer(async (req, res) => {
         failed: all.filter((r) => r.status === "error").length,
         pagesBuilt: all.reduce((n, r) => n + (r.pagesBuilt || 0), 0),
         pagesPending: all.reduce((n, r) => n + (r.pagesPending || 0), 0),
+        // Clients with pages left, and clients a beta site has been built for.
+        pagesPendingClients: all.filter((r) => (r.pagesPending || 0) > 0).length,
+        betaLive: all.filter((r) => r.arrivedAt).length,
+        // Only clients TED has answered for: "" means TED says there is no current site.
+        noCurrentSite: all.filter((r) => r.currentSite === "").length,
       };
       // Search runs here, not in the browser, for the same reason: filtering a
       // page would only ever find what was already on screen. It costs nothing
       // — the rows are in memory from the cache above, no query is issued.
       const words = String(u.searchParams.get("q") || "").toLowerCase().split(/\s+/).filter(Boolean);
-      const matches = words.length ? all.filter((r) => {
-        const hay = [r.client, r.draftId, r.betaSite, r.repo, r.status, POOL_STATUS_LABEL[r.status]]
+      // The screen's view tabs, filtered here for the same reason search is: the list is paged.
+      const VIEWS = {
+        live: (r) => !!r.arrivedAt,
+        building: (r) => ["running", "queued"].includes(r.status),
+        failed: (r) => r.status === "error",
+        pending: (r) => (r.pagesPending || 0) > 0,
+        nosite: (r) => r.currentSite === "",
+      };
+      const view = VIEWS[u.searchParams.get("view")] || (() => true);
+      // Toolbar filters: newest run's category, page state, and how long ago the client arrived.
+      const fType = u.searchParams.get("type") || "";
+      const fPages = u.searchParams.get("pages") || "";
+      const fDays = Number(u.searchParams.get("arrived")) || 0;
+      const since = fDays ? Date.now() - fDays * 86400000 : 0;
+      const inView = (r) => view(r)
+        && (!fType || (r.lastJob && r.lastJob.category === fType))
+        && (!fPages || (fPages === "pending" ? (r.pagesPending || 0) > 0
+          : fPages === "complete" ? r.pagesPlanned != null && !(r.pagesPending || 0)
+          : fPages === "unscanned" ? r.pagesPlanned == null : true))
+        && (!since || (r.arrivedAt && new Date(r.arrivedAt).getTime() >= since));
+      const SORTS = {
+        activity: (a, b) => String((b.lastJob && b.lastJob.at) || b.receivedAt || "").localeCompare(String((a.lastJob && a.lastJob.at) || a.receivedAt || "")),
+        arrived: (a, b) => String(b.arrivedAt || "").localeCompare(String(a.arrivedAt || "")),
+        pending: (a, b) => (b.pagesPending || 0) - (a.pagesPending || 0),
+        name: (a, b) => String(a.client || "").localeCompare(String(b.client || "")),
+      };
+      const sortBy = SORTS[u.searchParams.get("sort")];
+      const matches = (words.length ? all.filter((r) => {
+        const hay = [r.client, r.draftId, r.betaSite, r.repo, r.currentSite, r.tedClientId, r.status, POOL_STATUS_LABEL[r.status]]
+          .filter(Boolean).join(" ").toLowerCase();
+        return words.every((w) => hay.includes(w));
+      }) : all).filter(inView);
+      if (sortBy) matches.sort(sortBy);
+      // Counts for the view tabs, over the search but not over the tab itself.
+      const searched = words.length ? all.filter((r) => {
+        const hay = [r.client, r.draftId, r.betaSite, r.repo, r.currentSite, r.tedClientId, r.status, POOL_STATUS_LABEL[r.status]]
           .filter(Boolean).join(" ").toLowerCase();
         return words.every((w) => hay.includes(w));
       }) : all;
+      const viewCounts = Object.fromEntries([["all", searched.length], ...Object.entries(VIEWS).map(([k, f]) => [k, searched.filter(f).length])]);
       const per = u.searchParams.get("per") === "all"
         ? Math.max(1, matches.length)
         : Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
@@ -27778,7 +27871,7 @@ const server = http.createServer(async (req, res) => {
       const page = Math.min(pages, Math.max(1, Number(u.searchParams.get("page")) || 1));
       return json(res, 200, {
         rows: matches.slice((page - 1) * per, page * per),
-        totals, poolError, storedIn: poolError ? "memory only" : "NocoDB",
+        totals, jobStats, viewCounts, poolError, storedIn: poolError ? "memory only" : "NocoDB",
         page, per, pages, total: all.length, matched: matches.length,
       });
     }
