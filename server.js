@@ -22,6 +22,8 @@ const TED_INV = require("./lib/ted/inventory");
 const TED_UNDERSTAND = require("./lib/ted/understand");
 const TED_REPORT = require("./lib/ted/report");
 const TED_VISUAL = require("./lib/ted/visual");
+// Screen wording found through inline tags and entities (TED 86140).
+const LOOSE = require("./lib/ted/loose-text");
 const BROWSER = require("./lib/browser/inspector");
 const BROWSER_VERIFY = require("./lib/browser/verify");
 // Which TED client a job belongs to — the Clients screen's grouping key (lib/ted-client-id.js).
@@ -7420,6 +7422,15 @@ async function tedUnderstand({ title, text, refImages, liveUrl, root, businessNa
 // header or footer template (plus the menu labels) for anything site-wide.
 // A request that asks for every copy, not the one it points at.
 const TED_WANTS_EVERY = /\b(all|every|everywhere|throughout|each|wherever|anywhere|site-?wide)\b/i;
+// Does this page show its WordPress title through a Page Title / Post Title
+// widget - on the page itself or in a theme template (the usual place)?
+const PAGE_TITLE_WIDGET = /"widgetType"\s*:\s*"theme-(?:page|post)-title"/;
+function hasPageTitleWidget(root, dir) {
+  const has = (abs) => { try { return PAGE_TITLE_WIDGET.test(fs.readFileSync(abs, "utf8")); } catch (e) { return false; } };
+  if (has(path.join(root, dir, "elementor.json"))) return true;
+  const tdir = path.join(root, "resources", "templates");
+  try { return fs.readdirSync(tdir).some((slug) => has(path.join(tdir, slug, "elementor.json"))); } catch (e) { return false; }
+}
 function tedItemFiles(root, it, pages) {
   const out = [];
   // Pages the item may copy from, shown inside each page's ::layout view — the
@@ -7452,6 +7463,17 @@ function tedItemFiles(root, it, pages) {
     const dir = TED_INV.repoDirFor(root, slug) || (p === "/" ? TED_INV.repoDirFor(root, "home") : null);
     if (!dir) continue;
     if (it.kind !== "style") out.push(`${dir}/elementor.json::doc`);
+    // A Page Title widget prints the page's WordPress title, which lives in
+    // resource.json and in no Elementor field. TED 86140: "FAQ" -> "Frequently
+    // Asked Questions" on /faq/ was planned, nothing could change it, and a
+    // person renamed the page by hand afterwards.
+    if (!/^(style|link|image-swap)$/.test(it.kind) && hasPageTitleWidget(root, dir)) {
+      const t = `${dir}/resource.json::title`;
+      out.push(t);
+      const title = String(GJ.readVirtual(root, t) || "");
+      const words = (s) => LOOSE.readable(s).toLowerCase();
+      if (title.trim() && it.replaces && words(title) === words(it.replaces)) it.titleFile = t;
+    }
     if (it.kind === "link") out.push(`${dir}/elementor.json::links`);
     if (it.kind === "image-swap" || (it.publish || []).length) {
       // The same service at the other location, or a page the request links to,
@@ -13052,6 +13074,59 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
   const done = [];
   const byRel = new Map(files.map((f) => [f.rel, f]));
   const groups = O.tiers ? O.tiers.map((t) => t.map((rel) => byRel.get(rel)).filter(Boolean)) : [files];
+  const save = (f) => (O.write ? O.write(f.rel, f.content) : fs.writeFileSync(path.join(rootAbs, f.rel), f.content));
+
+  // The words as a visitor reads them, with tags, entities and CSS capitals in
+  // between (lib/ted/loose-text.js). Same rules as the exact swap: first tier
+  // that has them, the same ceiling, the named place; every copy must line up
+  // word for word or nothing is changed and the planner takes it.
+  const looseSwap = (c, i, searchGroups, ceiling, oneWord) => {
+    let chosen = null;
+    for (const group of searchGroups) {
+      const found = [];
+      for (const f of group) {
+        // A copy that already reads as the new words is not a copy of the old ones.
+        const at = LOOSE.find(f.content, c.replaces).filter((m) => LOOSE.rewrite(f.content, m, c.replaces, c.literal) !== f.content);
+        if (at.length) found.push({ f, at });
+      }
+      if (found.length) { chosen = found; break; }
+    }
+    if (!chosen) return;
+    if (O.placeScope && !c.everywhere && chosen.reduce((n, x) => n + x.at.length, 0) > 1) {
+      const place = placeWords(c.where);
+      if (place.length) {
+        for (const x of chosen) x.at = x.at.filter((m) => inNamedPlace(x.f.content, m.start, place));
+        chosen = chosen.filter((x) => x.at.length);
+        if (!chosen.length) return;
+      }
+    }
+    const total = chosen.reduce((n, x) => n + x.at.length, 0);
+    if (total > ceiling) {
+      if (O.refused) {
+        O.refused.push({
+          n: i + 1, what: c.what, replaces: c.replaces, literal: c.literal, hits: total,
+          reason: O.advisory
+            ? `"${c.replaces}" appears ${total} times — too many to change blindly, so this was left to the planner rather than replaced everywhere.`
+            : oneWord ? `"${c.replaces}" appears ${total} times on this page — a single word can only be changed where it is unique. Select the whole phrase around it.`
+              : `"${c.replaces}" appears ${total} times — too many places to change safely in one go.`,
+        });
+      }
+      return;
+    }
+    const next = [];
+    for (const { f, at } of chosen) {
+      let s = f.content;
+      for (let k = at.length - 1; k >= 0; k--) {           // right to left: offsets stay valid
+        const r = LOOSE.rewrite(s, at[k], c.replaces, c.literal);
+        if (r == null) return;                              // one copy does not line up: leave it all to the planner
+        s = r;
+      }
+      next.push({ f, s, count: at.length });
+    }
+    const touched = [];
+    for (const { f, s, count } of next) { f.content = s; save(f); touched.push({ rel: f.rel, count }); }
+    if (touched.length) done.push({ n: i + 1, what: c.what, replaces: c.replaces, literal: c.literal, files: touched, loose: true });
+  };
 
   workOrder.changes.forEach((c, i) => {
     if (!c.replaces || !c.literal || c.replaces === c.literal) return;
@@ -13092,6 +13167,7 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       }
       if (found.length) { chosen = found; break; }   // first tier that has it wins
     }
+    if (!chosen && O.loose) return looseSwap(c, i, searchGroups, ceiling, oneWord);
     if (!chosen) return;                              // not here: the planner may still try
 
     // "Change the heading 'Shadow Days' to …" names one element. When the words
@@ -13551,6 +13627,21 @@ function alreadyInPlace(it, here) {
   if (!literalPresent(lit, text)) return false;
   return !(it.replaces && literalPresent(it.replaces, text));
 }
+// The old words are found only in a form that already reads as the new words:
+// "Award-Winning" was asked for, the page has "Award-Winning", and the sender
+// typed the old wording off a screenshot taken before. Every copy found has to
+// come out of the rewrite unchanged.
+function looseAlready(it, files) {
+  if (!it || !it.replaces || !it.literal) return false;
+  let seen = 0;
+  for (const f of files || []) {
+    for (const m of LOOSE.find(f.content, it.replaces)) {
+      seen++;
+      if (LOOSE.rewrite(f.content, m, it.replaces, it.literal) !== f.content) return false;
+    }
+  }
+  return seen > 0;
+}
 const ALREADY_NOTE = (it) => `already on ${(it.pages || []).slice(0, 3).join(", ") || "the page"} - nothing needed changing`;
 // A run whose every item was already done says so, instead of "could not be made".
 const allAlready = (items) => { const d = (items || []).filter((i) => i.action === "do"); return d.length > 0 && d.every((i) => i.result && i.result.status === "already"); };
@@ -13910,14 +14001,18 @@ async function runEditJob(job) {
         for (const it of tedItems) {
           if (!it.replaces || !it.files) continue;
           const here = source.filter((f) => it.files.includes(f.rel)).map((f) => f.content).join("\n");
-          if (!literalPresent(it.replaces, here)) {
+          // Read the way a visitor reads it too: on Mercer (TED 86140) the words
+          // sat between <span>s, behind "&amp;" and around a link, and four of
+          // five items were reported "not on the page" while they were.
+          if (!literalPresent(it.replaces, here) && !literalPresent(it.replaces, readableJson(here)) && !LOOSE.find(here, it.replaces).length) {
             it.result = { status: "not_done", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""} in this site's files, so nothing was changed for it. The page may show a different site's content, or the wording may differ.` };
           }
         }
         for (const it of tedItems) {
           if (it.result || !it.files) continue;
-          const here = source.filter((f) => it.files.includes(f.rel)).map((f) => f.content).join("\n");
-          if (alreadyInPlace(it, here)) it.result = { status: "already", note: ALREADY_NOTE(it) };
+          const mine = source.filter((f) => it.files.includes(f.rel));
+          const here = mine.map((f) => f.content).join("\n");
+          if (alreadyInPlace(it, here) || looseAlready(it, mine)) it.result = { status: "already", note: ALREADY_NOTE(it) };
         }
         tedItems = tedItems.filter((i) => !i.result);
         // The pages as they are now, read in the browser while the edit is made:
@@ -14005,13 +14100,18 @@ async function runEditJob(job) {
     const swapDeclined = [];
     // A checklist item already names its pages; the sender's "where" is only
     // guessed at for everything else.
-    const swapBase = gitops ? { write: srcWrite, scope: tedItems ? ((c, i) => (tedItems[i] && tedItems[i].files) || scopeFor(c)) : scopeFor } : {};
+    // The words ARE the page's title and a Page Title widget shows it: the title
+    // is the one place to change, not a same-word label elsewhere on the page.
+    const swapBase = gitops ? { write: srcWrite, scope: tedItems ? ((c, i) => (tedItems[i] && tedItems[i].titleFile ? [tedItems[i].titleFile] : tedItems[i] && tedItems[i].files) || scopeFor(c)) : scopeFor } : {};
     const swapOpts = P.reviewPath ? {
       ...swapBase,
       tiers: reviewSwapTiers(P.reviewPath, (source.find((f) => f.rel === P.muPath) || {}).content, P.themePath, gitops),
       maxHits: 5, visibleOnly: true, wordSafe: true, refused: reviewRefused,
     } : {
       ...swapBase, maxHits: tedItems ? Math.max(EDIT_SWAP_MAX_HITS, 60) : EDIT_SWAP_MAX_HITS, refused: swapDeclined, advisory: true,
+      // Through inline tags and entities. Not for a review correction above:
+      // that one is a person's character-exact text and stays exact.
+      loose: true,
       // Keep a swap inside the place the request names ("the hero", "the menu"):
       // NUVO PR #221 changed three buttons for "on the homepage hero, change ...".
       placeScope: true,
@@ -30146,7 +30246,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, readableJson, sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, looseAlready, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,

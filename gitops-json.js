@@ -370,7 +370,13 @@ function readVirtual(root, rel) {
       return blocks.length ? renderAudit(blocks) : "";
     }
     const entries = collectDoc(j);
-    return entries.length ? renderDoc(s.file, entries) : "";
+    if (!entries.length) return "";
+    // A Page Title widget has no words of its own: it prints the page's
+    // WordPress title. Said here, outside any marker, so the planner changes
+    // resource.json::title instead of looking for the heading in this file.
+    const titled = /"widgetType"\s*:\s*"theme-(?:page|post)-title"/.test(JSON.stringify(j.elements || []));
+    const note = titled ? `<!-- This page's big title is a Page Title widget: it shows the page's WordPress title, which is not in this file. To change that heading, change ${path.dirname(s.file).replace(/\\/g, "/")}/resource.json::title. -->\n\n` : "";
+    return note ? renderDoc(s.file, entries).replace(/-->\n/, `-->\n${note}`) : renderDoc(s.file, entries);
   }
   if (base === "resource.json") return String(j[s.sel === "title" ? "title" : "content"] || "");
   if (base === "seo.json") {
