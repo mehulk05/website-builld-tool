@@ -27327,7 +27327,9 @@ const server = http.createServer(async (req, res) => {
       const slugOf = (pth) => String(pth || "").replace(/\/+$/, "").split("/").pop().toLowerCase()
         .replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "page";
       // Pages only: a blog post is copied as a post by "Migrate blog" (/api/blog-migrate), not rebuilt as a page.
-      const want = (res0.rows || []).filter((r) => r.kind === "page" && r.status === "missing" && r.path !== "/")
+      // paths: the pages someone ticked on the scan screen; without it, the next missing ones in build order.
+      const picked = Array.isArray(body.paths) && body.paths.length ? new Set(body.paths.map(String)) : null;
+      const want = (res0.rows || []).filter((r) => r.kind === "page" && r.status === "missing" && r.path !== "/" && (!picked || picked.has(r.path)))
         .sort((a, b) => rank(a) - rank(b))
         .slice(0, Math.max(1, Math.min(12, Number(body.count) || 6)))
         .map((r) => ({ slug: slugOf(r.path), title: r.title, category: r.category, liveUrl: res0.liveOrigin + r.path }));
