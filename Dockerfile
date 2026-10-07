@@ -53,6 +53,14 @@ RUN npm ci --omit=dev || npm install --omit=dev
 
 COPY . .
 
+# Which build this image is, for GET /version. Passed by bitbucket-pipelines.yml;
+# empty when built by hand, in which case the server reads .git instead.
+ARG GIT_COMMIT=""
+ARG GIT_BRANCH=""
+ARG BUILD_NUMBER=""
+ARG BUILT_AT=""
+ENV GIT_COMMIT=$GIT_COMMIT GIT_BRANCH=$GIT_BRANCH BUILD_NUMBER=$BUILD_NUMBER BUILT_AT=$BUILT_AT
+
 EXPOSE 8793
 
 CMD ["node", "server.js"]

@@ -25817,6 +25817,54 @@ async function runPerformPrJob(job) {
   }
 }
 
+// ---- which build is running --------------------------------------------------
+// A merge to main deploys, but so does the custom build-and-deploy pipeline run
+// on any other branch, and ECS takes ~10 minutes to swap servers after either.
+// Twice on 2026-09-24 a feature "vanished" from the live tool because another
+// branch had been deployed over main, and the only way to tell was guessing
+// from which pages 404'd. /version says it outright: the commit, the branch it
+// was built from, the pipeline build number, and when this server started.
+//
+// The pipeline passes GIT_COMMIT / GIT_BRANCH / BUILD_NUMBER / BUILT_AT as
+// build args (bitbucket-pipelines.yml, Dockerfile). Without them — a local run,
+// or an image built by an older pipeline — the commit is read from .git, which
+// the image carries because there is no .dockerignore.
+const SERVER_STARTED_AT = new Date().toISOString();
+function readBuildInfo(dir = DIR) {
+  const info = {
+    commit: String(process.env.GIT_COMMIT || "").trim(),
+    branch: String(process.env.GIT_BRANCH || "").trim(),
+    build: String(process.env.BUILD_NUMBER || "").trim(),
+    builtAt: String(process.env.BUILT_AT || "").trim(),
+    source: "build",
+  };
+  if (!info.commit) {
+    info.source = "git";
+    try {
+      // .git is a directory in a normal clone (the image), but a one-line
+      // "gitdir: …" pointer in a worktree; refs then live in its common dir.
+      let git = path.join(dir, ".git");
+      if (fs.statSync(git).isFile()) git = path.resolve(dir, fs.readFileSync(git, "utf8").replace(/^gitdir:\s*/, "").trim());
+      const common = fs.existsSync(path.join(git, "commondir")) ? path.resolve(git, fs.readFileSync(path.join(git, "commondir"), "utf8").trim()) : git;
+      const head = fs.readFileSync(path.join(git, "HEAD"), "utf8").trim();
+      const ref = (head.match(/^ref:\s*(\S+)/) || [])[1];
+      if (!ref) info.commit = head;
+      else {
+        if (!info.branch) info.branch = ref.replace(/^refs\/heads\//, "");
+        for (const base of [git, common]) {
+          const loose = path.join(base, ref);
+          if (fs.existsSync(loose)) { info.commit = fs.readFileSync(loose, "utf8").trim(); break; }
+          const packed = fs.existsSync(path.join(base, "packed-refs")) ? fs.readFileSync(path.join(base, "packed-refs"), "utf8") : "";
+          const hit = packed.split("\n").find((l) => l.trim().endsWith(" " + ref));
+          if (hit) { info.commit = hit.split(" ")[0].trim(); break; }
+        }
+      }
+    } catch (e) { info.source = "unknown"; }
+  }
+  return info;
+}
+const BUILD_INFO = readBuildInfo();
+
 const server = http.createServer(async (req, res) => {
   // A localApi() hop from inside a job: re-dispatch this request inside that
   // job's JOB_CTX so its Claude calls log against the job that asked. Only once —
@@ -25826,6 +25874,17 @@ const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, `http://localhost:${PORT}`);
     const p = u.pathname;
+
+    // Public on purpose (not under /api/, so no admin key): it says which code
+    // is running and nothing else — no config, no secrets, no client data.
+    if (p === "/version") {
+      return json(res, 200, {
+        commit: BUILD_INFO.commit, commitShort: BUILD_INFO.commit.slice(0, 7),
+        branch: BUILD_INFO.branch, build: BUILD_INFO.build, builtAt: BUILD_INFO.builtAt,
+        from: BUILD_INFO.source, serverStartedAt: SERVER_STARTED_AT,
+        uptimeMinutes: Math.round(process.uptime() / 60),
+      });
+    }
 
     // ---- auth gate: active only when ADMIN_PASSWORD is set (i.e. deployed).
     // Every /api/* call must carry the password (header set by the frontend).
@@ -30270,7 +30329,7 @@ module.exports = {
   fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
-  tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage,
+  tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
   applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, alreadyInPlace, looseAlready, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
