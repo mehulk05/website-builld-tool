@@ -13979,6 +13979,7 @@ async function runEditJob(job) {
           title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl,
           root: tmp, businessName: P.businessName, links: P.tedLinks,
         });
+        if (gitops) HEAD_VERIFICATION.promoteTedItems(P.prompt, checklist.items);
         for (const it of checklist.items) {
           if (it.action !== "do") continue;
           it.files = gitops ? tedItemFiles(tmp, it, pages) : null;
