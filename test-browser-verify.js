@@ -40,7 +40,7 @@ ${W("cta-d", "heading", `<h2 class="elementor-heading-title">${o.ctaDesktop || "
 ${W("cta-m", "heading", `<h2 class="elementor-heading-title">${o.ctaMobile || "Book your consultation"}</h2>`, "elementor-hidden-desktop elementor-hidden-tablet")}
 ${o.breakpoints ? `<script>window.elementorFrontendConfig={responsive:{breakpoints:{mobile:{value:${o.breakpoints.mobile},is_enabled:true},tablet:{value:${o.breakpoints.tablet},is_enabled:true}}}};</script>` : ""}
 </div>
-<footer data-elementor-type="footer" data-elementor-id="146" class="elementor elementor-146 elementor-location-footer"><p>Call (575) 555-0100 today</p></footer>
+<footer data-elementor-type="footer" data-elementor-id="146" class="elementor elementor-146 elementor-location-footer">${W("f-links", "icon-list", `<ul><li><a href="/terms-conditions/">${o.terms || "Terms and Condition"}</a></li></ul>`)}<p>Call (575) 555-0100 today</p></footer>
 </body></html>`;
 }
 // A real 2x2 PNG.
@@ -117,6 +117,18 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
     assert.strictEqual(r.status, "done", r.note);
     const r2 = V.verifyItem(item({ kind: "text", replaces: "EvolveX Body Contouring in Artesia, NM" }), before, removed);
     assert.strictEqual(r2.status, "done", r2.note); assert.ok(r2.note.includes("a shared Elementor template (#221), which is not part of this page"), r2.note);
+  });
+  await t("86395 replayed: a footer link renamed in the footer template -> done, and it says where", async () => {
+    const after = await snap("terms", { terms: "Terms and Conditions" });
+    const it = item({ kind: "text", title: "Correct 'Terms and condition' label in footer", literal: "Terms and Conditions", replaces: "Terms and Condition" });
+    const r = V.verifyItem(it, before, after);
+    assert.strictEqual(r.status, "done", r.note); assert.match(r.note, /in the site footer/);
+    assert.doesNotMatch(r.note, /still show/, "the new words contain the old ones - not a leftover copy");
+    assert.strictEqual(V.verifyItem(it, before, before).status, "not_done");
+  });
+  await t("...but words that were already in the footer do not pass for a change to the page", () => {
+    const r = V.verifyItem(item({ kind: "text", literal: "Terms and Condition" }), before, before);
+    assert.strictEqual(r.status, "not_done", r.note);
   });
   await t("...and the heading still there -> not done", () => {
     const r = V.verifyItem(item({ kind: "section", ids: { removed: ["h-remove"] } }), before, before);
