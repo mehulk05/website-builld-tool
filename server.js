@@ -647,20 +647,38 @@ async function aiCall(parts, opts = {}) {
       return geminiCall(parts, opts);
     }
   }
-  // "gemini" asked for by name skips Claude, for the same reason.
-  if (model === "gemini") return geminiCall(parts, opts);
+  const served = (who) => { if (typeof opts.onServed === "function") opts.onServed(who); };
+  const claudeUp = async () => CLAUDE_ENABLED && await CLAUDE.available().catch(() => false);
+  // "gemini" asked for by name starts on Gemini (a run with screenshots: the Claude CLI cannot see
+  // images). It no longer ends there: when every Gemini model and key fails — a spent quota answers
+  // 429 on all of them — Claude finishes the call rather than the run failing (edit-cagent-36).
+  if (model === "gemini") {
+    try { const txt = await geminiCall(parts, opts); served("gemini"); return txt; }
+    catch (e) {
+      if (!(await claudeUp())) throw e;
+      console.warn("gemini failed — falling back to Claude:", e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback("gemini", e.message, "Claude");
+      const txt = await CLAUDE.claudeCall(parts, opts);
+      bumpUsage("claude");
+      served("claude");
+      return txt;
+    }
+  }
 
-  if (CLAUDE_ENABLED && await CLAUDE.available().catch(() => false)) {
+  if (await claudeUp()) {
     try {
       const txt = await CLAUDE.claudeCall(parts, opts);
       bumpUsage("claude");
+      served("claude");
       return txt;
     } catch (e) {
       console.warn("claude failed — falling back to Gemini:", e.message);
-      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, "Gemini");
     }
   }
-  return geminiCall(parts, opts);
+  const txt = await geminiCall(parts, opts);
+  served("gemini");
+  return txt;
 }
 
 // A quota-exhausted key answers with 429 (or 403 RESOURCE_EXHAUSTED) — same signal
@@ -8552,6 +8570,7 @@ const G99_STATUS_SECRET = process.env.G99_STATUS_SECRET || process.env.WEBHOOK_S
 // migrations/). With BUILDTOOL_DATABASE_URL unset or the RDS unreachable it is
 // a set of no-ops and the tool behaves exactly as before it existed.
 const HISTORY = require("./lib/history/record");
+const AI_ROUTE = require("./lib/ai-route");
 const POOL_EXTRAS = require("./lib/pool-extras");
 const RUN_FILTERS = require("./lib/run-filters");
 const POOL_SITES = POOL_EXTRAS.createSiteCache({ fetchInfo: (id) => tedGetClientInfo(id) });
@@ -13761,24 +13780,24 @@ async function runEditJob(job) {
     jobStep(job, 0, "done", localRepo ? `Local checkout · ${gitops ? "GitOps JSON site" : "classic theme"}` : `${gitops ? "Latest content" : "Latest code"} pulled from ${base}`);
 
     // 2 — plan
-    // Which model does the thinking. Set only by the edit chat; an email
-    // request carries nothing here and so runs on Gemini.
-    job.aiModel = isOllamaModel(P.aiModel) ? P.aiModel : "gemini";
+    // Which model does the thinking (lib/ai-route.js): an edit-chat pick, else Gemini first only
+    // when there are screenshots, else Claude first. Each falls through to the other on failure.
     // A TED sub-task is understood first and worked from a checklist. A work
     // order handed in by the caller (a content review) already IS one.
     const tedChecklistRun = P.source === "ted-subtask" && TED_CHECKLIST && !P.workOrder;
-    if (tedChecklistRun && isOllamaModel(TED_EDIT_MODEL)) job.aiModel = TED_EDIT_MODEL;
+    job.aiModel = AI_ROUTE.editModelFor(P, { isOllama: isOllamaModel, tedEditModel: TED_EDIT_MODEL, tedChecklistRun });
     const ai = {
       aiModel: job.aiModel,
-      // If the chosen model fails we still finish on Gemini, but the job has
+      // If the first provider fails the work still finishes on the other, but the job has
       // to say so — otherwise a model looks better than it was.
-      onFallback: (model, why) => {
-        job.aiFallback = `${model} failed (${String(why).slice(0, 120)}) — completed on Gemini`;
-        job.aiModel = "gemini";
+      onFallback: (model, why, to) => {
+        job.aiFallback = AI_ROUTE.fallbackNote(model, why, to);
         saveJobs();
       },
+      // Which provider actually answered, for the run page (it used to read "gemini" either way).
+      onServed: (who) => { if (job.aiServedBy !== who) { job.aiServedBy = who; saveJobs(); } },
     };
-    jobStep(job, 1, "running", "Reading the request…" + (job.aiModel !== "gemini" ? ` (${job.aiModel})` : ""));
+    jobStep(job, 1, "running", "Reading the request…" + (job.aiModel && job.aiModel !== "gemini" ? ` (${job.aiModel})` : ""));
     // Re-runnable: the retry below needs to see the files as the first pass
     // left them, not as they were when the run started.
     // Views a checklist item needs that the prompt-driven scan would not pick
@@ -14103,7 +14122,7 @@ async function runEditJob(job) {
         return;
       }
     } else if (!forAi || forAi.changes.length) {
-      jobStep(job, 1, "running", "Planning the edit…" + (job.aiModel !== "gemini" ? ` (${job.aiModel})` : ""));
+      jobStep(job, 1, "running", "Planning the edit…" + (job.aiModel && job.aiModel !== "gemini" ? ` (${job.aiModel})` : ""));
       const p = await editPlan(manifest, { ...brief, evidence: evidenceText(evidence), outline: outlineText(outline) }, ai);
       plan.summary = String(p.summary || "");
       plan.files = (p.files || []).filter(f => f && f.path && allowed(f.path)).slice(0, 8);
@@ -14863,7 +14882,7 @@ function editReportHtml(job) {
   <h1 style="font-size:24px;margin:0 0 6px">Edit report — ${e(job.businessName)}</h1>
   <p style="color:#6b6f82;font-size:13px;margin:0 0 20px">
     Run ${e(job.draftId)} · ${e(job.finishedAt || job.startedAt || new Date().toISOString())}
-    ${job.aiModel ? ` · model ${e(job.aiModel)}${job.aiFallback ? " (fell back — see below)" : ""}` : ""}
+    ${job.aiServedBy || job.aiModel ? ` · model ${e(job.aiServedBy || job.aiModel)}${job.aiFallback ? " (fell back — see below)" : ""}` : ""}
     ${P.source ? ` · via ${e(P.source)}` : ""}
     ${job.prUrl ? ` · <a href="${e(job.prUrl)}" style="color:#2a68d8">pull request</a>` : ""}
   </p>
@@ -14922,7 +14941,7 @@ function writeEditReport(job) {
   fs.writeFileSync(path.join(dir, job.draftId + ".json"), JSON.stringify({
     draftId: job.draftId, businessName: job.businessName, status: job.status, prompt: (job.payload || {}).prompt,
     workOrder: job.workOrder, editPlan: job.editPlan, editSummary: job.editSummary, textSwaps: job.textSwaps,
-    verification: job.verification, prUrl: job.prUrl, error: job.error, aiModel: job.aiModel, aiFallback: job.aiFallback,
+    verification: job.verification, prUrl: job.prUrl, error: job.error, aiModel: job.aiModel, aiFallback: job.aiFallback, aiServedBy: job.aiServedBy,
     startedAt: job.startedAt, finishedAt: job.finishedAt,
   }, null, 2));
   return "/reports/" + job.draftId + ".html";

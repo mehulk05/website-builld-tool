@@ -1049,7 +1049,7 @@ function render() {
             <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : j.type === "blog-migrate" ? (j.blog && j.blog.dryRun ? "Blog dry run — " : "Blog migration — ") + j.businessName : "Build " + j.businessName))}</h1>
             <span class="pill ${st.cls}">${esc(st.label)}</span>
           </div>
-          <div class="meta">${isAgentJob(j) ? "Content Agent" : TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
+          <div class="meta">${isAgentJob(j) ? "Content Agent" : TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))}${j.aiServedBy ? ` · AI: <b title="${esc(j.aiFallback || "")}">${esc(j.aiServedBy === "claude" ? "Claude" : j.aiServedBy === "gemini" ? "Gemini" : j.aiServedBy)}</b>${j.aiFallback ? " (fallback)" : ""}` : ""} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
         </div>
       </div>
       <div class="acts">${actions(j)}</div>
