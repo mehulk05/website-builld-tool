@@ -16,6 +16,7 @@ const GATE = require("./gitops-validate");
 const JMERGE = require("./gitops-merge");
 const SHARED = require("./gitops-templates");
 const IMAGES = require("./gitops-images");
+const HEAD_VERIFICATION = require("./lib/gitops/head-verification");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -7633,6 +7634,14 @@ async function tedVisualCheck(job) {
   let items = ((job.tedChecklist && job.tedChecklist.items) || [])
     .filter((i) => i.action === "do" && i.result && !["not_done", "already", "checked"].includes(i.result.status));
   if (!items.length || !P.liveUrl) return;
+  // A meta tag is invisible in screenshots and Elementor's body snapshot. Read
+  // the served HTML instead, and never call it done merely because a PR merged.
+  for (const it of items.filter((i) => i.headVerificationTag)) {
+    const verdict = await HEAD_VERIFICATION.verifyLiveGoogleTag(P.liveUrl, it.headVerificationTag);
+    it.result = { ...verdict, how: "page source" };
+  }
+  items = items.filter((i) => !i.headVerificationTag);
+  if (!items.length) return;
   if (browserCheckOn()) {
     try { items = await tedBrowserCheck(job, items); }
     catch (e) { console.warn(`edit job ${job.draftId}: browser check failed, using the photo check —`, e.message); job.tedBrowserError = String(e.message).slice(0, 160); }
@@ -13973,7 +13982,7 @@ async function runEditJob(job) {
         for (const it of checklist.items) {
           if (it.action !== "do") continue;
           it.files = gitops ? tedItemFiles(tmp, it, pages) : null;
-          if (gitops && !it.files.length) it.result = { status: "not_done", note: "the page for this could not be found in the site's repository" };
+          if (gitops && !it.files.length && !HEAD_VERIFICATION.isHeadVerificationItem(it)) it.result = { status: "not_done", note: "the page for this could not be found in the site's repository" };
         }
         job.tedChecklist = checklist;
         // Photos the sender asked to publish, made web-ready and offered to the
@@ -14118,6 +14127,15 @@ async function runEditJob(job) {
       preferWhole: tedItems ? (c, i) => !TED_WANTS_EVERY.test(`${(tedItems[i] || {}).quote || ""} ${(tedItems[i] || {}).instruction || ""}`) : null,
     };
     const swaps = workOrder ? applyTextSwaps(workOrder, source, tmp, swapOpts) : [];
+    // A verification meta tag belongs in the document <head>, not the visible
+    // Elementor header. Give this exact, validated request a deterministic
+    // GitOps snippet instead of asking the page-view planner to guess a file.
+    const headHandled = new Set();
+    if (gitops && tedItems && !P.reviewPath) {
+      const head = HEAD_VERIFICATION.applyTedItems(tmp, P.prompt, tedItems);
+      head.swaps.forEach((s) => swaps.push(s));
+      head.handled.forEach((n) => headHandled.add(n));
+    }
     // Which checklist items wrote which files, and which ids a structural
     // command meant to remove or add — both read by the commit gate below.
     const gateOwners = new Map(), gateDeclared = new Map();
@@ -14153,7 +14171,7 @@ async function runEditJob(job) {
     }
     job.reviewRefused = reviewRefused;
     const blocked = new Set(reviewRefused.map((r) => r.n));
-    const forAi = workOrder ? { ...workOrder, changes: workOrder.changes.filter((c, i) => !swapped.has(i + 1) && !blocked.has(i + 1)) } : null;
+    const forAi = workOrder ? { ...workOrder, changes: workOrder.changes.filter((c, i) => !swapped.has(i + 1) && !blocked.has(i + 1) && !headHandled.has(i + 1)) } : null;
     if (reviewRefused.length && !swaps.length && forAi && !forAi.changes.length) {
       throw new Error("Nothing could be applied safely:\n" + reviewRefused.map((r) => "- " + r.reason).join("\n"));
     }
@@ -14394,7 +14412,7 @@ async function runEditJob(job) {
       // is reported rather than retried again: past one attempt this stops
       // converging and starts churning the same files.
       // An item the editor checked and left alone is answered, not missed.
-      const isChecked = (r) => !!(tedItems && tedItems[r.n - 1] && tedItems[r.n - 1].result && tedItems[r.n - 1].result.status === "checked");
+      const isChecked = (r) => !!(tedItems && tedItems[r.n - 1] && ((tedItems[r.n - 1].result && tedItems[r.n - 1].result.status === "checked") || tedItems[r.n - 1].headVerificationTag));
       if (check && check.missed && check.results.some((r) => r.done === false && !isChecked(r))) {
         jobStep(job, 3, "running", `${check.missed} of ${check.total} item(s) not done — trying once more…`);
         const again = check.results.filter((r) => r.done === false && !isChecked(r));
@@ -14438,6 +14456,11 @@ async function runEditJob(job) {
           : { status: "unsure", note: "made, but it could not be confirmed in the change" };
       }
       for (const it of tedItems) {
+        if (it.headVerificationTag && fs.existsSync(path.join(tmp, ...HEAD_VERIFICATION.SNIPPET_PATH.split("/")))) {
+          // The diff proves the snippet was written. The live source check below
+          // decides whether WordPress actually printed it after deployment.
+          it.result = { status: "unsure", note: "Head snippet written; waiting for the live page-source check" };
+        }
         if (!it.result) it.result = { status: "unsure", note: "no check was possible" };
         if (it.capped && it.result.status === "done") it.result = { status: "unsure", note: it.capped };
       }
