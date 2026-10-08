@@ -238,7 +238,9 @@ function publishedDocs(root) {
       const path = p ? "/" + p.replace(/^\/+|\/+$/g, "") + "/" : "/";
       if (seen.has(path)) continue;
       seen.add(path);
-      out.push({ kind: label, name: String(r.title || dir), path });
+      // src: the page's folder under resources/ ("posts/my-post"), for whoever
+      // needs to read its own content (Onboarding QA picks pages by it).
+      out.push({ kind: label, name: String(r.title || dir), path, src: `${kind}/${dir}` });
     }
   }
   return out;
