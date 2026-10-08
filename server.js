@@ -20054,8 +20054,10 @@ function findingsCta(pages) {
 const CTA_SKIP = /^(shop|shop-[\w-]+|cart|checkout|my-account|wishlist|order-received|thank-you(-[\w-]+)?|thanks|custom-404|404|page-not-found|not-found)$/i;
 // A heading that asks the visitor to act. "DEKA Consultation" (a service card) or
 // "17. Contact Information" (a legal paragraph) carry the words but ask nothing,
-// so a bare noun is not enough: it takes a verb or a question.
-const CTA_HEADING = /\b(book\s+(an?|your|now|online|today)|schedule\s+(an?|your|now|today)|request\s+(an?|your)|make\s+an?\s+appointment|get\s+in\s+touch|contact\s+us|call\s+(us|now|today)|ready\s+(to|for)|reserve\s+(an?|your)|start\s+your|begin\s+your|start\s+with\s+an?\s|let'?s\s+(talk|chat|connect)|visit\s+us|free\s+consult)/i;
+// so a bare noun is not enough: it takes a verb or a question. WordPress prints
+// "Let's" with a curly apostrophe: Natalie Rose's "Let’s Connect" + Book Now was
+// flagged on 61 pages (run of 2026-10-08).
+const CTA_HEADING = /\b(book\s+(an?|your|now|online|today)|schedule\s+(an?|your|now|today)|request\s+(an?|your)|make\s+an?\s+appointment|get\s+in\s+touch|contact\s+us|call\s+(us|now|today)|ready\s+(to|for)|reserve\s+(an?|your)|start\s+your|begin\s+your|start\s+with\s+an?\s|let['\u2018\u2019\u02bc]?s\s+(talk|chat|connect)|visit\s+us|free\s+consult)/i;
 // The same, said by the button instead: "Book Now", "Contact Us", "Call Us (984) …".
 const CTA_BUTTON = /\b(book(\s+(now|online|an?|your|today))?|schedule|request\s+an?|contact\s+us|call\s+(us|now|today)|get\s+started|reserve)\b/i;
 const CTA_ACTION = /href\s*=\s*["'](tel:[^"']+|#elementor-action[^"']*popup[^"']*|[^"']*(book|appointment|schedule|consult|contact|aestheticrecord|boulevard|joinblvd|vagaro|mindbody|calendly|zenoti|janeapp|mangomint|glossgenius|square\.site)[^"']*)["']/i;

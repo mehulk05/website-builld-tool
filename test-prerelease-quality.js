@@ -875,6 +875,18 @@ function serve(routes) {
       assert.strictEqual(get("/about-us/").heading, "Start with a consultation");
       assert.strictEqual(get("/careers/").has, false, "a plain paragraph is not a heading, and Apply is not a CTA button");
     });
+    await t("\"Let’s Connect\" with a curly apostrophe is an asking heading (Natalie Rose, 2026-10-08)", async () => {
+      const rr = {
+        "/": shell(sec(`<h2 class="elementor-heading-title elementor-size-default">Let’s Connect</h2><p>We invite you to book an appointment.</p><a class="elementor-button" href="#book-now">Book Now</a>`)),
+        "/about/": shell(sec(`<h2>Let&#8217;s Talk</h2><a href="tel:2675854206">Call Us</a>`)),
+      };
+      const d = Object.keys(rr).map((p) => ({ kind: "page", name: p, path: p }));
+      const r = await S.checkCtaSections(d, site, async (u) => rr[new URL(u).pathname] ?? null);
+      const get = (p) => r.rows.find((x) => x.url === site + p);
+      assert.strictEqual(get("/").heading, "Let’s Connect");
+      assert.strictEqual(get("/").action, "goes to online booking");
+      assert.strictEqual(get("/about/").has, true);
+    });
     await t("blog posts and products are not checked; shop, account and 404 pages are skipped", () => {
       assert.deepStrictEqual(c.rows.map((r) => r.url.replace(site, "")).sort(), ["/", "/about-us/", "/services/botox/", "/treatments/"]);
       assert.deepStrictEqual(c.skipped.map((s) => s.name).sort(), ["Cart", "Custom 404", "My account"]);
