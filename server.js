@@ -25814,8 +25814,8 @@ function formsItemReport(job, item, verdict) {
 const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
 // ---- Onboarding QA: the job -------------------------------------------------------
-// Started by ticking "Assign to AI" on a TED task titled "QA Onboarding" /
-// "Onboarding QA" (user, 2026-10-06), or by /api/onboarding-qa-run. Reads the
+// Started by moving a TED task titled "QA Onboarding ..." (made with Assign to AI
+// ticked) to In Progress, or by /api/onboarding-qa-run. Reads the
 // client's details from the task description, refuses a beta site that is not the
 // one the repository deploys, makes (or reuses) one subtask per check, runs the
 // checks one after another and posts each report on its subtask as it finishes,
@@ -25962,7 +25962,7 @@ async function runOnboardingQaJob(job) {
         job.qa[item.key] = { verdict: "Not run", error: String(e.message || e).slice(0, 300) };
         jobStep(job, R.step, "error", String(e.message || e).slice(0, 160));
         const sub = (job.qaSubtasks || {})[item.key];
-        if (sub && !P.dryRun) await tedAiComment(sub, qaAsciiHtml(`<p><strong>QA: ${esc(item.title)}: could not run</strong></p><p>${esc(String(e.message || e).slice(0, 300))}</p><p>It runs again when the task is assigned to AI again.</p>`), `onboarding-qa:${sub}:error:${job.draftId}`, { rawHtml: true }).catch(() => {});
+        if (sub && !P.dryRun) await tedAiComment(sub, qaAsciiHtml(`<p><strong>QA: ${esc(item.title)}: could not run</strong></p><p>${esc(String(e.message || e).slice(0, 300))}</p><p>It runs again when the QA Onboarding task is moved back to Not Started and to In Progress again.</p>`), `onboarding-qa:${sub}:error:${job.draftId}`, { rawHtml: true }).catch(() => {});
       }
       saveJobs();
     }
@@ -26011,6 +26011,32 @@ async function qaPreReleaseState(clientId) {
   return { total: subs.length, open: subs.filter((s) => !/^completed$/i.test(s.status)) };
 }
 
+// How a QA run is asked for in TED (2026-10-08, found on the live TED): "Assign to
+// AI" can be ticked only on the create form, and a subscription without a
+// template key fires on status changes - so the request is moving the task to In
+// Progress. Moving it back to Not Started and to In Progress again runs it again.
+const QA_START_STATUS = /^in[\s_-]*progress$/i;
+// What a TED task event says changed, wherever TED put it: TASK_* fields sit
+// under `data`, SUBTASK_* under `trigger`; the status as newStatus/status/taskStatus.
+function qaEventFacts(body) {
+  const b = body && typeof body === "object" ? body : {};
+  const srcs = [b.data, b.trigger, b.task, b.target, b].filter((o) => o && typeof o === "object");
+  const pick = (...keys) => { for (const o of srcs) for (const k of keys) if (o[k] !== undefined && o[k] !== null && o[k] !== "") return o[k]; return undefined; };
+  const raw = pick("changedFields", "updatedFields", "changes");
+  const changed = Array.isArray(raw) ? raw.map(String) : raw && typeof raw === "object" ? Object.keys(raw) : null;
+  const s = pick("newStatus", "status", "taskStatus");
+  return { changed, status: String((s && typeof s === "object" ? s.name || s.value : s) || "").trim(), aiAssigned: pick("aiAssigned") };
+}
+// Why a TED event is not a request to run QA ("" = it may be; TED's own record of
+// the task decides the rest in startOnboardingQaFromTed).
+function qaWebhookSkip(body) {
+  const ev = qaEventFacts(body);
+  if (ev.aiAssigned === false) return "not assigned to AI";
+  if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return `only ${ev.changed.join(", ") || "nothing"} changed - QA starts when the task is moved to In Progress`;
+  if (ev.status && !QA_START_STATUS.test(ev.status)) return `moved to ${ev.status} - QA starts when the task is moved to In Progress`;
+  return "";
+}
+
 // From a TED event: is this an Onboarding QA task, assigned to AI, not already running?
 async function startOnboardingQaFromTed(taskId, opts = {}) {
   // Already running for this task: the same run, without asking TED again.
@@ -26022,6 +26048,10 @@ async function startOnboardingQaFromTed(taskId, opts = {}) {
   if (task.parentId) { const e = new Error("a subtask, not the Onboarding QA task itself"); e.ignore = true; throw e; }
   if (!ONBOARDING_QA_TITLE.test(String(task.title || ""))) { const e = new Error(`"${task.title}" is not an Onboarding QA task`); e.ignore = true; throw e; }
   if (task.aiAssigned === false && !opts.force) { const e = new Error("not assigned to AI"); e.ignore = true; throw e; }
+  // From TED, only a task that is In Progress on TED's own record runs.
+  if (opts.requireInProgress && !QA_START_STATUS.test(String(task.status || "").trim())) {
+    const e = new Error(`the task is ${task.status || "without a status"} - QA starts when it is moved to In Progress`); e.ignore = true; throw e;
+  }
   const running = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
   if (running) return { dedupe: true, jobId: running.draftId };
   // Not before pre-release is done. A manual run (force) is for testing and skips this.
@@ -26032,7 +26062,7 @@ async function startOnboardingQaFromTed(taskId, opts = {}) {
         : `${pre.open.length} of ${pre.total} Pre-Release tasks are not Completed`;
       const list = pre.open.map((s) => `<li>${esc(s.title)} - ${esc(s.status || "no status")}</li>`).join("");
       if (!opts.dryRun) {
-        await tedSayAsAi(String(taskId), qaAsciiHtml(`<p><strong>Onboarding QA did not start:</strong> ${esc(why)}.</p>${list ? `<ul>${list}</ul>` : ""}<p>Mark every Pre-Release task Completed, then untick and tick Assign to AI on this task again.</p><p>[automated: Growth99 Studio]</p>`),
+        await tedSayAsAi(String(taskId), qaAsciiHtml(`<p><strong>Onboarding QA did not start:</strong> ${esc(why)}.</p>${list ? `<ul>${list}</ul>` : ""}<p>Mark every Pre-Release task Completed, then move this task back to Not Started and to In Progress again.</p><p>[automated: Growth99 Studio]</p>`),
           `onboarding-qa:${taskId}:waiting:${pre.open.length}:${pre.total}`, { rawHtml: true }).catch(() => {});
       }
       const e = new Error(`waiting for pre-release: ${why}`); e.ignore = true; e.preRelease = pre; throw e;
@@ -27841,10 +27871,10 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // Onboarding QA from TED: "Assign to AI" ticked on a task titled "QA Onboarding"
-    // (user, 2026-10-06). Same secret and payload shapes as the revision webhook; a
-    // TED subscription for task updates points here. Anything that is not an
-    // Onboarding QA task assigned to AI is answered 200 and ignored.
+    // Onboarding QA from TED: a task titled "QA Onboarding ...", made with Assign to
+    // AI ticked, moved to In Progress. Same secret and payload shapes as the revision
+    // webhook; a TED subscription for task updates (no template key) points here.
+    // Anything else is answered 200 and ignored.
     if (p === "/api/webhook/onboarding-qa" && req.method === "POST") {
       const secret = webhookSecret("TED_SUBTASK_WEBHOOK_SECRET");
       if (!secret) return json(res, 401, { error: "webhook not configured on this deployment" });
@@ -27862,10 +27892,13 @@ const server = http.createServer(async (req, res) => {
       // without a TED call - TED allows the tool 120 calls a minute.
       const evTitle = [body.data, body.trigger, body.task, body.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle : "").find(Boolean);
       if (evTitle && !ONBOARDING_QA_TITLE.test(String(evTitle))) return json(res, 200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA Onboarding task` });
-      const why = tedWebhookSkip(body);
+      // The request is moving the task to In Progress (see QA_START_STATUS). A change
+      // to anything else - title, description, dates - is not one; neither is a move
+      // to another status. Turned away here when the event says so, without a TED call.
+      const why = qaWebhookSkip(body);
       if (why) return json(res, 200, { ignored: true, taskId, reason: why });
       try {
-        const out = await startOnboardingQaFromTed(taskId, { dryRun: !!body.dryRun });
+        const out = await startOnboardingQaFromTed(taskId, { dryRun: !!body.dryRun, requireInProgress: true });
         return json(res, 202, { accepted: true, taskId, ...out });
       } catch (e) {
         if (e && e.ignore) return json(res, 200, { ignored: true, taskId, reason: e.message });
@@ -31685,7 +31718,7 @@ module.exports = {
   editReportHtml, writeEditReport, genericJobReportHtml, writeGenericJobReport,
   detectAttachmentKind, unzipEntry, extractDocxText, extractPdfText, isLegacyOfficeFile,
   PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport, scopedKeys, CHECK_KEY_BY_LABEL,
-  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, createOnboardingQaSubtasks, runOnboardingQaJob,
+  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, qaEventFacts, qaWebhookSkip, QA_START_STATUS, createOnboardingQaSubtasks, runOnboardingQaJob,
   srcRead, srcWrite, findingsGitopsFavicon, fixGitops404, fixGitopsCallNow, fixGitopsBlogSidebar,
   gitopsFixImages, gitopsImageTargets, gitopsRewriteImages, webpUnderBudget,
   PRE_RELEASE_AUTOFIX, gitopsGroomLocalMedia, localMediaRefs, gitopsOptimiseImages, gitopsRepointExternal, encodeImageForSop, settleImageFindings,
