@@ -76,7 +76,7 @@ t("not before pre-release: an open Pre-Release task stops the run, and the QA ta
       (e) => e.ignore && /waiting for pre-release: 1 of 2 Pre-Release tasks are not Completed/.test(e.message) && e.preRelease.open[0].title === "Favicon Check");
     const said = calls.slice(before).filter((c) => c.method === "POST" && /^\/api\/tasks\/505\/comments/.test(c.url));
     assert.strictEqual(said.length, 1, JSON.stringify(calls.slice(before).map((c) => c.method + " " + c.url)));
-    assert.ok(/Favicon Check - In Progress/.test(said[0].body) && /Assign to AI/.test(said[0].body), said[0].body.slice(0, 400));
+    assert.ok(/Favicon Check - In Progress/.test(said[0].body) && /back to Not Started and to In Progress again/.test(said[0].body), said[0].body.slice(0, 400));
     // A dry run is held back the same way but posts nothing.
     const mark = calls.length;
     await assert.rejects(S.startOnboardingQaFromTed("505", { dryRun: true }), (e) => e.ignore && /waiting for pre-release/.test(e.message));
@@ -88,6 +88,27 @@ t("not before pre-release: an open Pre-Release task stops the run, and the QA ta
 });
 t("not before pre-release: a client whose pre-release never ran is told so", async () => {
   await assert.rejects(S.startOnboardingQaFromTed("504", { dryRun: true }), (e) => e.ignore && /pre-release has not run for this client yet/.test(e.message));
+});
+t("TED's events: only a move to In Progress asks for a run", async () => {
+  const skip = (data, extra = {}) => S.qaWebhookSkip({ event: "TASK_UPDATED", data: { id: "86945", ...data }, ...extra });
+  // What TED sends when the status is changed on the task page.
+  assert.strictEqual(skip({ changedFields: ["status"], status: "In Progress", aiAssigned: true }), "");
+  assert.strictEqual(skip({ changedFields: ["status"], status: "in_progress" }), "");
+  assert.ok(/moved to Completed/.test(skip({ changedFields: ["status"], status: "Completed" })));
+  assert.ok(/only description changed/.test(skip({ changedFields: ["description"], status: "In Progress" })));
+  assert.strictEqual(skip({ aiAssigned: false, changedFields: ["status"], status: "In Progress" }), "not assigned to AI");
+  // TED's "Test webhook" dialog: the status under trigger, no list of changed fields.
+  assert.strictEqual(S.qaWebhookSkip({ event: "TASK_UPDATED", trigger: { taskId: "86945", newStatus: "In Progress" } }), "");
+  // Nothing said about the status: TED's own record of the task decides.
+  assert.strictEqual(skip({}), "");
+});
+t("TED's record decides: a task that is not In Progress does not run", async () => {
+  TASKS["506"] = { id: "506", title: "QA Onboarding 4", clientId: "2264", clientName: "Beauty Co", aiAssigned: true, parentId: null, status: "Not Started" };
+  await assert.rejects(S.startOnboardingQaFromTed("506", { dryRun: true, requireInProgress: true }),
+    (e) => e.ignore && /the task is Not Started - QA starts when it is moved to In Progress/.test(e.message));
+  TASKS["506"].status = "In Progress";
+  const ok = await S.startOnboardingQaFromTed("506", { dryRun: true, requireInProgress: true });
+  assert.ok(/^onboarding-qa-dry-/.test(ok.jobId), JSON.stringify(ok));
 });
 t("subtasks: the existing 'QA: Responsive ...' is reused, the other checks are created under the task", async () => {
   const job = { businessName: "Beauty Co", qaSubtasks: {} };
