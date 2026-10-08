@@ -11938,6 +11938,12 @@ async function runJob(job) {
       job.steps[2].label = ENGINE === "stitch"
         ? "Generate pages (Stitch)"
         : `Generate pages (${engineName} · ${provider})`;
+      // One-shot builds the service pages in step 2 with the core pages, so no services job follows and the
+      // last step is only the brand guide and the TED handover (mockups, content). Labels only.
+      if (ENGINE === "agent" && String((job.payload || {}).buildEngine || process.env.BUILD_ENGINE || "oneshot").toLowerCase() === "oneshot") {
+        job.steps[2].label = "Generate all pages — core + service (one-shot · Claude)";
+        if (job.steps[ENRICH_STEP_IDX]) job.steps[ENRICH_STEP_IDX].label = "Brand guide + TED handover";
+      }
       job.engine = ENGINE; job.provider = provider;
       saveJobs();
     } catch (e) { /* a label is never worth failing a build over */ }
@@ -12395,8 +12401,24 @@ async function runJob(job) {
         saveJobs();
         return { sections: r.sections, pack: r.pack };
       };
+      // One-shot (lib/oneshot): one agent writes every page — the four core pages and the service pages —
+      // as HTML and native Elementor, checks its own work, and the build ships those documents: no Writer
+      // pack, no page-by-page conversion, no separate services job. 10 pages live in ~17 min where this
+      // pipeline took ~38 (MilfordMD, 2026-10-08). BUILD_ENGINE=agent (or payload.buildEngine "agent")
+      // brings back the previous page step unchanged.
+      const useOneshot = String((job.payload || {}).buildEngine || process.env.BUILD_ENGINE || "oneshot").toLowerCase() === "oneshot";
+      const fwd = (x) => String(x).split(path.sep).join("/");
       const ag = await generateAgentSite({
-        contentPack,
+        contentPack: useOneshot ? undefined : contentPack,
+        oneshot: useOneshot ? {
+          work: fwd(path.join(GEN, "exports", job.draftId, "oneshot")), facts: A, node: fwd(process.execPath),
+          // Every service of the client, built now or later: the menu, the footer and the services page link
+          // them all from this first build, so a later services run adds pages without touching the rest.
+          allServices: selectServices(A, Infinity).all,
+          modules: path.dirname(path.dirname(require.resolve("playwright/package.json"))),
+          call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+          callJSON: async (parts, schema) => { const t = await CLAUDE.claudeCallJSON(parts, schema, {}); bumpUsage("claude"); return t; },
+        } : undefined,
         liveUrl, referenceUrl: layoutRefUrl, referenceUrl2: layoutRefUrl2,
         siteDir, client: agentClient, services: knownServices,
         guidelines,
@@ -12486,13 +12508,34 @@ async function runJob(job) {
         // job run days later needs the same fonts, colours and photos (plan A0, 2026-10-06).
         job.agentTokens = ag.tokens;
       } catch (e) { console.warn("agent site snapshot failed (non-fatal):", e.message); }
+      if (useOneshot && ag.pushPages) {
+        const { pageSources } = require("./lib/gitops/compile");
+        const store = {};
+        for (const p of pageSources(siteDir, ag.pushPages)) if (ag.docs && ag.docs[p.slug]) store[p.slug] = { hash: pageHash(p.html), doc: ag.docs[p.slug] };
+        fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(store));
+        job.oneshotPushPages = ag.pushPages;
+        job.oneshotMenu = ag.menu || null;
+        job.oneshotDocs = Object.keys(store);
+        job.elementorAgent = ag.docReport || {};
+        job.oneshot = { minutes: ag.oneshotMinutes, check: ag.oneshotCheck, docs: job.oneshotDocs.length, pages: ag.pushPages.length };
+        job.pages = Object.fromEntries(ag.pushPages.map((p) => [p.slug, { status: "done", bytes: (() => { try { return fs.statSync(path.join(siteDir, p.file)).size; } catch { return 0; } })(), error: "" }]));
+        const sum = `${ag.pushPages.length} pages built in ${(ag.oneshotMinutes || 0).toFixed(1)} min (one-shot · ${job.oneshotDocs.length} native Elementor${ag.faults.length ? " · " + ag.faults.length + " warning(s)" : " · all checks pass"})`;
+        jobStep(job, 2, "done", sum);
+        pushSubtaskStep(job, "generate_pages", "done", { detail: sum });
+        saveJobs();
+      }
       jobStep(job, 3, "done", "Assembled (agent engine)");
       // Service pages are a separate job (see runServicesJob) so the user sees
       // these 4 pages immediately instead of waiting on N more. Best-effort: a
       // failure here must never fail the build that already succeeded.
       try {
-        if (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered) {
+        // One-shot built the first services with the core pages; the services job then builds every one left.
+        const servicesLeft = job.oneshotPushPages
+          ? selectServices(A, Infinity).all.filter((x) => !job.oneshotPushPages.some((p) => p.slug === x.slug)).length
+          : null;
+        if ((servicesLeft === null || servicesLeft > 0) && (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered)) {
           const svcJob = enqueueServicesJob({ parentDraftId: job.draftId, businessName: job.businessName, answers: A, referenceUrl,
+            ...(job.oneshotPushPages ? { allRemaining: true } : {}),
             // Same copy mode as the core pages (lib/content/pack.js). The service pack
             // reuses the core build's scraped site text, read from the parent job.
             contentSource: (job.contentMode && job.contentMode.mode) || (job.payload || {}).contentSource || undefined,
@@ -12634,8 +12677,14 @@ async function runJob(job) {
       // When a service-pages job is queued it rewrites services.html (it adds the links to the new
       // pages) and converts it again, so converting it here is a whole agent run (~8 min) thrown
       // away. Until then the page ships as html widgets, styled the same.
-      const skip = job.servicesJobId ? ["services"] : [];
-      try { await convertSiteToElementor(job, { ...(job.buildDir ? { siteDir: job.buildDir } : {}), skip }); }
+      const skip = job.oneshotPushPages ? job.oneshotDocs : job.servicesJobId ? ["services"] : [];
+      const missing = job.oneshotPushPages ? job.oneshotPushPages.filter((p) => !job.oneshotDocs.includes(p.slug)) : null;
+      if (missing && !missing.length) { /* every page has its one-shot document */ }
+      else try {
+        let keepDocs = {};
+        if (missing) try { keepDocs = JSON.parse(fs.readFileSync(agentDocsFile(job.buildDir || path.join(GEN, "site")), "utf8")); } catch (e) { /* none */ }
+        await convertSiteToElementor(job, { ...(job.buildDir ? { siteDir: job.buildDir } : {}), skip, ...(missing ? { pages: missing, keepDocs, keepReport: job.elementorAgent } : {}) });
+      }
       catch (e) { console.warn(`[elementor-agent ${job.draftId}] conversion failed, pushing html widgets:`, e.message); }
       jobStep(job, 4, "running", "Building theme, pushing, opening PR…");
     }
@@ -12652,7 +12701,7 @@ async function runJob(job) {
       console.log(`  STOP_BEFORE_PR=on: ${job.draftId} stopped before the push. Review at ${job.siteUrl}`);
       return;
     }
-    const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, answers: A, siteDir: job.buildDir || undefined, format: outputFormat === "gitops" ? "gitops" : undefined }, 15 * 60 * 1000);
+    const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, answers: A, siteDir: job.buildDir || undefined, format: outputFormat === "gitops" ? "gitops" : undefined, ...(job.oneshotPushPages ? { pages: job.oneshotPushPages } : {}) }, 15 * 60 * 1000);
     job.prUrl = push.prUrl; job.branch = push.branch;
     // What reached the remote, for the "Pushed to git" panel on the job card. Kept
     // on the job (not derived at render time) so it survives a reload and still
@@ -16228,10 +16277,11 @@ async function pushServicePages(job, P, services, siteDir) {
   }
   const pushList = pages.filter((p) => fs.existsSync(path.join(siteDir, p.file)));
   pages.length = 0; pages.push(...pushList);
+  if (job.oneshotTitles) for (const p of pages) if (job.oneshotTitles[p.file]) p.title = job.oneshotTitles[p.file];
   // STOP_BEFORE_PR=on (local testing): convert the service pages too, then stop
   // before the push — same point as the core build stops.
   if (/^(1|on|true|yes)$/i.test(process.env.STOP_BEFORE_PR || "")) {
-    if (GITOPS_AGENT_WIDGETS) {
+    if (GITOPS_AGENT_WIDGETS && !job.oneshotDocsReady) {
       try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
       catch (e) { console.warn(`[services ${job.draftId}] Elementor conversion failed:`, e.message); }
     }
@@ -16240,7 +16290,7 @@ async function pushServicePages(job, P, services, siteDir) {
   // The build may be long gone from memory (a remaining-services run days later): its stored record says the same.
   const parent = JOBS.get(P.parentDraftId) || await HISTORY_DB.readJobRun(P.parentDraftId).catch(() => null);
   if (!parent || !parent.pushed || !parent.repo) return skip("the core build did not push, so there is no site to add these pages to");
-  if (GITOPS_AGENT_WIDGETS) {
+  if (GITOPS_AGENT_WIDGETS && !job.oneshotDocsReady) {
     try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
     catch (e) { console.warn(`[services ${job.draftId}] Elementor conversion failed, pushing html widgets:`, e.message); }
   }
@@ -16376,7 +16426,9 @@ async function runServicesJob(job) {
     if (!chrome.header || !chrome.footer) throw new Error("could not read a header/footer from the core pages");
 
     const A = P.answers || {};
-    const { services, total, truncated, remaining } = selectServices(A, MAX_NEW_SERVICE_PAGES,
+    // allRemaining (after a one-shot build): every service not yet on the site, in this one run.
+    const perRun = P.allRemaining ? Math.max(1, Number(process.env.SERVICES_MAX_PER_RUN) || 40) : MAX_NEW_SERVICE_PAGES;
+    const { services, total, truncated, remaining } = selectServices(A, perRun,
       { has: (slug) => fs.existsSync(path.join(siteDir, `${slug}.html`)), only: P.only });
     if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); jobStep(job, 5, "skipped", "no service pages to push"); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
     if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
@@ -16388,6 +16440,49 @@ async function runServicesJob(job) {
     // guaranteed to return the same list twice (services_offered can change on
     // disk between now and job completion, and the cap can differ run to run).
     job.newPageSlugs = services.map((s) => ({ slug: s.slug, label: s.name }));
+
+    // One-shot (lib/oneshot addServicePages): after a one-shot build, the build's own folder — its build script
+    // and its content — adds these pages in the site's own service layout: parallel writers write their copy,
+    // one short agent turn adds them to the menu and the services page, rebuilds and checks. Every page comes
+    // back with its Elementor document, so nothing is converted page by page (the old path re-converted all
+    // 12 pages to add 2: 22 min, NUVO 2026-10-08). Without that folder (a redeploy cleared the disk) or with
+    // ONESHOT_SERVICES=off, the steps below run as before.
+    let oneshotDone = false;
+    const kitParent = JOBS.get(String(P.parentDraftId));
+    const kitDir = path.join(GEN, "exports", String(P.parentDraftId), "oneshot");
+    if (kitParent && kitParent.oneshotPushPages && fs.existsSync(path.join(kitDir, "build", "build.cjs"))
+        && !/^(0|off|false|no)$/i.test(process.env.ONESHOT_SERVICES || "")) {
+      try {
+        const fwd = (x) => String(x).split(path.sep).join("/");
+        jobStep(job, 1, "running", `One-shot: writing ${services.length} service page(s) in the site's own layout…`);
+        const r = await require("./lib/oneshot/run").addServicePages({
+          work: fwd(kitDir), siteDir, services, existing: kitParent.oneshotPushPages, facts: A, node: fwd(process.execPath),
+          call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+          callJSON: async (parts, schema) => { const t = await CLAUDE.claudeCallJSON(parts, schema, {}); bumpUsage("claude"); return t; },
+          log: (m) => { console.log(`[services ${job.draftId}] ${m}`); jobStep(job, 1, "running", String(m).slice(0, 200)); },
+        });
+        if (!r.pass) throw new Error("the check still fails after adding the pages");
+        const { pageSources } = require("./lib/gitops/compile");
+        let store = {};
+        try { store = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { /* none yet */ }
+        for (const p of pageSources(siteDir, r.pushPages)) if (r.docs[p.slug]) store[p.slug] = { hash: pageHash(p.html), doc: r.docs[p.slug] };
+        fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(store));
+        job.elementorAgent = r.docReport;
+        job.oneshotDocsReady = true;
+        // The menu changed on every page: push them all, under the agent's SEO titles.
+        job.chromeTouched = r.pushPages.filter((p) => p.slug !== "services" && !services.some((x) => x.slug === p.slug)).map((p) => p.file);
+        job.oneshotTitles = Object.fromEntries(r.pushPages.map((p) => [p.file, p.title]));
+        jobStep(job, 1, "done", `${services.length} page(s) in ${r.minutes.toFixed(1)} min (one-shot · ${Object.keys(r.docs).length} native Elementor · all checks pass)`);
+        jobStep(job, 2, "done", r.menuComplete
+          ? "Menu and footer already linked these pages — no other page changed"
+          : `Header/footer: all ${r.pushPages.length} page(s) rebuilt with the new services in the menu`);
+        jobStep(job, 3, "done", `services.html links every service`);
+        oneshotDone = true;
+      } catch (e) {
+        console.warn(`[services ${job.draftId}] one-shot services failed (${e.message}) — the previous steps run instead`);
+      }
+    }
+    if (!oneshotDone) {
 
     const client = {
       name: job.businessName || A.business_name || "",
@@ -16560,6 +16655,7 @@ async function runServicesJob(job) {
     } catch (e) {
       console.warn(`[services ${job.draftId}] could not link services.html (non-fatal):`, e.message);
       jobStep(job, 3, "done", `services.html link-back skipped (${String(e.message).slice(0, 80)})`);
+    }
     }
     jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — same folder as the core pages`);
     // Store the finished site against the PARENT's version, so the preview can
