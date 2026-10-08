@@ -25207,11 +25207,13 @@ const clientInfoVerdict = (c) => (c.items.length || (c.missing || []).length ? "
 // lib/qa/responsive measures every page at every width; this turns its findings
 // into the Must / Should / Needs verification items the comment lists.
 const QA_RESPONSIVE = require("./lib/qa/responsive");
+// Which pages each check opens, and what the reports say about the rest.
+const QA_PAGES = require("./lib/qa/pages");
 async function checkResponsive(docs, betaUrl, opts = {}) {
   const origin = String(betaUrl || "").replace(/\/+$/, "");
   const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
   const r = await QA_RESPONSIVE.runResponsive({ pages, concurrency: opts.concurrency, shots: opts.shots, onProgress: opts.onProgress });
-  return { ...r, items: responsiveItems(r), counts: (docs || []).reduce((m, d) => ((m[d.kind] = (m[d.kind] || 0) + 1), m), {}) };
+  return { ...r, coverage: QA_PAGES.coverageLines({ sampled: opts.sampled || [] }), items: responsiveItems(r), counts: (docs || []).reduce((m, d) => ((m[d.kind] = (m[d.kind] || 0) + 1), m), {}) };
 }
 // Widths people actually use; a problem only at 320 px or one pixel past a
 // breakpoint is real but rarer, so it is Should fix rather than Must fix.
@@ -25382,6 +25384,7 @@ function responsiveItemReport(job, item, verdict) {
   const bp = c.breakpoints || {};
   const intro = [
     `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - in a real browser and measured each at five screen sizes: phones 380 and 440 px, tablet 768 px, laptop 1320 px, desktop 1440 px.${bp.mobile ? ` The site's own layouts: phone up to ${bp.mobile} px, tablet up to ${bp.tablet} px, computer above${bp.tablet >= 1320 ? " - so a 1320 px laptop gets the tablet layout" : ""}.` : ""}`,
+    ...(c.coverage || []),
     `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
     ...((c.shots || []).length ? [`Each item shows a screenshot, taken on a fresh page at that size, with the problem outlined in red (where it can be seen on screen).`] : []),
   ];
@@ -25589,11 +25592,44 @@ const mediaVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs 
 // requests stopped; this turns what it saw into items. opts.booking: the
 // confirmed booking link (task description); opts.liveUrl: TED's live site.
 const QA_INTERACTIVE = require("./lib/qa/interactive");
+// opts.root (the clone) lets the check open only pages with something to try
+// (lib/qa/pages.js); opts.allDocs are every published page, so the ones not
+// opened - sampled-out blog posts and products included - are still read as
+// plain HTML for the Growth99 script and business ID.
 async function checkFormsInteractive(docs, betaUrl, opts = {}) {
   const origin = String(betaUrl || "").replace(/\/+$/, "");
-  const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
+  const pageOf = (d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind });
+  const all = opts.allDocs || docs || [];
+  let open = docs || [], plainDocs = [], templates = [];
+  if (opts.root) {
+    const sp = QA_PAGES.splitForForms(opts.root, docs);
+    open = sp.browser; templates = sp.templates;
+    plainDocs = sp.plain.concat(all.filter((d) => !(docs || []).includes(d)));
+  }
+  // The plain read, 8 at a time. A page that cannot be read, or shows no script or
+  // no business ID in its HTML, goes to the browser instead (the first 5 of the
+  // latter: they tell whether this site adds the script after the page loads).
+  const plain = [], toBrowser = [], noScript = [];
+  const queue = plainDocs.slice();
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    while (queue.length) {
+      const d = queue.shift();
+      const h = await QA_PAGES.htmlFacts(origin + d.path);
+      if (h.error || h.status >= 400) { toBrowser.push(d); continue; }
+      if (!h.integration || !h.business) { if (noScript.length < 5) { noScript.push(d); toBrowser.push(d); continue; } }
+      plain.push({ ...pageOf(d), light: true, html: h });
+    }
+  }));
+  const pages = open.concat(toBrowser).map(pageOf);
   const r = await QA_INTERACTIVE.runInteractive({ pages, concurrency: opts.concurrency, onProgress: opts.onProgress });
-  return { ...r, items: formsItems(r, { betaUrl: origin, liveUrl: opts.liveUrl, booking: opts.booking, businessId: opts.businessId }), counts: (docs || []).reduce((m, d) => ((m[d.kind] = (m[d.kind] || 0) + 1), m), {}) };
+  // Did the browser find the script on a page whose HTML had none? Then this site
+  // adds it after loading, and the plain read cannot speak for the script at all.
+  const firstDev = ((r.devices || [])[0] || {}).name || "desktop";
+  const untrusted = noScript.some((d) => { const p = (r.perPage || []).find((q) => q.url === origin + d.path); return p && ((p.devices || {})[firstDev] || {}).integration; });
+  if (!untrusted) for (const p of plain) r.perPage.push({ ...p, devices: { [firstDev]: { business: p.html.business, integration: p.html.integration, g99Forms: [], otherForms: [], buttons: null, autoPopups: [] } } });
+  r.plainRead = plain.length;
+  const coverage = QA_PAGES.coverageLines({ sampled: opts.sampled || [], plain: plain.length, plainUntrusted: untrusted, templates });
+  return { ...r, coverage, items: formsItems(r, { betaUrl: origin, liveUrl: opts.liveUrl, booking: opts.booking, businessId: opts.businessId }), counts: pages.reduce((m, p) => ((m[p.kind] = (m[p.kind] || 0) + 1), m), {}) };
 }
 function formsItems(r, o = {}) {
   const items = [], passed = [];
@@ -25660,7 +25696,8 @@ function formsItems(r, o = {}) {
     passed.push(`Floating buttons switched on: ${feats.map((x) => `${x.displayName || x.key}`).join(", ") || "none"}; allowed on ${allowed.join(", ") || "no domain"}.`);
     // Shown on every page and screen (only meaningful when this domain is allowed).
     if (allowedBeta) for (const d of devNames) {
-      const missing = withScript.filter((p) => !(inv(p, d).buttons || []).some((b) => b.shown));
+      // A page read only as HTML (p.light) never ran the script, so its buttons are unknown.
+      const missing = withScript.filter((p) => !p.light && !(inv(p, d).buttons || []).some((b) => b.shown));
       if (missing.length) items.push({ level: 2, area: "buttons", name: `Floating buttons do not show on ${DEV[d]} on ${plural(missing.length, "page")}`, at: missing.map(pl), action: `Check why the floating buttons are hidden on ${DEV[d]} on these pages (custom CSS, or a page setting that hides them).` });
     }
   }
@@ -25747,6 +25784,7 @@ function formsItemReport(job, item, verdict) {
   const at = (n) => c.items.filter((i) => i.level === n);
   const intro = [
     `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - in a real browser, on a computer (${((c.devices || [])[0] || {}).w || 1440} px) and a phone (${((c.devices || [])[1] || {}).w || 390} px), and tried the contact form, the floating buttons, accordions, tabs, sliders and pop-ups. Nothing was sent: every outgoing form request was stopped inside the browser.`,
+    ...(c.coverage || []),
     `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
   ];
   const placeLine = (p) => (p.url ? `${p.label} - ${p.url}` : `${p.label} (every page it is on)`);
@@ -25885,16 +25923,19 @@ async function runOnboardingQaJob(job) {
     jobStep(job, 2, "running", "Cloning " + site.githubRepo);
     await cloneDeployBranch(site.githubRepo, tmp, base, { retry: async (c) => { let r; for (let i = 1; i <= 3; i++) { r = await sh(c); if (!r.code) return r; await sleep(3000 * i); } return r; } });
     const docs = GP.publishedDocs(tmp);
-    jobStep(job, 2, "done", `${docs.length} pages`);
+    // Blog posts and products on the theme's template: a few of each, not all (lib/qa/pages.js).
+    const plan = QA_PAGES.sampleTemplatePages(tmp, docs);
+    job.qa.pagePlan = { all: docs.length, opened: plan.docs.length, sampled: plan.sampled.map((s) => ({ kind: s.kind, total: s.total, picked: s.picked.map((p) => p.path) })) };
+    jobStep(job, 2, "done", `${docs.length} pages${plan.docs.length < docs.length ? ` - ${plan.docs.length} opened, the rest share a template` : ""}`);
     if (taskId && !P.dryRun) await createOnboardingQaSubtasks(job, taskId, items).catch((e) => console.warn(`onboarding-qa: subtasks not created (${e.message})`));
 
     // 4-7. The checks, one after another; each report is posted the moment it is ready.
     const view = { draftId: job.draftId, startedAt: job.startedAt, payload: { liveUrl: site.liveUrl } };
     const progress = (i) => (n, t) => { if (n === t || n % 10 === 0) jobStep(job, i, "running", `${n}/${t} pages`); };
     const RUN = {
-      responsive: { step: 3, prop: "responsiveCheck", go: () => checkResponsive(docs, site.liveUrl, { onProgress: progress(3) }), report: responsiveItemReport, verdict: responsiveVerdict },
+      responsive: { step: 3, prop: "responsiveCheck", go: () => checkResponsive(plan.docs, site.liveUrl, { sampled: plan.sampled, onProgress: progress(3) }), report: responsiveItemReport, verdict: responsiveVerdict },
       images: { step: 4, prop: "mediaCheck", go: () => checkMedia(docs, site.liveUrl, { clientName: info.fields.name || site.businessName, onProgress: progress(4), onVisionProgress: (n, t) => { if (n === t || n % 60 < 6) jobStep(job, 4, "running", `AI looked at ${n}/${t} pictures`); } }), report: mediaItemReport, verdict: mediaVerdict },
-      forms: { step: 5, prop: "formsCheck", go: () => checkFormsInteractive(docs, site.liveUrl, { liveUrl: site.existingSiteUrl, booking: info.fields.booking, businessId: info.fields.businessId, onProgress: progress(5) }), report: formsItemReport, verdict: formsVerdict },
+      forms: { step: 5, prop: "formsCheck", go: () => checkFormsInteractive(plan.docs, site.liveUrl, { root: tmp, allDocs: docs, sampled: plan.sampled, liveUrl: site.existingSiteUrl, booking: info.fields.booking, businessId: info.fields.businessId, onProgress: progress(5) }), report: formsItemReport, verdict: formsVerdict },
       "client-info": { step: 6, prop: "clientInfoCheck", go: () => checkClientInfo(docs, site.liveUrl, info, { tedClientName: site.businessName }), report: clientInfoItemReport, verdict: clientInfoVerdict },
     };
     for (const item of ONBOARDING_QA_CHECKLIST) {
