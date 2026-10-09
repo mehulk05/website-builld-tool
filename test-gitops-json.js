@@ -91,6 +91,22 @@ console.log("\ndoc view");
   ok("layout settings are not exposed", !view.includes("header_size") && !view.includes("padding"));
 }
 
+console.log("\nflip-box text");
+{
+  // TED 87302: the Wellness card is a flip-box, and its visible hover list
+  // lives in description_text_b rather than the generic description_text.
+  const doc = { elements: [{ id: "wellness", elType: "widget", widgetType: "flip-box", settings: {
+    title_text_a: "Wellness", description_text_a: "Personalized care",
+    title_text_b: "Wellness", description_text_b: '<div>Vitamin Injections</div>',
+  }, elements: [] }] };
+  const view = G.renderDoc("home/elementor.json", G.collectDoc(doc));
+  ok("flip-box hover wording is editable", view.includes("<!--G99 wellness description_text_b--><div>Vitamin Injections</div><!--/G99 wellness-->"));
+  const report = G.applyDoc(doc, view.replace("Vitamin Injections", "Vitamin Therapy"));
+  eq("flip-box hover edit changes one field", report.updated, 1);
+  eq("flip-box hover text is changed", doc.elements[0].settings.description_text_b, '<div>Vitamin Therapy</div>');
+  eq("flip-box front text stays unchanged", doc.elements[0].settings.description_text_a, "Personalized care");
+}
+
 console.log("\ndynamic date text");
 {
   const doc = readJson("resources/pages/home/elementor.json");

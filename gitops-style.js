@@ -27,6 +27,7 @@ const MARK_RE = /<!--G99 ([A-Za-z0-9_-]+) style-->([\s\S]*?)<!--\/G99 \1-->/g;
 // the Advanced tab's custom CSS and ids.
 const NOT_STYLE = new Set([
   "html", "title", "editor", "text", "content", "caption", "description_text", "title_text",
+  "title_text_a", "description_text_a", "title_text_b", "description_text_b",
   "tab_title", "item_title", "item_description", "testimonial_content", "alert_title",
   "alert_description", "inner_text", "before_text", "after_text", "placeholder", "button_text",
   "form_name", "link", "url", "image", "images", "gallery", "selected_icon", "icon", "menu",
@@ -162,6 +163,9 @@ function applyStyle(doc, content, file) {
     if (!want || typeof want !== "object" || Array.isArray(want)) throw new Error(`${file}: the style of ${id} must be a JSON object`);
     const s = el.settings || (el.settings = {});
     for (const [k, v] of Object.entries(want)) {
+      // The view contains existing settings too. A legacy key that was never
+      // edited must not block an unrelated change elsewhere on the page.
+      if (v !== null && Object.hasOwn(s, k) && sameJson(s[k], v)) continue;
       if (!/^[a-z0-9_]+$/i.test(k)) throw new Error(`${file}: "${k}" on ${id} is not an Elementor setting name`);
       if (isNotStyleKey(k)) throw new Error(`${file}: "${k}" on ${id} is not a style setting — words, links, pictures and custom CSS are changed elsewhere`);
       if (v === null) {
@@ -169,7 +173,6 @@ function applyStyle(doc, content, file) {
         continue;
       }
       if (!isStyleValue(v)) throw new Error(`${file}: the value of "${k}" on ${id} is not a style value`);
-      if (sameJson(s[k], v)) continue;
       styled.push({ id, key: k, from: s[k] === undefined ? null : s[k], to: v });
       s[k] = v;
       // The key set on the element itself wins over the site global it used.
