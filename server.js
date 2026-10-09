@@ -7137,11 +7137,9 @@ function tedOutcomeComment(job, outcome) {
     ? "\nHeld back from a blanket replace, and left to the planner instead:\n"
       + declined.map((d) => `- "${String(d.replaces).slice(0, 60)}" appears ${d.hits} times on this site`).join("\n")
     : "";
-  // Every ok outcome is a merged pull request — live, deployed-but-unconfirmed,
-  // or merged-but-deploy-unconfirmed alike — so each has something to reverse.
-  // A failed run merged nothing, and gets no link.
+  // A live check can fail after the PR merged. Keep its undo available.
   let undo = "";
-  const prNum = outcome.ok && job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
+  const prNum = (outcome.ok || job.deployedSha) && job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
   if (prNum && P.githubRepo) {
     try {
       undo = `\nUndo this change: ${G99_TOOL_PUBLIC_URL}/undo?t=` + mintUndoToken({
@@ -7761,7 +7759,7 @@ async function tedVisualCheck(job) {
 async function tedPostChecklistOutcome(job, outcome) {
   const P = job.payload || {};
   let undoUrl = "";
-  const prNum = outcome.ok && job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
+  const prNum = (outcome.ok || job.deployedSha) && job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
   if (prNum && P.githubRepo) {
     try {
       undoUrl = `${G99_TOOL_PUBLIC_URL}/undo?t=` + mintUndoToken({
@@ -13690,6 +13688,7 @@ async function reviewChanges(items, changes, ai, request) {
     "- Something moved or reordered: the same content on a '-' line in one place and a '+' line in another.",
     "",
     "Judge only what the lines show. Not whether you would have done it that way, not whether it is complete, not whether it is good. If the lines show it was done, it is done.",
+    "The change must be in the place the client named. The same words changed in a testimonial do not prove a service label was renamed.",
     "Every line has an id on the left. Cite the ids of the lines that show the item was done. If nothing shows it, the item is not done and you cite no ids.",
     "",
     request ? `WHAT THE CLIENT WROTE, VERBATIM — use this to understand what each item means:\n-----\n${String(request).slice(0, 1500)}\n-----\n` : "",
@@ -13760,18 +13759,33 @@ function readableJson(s) {
     .replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&").replace(/&#0?39;|&#8217;|&rsquo;/gi, "'").replace(/&quot;|&#8220;|&#8221;/gi, '"')
     .replace(/&mdash;|&#8212;/gi, "—").replace(/&ndash;|&#8211;/gi, "–");
 }
-function alreadyInPlace(it, here) {
+function alreadyInPlace(it, here, liveSnapshot) {
   const lit = String((it && it.literal) || "").replace(/\s+/g, " ").trim();
   if (lit.length < 30 || lit.split(" ").length < 5) return false;
   const text = readableJson(here);
   if (!literalPresent(lit, text)) return false;
-  return !(it.replaces && literalPresent(it.replaces, text));
+  if (it.replaces && literalPresent(it.replaces, text)) return false;
+  return !liveSnapshot || BROWSER_VERIFY.verifyItem(it, liveSnapshot, liveSnapshot).status === "done";
+}
+function gitLiveDrift(it, here, liveSnapshot) {
+  if (!liveSnapshot || !it || !it.replaces || !it.literal) return false;
+  if (requestedOriginalPresent(it.replaces, it.literal, here) || !literalPresent(it.literal, readableJson(here))) return false;
+  return Object.values(liveSnapshot.views || {}).some((v) => v && Array.isArray(v.elements)
+    && BROWSER_VERIFY.find(v, it.replaces).some((e) => e.visible || e.fold));
+}
+function liveVerificationMisses(items) {
+  return (items || []).filter((it) => it.result && it.result.status === "not_done"
+    && ["browser", "screenshot", "page source"].includes(it.result.how));
+}
+function editFailureCopy(job, message) {
+  if (job && job.deployedSha) return `The PR merged into ${job.baseBranch || "the deploy branch"}, but the requested change is not confirmed on the live site. ${message}`;
+  return `I could not complete this change. ${message} Nothing was changed on the live site.`;
 }
 // The old words are found only in a form that already reads as the new words:
 // "Award-Winning" was asked for, the page has "Award-Winning", and the sender
 // typed the old wording off a screenshot taken before. Every copy found has to
 // come out of the rewrite unchanged.
-function looseAlready(it, files) {
+function looseAlready(it, files, liveSnapshot) {
   if (!it || !it.replaces || !it.literal) return false;
   let seen = 0;
   for (const f of files || []) {
@@ -13780,7 +13794,7 @@ function looseAlready(it, files) {
       if (LOOSE.rewrite(f.content, m, it.replaces, it.literal) !== f.content) return false;
     }
   }
-  return seen > 0;
+  return seen > 0 && (!liveSnapshot || BROWSER_VERIFY.verifyItem(it, liveSnapshot, liveSnapshot).status === "done");
 }
 const ALREADY_NOTE = (it) => `already on ${(it.pages || []).slice(0, 3).join(", ") || "the page"} - nothing needed changing`;
 // A run whose every item was already done says so, instead of "could not be made".
@@ -13813,7 +13827,7 @@ function requestedOriginalPresent(replaces, literal, here) {
 // One verdict per work-order item. Exact-text items are settled by search; the
 // rest go to the model, and a "done" it cannot back with a real changed line is
 // downgraded — that quote is checked against the diff here, not taken on trust.
-async function verifyWork(workOrder, diff, ai, request) {
+async function verifyWork(workOrder, diff, ai, request, reviewer = reviewChanges) {
   if (!workOrder || !workOrder.changes.length) return null;
   const changes = diffChanges(diff);
   // Raw diff lines are repository JSON: read them as text (see readableJson).
@@ -13823,6 +13837,9 @@ async function verifyWork(workOrder, diff, ai, request) {
 
   for (const r of results) {
     if (!r.literal && !r.replaces) continue;
+    // Short labels can occur in unrelated sections on the same page. The
+    // request supplies their intended location, which a plain diff search loses.
+    if (request && r.literal && r.literal.length < 30) { r.how = "location review"; continue; }
     r.how = "exact text";
     // A swap has to show both halves: new text among the added lines and old
     // text among the removed ones. Checking only the new text would pass a
@@ -13841,7 +13858,7 @@ async function verifyWork(workOrder, diff, ai, request) {
   const judged = results.filter((r) => r.done === null);
   if (judged.length && changes.length) {
     let verdicts = [];
-    try { verdicts = await reviewChanges(judged, changes, ai, request); }
+    try { verdicts = await reviewer(judged, changes, ai, request); }
     catch (e) { console.warn("work check: review failed —", e.message); }
     const top = Math.min(changes.length, CHANGE_CAP);
     for (const r of judged) {
@@ -14148,6 +14165,12 @@ async function runEditJob(job) {
         tedItems = checklist.items.filter((i) => i.action === "do" && !i.result);
         for (const it of tedItems) for (const rel of it.files || []) tedExtra.add(rel);
         if (tedExtra.size) ({ manifest, source } = scanTheme());
+        // Capture the real page before deciding that repository text is already
+        // live. A successful GitOps release may preserve a WordPress-ahead page.
+        if (gitops && !localRepo) startBeforeSnapshots(job, P.liveUrl, tedItems);
+        const liveBefore = BEFORE_SNAPSHOTS.has(job.draftId)
+          ? await BEFORE_SNAPSHOTS.get(job.draftId) : new Map();
+        const liveFor = (it) => liveBefore.get(tedItemUrls(P.liveUrl, [it])[0]);
         // "Change X to Y" is only safe when X is there. On NUVO (TED 74635) the
         // heading the sender saw was not in the site's files at all, and the
         // planner changed a DIFFERENT heading to the new wording instead — the
@@ -14161,6 +14184,20 @@ async function runEditJob(job) {
           // sat between <span>s, behind "&amp;" and around a link, and four of
           // five items were reported "not on the page" while they were.
           if (!requestedOriginalPresent(it.replaces, it.literal, here)) {
+            const mine = source.filter((f) => it.files.includes(f.rel));
+            const snap = liveFor(it);
+            if (alreadyInPlace(it, here) || looseAlready(it, mine)) {
+              if (snap && (alreadyInPlace(it, here, snap) || looseAlready(it, mine, snap))) {
+                it.result = { status: "already", note: ALREADY_NOTE(it) };
+                continue;
+              }
+              if (gitLiveDrift(it, here, snap)) {
+                it.result = { status: "not_done", how: "preflight", note: "The requested wording is in Git, but the live page still has the old wording. The WordPress deployment needs investigation before another edit." };
+                const drift = new Error(it.result.note);
+                drift.code = "GIT_LIVE_DRIFT";
+                throw drift;
+              }
+            }
             it.result = { status: "not_done", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""} in this site's files, so nothing was changed for it. The page may show a different site's content, or the wording may differ.` };
           }
         }
@@ -14168,12 +14205,21 @@ async function runEditJob(job) {
           if (it.result || !it.files) continue;
           const mine = source.filter((f) => it.files.includes(f.rel));
           const here = mine.map((f) => f.content).join("\n");
-          if (alreadyInPlace(it, here) || looseAlready(it, mine)) it.result = { status: "already", note: ALREADY_NOTE(it) };
+          if (alreadyInPlace(it, here) || looseAlready(it, mine)) {
+            const snap = liveFor(it);
+            if (gitops && !localRepo && browserCheckOn() && !snap) {
+              it.result = { status: "unsure", note: "The wording is in Git, but the live page could not be checked; it was not claimed as complete." };
+            } else if (alreadyInPlace(it, here, snap) || looseAlready(it, mine, snap)) {
+              it.result = { status: "already", note: ALREADY_NOTE(it) };
+            } else {
+              it.result = { status: "not_done", how: "preflight", note: "The wording is in Git but is not on the live page. The WordPress deployment needs investigation before another edit." };
+              const drift = new Error(it.result.note);
+              drift.code = "GIT_LIVE_DRIFT";
+              throw drift;
+            }
+          }
         }
         tedItems = tedItems.filter((i) => !i.result);
-        // The pages as they are now, read in the browser while the edit is made:
-        // the after-deploy check compares against this (lib/browser/verify.js).
-        if (gitops && !localRepo) startBeforeSnapshots(job, P.liveUrl, tedItems);
         workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
@@ -14193,6 +14239,7 @@ async function runEditJob(job) {
           return;
         }
       } catch (e) {
+        if (e && e.code === "GIT_LIVE_DRIFT") throw e;
         // The old one-pass reading is still there underneath. A model that is
         // down must cost the run its checklist, not the run itself.
         console.warn(`edit job ${job.draftId}: understanding failed, using the one-pass reading —`, e.message);
@@ -14730,6 +14777,11 @@ async function runEditJob(job) {
       jobStep(job, 6, "running", "Checking each change on the live pages…");
       try { await tedVisualCheck(job); }
       catch (e) { console.warn(`edit job ${job.draftId}: page check failed —`, e.message); job.tedVisualError = String(e.message).slice(0, 160); }
+      const liveMisses = liveVerificationMisses(job.tedChecklist.items);
+      if (liveMisses.length) {
+        job.liveVerificationFailed = liveMisses.map((it) => it.title);
+        throw new Error(`${liveMisses.length} requested change(s) are still missing from the live page after WordPress reported deployment: ${job.liveVerificationFailed.join("; ")}`);
+      }
     }
     jobStep(job, 6, "done", gitops ? `Done — deployed to the ${base} site` : "Done — change is live on merge/deploy");
     await postEditPrComment(job);
@@ -14770,16 +14822,11 @@ async function runEditJob(job) {
       job.error = e.message; job.status = "error";
       if (job.steps[job.currentStep] && job.steps[job.currentStep].status === "running") { job.steps[job.currentStep].status = "error"; job.steps[job.currentStep].detail = String(e.message).slice(0, 240); }
       console.error(`edit job ${job.draftId} failed:`, e.message);
-      queueEmailReply(job, [
-        "I could not complete this change.",
-        "",
-        String(e.message).slice(0, 300),
-        "",
-        "Nothing was changed on the live site. A developer will need to take a look.",
-      ].join("\n"));
+      const failure = editFailureCopy(job, String(e.message).slice(0, 300));
+      queueEmailReply(job, failure + "\n\nA developer will need to take a look.");
       // A request logged in TED with no outcome reads as still in progress, so
       // failures are reported there too. No screenshot — nothing changed.
-      tedPostOutcome(job, { ok: false, detail: String(e.message).slice(0, 300) + "\n\nNothing was changed on the live site." });
+      tedPostOutcome(job, { ok: false, detail: failure });
       notify(`❌ Edit failed for *${job.businessName}*: ${e.message}`);
     }
   } finally {
@@ -31925,7 +31972,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,

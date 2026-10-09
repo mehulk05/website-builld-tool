@@ -97,6 +97,20 @@ const tedOpts = (written, item) => ({
     const v = await S.verifyWork(order("Please wear scrubs and comfortable shoes.", "Please wear scrubs and comfortable, closed-toe shoes."), diff, {}, "");
     assert.strictEqual(v.results[0].done, true, JSON.stringify(v.results[0]));
   });
+  await t("a short label changed in a testimonial is not confirmed as a wellness service rename", async () => {
+    const diff = [
+      "diff --git a/resources/pages/home/elementor.json b/resources/pages/home/elementor.json",
+      "--- a/resources/pages/home/elementor.json",
+      "+++ b/resources/pages/home/elementor.json",
+      "@@ -1,1 +1,1 @@",
+      '-  "editor": "Special shoutout for Vitamin Injections"',
+      '+  "editor": "Special shoutout for Vitamin Therapy"',
+    ].join("\n");
+    const wo = { changes: [{ what: "Rename Vitamin Injections to Vitamin Therapy", where: "/", replaces: "Vitamin Injections", literal: "Vitamin Therapy" }] };
+    const reviewer = async () => [{ n: 1, done: false, lines: [] }];
+    const v = await S.verifyWork(wo, diff, {}, "Change Vitamin Injections to Vitamin Therapy on wellness", reviewer);
+    assert.strictEqual(v.results[0].done, false, JSON.stringify(v.results[0]));
+  });
 
   console.log("pages a picture can come from");
   const pages = [

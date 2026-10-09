@@ -92,6 +92,32 @@ t("a different price, a short value, or old words still there are not", () => {
   assert.strictEqual(S.alreadyInPlace({ ...asked, literal: "" }, sandpoint), false);
 });
 
+const liveSnap = (text) => ({ views: { desktop: { elements: [
+  { id: "heading", text, visible: true, fold: false, doc: { type: "wp-page" } },
+] } } });
+t("Git-only wording is not already in place when the live page still has the old wording", () => {
+  const it = { ...asked, replaces: "Old sentence", literal: asked.literal };
+  assert.strictEqual(S.alreadyInPlace(it, sandpoint, liveSnap("Old sentence")), false);
+});
+t("Git/live drift is identified before a rerun can silently skip the request", () => {
+  const it = { replaces: "Old sentence", literal: "New sentence", pages: ["/"] };
+  assert.strictEqual(S.gitLiveDrift(it, '{"title":"New sentence"}', liveSnap("Old sentence")), true);
+  assert.strictEqual(S.gitLiveDrift(it, '{"title":"Old sentence"}', liveSnap("Old sentence")), false);
+});
+t("a merged PR with missing live items is classified separately from a diff miss", () => {
+  const rows = [
+    { title: "Heading", result: { status: "not_done", how: "browser" } },
+    { title: "Style", result: { status: "not_done", how: "reviewed" } },
+  ];
+  assert.deepStrictEqual(S.liveVerificationMisses(rows).map((i) => i.title), ["Heading"]);
+});
+t("a merged-but-missing edit never tells the requester nothing changed", () => {
+  const copy = S.editFailureCopy({ deployedSha: "af6bdb75", baseBranch: "beta" }, "Heading is missing");
+  assert.match(copy, /merged into beta/i);
+  assert.match(copy, /Heading is missing/);
+  assert.doesNotMatch(copy, /Nothing was changed on the live site/i);
+});
+
 console.log("\n3. the plan says what cannot be done as asked");
 
 const checklist = { items: [

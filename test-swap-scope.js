@@ -210,6 +210,12 @@ t("a failed run has nothing to undo and offers no link", () => {
   assert.doesNotMatch(text, /Undo this change/);
 });
 
+t("a PR merged before live verification failed still offers a safe undo link", () => {
+  const text = S.tedOutcomeComment(shipped({ deployedSha: "af6bdb75" }), { ok: false, detail: "live page still has old text" });
+  assert.ok(undoFrom(text), "the merged PR must remain reversible from TED");
+  assert.match(text, /live page still has old text/);
+});
+
 t("a run with no pull request offers no link", () => {
   const text = S.tedOutcomeComment(shipped({ prUrl: "" }), { ok: true, detail: "done" });
   assert.doesNotMatch(text, /Undo this change/);
