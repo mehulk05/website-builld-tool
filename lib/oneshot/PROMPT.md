@@ -72,6 +72,14 @@ The header menu and the footer are built ONCE, complete, so later pages never ch
   button (right, `hide_mobile`) — all three children of the same container with `flex_direction` "row" on
   desktop, tablet and mobile and `flex_wrap` "nowrap". Never the menu on a row of its own under the logo:
   on tablet/phone the nav-menu collapses to its burger, which stays on the logo's row.
+- The header fits a 1280px laptop. The nav-menu only collapses to its burger below 1025px ("dropdown":
+  "tablet"), so from 1025px up every top-level item, the logo and the button share one row — NUVO's 11 top
+  items + "Book a consultation" made tedtest scroll sideways by 145px at 1280 and 59px at 1366 (2026-10-09).
+  At most 6 top-level items: move the rest under a dropdown parent (e.g. treatments under "Services", the
+  practice's pages under "About"). Keep the button label to 2–3 words ("Book now"), the menu at 14–15px with
+  item padding ≤ 14px. The HTML mockup's `<header>` has exactly the same top-level items as `menu.json`, the
+  same label lengths, font size and padding, so the check measures the real header. Done when check.cjs
+  reports no header overflow at 1280px and 1366px.
 - Logo in the header: an `image` widget linking to `/`. Footer links: `icon-list` or text widgets, not html.
 - Write the whole menu to `{{WORK}}/build/menu.json`:
   `[{"label","href","live","external":bool,"built":bool,"children":[…]}]` — href is the link on this site,
@@ -144,8 +152,8 @@ Run the check once, fix EVERY reported problem in one pass (script or content), 
 Only if something still fails, fix that and run it a third time.
 
 `"{{NODE}}" {{WORK}}/check.cjs` — for every page it lints the Elementor document (problems, native share)
-and renders the HTML at 1280px and 375px (FAQ answers count as copy even when the accordion is closed): it prints broken images, stretched images, half-empty card
-rows and horizontal overflow, and writes screenshots to `{{WORK}}/out/shots/`. Open the screenshots
+and renders the HTML at 1280px, 1366px and 375px (FAQ answers count as copy even when the accordion is closed): it prints broken images, stretched images, half-empty card
+rows, horizontal overflow and a header wider than the window (or with other top-level items than menu.json), and writes screenshots to `{{WORK}}/out/shots/`. Open the screenshots
 with Read and judge the design against the reference. Done when every page has 0 lint problems,
 ≥ 95% native widgets, 0 broken/stretched images, no half-empty rows, no overflow.
 
