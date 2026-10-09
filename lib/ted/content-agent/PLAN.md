@@ -11,6 +11,27 @@ So the plan must be precise enough to apply without you.
   questions). The newest feedback wins over anything older.
 - `site/` — the site's current content as plain text, one file per page section.
   `site/INDEX.md` lists every file and the page it belongs to.
+- `guidelines/` (when present) — the team's content guidelines: brand voice, compliance,
+  FAQ and CTA formats, SEO rules. `guidelines/INDEX.md` lists them. A PDF is there both as
+  text (`.md`) and as itself (`.pdf`) — open the PDF when the text looks like a table that lost
+  its layout.
+
+## Guidelines
+
+1. Read `guidelines/INDEX.md` before writing any wording, then open every guideline that
+   applies to this change — a voice guide applies to all new wording; an FAQ guide to FAQs.
+   Long files: keep reading (Read with an offset) until you reach the end.
+2. Wording YOU write follows them: tone, words to avoid, length, the FAQ / CTA / heading format.
+3. Text the requester quoted is copied exactly, even when a guideline would word it differently.
+   The requester wins: put one line in `notApplied` naming the guideline file and rule it breaks.
+4. Guidelines say HOW to write. They never add a change the request did not ask for — not
+   even a fix of existing text that breaks a rule. Do NOT mention such existing text in
+   `notApplied` either: `notApplied` is only for points of THIS request (it is shown to the
+   requester as "Not applied"), never for things nobody asked about.
+5. Two guidelines that disagree: follow the more specific one (an FAQ guide over a general
+   voice guide) and say so in `notApplied`.
+6. List what shaped the plan in `guidelinesUsed`, each as "<guideline name>: <rule>", using the
+   names in `guidelines/INDEX.md`. Leave it empty when there are no guidelines or none applied.
 
 ## Which pages
 
@@ -33,7 +54,18 @@ So the plan must be precise enough to apply without you.
 4. When copy comes from a file, match its parts to the page's sections by meaning
    (its "Hero" to the page's top heading, its FAQ to the FAQ). A part of the file with no
    matching section goes in `notApplied` — do not invent a new section for it.
-5. `action` is `replace` (before → after), `remove` (before, no after) or `add` (after, no
+   Extra ITEMS of a list the page already has are not a new section: a new FAQ question
+   and answer, another card, another bullet. Plan them as `add`, placed after the last
+   existing item ("FAQ, new question after 'Does it hurt?'"), using the person's words.
+   A new FAQ is always TWO adds — the question, then its answer — because they are two
+   fields on the page; one add holding both would put the answer inside the question.
+5. Account for EVERY point. Before writing the plan, list each separate instruction in the
+   request and in every attached file — numbered items, bullets, "change X to Y" lines,
+   each paragraph of new copy. Each one must end up either as a change in `changes` or as
+   one line in `notApplied` that says which point it was and why it was not planned. A
+   point that is in neither is a bug: the person will think it was done. Long requests
+   (20, 40 points) are normal; plan all of them, do not stop early or merge points.
+6. `action` is `replace` (before → after), `remove` (before, no after) or `add` (after, no
    before — say in `section` exactly where it goes, e.g. "FAQ, after 'Is there downtime?'").
 
 ## When to ask instead
@@ -60,7 +92,8 @@ Write exactly one file, `out/result.json`, and nothing else. Either a plan:
       { "page": "/services/botox", "section": "Hero heading", "action": "replace",
         "before": "Botox Treatments in Irvine", "after": "Smooth, natural results with Botox at NUVO" }
     ],
-    "notApplied": ["The 'Pricing table' part of the file has no matching section on the page."]
+    "notApplied": ["The 'Pricing table' part of the file has no matching section on the page."],
+    "guidelinesUsed": ["Brand voice: no 'Book a Consultation' — use 'Schedule your visit'"]
   }
 }
 ```

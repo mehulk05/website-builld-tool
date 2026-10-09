@@ -317,6 +317,18 @@ function agentCard(j) {
   const pages = (Array.isArray(w.pageUrls) ? w.pageUrls : []).map((u) => String(u).replace(/^https?:\/\/[^/]+/i, "") || "/");
   const changes = (plan && plan.changes) || [];
   const notes = (plan && plan.notApplied) || [];
+  // Which content guidelines the planner had and which rules it says shaped the wording.
+  const gUsed = (plan && Array.isArray(plan.guidelinesUsed) && plan.guidelinesUsed) || [];
+  const gNote = (plan && plan.guidelinesNote) || (j.guidelines && j.guidelines.note) || "";
+  const gGiven = (j.guidelines && Array.isArray(j.guidelines.given) && j.guidelines.given) || [];
+  const gMissing = (j.guidelines && Array.isArray(j.guidelines.missing) && j.guidelines.missing) || [];
+  const guides = gUsed.length || gNote || gGiven.length || gMissing.length ? `<div class="ag-notes ag-guides">
+      <b>Content guidelines</b>
+      ${gUsed.length ? `<ul>${gUsed.map((u) => `<li>${esc(asText(u))}</li>`).join("")}</ul>` : `<p class="ag-muted">${gGiven.length ? "None of them applied to this change." : ""}</p>`}
+      ${gGiven.length ? `<p class="ag-muted">Given to the AI: ${gGiven.map((g) => esc(g)).join(" · ")}</p>` : ""}
+      ${gMissing.length ? `<p class="ag-muted">Not available: ${gMissing.map((m) => `${esc(m.name)} (${esc(m.reason)})`).join("; ")}</p>` : ""}
+      ${gNote ? `<p class="ag-warn">${esc(gNote)}</p>` : ""}
+    </div>` : "";
   const row = (c) => {
     const before = asText(c.before), after = asText(c.after);
     if (before && before === after) {
@@ -349,7 +361,8 @@ function agentCard(j) {
       ${plan.summary ? `<p class="ag-sum">${esc(asText(plan.summary))}</p>` : ""}
       ${changes.length ? `<ul class="ag-chgs">${changes.map(row).join("")}</ul>` : ""}
       ${notes.length ? `<div class="ag-notes"><b>Not changed — the agent's notes</b><ul>${notes.map((n) => `<li>${esc(asText(n))}</li>`).join("")}</ul></div>` : ""}
-    </div>` : ""}
+      ${guides}
+    </div>` : guides}
   </div>`;
 }
 

@@ -188,8 +188,20 @@ function setSetting(el, key, value) {
   if (parts.length === 1) { el.settings[key] = value; return true; }
   const [head, idx, sub] = parts;
   const arr = el.settings[head];
-  if (!Array.isArray(arr) || !arr[Number(idx)] || typeof arr[Number(idx)] !== "object") return false;
-  arr[Number(idx)][sub] = value;
+  const i = Number(idx);
+  if (!Array.isArray(arr) || !Number.isInteger(i) || i < 0) return false;
+  // A NEW row: the next index of a list that already has rows (an FAQ accordion,
+  // tabs, an icon list). It copies the last row, so it looks like its siblings,
+  // and takes the new wording. Adding an FAQ used to have no way in at all: an
+  // unknown index was refused and the extra question was dropped.
+  if (i === arr.length && arr.length > 0 && arr[arr.length - 1] && typeof arr[arr.length - 1] === "object") {
+    const row = JSON.parse(JSON.stringify(arr[arr.length - 1]));
+    if ("_id" in row) row._id = newId();
+    for (const k of ITEM_TEXT_KEYS) if (k !== sub && typeof row[k] === "string") row[k] = "";
+    arr.push(row);
+  }
+  if (!arr[i] || typeof arr[i] !== "object") return false;
+  arr[i][sub] = value;
   return true;
 }
 function findById(elements, id) {
@@ -227,6 +239,7 @@ function applyDoc(doc, text) {
   // after-deploy browser check (lib/browser/verify.js).
   const report = { updated: 0, added: 0, unchanged: 0, unknown: [], duplicated: [], changedIds: [] };
   const inserts = [];
+  const origLen = new Map();   // "<id>\0<list>" -> row count before this edit
   let lastTopIndex = -1;
 
   MARK_RE.lastIndex = 0;
@@ -235,7 +248,24 @@ function applyDoc(doc, text) {
     const id = m[1], key = m[2], raw = m[3];
     if (id === "new") { inserts.push({ afterTopIndex: lastTopIndex, html: raw.trim() }); report.added++; continue; }
     const hit = known.get(`${id}\u0000${key}`);
-    if (!hit) { report.unknown.push(`${id} ${key}`); continue; }
+    if (!hit) {
+      // A new row of an existing list (see setSetting): written, not refused.
+      // Only rows past the list's original end, and only text fields: an existing
+      // row's unknown key is still refused, so no hidden setting can be written.
+      const row = /^([A-Za-z0-9_]+)\.(\d+)\.([A-Za-z0-9_]+)$/.exec(key);
+      const el = row && ITEM_TEXT_KEYS.includes(row[3]) && findById(doc.elements, id);
+      const listKey = row && `${id}\u0000${row[1]}`;
+      if (el && el.settings && Array.isArray(el.settings[row[1]]) && !origLen.has(listKey)) origLen.set(listKey, el.settings[row[1]].length);
+      if (el && el.settings && Array.isArray(el.settings[row[1]]) && Number(row[2]) >= origLen.get(listKey)
+          && !seen.has(`${id}\u0000${key}`) && setSetting(el, key, raw.trim())) {
+        seen.add(`${id}\u0000${key}`);
+        report.updated++;
+        if (!report.changedIds.includes(id)) report.changedIds.push(id);
+        continue;
+      }
+      report.unknown.push(`${id} ${key}`);
+      continue;
+    }
     if (seen.has(`${id}\u0000${key}`)) { report.duplicated.push(`${id} ${key}`); continue; }
     seen.add(`${id}\u0000${key}`);
     lastTopIndex = hit.topIndex;
@@ -729,18 +759,29 @@ function expandResources(root, opts) {
     source.push({ rel, content });
   };
 
+  // A page the request names by its path ("/laser-hair-removal/") is read before
+  // anything else. Alphabetical order used to spend the budget on ~40 clone pages
+  // (b1-*, d3-*, dsk-*) first, so on NUVO the one page asked about was "listed, not
+  // read": the planner could not edit it and a text swap went to /botox-and-dysport.
+  const pathSlugs = new Set((String(O.prompt || "").toLowerCase().match(/\/[a-z0-9-]+(?=\/|\b)/g) || []).map((s) => s.slice(1)));
+  const seen = new Set();
+  const addDir = (tdir, slug) => {
+    const abs = path.join(res, tdir, slug);
+    if (seen.has(abs) || !fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) return;
+    seen.add(abs);
+    for (const f of fs.readdirSync(abs)) {
+      for (const sel of selectorsFor(f)) add(`resources/${tdir}/${slug}/${f}${SEP}${sel}`);
+    }
+  };
+  for (const t of TIERS) for (const slug of pathSlugs) addDir(t.dir, slug);
   for (const t of TIERS) {
     const dir = path.join(res, t.dir);
     if (!fs.existsSync(dir)) continue;
     for (const slug of fs.readdirSync(dir)) {
-      const abs = path.join(dir, slug);
-      if (!fs.statSync(abs).isDirectory()) continue;
       // A resource the request names by slug is always read, whatever its tier.
       const named = terms.some((w) => slug.includes(w));
       if (!t.always && !named) continue;
-      for (const f of fs.readdirSync(abs)) {
-        for (const sel of selectorsFor(f)) add(`resources/${t.dir}/${slug}/${f}${SEP}${sel}`);
-      }
+      addDir(t.dir, slug);
     }
   }
   for (const pair of [["site.json", ["blogname", "blogdescription"]], ["menus.json", ["doc"]]]) {

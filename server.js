@@ -557,8 +557,18 @@ const isOllamaModel = (m) => OLLAMA_MODELS.some((x) => x.id === m);
 // waiting for response HEADERS after five; a stream sends them at once.
 const OLLAMA_MIN_TOKENS = Number(process.env.OLLAMA_MIN_TOKENS || 32000);
 const OLLAMA_MIN_TIMEOUT_MS = Number(process.env.OLLAMA_MIN_TIMEOUT_MS || 300000);
+// Our own content writer model (self-hosted, OpenAI-compatible). When it is configured it is
+// the Content Agent's own-agent step; it has a small window, so its token ceiling is capped.
+const WRITER_LLM = {
+  baseUrl: (process.env.WRITER_LLM_BASE_URL || "").replace(/\/+$/, ""),
+  apiKey: process.env.WRITER_LLM_API_KEY || "",
+  model: process.env.WRITER_LLM_MODEL || "",
+  maxTokens: Number(process.env.WRITER_LLM_MAX_TOKENS || 4096),
+};
+const writerConfigured = () => !!(WRITER_LLM.baseUrl && WRITER_LLM.apiKey && WRITER_LLM.model);
 async function ollamaCall(parts, opts = {}) {
-  if (!OLLAMA_API_KEY) throw new Error("OLLAMA_API_KEY is not set");
+  const apiKey = opts.apiKey || OLLAMA_API_KEY;
+  if (!apiKey) throw new Error("OLLAMA_API_KEY is not set");
   const hasImages = parts.some((p) => p.inlineData);
   const content = hasImages
     ? parts.map((p) => p.inlineData
@@ -578,7 +588,7 @@ async function ollamaCall(parts, opts = {}) {
     // A floor of 32K, whatever the caller asked for: Kimi K3 reasoned for
     // 20-30K tokens before answering on a real TED task, and a ceiling below
     // that returns an empty answer rather than an error.
-    max_tokens: Math.max(opts.maxOutputTokens ?? 8000, OLLAMA_MIN_TOKENS),
+    max_tokens: opts.maxTokensCap || Math.max(opts.maxOutputTokens ?? 8000, OLLAMA_MIN_TOKENS),
     stream: true,
   };
   if (opts.json) body.response_format = { type: "json_object" };
@@ -587,9 +597,9 @@ async function ollamaCall(parts, opts = {}) {
   // These are large models; the Gemini-sized timeouts are not enough.
   const timer = setTimeout(() => ctl.abort(), Math.max(opts.timeoutMs || 0, OLLAMA_MIN_TIMEOUT_MS));
   try {
-    const r = await fetch("https://ollama.com/v1/chat/completions", {
+    const r = await fetch(`${opts.baseUrl || "https://ollama.com/v1"}/chat/completions`, {
       method: "POST", signal: ctl.signal,
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${OLLAMA_API_KEY}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(body),
     });
     if (!r.ok) {
@@ -677,8 +687,30 @@ async function aiCall(parts, opts = {}) {
       served("claude");
       return txt;
     } catch (e) {
-      console.warn("claude failed — falling back to Gemini:", e.message);
-      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, "Gemini");
+      console.warn("claude failed — falling back:", e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, opts.ownAgentFallback ? (writerConfigured() ? WRITER_LLM.model : TED_EDIT_MODEL) : "Gemini");
+    }
+  }
+  // Content Agent work tries our own model before Gemini: Gemini is the last resort there,
+  // not the next step (its 429s failed whole requests on Oct 6-7).
+  if (opts.ownAgentFallback && writerConfigured()) {
+    try {
+      const txt = await ollamaCall(parts, { ...opts, model: WRITER_LLM.model, baseUrl: WRITER_LLM.baseUrl,
+        apiKey: WRITER_LLM.apiKey, maxTokensCap: WRITER_LLM.maxTokens });
+      served(WRITER_LLM.model);
+      return txt;
+    } catch (e) {
+      console.warn(`${WRITER_LLM.model} failed — falling back to Gemini:`, e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback(WRITER_LLM.model, e.message, "Gemini");
+    }
+  } else if (opts.ownAgentFallback && isOllamaModel(TED_EDIT_MODEL)) {
+    try {
+      const txt = await ollamaCall(parts, { ...opts, model: TED_EDIT_MODEL });
+      served(TED_EDIT_MODEL);
+      return txt;
+    } catch (e) {
+      console.warn(`${TED_EDIT_MODEL} failed — falling back to Gemini:`, e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback(TED_EDIT_MODEL, e.message, "Gemini");
     }
   }
   const txt = await geminiCall(parts, opts);
@@ -5568,6 +5600,25 @@ const TED_PARENT_TITLE_RE = /manage.*beta\s*site.*revision/i;
 // normalisation the pre-release webhook uses on the way in.
 const tedNorm = (s) => String(s || "").toLowerCase().replace(/\(.*?\)/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 
+/**
+ * An authenticated GET on TED that returns the raw body. Unlike tedFetchJson it
+ * does not throw on an HTTP status: the Content Agent's guideline download needs
+ * to tell "switched off" (404) from "no text" (422). It still refuses TED's web
+ * app, which answers 200 for a route the token may not use.
+ */
+async function tedFetchRaw(path) {
+  const headers = {};
+  if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
+  else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 60000);
+  try {
+    const r = await fetch(`${TED_BASE}${path}`, { headers, signal: ctl.signal });
+    if (/html/i.test(r.headers.get("content-type") || "")) throw new Error("got the TED web app, not the API (route missing or not permitted)");
+    return { status: r.status, body: Buffer.from(await r.arrayBuffer()) };
+  } finally { clearTimeout(timer); }
+}
+
 async function tedFetchJson(path, init) {
   const headers = { accept: "application/json", ...(init && init.headers) };
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
@@ -10093,12 +10144,14 @@ async function runRestyleShip(job) {
     const push = await localApi("/api/push-wordpress", {
       format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, pages, pagesOnly: true,
     }, 15 * 60 * 1000);
-    if (push.noChanges) { jobStep(job, STEP, "done", "No changes"); }
+    const kept = keptRevisedNote(job, push);
+    if (push.noChanges) { jobStep(job, STEP, "done", kept || "No changes"); }
     else {
       job.prUrl = push.prUrl; job.repo = src.repo; job.liveUrl = src.liveUrl;
       const base = push.baseBranch || await resolveDeployBranch(src.repo);
       await localApi("/api/pr-merge", { prUrl: push.prUrl });
       await awaitRevisionDeploy(job, STEP, src.liveUrl, base);
+      if (kept) jobStep(job, STEP, "done", kept);
     }
     job.status = "done";
     unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
@@ -10109,6 +10162,23 @@ async function runRestyleShip(job) {
   job.finishedAt = new Date().toISOString();
   saveJobs();
   if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
+}
+
+/**
+ * push-wordpress keeps a page the team revised since the last generated push
+ * (lib/gitops/revised-pages.js) rather than regenerating over it. A job that
+ * pushed pages has to say so: otherwise a restyle or a designer edit of such a
+ * page is dropped while the job reports "done" or "no changes".
+ * @returns {string|null} the sentence to show, or null when nothing was kept
+ */
+function keptRevisedNote(job, push) {
+  const kept = Array.isArray(push && push.skippedRevised) ? push.skippedRevised : [];
+  if (!kept.length) return null;
+  const slugs = kept.map((x) => x.slug).join(", ");
+  const note = `Kept the team's revisions on: ${slugs} - not replaced. Re-run with "overwrite revised pages" to replace them.`;
+  job.keptRevised = kept;
+  job.agentWarnings = [...(job.agentWarnings || []), note];
+  return note;
 }
 
 // ---- Blog migration (lib/blog/migrate.js) ----------------------------------------------------
@@ -10383,6 +10453,7 @@ async function designAgentFetchText(url) {
 let CONTENT_AGENT = null;
 function contentAgent() {
   return CONTENT_AGENT ||= createContentAgent({
+    tedFetchRaw,
     tedBase: TED_BASE, tedFetchJson,
     resolveSite: async (clientId, clientName) => {
       let site = null;
@@ -10707,13 +10778,14 @@ async function runEnhancementJob(job) {
       files: Array.isArray(push.committedFiles) ? push.committedFiles : [],
       noChanges: !!push.noChanges, at: new Date().toISOString(),
     };
+    const kept = keptRevisedNote(job, push);
     saveJobs();
 
     // Byte-identical output is a SUCCESS, not a failure: the repo, and the live
     // site, already hold exactly these pages. There is no PR to merge and no
     // deployment to wait for, so both steps say so and the audit still runs.
     if (push.noChanges || !job.prUrl) {
-      jobStep(job, 4, "done", "No changes — the site already matches this artifact");
+      jobStep(job, 4, "done", kept || "No changes — the site already matches this artifact");
       jobStep(job, 5, "done", "Nothing to merge");
       jobStep(job, 6, "done", "Nothing to deploy — already live");
     } else {
@@ -12713,8 +12785,14 @@ async function runJob(job) {
       siteZip: push.siteZip || null,
       files: Array.isArray(push.committedFiles) ? push.committedFiles : [],
       noChanges: !!push.noChanges,
+      keptRevised: Array.isArray(push.skippedRevised) ? push.skippedRevised : [],
       at: new Date().toISOString(),
     };
+    // Pages the team revised since the last push were left as they are, not regenerated.
+    if (job.pushed.keptRevised.length) {
+      const kept = job.pushed.keptRevised.map((x) => x.slug).join(", ");
+      job.agentWarnings = [...(job.agentWarnings || []), `Kept the team's revisions on: ${kept} - these pages were not regenerated. Re-run with "overwrite revised pages" to replace them.`];
+    }
     saveJobs();
     const slug = ((push.themePath || "").match(/g99-([a-z0-9-]+)\//) || [])[1] || "";
     job.themeSlug = slug;
@@ -12905,6 +12983,7 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - A path ending "::css" is that page's stylesheet, only for a rule no Style setting can express. Never use it to make one item of a "ONE style for every item" widget look different, or to work around a setting ::style does not have.
 - "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link, in menu order — its header says how to rename, relink, remove ([[REMOVE]]), add, or MOVE an item (move its line: the order of the lines is the menu's order).
 - To ADD a section to a page, insert one new block using the literal id "new" and key "html", positioned after the block it should follow.
+- To ADD an item to a list that already has rows (an FAQ/accordion, tabs, an icon list), add blocks for the NEXT row number with the same keys the existing rows use, right after the last row - e.g. after <!--G99 a1b2c3 faq.2.title--> and faq.2.content, add <!--G99 a1b2c3 faq.3.title-->new question<!--/G99 a1b2c3--> and <!--G99 a1b2c3 faq.3.content-->new answer<!--/G99 a1b2c3-->. The new row copies the last row's look. This is the one marker you may create; never renumber or remove existing rows.
 - A path ending "::images" is every picture on a page — image widgets, section backgrounds, image boxes, slider and gallery items — with the file each shows, pictures on related pages it may borrow, and ATTACHED PHOTOS the sender asked to publish. Use it — never ::doc — to swap a picture, reuse one from another page or the media library, exchange two, publish an attached photo (with a lowercase-hyphen name and real alt text), or keep heads in view (POSITION top). Return the view with IMAGE / SWAP commands added at the end, exactly as its header shows. Never place a screenshot or a picture from a link.
 - A path ending "::links" is every link on a page (and every button, image or card that could have one) with where it goes; "resources/site.json::links" is the same for the WHOLE SITE, grouped by target. Use them — never ::doc — to change where something points, make an image or card clickable, open in the same or a new tab, remove a link, turn words in a paragraph into a link, or re-point every link to one target at once ("all Book Now buttons" → the site-wide view, one RELINK command). You do not rewrite the list: return the view with LINK / UNLINK / TAB / RELINK / LINK WORDS commands added at the end, exactly as its header shows. Write this site's own pages as {{SITE_URL}}/<path>/.
 - A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
@@ -13712,6 +13791,12 @@ function literalPresent(literal, haystack) {
   const hay = norm(haystack), lit = norm(literal);
   if (!lit) return false;
   if (hay.includes(lit)) return true;
+  // The haystack is usually readableJson() text, which has its tags stripped, so a
+  // literal written as markup ("<p>Most patients…</p>", a new FAQ answer) never matched
+  // and a change that WAS made was reported as not made (NUVO replay, request #21).
+  // Compare words to words: strip the literal's tags the same way.
+  const litText = norm(String(literal).replace(/<[^>]+>/g, " "));
+  if (litText && litText !== lit && hay.includes(litText)) return true;
   const digits = (lit.match(/\d/g) || []).join("");
   if (digits.length >= 7 && (hay.match(/\d/g) || []).join("").includes(digits)) return true;
   const alnum = (s) => s.replace(/[^a-z0-9]/g, "");
@@ -13947,6 +14032,8 @@ async function runEditJob(job) {
     job.aiModel = AI_ROUTE.editModelFor(P, { isOllama: isOllamaModel, tedEditModel: TED_EDIT_MODEL, tedChecklistRun });
     const ai = {
       aiModel: job.aiModel,
+      // Content Agent changes: Claude, then our own model (Ollama), and Gemini only when both fail.
+      ownAgentFallback: P.source === "ted-content",
       // If the first provider fails the work still finishes on the other, but the job has
       // to say so — otherwise a model looks better than it was.
       onFallback: (model, why, to) => {
@@ -14142,9 +14229,21 @@ async function runEditJob(job) {
     const pageSlugs = [...new Set(source
       .map((f) => (f.rel.match(/^resources\/pages\/([^/]+)\//) || [])[1])
       .filter(Boolean))];
+    // Every page in the repository, not only the ones read into `source`: a page the
+    // request names but that was not read must still fence the swap in (NUVO replay
+    // #42: "/laser-hair-removal" fell through to unrestricted and "First changes" was
+    // swapped on /botox-and-dysport).
+    const repoSlugs = (() => { try { return fs.readdirSync(path.join(tmp, "resources/pages")); } catch { return []; } })();
     const scopeFor = (c) => {
       const where = String((c && c.where) || "").toLowerCase();
       if (!where) return null;
+      // A path names exactly one page ("/laser-hair-removal" is not "/d3-laser-hair-removal").
+      const pathSlug = (where.match(/(?:^|[\s,(])\/([a-z0-9-]+)\/?(?=$|[\s,)])/) || [])[1];
+      if (pathSlug && repoSlugs.includes(pathSlug)) {
+        const files = source.filter((f) => f.rel.startsWith(`resources/pages/${pathSlug}/`)).map((f) => f.rel);
+        if (!files.length) console.warn(`edit job ${job.draftId}: "${where}" names /${pathSlug}/, but none of its files were read — no blind swap for it`);
+        return files.length ? files : ["\u0000none"];
+      }
       let slug = pageSlugs.find((s) => where.includes(s) || where.includes(s.replace(/-/g, " ")));
       // "homepage", "home page" and "/" all mean the front page, which is not
       // named "homepage" in the tree.
@@ -16300,7 +16399,9 @@ async function pushServicePages(job, P, services, siteDir) {
     format: "gitops", skipRebind: true, githubRepo: parent.repo, liveUrl: parent.liveUrl,
     siteDir, pages, pagesOnly: true, answers: P.answers || {},
   }, 15 * 60 * 1000);
-  if (push.noChanges) return jobStep(job, STEP, "done", "No changes — the site already has these pages");
+  const kept = keptRevisedNote(job, push);
+  if (kept) mirrorToParent(job, "running", kept);
+  if (push.noChanges) return jobStep(job, STEP, "done", kept || "No changes — the site already has these pages");
   job.prUrl = push.prUrl; job.repo = parent.repo; job.liveUrl = parent.liveUrl;
   const base = push.baseBranch || await resolveDeployBranch(parent.repo);
   jobStep(job, STEP, "running", `Merging PR into ${base}…`);
@@ -31210,7 +31311,24 @@ const server = http.createServer(async (req, res) => {
               files: [...files.keys()], siteZip: zipDry || null,
               siteZipBytes: zipDry ? fs.statSync(path.join(outDir, zipDry)).size : 0 });
           }
-          for (const pslug of pages) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
+          // Revised since the last push (Content Agent / edit run / a person): keep the repo's
+          // page instead of regenerating over it. Only an explicit overwriteRevised replaces it.
+          let skippedRevised = [];
+          if (!body.overwriteRevised) {
+            const { findRevisedPages, githubLastSubject } = require("./lib/gitops/revised-pages");
+            const existing = pages.filter((pslug) => fs.existsSync(path.join(tmpG, "resources", "pages", pslug, "elementor.json")));
+            const { revised } = await findRevisedPages({
+              slugs: existing,
+              lastSubject: githubLastSubject({ repo, branch: baseG, token: await ghToken("write") }),
+            });
+            skippedRevised = revised;
+            for (const { slug: rslug } of revised) {
+              for (const rel of [...files.keys()]) if (rel.startsWith(`resources/pages/${rslug}/`)) files.delete(rel);
+            }
+            if (revised.length) console.log(`[gitops] ${repo}: kept revised page(s) ${revised.map((x) => `${x.slug} (${x.lastCommit})`).join("; ")}`);
+          }
+          const skippedSlugs = new Set(skippedRevised.map((x) => x.slug));
+          for (const pslug of pages) if (!skippedSlugs.has(pslug)) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
           if (!pagesOnly) writeArtifactMedia(tmpG);
 
@@ -31288,9 +31406,9 @@ const server = http.createServer(async (req, res) => {
           if (staged.code === 0) {
             fs.rmSync(tmpG, { recursive: true, force: true });
             console.log(`[gitops] ${repo}: no changes — repo already matches generated output`);
-            return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true, baseBranch: baseG });
+            return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true, baseBranch: baseG, skippedRevised });
           }
-          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${aG.business_name} generated pages (${pages.join(", ")})${zipRel ? " + site archive" : ""}"`, tmpG);
+          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${aG.business_name} generated pages (${pages.filter((x) => !skippedSlugs.has(x)).join(", ")})${zipRel ? " + site archive" : ""}${skippedRevised.length ? " - kept revised: " + skippedRevised.map((x) => x.slug).join(", ") : ""}"`, tmpG);
           if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-200));
           r = await runG(`git push -u origin "${branchG}"`, tmpG);
           if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
@@ -31312,7 +31430,7 @@ const server = http.createServer(async (req, res) => {
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size,
-            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG });
+            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });
