@@ -29005,6 +29005,37 @@ const server = http.createServer(async (req, res) => {
     // Build the next pages the beta is missing, from the latest scan, in the
     // client's current design. A button, never automatic: pages cost Claude time
     // and the monthly budget has run out five times in twelve days.
+    // TED onboarding flow "Trigger beta site build": retry the client's failed build. Like the resume
+    // above, the body only names the client; the build to retry is the one TED recorded, read back with
+    // our token, so a forged call cannot start a build TED did not ask for.
+    if (p === "/api/webhook/ted-build-retry" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set — cannot confirm the request with TED" });
+      const clientId = Number(body.tedClientId);
+      if (!Number.isInteger(clientId) || clientId <= 0) return json(res, 400, { error: "tedClientId is required" });
+      let ask;
+      try { ask = await tedFetchJson(`/api/onboarding-flow/build-retry/${clientId}`); }
+      catch (e) { return json(res, 403, { error: "could not confirm the retry with TED: " + e.message }); }
+      if (!ask || !ask.requested || !ask.jobId) return json(res, 409, { error: "TED has no retry request for this client" });
+      const report = (status, message) => tedFetchJson(`/api/onboarding-flow/build-retry/${clientId}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, message }) })
+        .catch((e) => console.warn(`ted-build-retry: could not report ${status} for client ${clientId}: ${e.message}`));
+      const jobId = String(ask.jobId);
+      const j = JOBS.get(jobId) || await HISTORY_DB.readJobRun(jobId).catch(() => null);
+      const refuse = async (code, error) => { await report("failed", error); return json(res, code, { error }); };
+      if (!j) return refuse(404, `build ${jobId} is not known to the build tool`);
+      if (j.type && j.type !== "build") return refuse(409, `job ${jobId} is a ${j.type} job, not a site build`);
+      const owner = String(j.tedClientId || (j.payload && j.payload.tedClientId) || "");
+      if (owner && owner !== String(clientId)) return refuse(409, `build ${jobId} belongs to another client`);
+      if (j.status !== "error") return refuse(409, `build ${jobId} is ${j.status || "unknown"}, not failed — nothing to retry`);
+      if (!j.payload || !j.payload.draftId) return refuse(409, `build ${jobId} has no stored request to run again`);
+      const nj = enqueueJob({ ...j.payload, source: "TED retry" + (ask.requestedBy ? " (" + ask.requestedBy + ")" : "") }).job;
+      console.log(`ted-build-retry: client ${clientId} retried build ${jobId} -> ${nj.draftId}`);
+      await report("accepted", `Build ${nj.draftId} queued`);
+      return json(res, 202, { ok: true, jobId: nj.draftId });
+    }
+
     if (p === "/api/build-pages/next" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
       const key = HISTORY_DB.clientKey(body.client || "");
@@ -29167,8 +29198,13 @@ const server = http.createServer(async (req, res) => {
       try {
         const work = await tedFetchJson(`/api/design-agent/requests/${requestId}/work`);
         const zip = (work.attachments || []).find((a) => /\.zip$/i.test(a.filename || "") || /zip/i.test(a.contentType || ""));
+        // TED's onboarding-flow Regenerate may send one HTML page or a Figma export (image / PDF) instead.
+        const file = zip ? null : (work.attachments || []).find((a) => /\.(html?|png|jpe?g|webp|pdf|md)$/i.test(a.filename || ""));
+        const mode = work.mode === "replica" || work.mode === "brand" ? work.mode : null;
+        const pagesWanted = Array.isArray(work.pages) ? work.pages.map(String).filter(Boolean) : null;
+        if (mode && !(zip || file)) return json(res, 409, { error: `request ${requestId} is a ${mode} regenerate without a design file` });
         // A prompt alone is enough ("make it red"); a zip is the usual case.
-        if (!zip && !String(work.instruction || "").trim()) return json(res, 409, { error: `request ${requestId} has neither a zip nor a prompt` });
+        if (!zip && !file && !String(work.instruction || "").trim()) return json(res, 409, { error: `request ${requestId} has neither a zip nor a prompt` });
         if (new URL(work.callbackUrl).origin !== new URL(TED_BASE).origin) return json(res, 409, { error: "callback is not on TED" });
         const site = await tedClientSite(work.clientId, work.clientName);
         const betaUrl = site.liveUrl || "";
@@ -29178,6 +29214,9 @@ const server = http.createServer(async (req, res) => {
           clientKey: HISTORY_DB.clientKey(betaUrl), betaUrl, repo: site.githubRepo || "",
           businessName: work.clientName || site.businessName, source: "ted",
           mockupZipBase64: zip ? zip.base64 : "", instruction: work.instruction || "", requestedBy: work.requestedBy || "TED",
+          mockupFile: file ? { name: file.filename, base64: file.base64 } : undefined,
+          mode: mode || undefined, pages: pagesWanted && pagesWanted.length ? pagesWanted : undefined,
+          replicaOf: mode === "replica" && work.replicaOf ? String(work.replicaOf) : undefined,
           ted: { requestId, taskId: work.taskId, callbackUrl: work.callbackUrl },
         });
         JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
