@@ -47,6 +47,25 @@ The header menu and the footer are built ONCE, complete, so later pages never ch
 - Footer: logo + one-line description, a column with every treatment, a column with the key pages, and the
   contact details. Same links as the menu.
 - The services landing page shows a card for EVERY service in the list above (built now or later).
+- In Elementor the header and footer become the site's Theme Builder templates, so in every page's
+  `elementor.json` they are exactly two top-level containers, identical on every page: the FIRST element
+  with `"_title": "Site header"` and the LAST with `"_title": "Site footer"`. Put any page-wide CSS in
+  `document_settings.custom_css`, never in an element between them.
+- The header's menu is Elementor Pro's Nav Menu widget fed by a WordPress menu made from `menu.json` — never
+  links in an html widget, never a hand-made list of buttons:
+  `{"elType":"widget","widgetType":"nav-menu","settings":{"menu":"9001","layout":"horizontal","align_items":"right",
+  "submenu_icon":{"value":"fas fa-chevron-down","library":"fa-solid"},"pointer":"underline","dropdown":"tablet",
+  "toggle":"burger","full_width":"stretch","menu_typography_typography":"custom","menu_typography_font_family":"…",
+  "menu_typography_font_size":{"unit":"px","size":15},"menu_typography_font_weight":"500",
+  "color_menu_item":"…","color_menu_item_hover":"…","pointer_color_menu_item_hover":"…",
+  "color_dropdown_item":"…","background_color_dropdown_item":"…","color_dropdown_item_hover":"…",
+  "background_color_dropdown_item_hover":"…","toggle_color":"…"},"elements":[]}` — brand fonts and colours.
+  `"menu": "9001"` is fixed: the build turns `menu.json` into that menu. The HTML mockup keeps its own `<nav>`.
+- The header is ONE row on every device: logo (left) · nav-menu (middle, `flex_grow` 1) · the booking
+  button (right, `hide_mobile`) — all three children of the same container with `flex_direction` "row" on
+  desktop, tablet and mobile and `flex_wrap` "nowrap". Never the menu on a row of its own under the logo:
+  on tablet/phone the nav-menu collapses to its burger, which stays on the logo's row.
+- Logo in the header: an `image` widget linking to `/`. Footer links: `icon-list` or text widgets, not html.
 - Write the whole menu to `{{WORK}}/build/menu.json`:
   `[{"label","href","live","external":bool,"built":bool,"children":[…]}]` — href is the link on this site,
   live is the link on the client's site, built says whether this run wrote that page.

@@ -8713,8 +8713,8 @@ const ARTIFACT_ASSETS = require("./lib/artifact/assets");
  * @param {string} rootDir  a repo root — the clone, or the dry-run output dir
  * @returns {{count: number, placed: string}|null}
  */
-function writeArtifactMedia(rootDir) {
-  const manifest = path.join(GEN, "site", "assets", "_media.json");
+function writeArtifactMedia(rootDir, siteDir = path.join(GEN, "site")) {
+  const manifest = path.join(siteDir, "assets", "_media.json");
   if (!fs.existsSync(manifest)) return null;
   let man = null;
   try { man = JSON.parse(fs.readFileSync(manifest, "utf8")); } catch (e) { return null; }
@@ -8725,7 +8725,7 @@ function writeArtifactMedia(rootDir) {
   fs.mkdirSync(mediaDir, { recursive: true });
   let count = 0;
   for (const it of items) {
-    const src = path.join(GEN, "site", "assets", "_media", it.file);
+    const src = path.join(siteDir, "assets", "_media", it.file);
     if (!fs.existsSync(src)) continue;
     fs.writeFileSync(path.join(mediaDir, it.file), fs.readFileSync(src));
     fs.writeFileSync(path.join(mediaDir, it.ref + ".json"), ARTIFACT_MEDIA.sidecar(it));
@@ -8740,7 +8740,9 @@ function writeArtifactMedia(rootDir) {
 }
 
 function placeMediaAnchors(repoRoot, items, monthPath) {
-  const widgets = ARTIFACT_MEDIA.anchorWidgets(items, monthPath);
+  const stamp = Date.now().toString(36);
+  const widgets = ARTIFACT_MEDIA.anchorWidgets(items, monthPath).map((w, i) => ({ ...w, id: "g99med" + stamp + i }));
+  const fresh = new Set(items.map((it) => "media:" + it.ref));
   const pagesDir = path.join(repoRoot, "resources", "pages");
   const existing = path.join(pagesDir, "optimization-test", "elementor.json");
 
@@ -8752,7 +8754,8 @@ function placeMediaAnchors(repoRoot, items, monthPath) {
       const strip = (n) => {
         if (Array.isArray(n)) {
           for (let i = n.length - 1; i >= 0; i--) {
-            if (n[i] && typeof n[i] === "object" && String(n[i].id || "").startsWith("g99med")) n.splice(i, 1);
+            if (n[i] && typeof n[i] === "object" && String(n[i].id || "").startsWith("g99med")
+              && fresh.has(String(((n[i].settings || {}).image || {}).id || ""))) n.splice(i, 1);
             else strip(n[i]);
           }
           return;
@@ -8777,12 +8780,16 @@ function placeMediaAnchors(repoRoot, items, monthPath) {
   // it renders nothing a visitor would find; it exists to hold references.
   const dir = path.join(pagesDir, "g99-media");
   fs.mkdirSync(dir, { recursive: true });
+  // An earlier job's anchors stay: a services push adds its images to the build's, it does not replace them.
+  try {
+    const old = JSON.parse(fs.readFileSync(path.join(dir, "elementor.json"), "utf8"));
+    const keep = (old.content || old.elements || []).filter((w) => !fresh.has(String(((w.settings || {}).image || {}).id || "")));
+    widgets.unshift(...keep);
+  } catch (e) { /* first images on this site */ }
   fs.writeFileSync(path.join(dir, "elementor.json"),
-    JSON.stringify({ schema_version: 1, elementor_version: "3", document_settings: {}, content: widgets }, null, 4) + "\n");
+    JSON.stringify({ schema_version: 1, elementor_version: "3", document_settings: {}, elements: widgets }, null, 4) + "\n");
   fs.writeFileSync(path.join(dir, "resource.json"),
-    JSON.stringify({ git_id: "g99-media", post_title: "Media library (Growth99)",
-      post_name: "g99-media", post_status: "draft", post_type: "page",
-      page_template: "elementor_canvas" }, null, 4) + "\n");
+    JSON.stringify({ schema_version: 1, git_id: "page-g99-media", type: "page", slug: "g99-media", title: "Media library (Growth99)", status: "draft", publication_approved: true, excerpt: "", menu_order: 0, page_template: "elementor_canvas", content: "" }, null, 4) + "\n");
   return "resources/pages/g99-media";
 }
 
@@ -31275,6 +31282,11 @@ const server = http.createServer(async (req, res) => {
           const agentDocs = readAgentDocs(siteDirG, pageListG);
           if (Object.keys(agentDocs).length) console.log(`[gitops] native Elementor widgets for: ${Object.keys(agentDocs).join(", ")}`);
           const { files, pages } = compileGitops(siteDirG, aG, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline, agentDocs, pages: pageListG, pagesOnly });
+          // One-shot site chrome: header/footer as Theme Builder templates + the menu as a WordPress menu for
+          // Pro's Nav Menu widget (lib/oneshot/chrome.js). Needs Pro; without it the pages keep their own.
+          const chromeG = require("./lib/oneshot/chrome").loadChrome(siteDirG);
+          if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly }));
+          else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
           // When inlining, we do not ship the managed stylesheet at all, and we
           // drop any copy an earlier push left in the repo (it would keep failing).
           if (useInline && !pagesOnly) {
@@ -31349,7 +31361,7 @@ const server = http.createServer(async (req, res) => {
             // the real push. Images are most of what a designer's artifact adds,
             // so leaving them out would have made this the least useful part to
             // check locally.
-            if (!pagesOnly) writeArtifactMedia(outDir);
+            writeArtifactMedia(outDir, siteDirG);
             // Build the archive here too — a dry run that skipped it would not
             // actually verify the artifact the real push is going to commit.
             const zipDry = pagesOnly ? "" : writeSiteZip(outDir);
@@ -31377,7 +31389,7 @@ const server = http.createServer(async (req, res) => {
           const skippedSlugs = new Set(skippedRevised.map((x) => x.slug));
           for (const pslug of pages) if (!skippedSlugs.has(pslug)) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
-          if (!pagesOnly) writeArtifactMedia(tmpG);
+          writeArtifactMedia(tmpG, siteDirG);
 
           // Site identity is NEVER changed by a build push. The g99-control plugin
           // refuses a deploy that renames the site: build nuvo-widgets-push-1790306623811
