@@ -12509,6 +12509,8 @@ async function runJob(job) {
           modules: path.dirname(path.dirname(require.resolve("playwright/package.json"))),
           call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
           callJSON: async (parts, schema) => { const t = await CLAUDE.claudeCallJSON(parts, schema, {}); bumpUsage("claude"); return t; },
+          // The guidelines that are on in TED, as files — the same list and download the Content Agent uses.
+          ...(TED_API_TOKEN ? { listTedGuidelines: () => tedFetchJson("/api/content-agent/guidelines"), fetchRaw: tedFetchRaw } : {}),
         } : undefined,
         liveUrl, referenceUrl: layoutRefUrl, referenceUrl2: layoutRefUrl2,
         siteDir, client: agentClient, services: knownServices,
@@ -12609,6 +12611,10 @@ async function runJob(job) {
         job.oneshotDocs = Object.keys(store);
         job.elementorAgent = ag.docReport || {};
         job.oneshot = { minutes: ag.oneshotMinutes, check: ag.oneshotCheck, docs: job.oneshotDocs.length, pages: ag.pushPages.length };
+        // What the one-shot agent was actually given, so "Content sources" tells the truth (it once said
+        // "Guidelines on" while the agent got none — NUVO, 2026-10-09).
+        if (job.contentSources && ag.oneshotGiven) job.contentSources = { ...job.contentSources, oneshotGiven: ag.oneshotGiven,
+          facts: [...(job.contentSources.facts || []), oneshotGivenFact(ag.oneshotGiven)] };
         job.pages = Object.fromEntries(ag.pushPages.map((p) => [p.slug, { status: "done", bytes: (() => { try { return fs.statSync(path.join(siteDir, p.file)).size; } catch { return 0; } })(), error: "" }]));
         const sum = `${ag.pushPages.length} pages built in ${(ag.oneshotMinutes || 0).toFixed(1)} min (one-shot · ${job.oneshotDocs.length} native Elementor${ag.faults.length ? " · " + ag.faults.length + " warning(s)" : " · all checks pass"})`;
         jobStep(job, 2, "done", sum);
@@ -16529,6 +16535,14 @@ function newServicesJob(payload) {
  * so anyone can see why the copy says what it says.
  */
 // layoutBrand: the client had no usable site, so the layout reference also supplied colours/fonts.
+/** One "Content sources" row: the files the one-shot agent was handed (lib/oneshot/run.js writeContentInputs). */
+function oneshotGivenFact(g) {
+  const gl = g.guidelines || [], ap = g.approved || [];
+  return { source: "One-shot agent's files", keys: [...gl.map((x) => x.file), ...ap.map((x) => "approved/" + x.file)],
+    detail: (gl.length ? `${gl.length} guideline file(s): ${gl.map((x) => `${x.name} (${x.from})`).join(", ")}.` : "No guideline files.")
+      + (ap.length ? ` ${ap.length} approved page(s) to keep word for word: ${ap.map((x) => x.slug + (x.whole ? "" : " (parts)")).join(", ")}.` : " No approved pages.")
+      + (g.tedNote ? " " + g.tedNote : "") };
+}
 function contentSourcesOf({ guidelines, client, pages, services, answers, referenceUrl, layoutUrl, layoutBrand }) {
   const G = require("./lib/sitegen/guidelines.js");
   const A = answers || {};
@@ -16632,6 +16646,8 @@ async function runServicesJob(job) {
         jobStep(job, 1, "running", `One-shot: writing ${services.length} service page(s) in the site's own layout…`);
         const r = await require("./lib/oneshot/run").addServicePages({
           work: fwd(kitDir), siteDir, services, existing: kitParent.oneshotPushPages, facts: A, node: fwd(process.execPath),
+          // Today's approvals (they change between runs); the build's guideline files stay in its folder.
+          approvedPages: await HISTORY_DB.registry.approvedContent(HISTORY_DB.clientKey(P.betaSiteUrl || kitParent.liveUrl || "")).catch(() => undefined),
           call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
           callJSON: async (parts, schema) => { const t = await CLAUDE.claudeCallJSON(parts, schema, {}); bumpUsage("claude"); return t; },
           log: (m) => { console.log(`[services ${job.draftId}] ${m}`); jobStep(job, 1, "running", String(m).slice(0, 200)); },

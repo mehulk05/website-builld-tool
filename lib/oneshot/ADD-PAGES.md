@@ -7,7 +7,13 @@ is live. Now add these service pages, with the same layout as the service pages 
 {{NEW_PAGES}}
 
 Their content is already written, in the shape of `{{EXAMPLE}}.json`: `{{WORK}}/build/content/<slug>.json`.
-Do not rewrite it, except to fix what the check reports.
+Do not rewrite it, except to fix what the check reports — and to make it follow the content rules below.
+
+Content rules (same as the first build):
+
+{{CONTENT_RULES}}
+
+When you touch a page that is approved (above), its approved text stays word for word: only its menu links may change.
 
 1. {{MENU_RULE}}
    Each new page gets `resource.json` (SEO title "<Business> | <Service> in <City>") and `seo.json`.

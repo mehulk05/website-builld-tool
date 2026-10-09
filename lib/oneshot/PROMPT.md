@@ -17,6 +17,13 @@ Working folder: {{WORK}}
   Fetch one inner page with `curl -sL -A "Mozilla/5.0" <url>` only if you need more photos or facts.
   Take photos only from the client's own site, as absolute URLs. Take the logo from it too.
 
+## Content rules — guidelines and approved pages (read before writing any copy)
+
+{{CONTENT_RULES}}
+
+Check every page's copy against these before your first check run: a compliance slip or a changed approved
+line is a failure even when check.cjs passes.
+
 ## Pages
 
 {{PAGES}}
