@@ -34,7 +34,7 @@ the scope is already decided.
   into hex, fonts by their look (name the closest Google Font), sizes in proportion to the
   frame. In `out/DESIGN.md`, describe this design as the theme every other selected page
   follows.
-- **`Mode: brand`** — `mockup/` holds a brand guideline (PDF, image or HTML), not a page.
+- **`Mode: brand`** — `mockup/` holds a brand guideline (PDF, image, HTML or a Markdown file), not a page.
   Recreate the design from it: its colours, typefaces, logo use, imagery style, tone and any
   components it shows. You design the layout of each page anew in that brand — a new design,
   not the old page recoloured. `out/DESIGN.md` is the brand turned into a web design system.

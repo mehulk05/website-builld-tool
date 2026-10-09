@@ -29192,7 +29192,7 @@ const server = http.createServer(async (req, res) => {
         const work = await tedFetchJson(`/api/design-agent/requests/${requestId}/work`);
         const zip = (work.attachments || []).find((a) => /\.zip$/i.test(a.filename || "") || /zip/i.test(a.contentType || ""));
         // TED's onboarding-flow Regenerate may send one HTML page or a Figma export (image / PDF) instead.
-        const file = zip ? null : (work.attachments || []).find((a) => /\.(html?|png|jpe?g|webp|pdf)$/i.test(a.filename || ""));
+        const file = zip ? null : (work.attachments || []).find((a) => /\.(html?|png|jpe?g|webp|pdf|md)$/i.test(a.filename || ""));
         const mode = work.mode === "replica" || work.mode === "brand" ? work.mode : null;
         const pagesWanted = Array.isArray(work.pages) ? work.pages.map(String).filter(Boolean) : null;
         if (mode && !(zip || file)) return json(res, 409, { error: `request ${requestId} is a ${mode} regenerate without a design file` });
