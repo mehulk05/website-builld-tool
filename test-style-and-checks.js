@@ -115,6 +115,19 @@ t("one size changes, and only that setting", () => {
   assert.deepStrictEqual(rest(after), rest(before), "nothing else in the file moved");
   assert.strictEqual(widget(after, "deba7b8").settings.custom_css, "selector a { }", "settings the view does not show are kept");
 });
+t("an unchanged legacy CSS-shaped key does not block an unrelated style edit", () => {
+  const dir = site();
+  const file = path.join(dir, HREL);
+  const doc = readHeader(dir);
+  widget(doc, "c8078e9").settings["object-fit"] = "cover";
+  fs.writeFileSync(file, JSON.stringify(doc, null, 4) + "\n");
+  const view = G.readVirtual(dir, SREL);
+  const result = G.writeVirtual(dir, SREL, setStyle(view, "deba7b8", (s) => ({ ...s, color_menu_item: "#111111" })));
+  assert.strictEqual(result.updated, 1);
+  assert.strictEqual(widget(readHeader(dir), "c8078e9").settings["object-fit"], "cover");
+  assert.strictEqual(widget(readHeader(dir), "deba7b8").settings.color_menu_item, "#111111");
+  assert.throws(() => G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "c8078e9", (s) => ({ ...s, "object-fit": "contain" }))), /not an Elementor setting name/);
+});
 t("a setting left out of the object is kept, not deleted", () => {
   const dir = site();
   G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "deba7b8", () => ({ color_menu_item: "#000000" })));

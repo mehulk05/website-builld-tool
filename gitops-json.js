@@ -45,7 +45,8 @@ const MARK_RE = /<!--G99 ([A-Za-z0-9_-]+) ([A-Za-z0-9_.-]+)-->([\s\S]*?)<!--\/G9
 // nothing an edit request means when it says "change the headline".
 const TEXT_KEYS = [
   "html", "title", "editor", "text", "content", "caption",
-  "description_text", "title_text", "tab_title", "item_title", "item_description",
+  "description_text", "title_text", "title_text_a", "description_text_a",
+  "title_text_b", "description_text_b", "tab_title", "item_title", "item_description",
   "testimonial_content", "alert_title", "alert_description", "inner_text",
   "before_text", "after_text", "placeholder", "button_text", "form_name",
 ];
