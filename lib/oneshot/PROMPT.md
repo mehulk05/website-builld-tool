@@ -61,6 +61,10 @@ The header menu and the footer are built ONCE, complete, so later pages never ch
   "color_dropdown_item":"…","background_color_dropdown_item":"…","color_dropdown_item_hover":"…",
   "background_color_dropdown_item_hover":"…","toggle_color":"…"},"elements":[]}` — brand fonts and colours.
   `"menu": "9001"` is fixed: the build turns `menu.json` into that menu. The HTML mockup keeps its own `<nav>`.
+- The header is ONE row on every device: logo (left) · nav-menu (middle, `flex_grow` 1) · the booking
+  button (right, `hide_mobile`) — all three children of the same container with `flex_direction` "row" on
+  desktop, tablet and mobile and `flex_wrap` "nowrap". Never the menu on a row of its own under the logo:
+  on tablet/phone the nav-menu collapses to its burger, which stays on the logo's row.
 - Logo in the header: an `image` widget linking to `/`. Footer links: `icon-list` or text widgets, not html.
 - Write the whole menu to `{{WORK}}/build/menu.json`:
   `[{"label","href","live","external":bool,"built":bool,"children":[…]}]` — href is the link on this site,
