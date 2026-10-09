@@ -17,6 +17,30 @@ design so that every other page can be made in it, and restyle the home page.
 - `site/` — the beta site's current pages, one HTML file each (`home.html`, `about.html`,
   `botox.html`, …). These carry the words, links and photos that must survive.
 
+## When `REQUEST.md` has a `Mode:` line (Regenerate from TED)
+
+The request names its pages (`Pages to change`) and an **anchor page** (`Anchor page`). In
+the steps below, read "the home page" as the anchor page: you write `out/<anchor>.html`
+instead of `out/home.html` (they are the same file when the anchor is `home`). Skip step 1b —
+the scope is already decided.
+
+- **`Mode: replica`** — `mockup/` holds the design of ONE page (`The mockup is of the page: …`),
+  as HTML or as a Figma export (an image or a PDF — open it and study it closely). Make
+  `out/<anchor>.html` an **exact replica** of that design: the same sections in the same
+  order, the same layout of each section, the same components, spacing, colours, fonts,
+  shapes, header and footer. Only the words change — they come from `site/<anchor>.html`,
+  placed where the mockup has text of the same role (heading where it has a heading, button
+  label where it has a button). For an image mockup, measure what you see: colours by eye
+  into hex, fonts by their look (name the closest Google Font), sizes in proportion to the
+  frame. In `out/DESIGN.md`, describe this design as the theme every other selected page
+  follows.
+- **`Mode: brand`** — `mockup/` holds a brand guideline (PDF, image or HTML), not a page.
+  Recreate the design from it: its colours, typefaces, logo use, imagery style, tone and any
+  components it shows. You design the layout of each page anew in that brand — a new design,
+  not the old page recoloured. `out/DESIGN.md` is the brand turned into a web design system.
+
+In both modes the rules below still hold: every word, link and photo of the page stays.
+
 ## 1. Write `out/DESIGN.md`
 
 A brief another designer could rebuild the look from without seeing the mockup:
@@ -48,7 +72,7 @@ A request in words may be about the whole site ("make it navy") or about particu
 
 With a mockup there is no scope: a new mockup is a new design for every page, so skip this.
 
-## 2. Write `out/home.html` — the home page, restyled
+## 2. Write `out/home.html` — the home page, restyled (or `out/<anchor>.html`, see Mode above)
 
 (Skip this step when `out/SCOPE.json` lists pages and `home` is not one of them — then the
 home page must not change.)

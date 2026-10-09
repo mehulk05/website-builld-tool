@@ -9,7 +9,12 @@ in `BATCH.md` so they look like they belong to the same site as the new home pag
 - `BATCH.md` — the pages to do in this call, one per line (`about`, `botox`, …).
 - `DESIGN.md` — the new design: colours, type, spacing, components, section patterns.
 - `out/home.html` — the home page already in the new design. **Copy its `<header>` and
-  `<footer>` exactly** (and the shared CSS), so every page has the same chrome. If there is
+  `<footer>` exactly** (and the shared CSS), so every page has the same chrome. When
+  `REQUEST.md` names an `Anchor page`, that page is the one already done: read
+  `out/<anchor>.html` wherever this file says `out/home.html`.
+- `REQUEST.md` — when it has `Mode: replica`, the anchor page copies a designer's page
+  exactly; make every page here follow that page's theme (its components, spacing, colours,
+  type) section by section. When it has `Mode: brand`, follow `DESIGN.md`. If there is
   no `out/home.html`, the change is limited to some pages: keep each page's own header and
   footer, and change only what `REQUEST.md` and `DESIGN.md` ask for.
 - `mockup/` — the designer's original files, for anything `DESIGN.md` does not answer.
