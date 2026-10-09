@@ -108,7 +108,7 @@ t("Pro: the check wants the copied header/footer, the post content widget and th
   assert.ok(rows.every((r) => r.problems.length), "nothing written yet");
   w("resources/templates/g99-header/elementor.json", { elements: [home.elements[0], home.elements[1]] });
   w("resources/templates/g99-footer/elementor.json", { elements: [home.elements[3]] });
-  w("resources/templates/g99-single-post/elementor.json", { elements: [el("s1", { elements: [{ id: "p1", elType: "widget", widgetType: "theme-post-content", settings: {}, elements: [] }] })] });
+  w("resources/templates/g99-single-post/elementor.json", { elements: [el("s1", { elements: [{ id: "p1", elType: "widget", widgetType: "theme-post-content", settings: {}, elements: [] }, { id: "p2", elType: "widget", widgetType: "search-form", settings: {}, elements: [] }] })] });
   w("resources/pages/blogs/elementor.json", { elements: [el("b1", { elements: [{ id: "p2", elType: "widget", widgetType: "posts", settings: {}, elements: [] }] })] });
   w("resources/pages/blogs/resource.json", { slug: "blogs", page_template: "elementor_header_footer" });
   rows = CH.proCheck({ repoDir: dir, chrome, templates, blogDir: "blogs" });
