@@ -10178,12 +10178,24 @@ async function runRestyleShip(job) {
  */
 function keptRevisedNote(job, push) {
   const kept = Array.isArray(push && push.skippedRevised) ? push.skippedRevised : [];
-  if (!kept.length) return null;
-  const slugs = kept.map((x) => x.slug).join(", ");
-  const note = `Kept the team's revisions on: ${slugs} - not replaced. Re-run with "overwrite revised pages" to replace them.`;
-  job.keptRevised = kept;
-  job.agentWarnings = [...(job.agentWarnings || []), note];
-  return note;
+  // Pages approved in TED are kept the same way (NUVO, 2026-10-09: a rebuild replaced four approved pages).
+  const approved = Array.isArray(push && push.skippedApproved) ? push.skippedApproved : [];
+  const notes = [];
+  if (kept.length) {
+    notes.push(`Kept the team's revisions on: ${kept.map((x) => x.slug).join(", ")} - not replaced. Re-run with "overwrite revised pages" to replace them.`);
+    job.keptRevised = kept;
+  }
+  if (approved.length) {
+    notes.push(keptApprovedNote(approved));
+    job.keptApproved = approved;
+  }
+  if (!notes.length) return null;
+  job.agentWarnings = [...(job.agentWarnings || []), ...notes];
+  return notes.join(" ");
+}
+/** The job's line for pages push-wordpress kept because they are approved in TED. */
+function keptApprovedNote(approved) {
+  return `Kept approved pages: ${approved.map((x) => x.slug).join(", ")} - approved in TED, not replaced. Unapprove them in TED (or re-run with "overwrite approved pages") to replace them.`;
 }
 
 // ---- Blog migration (lib/blog/migrate.js) ----------------------------------------------------
@@ -10494,6 +10506,8 @@ function contentAgent() {
         const names = whole.map((l) => l.slug).join(", ");
         throw Object.assign(new Error(names + (whole.length === 1 ? " is" : " are") + " approved and locked. Unapprove in TED first, then ask again."), { status: 409 });
       }
+      // The rest of the request goes ahead; the content agent leaves the approved pages out (splitLocked).
+      return locked;
     },
     // The approved plan is what changed: apply its before → after to the pages' reviewed text.
     onApplied: async ({ job, plan }) => {
@@ -12791,12 +12805,18 @@ async function runJob(job) {
       files: Array.isArray(push.committedFiles) ? push.committedFiles : [],
       noChanges: !!push.noChanges,
       keptRevised: Array.isArray(push.skippedRevised) ? push.skippedRevised : [],
+      keptApproved: Array.isArray(push.skippedApproved) ? push.skippedApproved : [],
       at: new Date().toISOString(),
     };
     // Pages the team revised since the last push were left as they are, not regenerated.
     if (job.pushed.keptRevised.length) {
       const kept = job.pushed.keptRevised.map((x) => x.slug).join(", ");
       job.agentWarnings = [...(job.agentWarnings || []), `Kept the team's revisions on: ${kept} - these pages were not regenerated. Re-run with "overwrite revised pages" to replace them.`];
+    }
+    // Pages approved in TED were left as they are too; onJobFinish does not record them as new versions.
+    if (job.pushed.keptApproved.length) {
+      job.keptApproved = job.pushed.keptApproved;
+      job.agentWarnings = [...(job.agentWarnings || []), keptApprovedNote(job.pushed.keptApproved)];
     }
     saveJobs();
     const slug = ((push.themePath || "").match(/g99-([a-z0-9-]+)\//) || [])[1] || "";
@@ -16844,6 +16864,8 @@ async function runServicesJob(job) {
           // "home" is what the preview router calls index.html; every other page
           // answers to its own bare slug, which slugForPath already resolves.
           const slug = f.toLowerCase() === "index.html" ? "home" : f.replace(/\.html$/i, "");
+          // Kept by the push because it is approved in TED: not a new version (keptApprovedNote).
+          if ((job.keptApproved || []).some((x) => x.slug === slug)) continue;
           const html = fs.readFileSync(path.join(siteDir, f), "utf8");
           if (!html.trim()) continue;
           await HISTORY_DB.savePage(genId, slug, html);
@@ -31425,7 +31447,21 @@ const server = http.createServer(async (req, res) => {
             }
             if (revised.length) console.log(`[gitops] ${repo}: kept revised page(s) ${revised.map((x) => `${x.slug} (${x.lastCommit})`).join("; ")}`);
           }
-          const skippedSlugs = new Set(skippedRevised.map((x) => x.slug));
+          // Approved in TED (content registry): locked too — a rebuild pushed over NUVO's four approved core
+          // pages and every approval reset (2026-10-09). Only an explicit overwriteApproved replaces them.
+          let skippedApproved = [];
+          if (!body.overwriteApproved && HISTORY_DB.enabled()) {
+            const { approvedToKeep } = require("./lib/gitops/revised-pages");
+            const akey = HISTORY_DB.clientKey(body.liveUrl || body.betaSiteUrl || "");
+            const existingA = pages.filter((pslug) => fs.existsSync(path.join(tmpG, "resources", "pages", pslug, "elementor.json")));
+            const locked = akey && existingA.length ? await HISTORY_DB.registry.lockedSlugs(akey, null).catch((e) => { console.warn(`[gitops] ${repo}: approved pages not read (${e.message})`); return []; }) : [];
+            skippedApproved = approvedToKeep({ slugs: existingA, locked }).filter((x) => !skippedRevised.some((r) => r.slug === x.slug));
+            for (const { slug: aslug } of skippedApproved) {
+              for (const rel of [...files.keys()]) if (rel.startsWith(`resources/pages/${aslug}/`)) files.delete(rel);
+            }
+            if (skippedApproved.length) console.log(`[gitops] ${repo}: kept approved page(s) ${skippedApproved.map((x) => x.slug).join(", ")}`);
+          }
+          const skippedSlugs = new Set([...skippedRevised, ...skippedApproved].map((x) => x.slug));
           for (const pslug of pages) if (!skippedSlugs.has(pslug)) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
           writeArtifactMedia(tmpG, siteDirG);
@@ -31504,9 +31540,9 @@ const server = http.createServer(async (req, res) => {
           if (staged.code === 0) {
             fs.rmSync(tmpG, { recursive: true, force: true });
             console.log(`[gitops] ${repo}: no changes — repo already matches generated output`);
-            return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true, baseBranch: baseG, skippedRevised });
+            return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true, baseBranch: baseG, skippedRevised, skippedApproved });
           }
-          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${aG.business_name} generated pages (${pages.filter((x) => !skippedSlugs.has(x)).join(", ")})${zipRel ? " + site archive" : ""}${skippedRevised.length ? " - kept revised: " + skippedRevised.map((x) => x.slug).join(", ") : ""}"`, tmpG);
+          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${aG.business_name} generated pages (${pages.filter((x) => !skippedSlugs.has(x)).join(", ")})${zipRel ? " + site archive" : ""}${skippedRevised.length ? " - kept revised: " + skippedRevised.map((x) => x.slug).join(", ") : ""}${skippedApproved.length ? " - kept approved: " + skippedApproved.map((x) => x.slug).join(", ") : ""}"`, tmpG);
           if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-200));
           r = await runG(`git push -u origin "${branchG}"`, tmpG);
           if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
@@ -31528,7 +31564,7 @@ const server = http.createServer(async (req, res) => {
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size,
-            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised });
+            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });
