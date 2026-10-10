@@ -2,8 +2,8 @@
 const assert = require("assert"), fs = require("fs"), os = require("os"), path = require("path");
 const ONE = require("./lib/oneshot/run");
 
-let fail = 0;
-const t = (n, f) => { try { f(); console.log("  ok  ", n); } catch (e) { fail++; console.log("  FAIL", n, "\n      ", e.message); } };
+let fail = 0, pass = 0;
+const t = (n, f) => { try { f(); pass++; console.log("  ok  ", n); } catch (e) { fail++; console.log("  FAIL", n, "\n      ", e.message); } };
 const services = [{ name: "Awake Liposuction", slug: "awake-liposuction" }, { name: "Carboxytherapy", slug: "carboxytherapy" }];
 
 t("four core pages plus one page per service", () => {
@@ -59,6 +59,44 @@ t("the prompt hands the other service pages to the parallel writers", () => {
     assert(list.indexOf("chosen-hero.jpg") < list.indexOf("room.jpg"), "agent-chosen photo first");
     assert(!/banner-doctor|category-menu/.test(list), "banner/thumbnail filtered");
   });
-  console.log(fail ? `\n${fail} failed` : "\n8 passed, 0 failed");
+  // Guidelines and approved pages (NUVO, 2026-10-09: the one-shot build was given neither).
+  const g = fs.mkdtempSync(path.join(os.tmpdir(), "oneshot-g-"));
+  const sha = require("crypto").createHash("sha256").update("voice").digest("hex");
+  const given = await ONE.writeContentInputs({ work: g,
+    guidelines: [{ id: "compliance", title: "Compliance rules", source: "content-compliance-standards.md", text: "No guarantees." }],
+    tedGuidelines: { list: [{ id: 7, name: "Brand Voice", sha256: sha, fileType: "docx" }], error: null },
+    fetchRaw: async (p) => ({ status: /\/7\/text$/.test(p) ? 200 : 404, body: Buffer.from("Write warmly.") }),
+    cacheDir: path.join(g, "_cache"),
+    approvedPages: [{ slug: "about", title: "About", whole: true, sections: [{ kind: "h1", text: "Meet NUVO" }, { kind: "p", text: "Founded in Lehi." }] }] });
+  t("guidelines (built-in + TED) and approved pages are written as files", () => {
+    assert.deepStrictEqual(given.guidelines.map((x) => x.from), ["Growth99", "TED"]);
+    assert(fs.readFileSync(path.join(g, "guidelines", given.guidelines[0].file), "utf8").includes("No guarantees."));
+    assert(fs.readFileSync(path.join(g, "guidelines", given.guidelines[1].file), "utf8").includes("Write warmly."));
+    assert(/Brand Voice/.test(fs.readFileSync(path.join(g, "guidelines", "INDEX.md"), "utf8")));
+    assert.deepStrictEqual(given.approved, [{ file: "about.md", slug: "about", whole: true, sections: 2 }]);
+    assert(fs.readFileSync(path.join(g, "approved", "about.md"), "utf8").includes("Founded in Lehi."));
+  });
+  t("the prompt names every guideline file and approved page, and says compliance is a hard gate", () => {
+    const s = ONE.prompt({ work: "/w", clientUrl: "u", pages: ONE.pageList(services), node: "/n", given });
+    for (const x of given.guidelines) assert(s.includes("/w/guidelines/" + x.file), x.file + " not named");
+    assert(s.includes("/w/approved/about.md") && /EXACTLY as written/.test(s) && /hard gate/i.test(s));
+    assert(!/\{\{[A-Z_]+\}\}/.test(s));
+  });
+  const w0 = fs.mkdtempSync(path.join(os.tmpdir(), "oneshot-n-"));
+  const none = await ONE.writeContentInputs({ work: w0 });
+  t("without guidelines or approved pages the prompt says so and nothing is written", () => {
+    assert.deepStrictEqual(none, { guidelines: [], tedNote: null, approved: [] });
+    assert(!fs.existsSync(path.join(w0, "guidelines")) && !fs.existsSync(path.join(w0, "approved")));
+    const s = ONE.prompt({ work: "/w", clientUrl: "u", pages: ONE.pageList(services), node: "/n" });
+    assert(/Content guidelines: none/.test(s) && /Approved pages: none/.test(s) && !/\{\{[A-Z_]+\}\}/.test(s));
+  });
+  t("a later services run reads back what the build left in the folder", () => {
+    const back = ONE.givenOnDisk(g);
+    assert.deepStrictEqual(back.approved, given.approved);
+    assert.deepStrictEqual(back.guidelines.map((x) => x.file), given.guidelines.map((x) => x.file).sort());
+    const add = fs.readFileSync(path.join(__dirname, "lib/oneshot/ADD-PAGES.md"), "utf8");
+    assert(add.includes("{{CONTENT_RULES}}"), "ADD-PAGES.md carries the content rules");
+  });
+  console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

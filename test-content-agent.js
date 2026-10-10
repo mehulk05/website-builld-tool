@@ -10,7 +10,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const GJ = require("./gitops-json");
-const { createContentAgent } = require("./lib/ted/content-agent");
+const { createContentAgent, splitLocked } = require("./lib/ted/content-agent");
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => {
@@ -21,7 +21,7 @@ const t = async (name, fn) => {
 // Same rule as server.js's literalPresent, enough for these fixtures.
 const literalPresent = (lit, hay) => String(hay).toLowerCase().includes(String(lit).toLowerCase().trim());
 
-function harness({ work, claudeResult }) {
+function harness({ work, claudeResult, locked }) {
   const posted = [], queued = [], edits = [];
   const jobs = new Map();
   const d = {
@@ -61,6 +61,7 @@ function harness({ work, claudeResult }) {
     },
     GJ, literalPresent, TEXTUAL: /\.(php|html|css|js|txt|md)$/i,
     undoUrl: (job) => (job.prUrl ? "https://tool.example/undo?t=abc" : null),
+    ...(locked ? { lockCheck: async () => locked } : {}),
   };
   const api = createContentAgent(d);
   return { api, posted, queued, edits };
@@ -231,6 +232,35 @@ const planWork = {
     };
     await h.api.runPlanJob(job);
     assert.strictEqual(posted.filter((p) => p.body.type === "question").length, 1, "the question got through after two 429s");
+  });
+
+  // NUVO, 2026-10-09: a Content Agent edit changed the approved /about/ and every approval reset.
+  await t("locked: changes on an approved page are refused with the reason; the rest are kept", async () => {
+    const changes = [{ page: "/about/", action: "replace", before: "a", after: "b" }, { page: "https://nuvo-beta.example/services/botox", action: "replace", before: "c", after: "d" },
+      { page: "/", action: "add", after: "e" }];
+    const r = splitLocked(changes, ["about", "home"]);
+    assert.deepStrictEqual(r.kept.map((c) => c.after), ["d"]);
+    assert.deepStrictEqual(r.refused, ["/about/: approved — unapprove it in TED first.", "/: approved — unapprove it in TED first."]);
+    assert.strictEqual(splitLocked(changes, []).kept.length, 3, "nothing locked keeps everything");
+  });
+
+  await t("locked: the plan lists an approved page under notApplied, not as a change", async () => {
+    const h = harness({ work: planWork, locked: [{ slug: "services/botox", whole: true }, { slug: "contact", whole: false }] });
+    await h.api.accept({ requestId: 42 });
+    assert.deepStrictEqual(h.queued[0].payload.contentAgent.lockedPages, ["services/botox"], "only wholly approved pages are locked");
+    const checked = h.api.check({ type: "plan", plan: { changes: [
+      { page: "/services/botox", action: "replace", before: "Book today.", after: "x" }, { page: "/contact/", action: "add", after: "y" }] } },
+      [{ content: "Book today." }], null, h.queued[0].payload.contentAgent.lockedPages);
+    assert.strictEqual(checked.type, "plan");
+    assert.deepStrictEqual(checked.plan.changes.map((c) => c.page), ["/contact/"]);
+    assert.ok(checked.plan.notApplied.includes("/services/botox/: approved — unapprove it in TED first."), checked.plan.notApplied.join(" | "));
+  });
+
+  await t("locked: an approved plan whose only page was approved since is refused at apply", async () => {
+    const approvedPlan = { summary: "1", changes: [{ page: "/about/", action: "replace", before: "a", after: "b" }] };
+    const h = harness({ work: { ...planWork, action: "apply", approvedPlan }, locked: [{ slug: "about", whole: true }] });
+    await assert.rejects(() => h.api.accept({ requestId: 42 }), (e) => e.status === 409 && /unapprove it in TED first/.test(e.message));
+    assert.strictEqual(h.edits.length, 0);
   });
 
   console.log(`\n${pass} passed, ${fail} failed`);
