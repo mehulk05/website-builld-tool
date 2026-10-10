@@ -32,7 +32,7 @@ function fakeDb() {
 }
 
 // Follows the prompts: the brief writes DESIGN.md and the anchor page named in REQUEST.md.
-function fakeClaude() {
+function fakeClaude(guide = "") {
   const calls = [];
   const fn = async (parts, opts) => {
     const text = parts[0].text, work = opts.addDir;
@@ -43,6 +43,7 @@ function fakeClaude() {
       calls.push({ kind: "brief", request: req, mockup: fs.readdirSync(path.join(work, "mockup")) });
       fs.writeFileSync(path.join(work, "out", "DESIGN.md"), "# Design\n" + "Primary #c0392b. ".repeat(30));
       restyle((req.match(/^Anchor page: (.+)$/m) || [, "home"])[1].trim());
+      if (guide) fs.writeFileSync(path.join(work, "out", "brand-guide.html"), guide);
       return "done";
     }
     const batchFile = (text.match(/listed in (BATCH-\d+\.md)/) || [])[1];
@@ -156,6 +157,56 @@ const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("bas
     await a.runRestyleJob(job);
     assert.strictEqual(job.status, "done", job.error);
     assert.deepStrictEqual(claude.calls.find((c) => c.kind === "brief").mockup, ["x.png"]);
+  });
+
+  const GUIDE = `<!doctype html><html><head><title>Brand Guide | W</title><meta name="robots" content="noindex"></head>
+<body><header><nav>Home</nav></header><main>${"<div class=sw>#c0392b Primary</div>".repeat(150)}</main><footer>Call us</footer></body></html>`;
+
+  await t("brand guide: written with the brief, stored, shipped with the pages, named for TED", async () => {
+    const db = fakeDb(), claude = fakeClaude(GUIDE), reports = [];
+    const a = agent(db, claude, reports);
+    const job = a.newRestyleJob({ clientKey: "w", source: "ted", mode: "replica", replicaOf: "about", pages: ["about"],
+      mockupFile: { name: "about.html", base64: Buffer.from("<html></html>").toString("base64") } });
+    await a.runRestyleJob(job);
+    assert.strictEqual(job.status, "done", job.error);
+    assert.strictEqual(db.saved.pages["brand-guide"], GUIDE, "stored in the preview version");
+    const r = reports[0];
+    assert.strictEqual(r.brandGuide, "brand-guide");
+    assert.ok(r.pages.find((p) => p.slug === "brand-guide" && p.ok && p.brandGuide), "listed as a page to ship");
+    assert.ok(/brand guide page written/.test(job.steps[2].detail), job.steps[2].detail);
+    assert.ok(!claude.calls.some((c) => c.kind === "restyle" && c.slugs.includes("brand-guide")), "never restyled");
+  });
+
+  await t("brand guide missing or not a whole page: the restyle still stands, no link", async () => {
+    for (const guide of ["", "<p>too short</p>"]) {
+      const db = fakeDb(), reports = [];
+      const a = agent(db, fakeClaude(guide), reports);
+      const job = a.newRestyleJob({ clientKey: "w", source: "ted", mode: "brand", pages: ["about"], mockupFile: { name: "b.png", base64: PNG } });
+      await a.runRestyleJob(job);
+      assert.strictEqual(job.status, "done", job.error);
+      assert.strictEqual(reports[0].brandGuide, null);
+      assert.ok(!reports[0].pages.some((p) => p.slug === "brand-guide"));
+      assert.ok(!("brand-guide" in db.saved.pages));
+    }
+  });
+
+  await t("an earlier brand guide is not restyled by a whole-site request", async () => {
+    const db = fakeDb(), claude = fakeClaude(), reports = [];
+    db.latestPages = async () => [...STORED.slice(0, 3), { slug: "brand-guide", version: 3, html: GUIDE }];
+    const a = agent(db, claude, reports);
+    const job = a.newRestyleJob({ clientKey: "w", source: "ted", mockupFile: { name: "m.png", base64: PNG } });
+    await a.runRestyleJob(job);
+    assert.strictEqual(job.status, "done", job.error);
+    assert.ok(!claude.calls.some((c) => c.kind === "restyle" && c.slugs.includes("brand-guide")));
+    assert.ok(!reports[0].pages.some((p) => p.slug === "brand-guide"));
+  });
+
+  await t("the content registry skips the brand guide page", async () => {
+    const { createRegistry } = require("./lib/content/registry");
+    let queried = 0;
+    const reg = createRegistry({ q: async () => { queried++; return { rows: [] }; } });
+    assert.strictEqual(await reg.recordPage({ genId: 9, slug: "brand-guide", html: GUIDE }), null);
+    assert.strictEqual(queried, 0);
   });
 
   console.log(`\n${pass} passed, ${fail} failed`);

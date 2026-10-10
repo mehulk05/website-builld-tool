@@ -93,5 +93,27 @@ Take `site/home.html` and rebuild its look in the mockup's design. Rules:
 - The header and the footer you write here are copied onto every other page, so make
   them complete.
 
-Write only the two files `out/DESIGN.md` and `out/home.html`. Do not change `mockup/` or
-`site/`.
+## 3. Only when `REQUEST.md` has a `Mode:` line: write `out/brand-guide.html`
+
+The team and the client open this page on the beta site to see the new design in one place.
+It is a page of the site, not a document about it: the same `<header>` and `<footer>` as the
+page you restyled in step 2, the same fonts and CSS, in the new design. Title it
+`Brand Guide | <client name>` and put `<meta name="robots" content="noindex">` in the head.
+
+Show, built from real CSS (not pictures of it):
+
+- **Colours** — one swatch per colour in `out/DESIGN.md`: the colour, its hex, its job.
+- **Typography** — H1, H2, H3, body, small text, nav and button text, each set in its real
+  style with its font family, size, weight and line height written under it.
+- **Buttons** — primary and secondary, as they look and on hover.
+- **Components** — one real example each of the card, testimonial, FAQ item, CTA band and
+  any other component the design uses, with short sample text.
+- **Spacing and shape** — section padding, content width, corner radius, shadow.
+- **Logo and imagery** — the logo from the site header, and two or three of the site's own
+  photos (from `site/`) showing how images are framed (radius, crop, overlay).
+
+This page's words are new (the word-for-word rule does not apply to it): keep them short
+and plain — labels and values, no marketing copy.
+
+Write only `out/DESIGN.md`, `out/home.html` (or `out/<anchor>.html`) and, with a `Mode:`
+line, `out/brand-guide.html`. Do not change `mockup/` or `site/`.

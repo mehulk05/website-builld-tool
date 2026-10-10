@@ -10091,7 +10091,7 @@ async function tedDesignCallback(ted, job, outcome) {
     const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status }));
     await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: outcome.status, jobId: job.draftId, previewUrl: preview,
-        pages: outcome.pages, steps, message: outcome.message || "" }) });
+        pages: outcome.pages, brandGuide: outcome.brandGuide || null, steps, message: outcome.message || "" }) });
   } catch (e) { console.warn(`design-agent: TED callback for ${job.draftId} failed:`, e.message); }
 }
 
