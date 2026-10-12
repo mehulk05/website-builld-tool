@@ -3,9 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  (function () {
+    var choice = "light";
+    try { choice = localStorage.getItem("g99ColorTheme") || "light"; } catch (e) {}
+    if (!["light", "dark", "system"].includes(choice)) choice = "light";
+    var resolved = choice === "system"
+      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : choice;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function (event) {
+      if (document.documentElement.dataset.themeChoice !== "system") return;
+      document.documentElement.dataset.theme = event.matches ? "dark" : "light";
+      document.documentElement.style.colorScheme = document.documentElement.dataset.theme;
+    });
+  })();
+</script>
 <title>Sign in · Growth99 Website Studio</title>
-<script>try { if (localStorage.getItem("g99ColorTheme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}</script>
-<link rel="stylesheet" href="/dark.css?v=1">
 <style>
   :root { --ink:#1b1b1f; --ink-btn-ink:#fff; --surface:#fff; --surface-2:#f7f7f5; --line:#e6e6e3; --muted:#6e6e75; --accent:#5b4df0; --bad:#e5484d; }
   * { box-sizing: border-box; }
@@ -37,6 +53,7 @@
   button:disabled { opacity: .55; cursor: default; }
   .foot { margin: 16px 0 0; font-size: 11.5px; color: var(--muted); }
 </style>
+<link rel="stylesheet" href="/dark.css?v=2">
 </head>
 <body>
   <div class="card">

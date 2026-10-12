@@ -3,6 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  (function () {
+    var choice = "light";
+    try { choice = localStorage.getItem("g99ColorTheme") || "light"; } catch (e) {}
+    if (!["light", "dark", "system"].includes(choice)) choice = "light";
+    var resolved = choice === "system"
+      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : choice;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  })();
+</script>
 <title>Growth99 · Content comparison</title>
 <link rel="stylesheet" href="/theme.css?v=11">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
@@ -100,13 +113,14 @@
   .na { color: var(--muted); font-size: 13px; font-style: italic; }
   .empty-state { background: var(--surface); border: 1px dashed var(--line); border-radius: 8px; padding: 24px; color: var(--ink-2); }
 </style>
+<link rel="stylesheet" href="/dark.css?v=2">
 </head>
 <body data-title="Content comparison">
 <main class="wrap" id="wrap">
   <p class="empty"><span class="spin"></span>Loading this run's copy…</p>
 </main>
 <div class="toast" id="toast"></div>
-<script src="/nav.js?v=3"></script>
+<script src="/nav.js?v=4"></script>
 <script src="/content.js"></script>
 </body>
 </html>

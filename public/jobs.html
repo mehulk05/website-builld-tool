@@ -3,6 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  (function () {
+    var choice = "light";
+    try { choice = localStorage.getItem("g99ColorTheme") || "light"; } catch (e) {}
+    if (!["light", "dark", "system"].includes(choice)) choice = "light";
+    var resolved = choice === "system"
+      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : choice;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  })();
+</script>
 <title>Growth99 · Activity</title>
 <link rel="stylesheet" href="/theme.css?v=11">
 <style>
@@ -120,6 +133,7 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (max-width: 720px) { .wrap { padding: 22px 16px 80px; } }
 </style>
+<link rel="stylesheet" href="/dark.css?v=2">
 </head>
 <body data-title="Activity">
 <main class="wrap" id="g99main">
@@ -136,7 +150,7 @@
   <section class="card" id="list" style="overflow:visible"></section>
 </main>
 <div class="toast" id="toast"></div>
-<script src="/nav.js?v=3"></script>
+<script src="/nav.js?v=4"></script>
 <script src="/jobs.js?v=2"></script>
 </body>
 </html>

@@ -4,27 +4,34 @@
 (function () {
   "use strict";
 
-  // Keep the existing light theme as the default. Set the saved choice before
-  // page scripts render so navigation between screens does not reset it.
+  // The head bootstrap resolves the choice before first paint. Keep this in
+  // sync when a user changes it or the operating system preference changes.
   const themeKey = "g99ColorTheme";
-  function setTheme(theme) {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = theme;
-    try { localStorage.setItem(themeKey, theme); } catch (e) { /* storage may be disabled */ }
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  function applyTheme(choice) {
+    const resolved = choice === "system" ? (media.matches ? "dark" : "light") : choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.style.colorScheme = resolved;
     const button = document.getElementById("g99theme");
     if (button) {
-      button.setAttribute("aria-checked", String(theme === "dark"));
-      button.querySelector("span").textContent = theme === "dark" ? "Light appearance" : "Dark appearance";
+      button.innerHTML = svg(choice === "system" ? "desktop" : resolved === "dark" ? "moon" : "sun", 18);
+      button.setAttribute("aria-label", `Appearance: ${choice}. Choose theme`);
+      button.setAttribute("title", `Appearance: ${choice}`);
     }
+    document.querySelectorAll("#g99thememenu [data-theme-choice]").forEach((option) => {
+      option.setAttribute("aria-checked", String(option.dataset.themeChoice === choice));
+    });
   }
-  let savedTheme = "light";
-  try { savedTheme = localStorage.getItem(themeKey) === "dark" ? "dark" : "light"; } catch (e) { /* use light */ }
-  document.documentElement.dataset.theme = savedTheme;
-  document.documentElement.style.colorScheme = savedTheme;
-  const darkStyles = document.createElement("link");
-  darkStyles.rel = "stylesheet";
-  darkStyles.href = "/dark.css?v=1";
-  document.head.appendChild(darkStyles);
+  function setTheme(choice) {
+    applyTheme(choice);
+    try { localStorage.setItem(themeKey, choice); } catch (e) { /* storage may be disabled */ }
+  }
+  let savedTheme = document.documentElement.dataset.themeChoice || "light";
+  if (!["light", "dark", "system"].includes(savedTheme)) savedTheme = "light";
+  media.addEventListener("change", () => {
+    if (document.documentElement.dataset.themeChoice === "system") applyTheme("system");
+  });
 
   // ---------------------------------------------------------------- helpers
   // One admin-key fetch wrapper for the whole app. Idempotent: older page
@@ -315,6 +322,8 @@
     plus: `<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m7-7H5"/>`,
     activity: `<path stroke-linecap="round" stroke-linejoin="round" d="M22 12h-4l-3 9L9 3l-3 9H2"/>`,
     bell: `<path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 6 0 10-12 0v3.2a2 2 0 01-.6 1.4L4 17h5m6 0a3 3 0 11-6 0m6 0H9"/>`,
+    sun: `<circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/>`,
+    moon: `<path stroke-linecap="round" stroke-linejoin="round" d="M20.5 15.5A8.5 8.5 0 018.5 3.5 8.5 8.5 0 1020.5 15.5z"/>`,
     search: `<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/>`,
     edit: `<path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.4-9.4a2 2 0 112.8 2.8L11.8 15H9v-2.8l8.6-8.6z"/>`,
     build: `<path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>`,
@@ -818,13 +827,29 @@
       padding: 9px 10px; border-radius: 9px; transition: background .12s;
     }
     .g99head .profile .logout:hover { background: var(--danger-soft, #fdecec); }
-    .g99head .profile .theme-choice {
-      display: flex; align-items: center; gap: 10px; width: 100%; border: 0;
-      background: none; color: var(--ink-2); text-align: left; font: inherit;
-      font-size: 13px; font-weight: 600; cursor: pointer; padding: 9px 10px;
-      border-radius: 9px;
+    .g99head .appearance { position: relative; flex: none; }
+    .g99head .appearance .appearance-btn {
+      display: grid; place-items: center; width: 40px; height: 40px;
+      border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
+      border-radius: 10px; cursor: pointer; padding: 0;
     }
-    .g99head .profile .theme-choice:hover { background: var(--line-2); color: var(--ink); }
+    .g99head .appearance .appearance-btn:hover,
+    .g99head .appearance .appearance-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+    .g99head .appearance .appearance-menu {
+      position: absolute; top: calc(100% + 10px); right: 0; z-index: 72; width: 154px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+      box-shadow: var(--shadow-lg); padding: 6px; opacity: 0;
+      transform: translateY(-4px) scale(.98); pointer-events: none;
+      transition: opacity .14s, transform .14s;
+    }
+    .g99head .appearance .appearance-menu.open { opacity: 1; transform: none; pointer-events: auto; }
+    .g99head .appearance .appearance-menu button {
+      display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px;
+      border: 0; border-radius: 8px; background: none; color: var(--ink-2);
+      text-align: left; font: inherit; font-size: 13px; cursor: pointer;
+    }
+    .g99head .appearance .appearance-menu button:hover { background: var(--surface-2); color: var(--ink); }
+    .g99head .appearance .appearance-menu button[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
     /* hamburger — only exists below the drawer breakpoint */
     .g99head .menu { display: none; }
     .g99railscrim { display: none; }
@@ -930,10 +955,17 @@
         <div class="blist" id="g99belllist"></div>
       </div>
     </div>
+    <div class="appearance">
+      <button class="appearance-btn" id="g99theme" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="g99thememenu"></button>
+      <div class="appearance-menu" id="g99thememenu" role="menu" aria-label="Appearance">
+        <button type="button" role="menuitemradio" data-theme-choice="light" aria-checked="false">${svg("sun", 16)}Light</button>
+        <button type="button" role="menuitemradio" data-theme-choice="dark" aria-checked="false">${svg("moon", 16)}Dark</button>
+        <button type="button" role="menuitemradio" data-theme-choice="system" aria-checked="false">${svg("desktop", 16)}System</button>
+      </div>
+    </div>
     <div class="profile">
       <button class="avbtn" id="g99profile" aria-haspopup="true" aria-expanded="false" aria-label="Account menu">${profileChipHtml()}</button>
       <div class="dropdown" id="g99profilemenu" role="menu">
-        <button class="theme-choice" id="g99theme" type="button" role="menuitemcheckbox" aria-checked="false">${svg("spark", 15)}<span>Dark appearance</span></button>
         <button class="logout" id="g99logout" role="menuitem">${svg("logout", 15)}<span>Log out</span></button>
       </div>
     </div>`;
@@ -965,7 +997,40 @@
   head.querySelector("#g99search").onclick = () => openPalette();
   head.querySelector("#g99logout").onclick = () => logout();
   setTheme(savedTheme);
-  head.querySelector("#g99theme").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  const themeBtn = head.querySelector("#g99theme");
+  const themeMenu = head.querySelector("#g99thememenu");
+  const setThemeMenu = (open) => {
+    themeMenu.classList.toggle("open", open);
+    themeBtn.setAttribute("aria-expanded", String(open));
+  };
+  themeBtn.onclick = (e) => {
+    e.stopPropagation();
+    const open = !themeMenu.classList.contains("open");
+    setThemeMenu(open);
+    if (open) themeMenu.querySelector('[aria-checked="true"]').focus();
+  };
+  themeMenu.addEventListener("click", (e) => {
+    const option = e.target.closest("[data-theme-choice]");
+    if (!option) return;
+    setTheme(option.dataset.themeChoice);
+    setThemeMenu(false);
+    themeBtn.focus();
+  });
+  themeMenu.addEventListener("keydown", (e) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const choices = [...themeMenu.querySelectorAll("[data-theme-choice]")];
+    const current = choices.indexOf(document.activeElement);
+    const next = e.key === "Home" ? 0 : e.key === "End" ? choices.length - 1
+      : (current + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
+    choices[next].focus();
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#g99theme, #g99thememenu")) setThemeMenu(false);
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && themeMenu.classList.contains("open")) { setThemeMenu(false); themeBtn.focus(); }
+  });
 
   // ---- profile menu ----
   const profileBtn = head.querySelector("#g99profile");
