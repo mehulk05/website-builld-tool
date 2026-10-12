@@ -33,7 +33,10 @@ the scope is already decided.
   label where it has a button). For an image mockup, measure what you see: colours by eye
   into hex, fonts by their look (name the closest Google Font), sizes in proportion to the
   frame. In `out/DESIGN.md`, describe this design as the theme every other selected page
-  follows.
+  follows. When `REQUEST.md` has an `## Exact copies` list, `mockup/` holds several page
+  designs: the anchor's is the file named for it (`The mockup of the anchor page is …`); the
+  others are the same design for other pages — read them too, so `out/DESIGN.md` covers
+  every section pattern they use.
 - **`Mode: brand`** — `mockup/` holds a brand guideline (PDF, image, HTML or a Markdown file), not a page.
   Recreate the design from it: its colours, typefaces, logo use, imagery style, tone and any
   components it shows. You design the layout of each page anew in that brand — a new design,

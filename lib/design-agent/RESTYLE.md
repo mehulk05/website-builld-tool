@@ -17,6 +17,12 @@ in `BATCH.md` so they look like they belong to the same site as the new home pag
   type) section by section. When it has `Mode: brand`, follow `DESIGN.md`. If there is
   no `out/home.html`, the change is limited to some pages: keep each page's own header and
   footer, and change only what `REQUEST.md` and `DESIGN.md` ask for.
+- `REQUEST.md` `## Exact copies` — when a page in `BATCH.md` is listed there, it is an
+  **exact replica** of its own mockup file (`- about: mockup/about.html`): the same sections
+  in the same order, the same layout, components, spacing, colours and fonts as that file.
+  Its words still come from `site/<page>.html`, placed where the mockup has text of the same
+  role; its header and footer still come from `out/home.html` (the anchor). Pages not listed
+  follow the theme as below.
 - `mockup/` — the designer's original files, for anything `DESIGN.md` does not answer.
 - `site/<page>.html` — each page as it is now. It carries the words, links and photos.
 

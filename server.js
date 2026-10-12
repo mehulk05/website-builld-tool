@@ -29562,6 +29562,9 @@ const server = http.createServer(async (req, res) => {
         const zip = (work.attachments || []).find((a) => /\.zip$/i.test(a.filename || "") || /zip/i.test(a.contentType || ""));
         // TED's onboarding-flow Regenerate may send one HTML page or a Figma export (image / PDF) instead.
         const file = zip ? null : (work.attachments || []).find((a) => /\.(html?|png|jpe?g|webp|pdf|md)$/i.test(a.filename || ""));
+        // Several exact copies (TED Regenerate): every design file goes, each copied page names its own.
+        const copies = !zip && Array.isArray(work.copies) ? work.copies.filter((c) => c && c.slug && c.filename) : [];
+        const designFiles = copies.length ? (work.attachments || []).filter((a) => /\.(html?|png|jpe?g|webp|pdf|md)$/i.test(a.filename || "")) : [];
         const mode = work.mode === "replica" || work.mode === "brand" ? work.mode : null;
         const pagesWanted = Array.isArray(work.pages) ? work.pages.map(String).filter(Boolean) : null;
         if (mode && !(zip || file)) return json(res, 409, { error: `request ${requestId} is a ${mode} regenerate without a design file` });
@@ -29576,7 +29579,9 @@ const server = http.createServer(async (req, res) => {
           clientKey: HISTORY_DB.clientKey(betaUrl), betaUrl, repo: site.githubRepo || "",
           businessName: work.clientName || site.businessName, source: "ted",
           mockupZipBase64: zip ? zip.base64 : "", instruction: work.instruction || "", requestedBy: work.requestedBy || "TED",
-          mockupFile: file ? { name: file.filename, base64: file.base64 } : undefined,
+          mockupFile: file && !designFiles.length ? { name: file.filename, base64: file.base64 } : undefined,
+          mockupFiles: designFiles.length ? designFiles.map((a) => ({ name: a.filename, base64: a.base64 })) : undefined,
+          copies: copies.length ? copies.map((c) => ({ slug: String(c.slug), file: String(c.filename) })) : undefined,
           mode: mode || undefined, pages: pagesWanted && pagesWanted.length ? pagesWanted : undefined,
           replicaOf: mode === "replica" && work.replicaOf ? String(work.replicaOf) : undefined,
           ted: { requestId, taskId: work.taskId, callbackUrl: work.callbackUrl },
