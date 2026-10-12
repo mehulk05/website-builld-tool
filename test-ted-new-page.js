@@ -60,7 +60,7 @@ function model({ structure, fit, words, html } = {}) {
       // An html block keeps its markup (the real prompt: change only its visible words).
       return view.replace(/(<!--G99 ([A-Za-z0-9_-]+) ([A-Za-z0-9_.-]+)-->)([\s\S]*?)(<!--\/G99 \2-->)/g, (m, o, id, key, inner, c) => (key === "html" ? m : o + (lines[i++] || inner) + c));
     }
-    if (/Write ONE responsive HTML section/.test(p)) { seen.push("html"); return html !== undefined ? html : '<div class="plans"><h3>Basic</h3><h3>Advanced</h3><h3>Pro</h3></div>'; }
+    if (/Write ONE responsive HTML section/.test(p)) { seen.push("html"); return html !== undefined ? html : '<div class="plans"><h3>Basic - $99/month</h3><h3>Advanced - $179/month</h3><h3>Pro - $299/month</h3></div>'; }
     return "";
   };
   call.seen = seen;
@@ -159,6 +159,47 @@ t("build: list rows left with no words go (Basic's 2 features in a 5-row list); 
   assert.strictEqual(doc.elements[1].settings.items.length, 2, "an accordion row is paired with its content");
   assert.strictEqual(doc.elements[2].settings.icon_list.length, 2, "an all-empty list is left for the check to catch");
 });
+// ---- rules kept in code (first prodteam run, 2026-10-12) ---------------------------
+const PRODTEAM_CONTENT = "Membership Plans - choose the plan that fits your skin goals.\nBasic - $99 per month: one signature facial each month, 10% off all skincare products.\nAdvanced - $179 per month: two treatments each month (facial or chemical peel), 15% off skincare products, free birthday facial.\nPro - $299 per month: unlimited signature facials, 20% off skincare products and injectables, priority booking.\nAll plans: 12-month commitment. Cancel anytime after 12 months.";
+t("rules: the page's own name is not a plan; prices and percentages are what must show", async () => {
+  assert.deepStrictEqual(NP.planNames({ title: "Membership Plans", keyTerms: ["Membership Plans", "Basic", "Advanced", "Pro", "Basic"] }), ["Basic", "Advanced", "Pro"]);
+  assert.deepStrictEqual(NP.figuresOf(PRODTEAM_CONTENT), ["$99", "10%", "$179", "15%", "$299", "20%"]);
+});
+const prodteamCards = () => {
+  const w = (widgetType, settings) => ({ id: Math.random().toString(16).slice(2, 9), elType: "widget", widgetType, settings, elements: [] });
+  const card = (name, price, rows) => ({ id: "c" + name, elType: "container", settings: {}, elements: [w("heading", { title: name }), w("divider", { text: price }), w("icon-list", { icon_list: rows.map((text) => ({ text })) })] });
+  return { elements: [{ id: "row", elType: "container", settings: {}, elements: [w("heading", { title: "Membership Plans" }),
+    card("Basic", "$99 per month", ["One signature facial each month", "10% off all skincare products", "12-month commitment", "Cancel anytime after 12 months", "Book Now"]),
+    card("Advanced", "$179 per month", ["Two treatments each month (facial or chemical peel)", "15% off skincare products", "Free birthday facial"]),
+    card("Pro", "$299 per month", ["Unlimited signature facials", "20% off skincare products and injectables", "Priority booking"])] }] };
+};
+t("rules: a price written into a plain divider goes into the card's heading", async () => {
+  const doc = prodteamCards();
+  assert.strictEqual(NP.dividerTextToHeading(doc), 3);
+  const basic = doc.elements[0].elements[1].elements;
+  assert.strictEqual(basic[0].settings.title, "Basic - $99 per month");
+  assert.strictEqual(basic[1].settings.text, undefined);
+  const shown = { elements: [{ id: "x", elType: "container", elements: [{ elType: "widget", widgetType: "heading", settings: { title: "Pro" } }, { elType: "widget", widgetType: "divider", settings: { text: "$299", look: "line_text" } }] }] };
+  assert.strictEqual(NP.dividerTextToHeading(shown), 0, "a divider that shows its text keeps it");
+});
+t("rules: a card lists only its own plan's items - not the all-plans note, not a button label", async () => {
+  const doc = prodteamCards();
+  assert.strictEqual(NP.groundCardRows(doc, { title: "Membership Plans", content: PRODTEAM_CONTENT, keyTerms: ["Basic", "Advanced", "Pro"] }), 3);
+  assert.deepStrictEqual(doc.elements[0].elements[1].elements[2].settings.icon_list.map((r) => r.text), ["One signature facial each month", "10% off all skincare products"]);
+  assert.strictEqual(doc.elements[0].elements[2].elements[2].settings.icon_list.length, 3, "Advanced's own three stay");
+});
+t("rules: a page missing a price is not shipped (built), and not called done (live)", async () => {
+  const root = makeSite();
+  const call = model({ words: (v) => { const lines = ["Membership Plans", "Basic", "one facial a month.", "Advanced", "two treatments a month.", "Pro", "unlimited facials, priority booking."]; let i = 0;
+    return v.replace(/(<!--G99 ([A-Za-z0-9_-]+) ([A-Za-z0-9_.-]+)-->)([\s\S]*?)(<!--\/G99 \2-->)/g, (m, o, id, key, inner, c) => (key === "html" ? m : o + (lines[i++] || "Book Now") + c)); } });
+  const it = item();
+  await NP.applyTedItems(root, [it], call, {});
+  assert.strictEqual(it.result.status, "not_done");
+  assert.ok(/"\$99", "\$179", "\$299"/.test(it.result.note), it.result.note);
+  const live = await NP.verifyLivePage("https://g/m/", item(), fakeFetch(200, "<h1>Membership Plans</h1><h3>Basic</h3><h3>Advanced</h3><h3>Pro</h3><p>$ 99</p>"));
+  assert.strictEqual(live.status, "unsure");
+  assert.ok(/"\$179", "\$299"/.test(live.note) && !/"\$99"/.test(live.note), live.note);
+});
 t("build: no plan names -> the model fits the counts instead", async () => {
   const root = makeSite();
   const call = model();
@@ -216,7 +257,7 @@ t("build: an item that is not a new page is left alone", async () => {
 const fakeFetch = (status, body) => async () => ({ status, ok: status < 400, text: async () => body });
 t("live check: the page answers and shows its plans -> done, with its address", async () => {
   const it = item();
-  const v = await NP.verifyLivePage("https://glow.gogroth.com/membership-plans/", it, fakeFetch(200, "<h1>Membership Plans</h1><h3>Basic</h3><h3>Advanced</h3><h3>Pro</h3>"));
+  const v = await NP.verifyLivePage("https://glow.gogroth.com/membership-plans/", it, fakeFetch(200, "<h1>Membership Plans</h1><h3>Basic $99/month</h3><h3>Advanced $179/month</h3><h3>Pro $299/month</h3>"));
   assert.deepStrictEqual(v, { status: "done", note: "New page published: https://glow.gogroth.com/membership-plans/" });
   assert.strictEqual((await NP.verifyLivePage("https://g/x/", it, fakeFetch(404, ""))).status, "not_done");
   assert.strictEqual((await NP.verifyLivePage("https://g/x/", it, fakeFetch(200, "<h1>Membership Plans</h1>"))).status, "unsure");
