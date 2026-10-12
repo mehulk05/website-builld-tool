@@ -91,7 +91,7 @@ const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("bas
     await a.runRestyleJob(job);
     assert.strictEqual(job.status, "done", job.error);
     const brief = claude.calls.find((c) => c.kind === "brief");
-    assert.ok(/Mode: replica/.test(brief.request) && /The mockup is of the page: about/.test(brief.request), brief.request);
+    assert.ok(/Mode: replica/.test(brief.request) && /The mockup of the anchor page is mockup\/about-frame\.png/.test(brief.request) && /- about: mockup\/about-frame\.png/.test(brief.request), brief.request);
     assert.ok(/Pages to change: about, service-1, service-2/.test(brief.request));
     assert.deepStrictEqual(brief.mockup, ["about-frame.png"]);
     assert.strictEqual(job.steps[2].label, "Design brief + about page (Claude)", "the card names the anchor page");
@@ -166,7 +166,7 @@ const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("bas
     const db = fakeDb(), claude = fakeClaude(GUIDE), reports = [];
     const a = agent(db, claude, reports);
     const job = a.newRestyleJob({ clientKey: "w", source: "ted", mode: "replica", replicaOf: "about", pages: ["about"],
-      mockupFile: { name: "about.html", base64: Buffer.from("<html></html>").toString("base64") } });
+      mockupFile: { name: "about.png", base64: PNG } });
     await a.runRestyleJob(job);
     assert.strictEqual(job.status, "done", job.error);
     assert.strictEqual(db.saved.pages["brand-guide"], GUIDE, "stored in the preview version");

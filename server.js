@@ -10169,6 +10169,34 @@ async function tedShipCallback(ted, job) {
   } catch (e) { console.warn(`design-agent: TED ship callback for ${job.draftId} failed:`, e.message); }
 }
 
+/**
+ * Exact copies whose native Elementor document lost words of the page body (header/footer aside):
+ * their document is dropped, so the push ships that page's html widgets — the copy, unchanged.
+ * Words are counted, not ordered: widgets may hold a section's text in another order.
+ */
+function exactCopiesLostWords(siteDir, list) {
+  if (!list.length) return [];
+  const DA = require("./lib/design-agent");
+  let stored = {};
+  try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { return []; }
+  const lost = [];
+  for (const pg of list) {
+    const s = stored[pg.slug];
+    if (!s || !s.doc) continue;
+    const strings = [];
+    (function walk(o) { if (typeof o === "string") strings.push(o); else if (o && typeof o === "object") Object.values(o).forEach(walk); })(s.doc);
+    const have = new Map();
+    for (const w of DA.wordsOf(strings.join(" "))) have.set(w, (have.get(w) || 0) + 1);
+    const missing = [];
+    for (const w of DA.wordsOf(DA.bodyOf(fs.readFileSync(path.join(siteDir, pg.file), "utf8")))) {
+      if (have.get(w)) have.set(w, have.get(w) - 1); else missing.push(w);
+    }
+    if (missing.length) { delete stored[pg.slug]; lost.push({ slug: pg.slug, missing }); }
+  }
+  if (lost.length) fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(stored));
+  return lost;
+}
+
 async function runRestyleShip(job) {
   const P = job.payload;
   const STEP = 0;
@@ -10189,6 +10217,15 @@ async function runRestyleShip(job) {
       pages.push({ file, slug: pg.slug, title });
     }
     if (!pages.length) throw new Error("no restyled page could be read back");
+    // Native Elementor widgets, as the main build ships (convertSiteToElementor): the Claude agent
+    // converts each page; a page it cannot convert keeps its html-widget version.
+    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
+    catch (e) { console.warn(`[restyle-ship ${job.draftId}] Elementor conversion skipped: ${e.message}`); }
+    // An exact copy must keep every word of its mockup through the conversion: a page whose native
+    // document lost words ships as html widgets instead (still the copy, exactly).
+    const exact = new Set([...((src.payload.copies || []).map((c) => String(c.slug))), ...(src.payload.replicaOf ? [String(src.payload.replicaOf)] : [])]);
+    const lost = exactCopiesLostWords(siteDir, pages.filter((pg) => exact.has(pg.slug)));
+    if (lost.length) console.warn(`[restyle-ship ${job.draftId}] kept as html widgets, words lost in conversion: ${lost.map((l) => `${l.slug} (${l.missing.slice(0, 6).join(" ")})`).join("; ")}`);
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const push = await localApi("/api/push-wordpress", {
       format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, pages, pagesOnly: true,
