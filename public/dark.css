@@ -91,8 +91,17 @@ html[data-theme="dark"] :is(.s-bad,.v-red,.c-value.bad,.err) { color: var(--bad-
 html[data-theme="dark"] :is(.s-warn,.v-amber,.s-partial) { color: var(--warn-ink); }
 html[data-theme="dark"] :is(.s-run,.more,.dd .sel) { color: var(--accent-2); }
 html[data-theme="dark"] :is(.arow:hover,.grp > header:hover,tr.rowlink:hover td,.dd button:hover) { background: var(--surface-2); }
+html[data-theme="dark"] .c-row:hover { background: var(--surface-2); }
 html[data-theme="dark"] .row.sel { background: var(--accent-soft); }
 html[data-theme="dark"] :is(.sbox input,.field,.c-search input) { background: transparent; color: var(--ink); }
+html[data-theme="dark"] .sbox,
+html[data-theme="dark"] .c-search { background: var(--surface-2); border-color: var(--line); }
+html[data-theme="dark"] .c-took { background: var(--surface-2); color: var(--ink-2); }
+html[data-theme="dark"] .c-took.run { background: var(--accent-soft); color: var(--accent-2); }
+html[data-theme="dark"] .c-sep { color: var(--muted); }
+html[data-theme="dark"] .c-tfoot .bad { color: var(--bad-ink); }
+html[data-theme="dark"] .c-sb.miss { background: var(--warn-soft); color: var(--warn-ink) !important; border-color: var(--warn-strong); }
+html[data-theme="dark"] .c-sb.miss b { color: var(--warn-ink); }
 html[data-theme="dark"] :is(.ph .ic,.t-indigo,.t-violet,.cnt) { background: var(--accent-soft); color: var(--accent-2); }
 html[data-theme="dark"] :is(.t-green,.b-good) { background: var(--good-soft); color: var(--good-ink); }
 html[data-theme="dark"] :is(.t-red,.b-bad) { background: var(--bad-soft); color: var(--bad-ink); }
@@ -104,6 +113,7 @@ html[data-theme="dark"] :is(.t-grey,.chip,.c-sb) { background: var(--surface-2);
 html[data-theme="dark"] .c-btn.c-primary,
 html[data-theme="dark"] .btn2.dark { background: var(--ink-btn); color: var(--ink-btn-ink) !important; border-color: var(--ink-btn); }
 html[data-theme="dark"] .c-btn.c-primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+html[data-theme="dark"] .c-btn:not(.c-primary):hover { background: var(--surface-2); border-color: var(--accent); }
 html[data-theme="dark"] .c-btn.c-dash { color: var(--ink-2) !important; border-color: var(--line) !important; }
 html[data-theme="dark"] .c-btn.c-dash.set { background: var(--accent-soft); color: var(--accent-2) !important; border-color: var(--accent) !important; }
 html[data-theme="dark"] .fbtn.set { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent); }
@@ -116,6 +126,7 @@ html[data-theme="dark"] .c-seg button[aria-pressed="true"] { color: var(--ink); 
 html[data-theme="dark"] .c-tab[aria-selected="true"] .c-count { background: var(--accent-soft); color: var(--accent-2); }
 html[data-theme="dark"] .sbox:focus-within,
 html[data-theme="dark"] .c-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+html[data-theme="dark"] .g99pal #g99palx:hover { background: var(--surface-2); border-color: var(--accent); color: var(--ink); }
 
 /* Content comparison also owns its palette on body. */
 html[data-theme="dark"] body[data-title="Content comparison"] {
