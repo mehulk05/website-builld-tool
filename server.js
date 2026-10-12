@@ -27806,6 +27806,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/nav.js") return sendNoCache(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "nav.js")));
     if (p === "/rules-view.js") return sendNoCache(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "rules-view.js")));
     if (p === "/theme.css") return send(res, 200, "text/css", fs.readFileSync(path.join(DIR, "public", "theme.css")));
+    if (p === "/dark.css") return send(res, 200, "text/css", fs.readFileSync(path.join(DIR, "public", "dark.css")));
     if (p === "/job" || p === "/job.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "job.html")));
     if (p === "/login" || p === "/login.html") return sendNoCache(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "login.html")));
     if (p === "/job.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "job.js")));
