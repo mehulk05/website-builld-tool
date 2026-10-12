@@ -10117,7 +10117,7 @@ function tedDesignStepCallback(job) {
   try {
     const u = new URL(ted.callbackUrl);
     if (u.origin !== new URL(TED_BASE).origin) return;
-    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status }));
+    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status, detail: s.detail || "" }));
     tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: "running", jobId: job.draftId, steps }) })
       .catch(() => { /* a dropped step update is cosmetic — the final callback still lands */ });
@@ -10132,7 +10132,7 @@ async function tedDesignCallback(ted, job, outcome) {
     if (new URL(ted.callbackUrl).origin !== new URL(TED_BASE).origin) throw new Error("callback is not on TED");
     const preview = outcome.previewUrl ? G99_TOOL_PUBLIC_URL + outcome.previewUrl : undefined;
     const u = new URL(ted.callbackUrl);
-    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status }));
+    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status, detail: s.detail || "" }));
     await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: outcome.status, jobId: job.draftId, previewUrl: preview,
         pages: outcome.pages, brandGuide: outcome.brandGuide || null, steps, message: outcome.message || "" }) });
