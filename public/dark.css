@@ -57,10 +57,8 @@ html[data-theme="dark"] .g99head .newsite:hover { color: var(--ink-btn-ink); }
 
 /* The older wizard redefines root tokens in styles.css after theme.css. */
 html[data-theme="dark"] .hd { background: var(--surface); }
-html[data-theme="dark"] .btn.primary:hover,
-html[data-theme="dark"] button.btn:not(.ghost):not(.secondary):hover { background: var(--accent-2); border-color: var(--accent-2); color: var(--ink-btn-ink); }
-html[data-theme="dark"] .btn.primary,
-html[data-theme="dark"] button.btn:not(.ghost):not(.secondary) { color: var(--ink-btn-ink); }
+html[data-theme="dark"] .btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); color: var(--ink-btn-ink); }
+html[data-theme="dark"] .btn.primary { color: var(--ink-btn-ink); }
 html[data-theme="dark"] .btn:hover,
 html[data-theme="dark"] .btn.ghost:hover { background: var(--surface-2); }
 html[data-theme="dark"] .field input:focus,
@@ -103,8 +101,12 @@ html[data-theme="dark"] .bn-red,
 html[data-theme="dark"] .err { background: var(--bad-soft); color: var(--bad-ink); border-color: var(--bad); }
 html[data-theme="dark"] .bn-run { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent); }
 html[data-theme="dark"] :is(.t-grey,.chip,.c-sb) { background: var(--surface-2); color: var(--ink-2) !important; }
-html[data-theme="dark"] .c-primary,
+html[data-theme="dark"] .c-btn.c-primary,
 html[data-theme="dark"] .btn2.dark { background: var(--ink-btn); color: var(--ink-btn-ink) !important; border-color: var(--ink-btn); }
+html[data-theme="dark"] .c-btn.c-primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+html[data-theme="dark"] .c-btn.c-dash { color: var(--ink-2) !important; border-color: var(--line) !important; }
+html[data-theme="dark"] .c-btn.c-dash.set { background: var(--accent-soft); color: var(--accent-2) !important; border-color: var(--accent) !important; }
+html[data-theme="dark"] .fbtn.set { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent); }
 html[data-theme="dark"] .c-menu-list a:hover,
 html[data-theme="dark"] .c-menu-list button:hover { background: var(--surface-2); }
 html[data-theme="dark"] :is(.c-ghost,.c-sb.plain) { background: transparent; }
