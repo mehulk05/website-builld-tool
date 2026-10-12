@@ -126,6 +126,8 @@ and rebuild — never hand-edit the outputs, and never write a page's HTML and i
 2. **Card grids fill the row.** 3 cards per row at 1280px (widths + gaps = 100%), 1 per row on phones,
    equal heights. No half-empty rows.
 3. **Elementor container margins are ignored** — use padding and `flex_gap`, never margin on containers.
+   A row container (image + text split, cards) needs `flex_gap.column` of 24–40px; never 0, or the image
+   touches the copy. check.cjs reports any row with a column gap under 16px.
 4. Links between pages: `/slug/` in Elementor (home is `/`), `slug.html` only inside the HTML mockups.
 5. Phone number at most once in a page's copy, plus the footer. No number (years, counts, prices,
    percentages) that is not in client.json or on the client's site. Cautious medical wording.
