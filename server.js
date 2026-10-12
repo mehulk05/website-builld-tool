@@ -10977,6 +10977,7 @@ async function runEnhancementJob(job) {
         betaSiteUrl: src.betaSiteUrl || (src.payload || {}).betaSiteUrl || src.liveUrl || row.client_key,
         existingSite: src.existingWebsite || "",
         onboarding: (src.payload || {}).answers || {},
+        tedClientId: require("./lib/ted-client-id").tedClientIdOf(src),
       });
       if (clientId) {
         const gen = await HISTORY_DB.startGeneration({ clientId, engine: "designer-artifact", jobDraftId: job.draftId });
@@ -31702,12 +31703,13 @@ const server = http.createServer(async (req, res) => {
           const templatesInRepoG = fs.existsSync(path.join(tmpG, "resources", "templates", "g99-header", "resource.json"));
           if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly, templatesInRepo: templatesInRepoG }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
-          // No menu entry may point at a page the site will not have after this push (lib/gitops/dead-links.js).
+          // Links to pages the site will not have after this push are KEPT (header, footer, cards): those pages
+          // are built later from page coverage. They are only listed, in the log and the PR (lib/gitops/dead-links.js).
           const repoSlugsG = (() => { try { return fs.readdirSync(path.join(tmpG, "resources", "pages")); } catch { return []; } })();
           const pushedSlugsG = [...files.keys()].map((k) => (k.match(/^resources\/pages\/([^/]+)\/resource\.json$/) || [])[1]).filter(Boolean);
           const siteSlugsG = new Set([...repoSlugsG, ...pushedSlugsG, "home"]);
-          const deadG = require("./lib/gitops/dead-links").pruneDeadLinks(files, (s) => siteSlugsG.has(s));
-          if (deadG.removed.length) console.warn(`[gitops] removed ${deadG.removed.length} menu/link target(s) with no page: ${deadG.removed.join(", ")}`);
+          const deadG = require("./lib/gitops/dead-links").pruneDeadLinks(files, (s) => siteSlugsG.has(s), { reportOnly: true });
+          if (deadG.removed.length) console.warn(`[gitops] ${deadG.removed.length} link target(s) with no page yet, kept for page coverage to build: ${deadG.removed.join(", ")}`);
           // Colours the new pages use that no existing page does (measured, reported in the PR).
           const offColoursG = (() => {
             const fresh = {};
@@ -31927,7 +31929,7 @@ const server = http.createServer(async (req, res) => {
               : `Each section is its own Elementor container + \`html\` widget, compiled by the Growth99 Website Build Tool webgen engine.\\n\\n`)
             + `**Detected target:** theme \`${target.theme || "?"}\` · Elementor ${target.elementor ? (target.elementorPro ? "Pro" : "free") : "not detected"} · page template \`${target.pageTemplate || "(theme default)"}\` · CSS → ${target.cssTarget}`
             + (target.notes.length ? `\\n\\n_${target.notes.join(" · ")}_` : "")
-            + (deadG.removed.length ? `\\n\\n**Links to pages not built yet were removed** (they return once the page is built): ${deadG.removed.join(", ")}.` : "")
+            + (deadG.removed.length ? `\\n\\n**Links to pages not built yet** (kept; build them from page coverage): ${deadG.removed.join(", ")}.` : "")
             + (offColoursG.length ? `\\n\\n**Check colours:** used on the new pages but on no other page of the site — ${offColoursG.slice(0, 8).map((c) => `${c.colour} (${c.count}× on ${c.slug})`).join(", ")}.` : "")
             + (motion.patched ? `\\n\\n**Motion channel self-healed** on this repo's g99-control so premium.js renders site-wide: ${motion.notes.join("; ")}.` : "")
             + (zipRel ? `\\n\\n**Site archive:** \\\`${zipRel}\\\` — the built site as a downloadable zip. Not read by the MU-plugin; it sits outside \\\`resources/\\\` purely as the build artifact.` : "");
