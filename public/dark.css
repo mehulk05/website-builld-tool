@@ -1,0 +1,148 @@
+/* Studio appearance only. Light mode keeps every existing stylesheet untouched. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #101117; --bg-2: #171923; --surface: #1b1d28; --surface-2: #232633;
+  --panel: var(--surface); --bg-input: var(--surface-2);
+  --ink: #f3f4fa; --ink-2: #d2d5e2; --ink-3: #b6bacb; --muted: #a3a8ba;
+  --line: #343746; --line-2: #292c3a; --line-strong: var(--line); --line-light: var(--line-2);
+  --accent: #a99fff; --accent-2: #c6beff; --accent-strong: var(--accent-2);
+  --accent-soft: #302c50; --accent-ink: #151326;
+  --ink-btn: #b4aaff; --ink-btn-ink: #17132f;
+  --primary: var(--ink-btn); --primary-ink: var(--ink-btn-ink);
+  --good: #50d68b; --good-ink: #7be5a6; --good-soft: #17392d;
+  --warn: #f3bd64; --warn-ink: #ffd18a; --warn-strong: #9f691d; --warn-soft: #3b2c1d;
+  --bad: #ff858e; --bad-ink: #ff9fa6; --bad-soft: #43252e;
+  --crit: var(--bad); --crit-soft: var(--bad-soft);
+  --shadow-sm: 0 1px 3px rgba(0,0,0,.18);
+  --shadow: 0 8px 24px rgba(0,0,0,.22);
+  --shadow-lg: 0 24px 60px rgba(0,0,0,.45);
+}
+html[data-theme="dark"] body { background: var(--bg); color: var(--ink); }
+html[data-theme="dark"] input,
+html[data-theme="dark"] textarea,
+html[data-theme="dark"] select { color-scheme: dark; }
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder { color: var(--muted); }
+html[data-theme="dark"] .banner .bd,
+html[data-theme="dark"] .banner.bad .bt,
+html[data-theme="dark"] .banner.bad .bd,
+html[data-theme="dark"] .banner.good .bt,
+html[data-theme="dark"] .banner.good .bd,
+html[data-theme="dark"] .banner.good .bd a { color: var(--ink-2); }
+html[data-theme="dark"] .toast { color: var(--ink-btn-ink); }
+
+/* Shared rail and header include several fixed light colors. */
+html[data-theme="dark"] .g99rail,
+html[data-theme="dark"] .g99head,
+html[data-theme="dark"] .g99pal,
+html[data-theme="dark"] .g99scrim { --muted: #a3a8ba; --ink-3: #b6bacb; --ink-2: #d2d5e2; }
+html[data-theme="dark"] .g99rail .brand b,
+html[data-theme="dark"] .g99rail .me b,
+html[data-theme="dark"] .g99head .ttl,
+html[data-theme="dark"] .g99head .profile .nm { color: var(--ink); }
+html[data-theme="dark"] .g99rail .brand i,
+html[data-theme="dark"] .g99rail .me i,
+html[data-theme="dark"] .g99head .searchbtn,
+html[data-theme="dark"] .g99head kbd { color: var(--muted); }
+html[data-theme="dark"] .g99rail a { color: var(--ink-2); }
+html[data-theme="dark"] .g99rail a:hover { background: var(--surface-2); color: var(--ink); }
+html[data-theme="dark"] .g99rail a.on { background: var(--accent-soft); color: var(--accent-2); }
+html[data-theme="dark"] .g99rail .me { border-color: var(--line); }
+html[data-theme="dark"] .g99head .searchbtn { border-color: var(--line) !important; }
+html[data-theme="dark"] .g99head kbd { background: var(--surface-2) !important; border-color: var(--line) !important; }
+html[data-theme="dark"] .g99head .profile .avbtn { border-color: var(--line); }
+html[data-theme="dark"] .g99head .profile .av { background: var(--accent-soft); color: var(--accent-2); }
+html[data-theme="dark"] .g99head .newsite { background: var(--ink-btn); color: var(--ink-btn-ink); }
+html[data-theme="dark"] .g99head .newsite:hover { color: var(--ink-btn-ink); }
+
+/* The older wizard redefines root tokens in styles.css after theme.css. */
+html[data-theme="dark"] .hd { background: var(--surface); }
+html[data-theme="dark"] .btn.primary:hover,
+html[data-theme="dark"] button.btn:not(.ghost):not(.secondary):hover { background: var(--accent-2); border-color: var(--accent-2); color: var(--ink-btn-ink); }
+html[data-theme="dark"] .btn.primary,
+html[data-theme="dark"] button.btn:not(.ghost):not(.secondary) { color: var(--ink-btn-ink); }
+html[data-theme="dark"] .btn:hover,
+html[data-theme="dark"] .btn.ghost:hover { background: var(--surface-2); }
+html[data-theme="dark"] .field input:focus,
+html[data-theme="dark"] .field textarea:focus { background: var(--surface-2); }
+html[data-theme="dark"] .previews a { background: var(--surface); }
+html[data-theme="dark"] .previews a:hover { background: var(--surface-2); }
+html[data-theme="dark"] .step.run .idx { background: var(--surface); }
+html[data-theme="dark"] .logo { color: var(--ink-btn-ink); }
+html[data-theme="dark"] .gauge .n { color: var(--ink); }
+
+/* Newer activity, scan, and client screens have their own fixed palette. */
+html[data-theme="dark"] .wrap {
+  --c-surface: var(--surface); --c-surface-2: var(--surface-2);
+  --c-line: var(--line); --c-line-soft: var(--line-2);
+  --c-ink: var(--ink); --c-muted: var(--muted); --c-faint: var(--ink-3);
+  --c-accent: var(--accent); --c-accent-soft: var(--accent-soft);
+  --c-ok: var(--good-ink); --c-ok-bg: var(--good-soft);
+  --c-warn: var(--warn-ink); --c-warn-bg: var(--warn-soft); --c-bad: var(--bad-ink);
+}
+html[data-theme="dark"] :is(.kpi,.card,.tbox,.sbox,.fbtn,.dd,.btn2,.c-btn,.c-menu-list,.c-stat,.c-callout,.c-group,.c-emptylist,.c-types,.c-tbox,.c-runcard,.dlg,.dlg .box) {
+  background: var(--surface); color: var(--ink); border-color: var(--line);
+}
+html[data-theme="dark"] :is(.seg2,.c-seg,.tabs .c,.chip,.cnt,.took,.c-count,.c-n,.c-sb) { background: var(--surface-2); color: var(--ink-2); }
+html[data-theme="dark"] :is(.seg2 button.on,.c-seg button[aria-pressed="true"]) { background: var(--surface); color: var(--ink); }
+html[data-theme="dark"] :is(.ph h1,.c-head h1,.rt,.row .t b,.tabs button.on,.tabs button:hover,.dd button,.c-label,.kpi .kk,.card-h h2,.teds-h,.card .kv .v,.card .kv a.v,.rel-t,.disc-btn .t) { color: var(--ink); }
+html[data-theme="dark"] :is(.ph p,.kpi .s,.arow .sub,.arow .cost,.arow .prog .l,.tabs button,.tfoot,.when small,.via,.st small,.info,.info b,.crumb,.crumb a,.sites,.sites a,.ph small,.row .note,.row .t a,.row .to a,.empty,.dlg header p,.dlg .box ul,.dlg .box ol) { color: var(--ink-3); }
+html[data-theme="dark"] :is(.crumb b,.sites .lb,.grp > header .mini,.tag,.sub,.blognote,.state p,.steps,.foot,.dlg label small,.dlg footer .note,.insights ul) { color: var(--ink-3); }
+html[data-theme="dark"] :is(.s-good,.s-built,.livedot) { color: var(--good-ink); }
+html[data-theme="dark"] :is(.s-bad,.v-red,.c-value.bad,.err) { color: var(--bad-ink); }
+html[data-theme="dark"] :is(.s-warn,.v-amber,.s-partial) { color: var(--warn-ink); }
+html[data-theme="dark"] :is(.s-run,.more,.dd .sel) { color: var(--accent-2); }
+html[data-theme="dark"] :is(.arow:hover,.grp > header:hover,tr.rowlink:hover td,.dd button:hover) { background: var(--surface-2); }
+html[data-theme="dark"] .row.sel { background: var(--accent-soft); }
+html[data-theme="dark"] :is(.sbox input,.field,.c-search input) { background: transparent; color: var(--ink); }
+html[data-theme="dark"] :is(.ph .ic,.t-indigo,.t-violet,.cnt) { background: var(--accent-soft); color: var(--accent-2); }
+html[data-theme="dark"] :is(.t-green,.b-good) { background: var(--good-soft); color: var(--good-ink); }
+html[data-theme="dark"] :is(.t-red,.b-bad) { background: var(--bad-soft); color: var(--bad-ink); }
+html[data-theme="dark"] :is(.t-orange,.t-amber,.bn-amber) { background: var(--warn-soft); color: var(--warn-ink); }
+html[data-theme="dark"] .bn-red,
+html[data-theme="dark"] .err { background: var(--bad-soft); color: var(--bad-ink); border-color: var(--bad); }
+html[data-theme="dark"] .bn-run { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent); }
+html[data-theme="dark"] :is(.t-grey,.chip,.c-sb) { background: var(--surface-2); color: var(--ink-2) !important; }
+html[data-theme="dark"] .c-primary,
+html[data-theme="dark"] .btn2.dark { background: var(--ink-btn); color: var(--ink-btn-ink) !important; border-color: var(--ink-btn); }
+html[data-theme="dark"] .c-menu-list a:hover,
+html[data-theme="dark"] .c-menu-list button:hover { background: var(--surface-2); }
+html[data-theme="dark"] :is(.c-ghost,.c-sb.plain) { background: transparent; }
+html[data-theme="dark"] :is(.c-ver,.c-cicon) { background: var(--accent-soft); color: var(--accent-2); }
+html[data-theme="dark"] .c-callout.job_failed .c-cicon { background: var(--bad-soft); color: var(--bad-ink); }
+html[data-theme="dark"] .c-seg button[aria-pressed="true"] { color: var(--ink); }
+html[data-theme="dark"] .c-tab[aria-selected="true"] .c-count { background: var(--accent-soft); color: var(--accent-2); }
+html[data-theme="dark"] .sbox:focus-within,
+html[data-theme="dark"] .c-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* Run detail and client list have a second layer of page-specific colors. */
+html[data-theme="dark"] :is(.hero .acts .btn,.wrap .btn,.sb,.pager button,.bmain .bwhy) { background: var(--surface); color: var(--ink); border-color: var(--line); }
+html[data-theme="dark"] .wrap .btn:hover { background: var(--surface-2); border-color: var(--accent); }
+html[data-theme="dark"] .wrap .btn.primary { background: var(--ink-btn); border-color: var(--ink-btn); color: var(--ink-btn-ink); }
+html[data-theme="dark"] .wrap .btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); color: var(--ink-btn-ink); }
+html[data-theme="dark"] .wrap .btn.danger { color: var(--bad-ink); border-color: var(--bad); }
+html[data-theme="dark"] :is(.kt-indigo,.kt-violet) { background: var(--accent-soft); color: var(--accent-2); }
+html[data-theme="dark"] .kt-green { background: var(--good-soft); color: var(--good-ink); }
+html[data-theme="dark"] .kt-amber { background: var(--warn-soft); color: var(--warn-ink); }
+html[data-theme="dark"] :is(.kt-grey,.out-ic) { background: var(--surface-2); color: var(--ink-2); }
+html[data-theme="dark"] .out-ic.good { background: var(--good-soft); color: var(--good-ink); }
+html[data-theme="dark"] .out-ic.bad { background: var(--bad-soft); color: var(--bad-ink); }
+html[data-theme="dark"] .banner.good { background: var(--good-soft); border-color: var(--good); color: var(--good-ink); }
+html[data-theme="dark"] .banner.bad { background: var(--bad-soft); border-color: var(--bad); }
+html[data-theme="dark"] :is(.card-sub,.out-s,.jstep .dt,.card .kv .k,.rel-s,.disc-btn .h,.ted code) { color: var(--ink-3); }
+html[data-theme="dark"] :is(.out-a,.rel-a,.card .kv a.v) { color: var(--accent-2); }
+html[data-theme="dark"] :is(.outputs .pad-h,.out,.teds,.ted,.card .kv,.jstep::before) { border-color: var(--line); }
+html[data-theme="dark"] .trow .flag { color: var(--bad-ink); background: var(--bad-soft); }
+html[data-theme="dark"] .sb.miss { background: var(--warn-soft); color: var(--warn-ink); border-color: var(--warn); }
+html[data-theme="dark"] .sb.miss b { color: var(--warn-ink); }
+html[data-theme="dark"] .tabs button.on .c { color: var(--ink-btn-ink); }
+html[data-theme="dark"] :is(.cbtn.primary,.g99head .bellmenu .qa span.go) { color: var(--accent-ink); }
+html[data-theme="dark"] :is(.wo .vk.yes,.nrow .vk.yes,.nmini-row .vk.yes,.fbrow .vk.yes,
+  .wo .vk.no,.nrow .vk.no,.nmini-row .vk.no,.fbrow .vk.no) { color: #101117; }
+
+/* Sign-in is a standalone page without the app shell. */
+html[data-theme="dark"] .lg { background: var(--ink-btn); color: var(--ink-btn-ink); }
+html[data-theme="dark"] body > .card button { background: var(--ink-btn); color: var(--ink-btn-ink); }
+
+/* Previews and screenshots are evidence of client sites: keep their own colors. */
+html[data-theme="dark"] iframe { color-scheme: light; }
