@@ -6472,17 +6472,20 @@ async function tedTargetFields(clientName, hubspotId, knownClientId) {
 // Also for the client's EXISTING site (lib/live-site-gate.js): missing or unreadable, a build has
 // nothing real to build from, so it waits for a person to give a reference site on the TED task.
 function pauseBuild(job, t) {
-  const live = LIVE_GATE.isLiveSiteReason(t.reason);
-  const what = live ? LIVE_GATE.liveSiteText(t.reason, t.siteTried) : "no " + BUILD_TARGET.missingText(t.missing);
+  const koc = t.reason === "koc_pending";
+  const live = !koc && LIVE_GATE.isLiveSiteReason(t.reason);
+  const what = koc ? "waiting for the KOC call" : live ? LIVE_GATE.liveSiteText(t.reason, t.siteTried) : "no " + BUILD_TARGET.missingText(t.missing);
   job.status = "paused";
   job.startedAt = null;
-  job.paused = { reason: live ? t.reason : "missing_target", missing: t.missing || [], at: new Date().toISOString(),
+  job.paused = { reason: koc || live ? t.reason : "missing_target", missing: t.missing || [], at: new Date().toISOString(),
     siteTried: t.siteTried || null, error: t.error || null,
     tedClientId: t.tedClientId || null, tedError: t.tedError || null };
   job.error = null;
   saveJobs();
   console.warn(`build ${job.draftId} (${job.businessName}) paused: ${what}${t.error ? " — " + t.error : ""}${t.tedClientId ? " (TED client " + t.tedClientId + ")" : " (no TED client matched)"}${t.tedError ? " — TED: " + t.tedError : ""}`);
-  notify(live
+  notify(koc
+    ? `⏸️ Beta site *${job.businessName}* is waiting for the KOC call. It starts by itself when the KOC task is completed in TED, with the call notes.`
+    : live
     ? `⏸️ Beta site *${job.businessName}* paused: ${what}. Nothing was built or pushed. Give a reference site on the Beta site task in TED to build from instead.`
     : `⏸️ Beta site *${job.businessName}* paused: ${what} in TED. Nothing was built or pushed. It resumes from the Beta site task in TED once both are set.`);
   tedReportBuildGate(job, "paused").catch((e) => console.warn(`TED: could not report the pause of ${job.draftId}: ${e.message}`));
@@ -6503,6 +6506,23 @@ async function liveSiteGate(job) {
     console.warn(`build ${job.draftId}: existing-site check failed (${e.message}) — building anyway`);
     return null;
   }
+}
+
+// The client's KOC call (TED's koc.call task). Not done -> {ok:false}: the build waits, and TED resumes
+// it when the task is completed. Done -> the notes people wrote on the task go to this build as the
+// client's own guidelines (job.payload.kocNotes). A test run, no TED, no KOC task or TED not answering
+// never blocks a build — older clients have no KOC task.
+async function kocGate(job) {
+  const P = job.payload || {};
+  if (testRunFlag(job) || !TED_API_TOKEN || !P.tedClientId || P.skipKocGate) return null;
+  let k;
+  try { k = await tedFetchJson(`/api/onboarding-flow/koc/${encodeURIComponent(P.tedClientId)}`); }
+  catch (e) { console.warn(`build ${job.draftId}: KOC call not checked (${e.message}) — building anyway`); return null; }
+  if (!k || k.hasKoc === false) return null;
+  if (!k.done) return { ok: false };
+  P.kocNotes = require("./lib/ted/koc").kocNotesText(k.notes);
+  console.log(`build ${job.draftId}: KOC call done${P.kocNotes ? " — " + (k.notes || []).length + " note(s) for the build" : " without notes"}`);
+  return { ok: true };
 }
 
 // Tells TED a build is paused (or that it started after all), so the Beta site task shows it.
@@ -11884,6 +11904,11 @@ async function runJob(job) {
   const live = await liveSiteGate(job);
   if (job.status === "cancelled" || job.cancelRequested) { job.status = "cancelled"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
   if (live && !live.ok) return pauseBuild(job, { ...live, missing: [], tedClientId: (job.payload || {}).tedClientId || null });
+  // The client's KOC call last: an open one holds the build until TED says it is done; a done one hands
+  // its notes to the build (oneshot kocNotes). TED unreachable or no KOC task never blocks a build.
+  const koc = await kocGate(job);
+  if (job.status === "cancelled" || job.cancelRequested) { job.status = "cancelled"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
+  if (koc && !koc.ok) return pauseBuild(job, { reason: "koc_pending", missing: [], tedClientId: (job.payload || {}).tedClientId || null });
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   postStatus(job);   // "running"
@@ -12503,6 +12528,8 @@ async function runJob(job) {
         contentPack: useOneshot ? undefined : contentPack,
         oneshot: useOneshot ? {
           work: fwd(path.join(GEN, "exports", job.draftId, "oneshot")), facts: A, node: fwd(process.execPath),
+          // The client's own words from the KOC call (kocGate) — a guideline file the agent reads.
+          kocNotes: (job.payload || {}).kocNotes || "",
           // Every service of the client, built now or later: the menu, the footer and the services page link
           // them all from this first build, so a later services run adds pages without touching the rest.
           allServices: selectServices(A, Infinity).all,
