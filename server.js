@@ -17,6 +17,8 @@ const JMERGE = require("./gitops-merge");
 const SHARED = require("./gitops-templates");
 const IMAGES = require("./gitops-images");
 const HEAD_VERIFICATION = require("./lib/gitops/head-verification");
+// A new page asked for in a TED task, built from the site's own sections.
+const NEW_PAGE = require("./lib/ted/new-page");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -7505,6 +7507,8 @@ function hasPageTitleWidget(root, dir) {
   try { return fs.readdirSync(tdir).some((slug) => has(path.join(tdir, slug, "elementor.json"))); } catch (e) { return false; }
 }
 function tedItemFiles(root, it, pages) {
+  // A new page has no files yet; lib/ted/new-page.js makes them.
+  if (it.kind === "new-page") return [];
   const out = [];
   // Pages the item may copy from, shown inside each page's ::layout view — the
   // model writing one page's commands sees no other file.
@@ -7712,7 +7716,9 @@ async function tedVisualCheck(job) {
     const verdict = await HEAD_VERIFICATION.verifyLiveGoogleTag(P.liveUrl, it.headVerificationTag);
     it.result = { ...verdict, how: "page source" };
   }
-  items = items.filter((i) => !i.headVerificationTag);
+  // A new page: it answers at its address and shows its title and plan names.
+  for (const it of items.filter((i) => i.newPageUrl)) it.result = { ...(await NEW_PAGE.verifyLivePage(it.newPageUrl, it)), how: "page source" };
+  items = items.filter((i) => !i.headVerificationTag && !i.newPageUrl);
   if (!items.length) return;
   if (browserCheckOn()) {
     try { items = await tedBrowserCheck(job, items); }
@@ -14399,7 +14405,7 @@ async function runEditJob(job) {
         for (const it of checklist.items) {
           if (it.action !== "do") continue;
           it.files = gitops ? tedItemFiles(tmp, it, pages) : null;
-          if (gitops && !it.files.length && !HEAD_VERIFICATION.isHeadVerificationItem(it)) it.result = { status: "not_done", note: "the page for this could not be found in the site's repository" };
+          if (gitops && !it.files.length && !HEAD_VERIFICATION.isHeadVerificationItem(it) && it.kind !== "new-page") it.result = { status: "not_done", note: "the page for this could not be found in the site's repository" };
         }
         job.tedChecklist = checklist;
         // Photos the sender asked to publish, made web-ready and offered to the
@@ -14594,6 +14600,18 @@ async function runEditJob(job) {
       const head = HEAD_VERIFICATION.applyTedItems(tmp, P.prompt, tedItems);
       head.swaps.forEach((s) => swaps.push(s));
       head.handled.forEach((n) => headHandled.add(n));
+    }
+    // "Create a Membership page with these three plans": built here, from the
+    // site's own sections, before the planner sees the other items. Its files
+    // then go through the same safety gate, commit, deploy and live check.
+    if (gitops && tedItems && !P.reviewPath && tedItems.some((i) => i.kind === "new-page")) {
+      jobStep(job, 2, "running", "Building the new page from the site's own sections…");
+      const np = await NEW_PAGE.applyTedItems(tmp, tedItems,
+        (parts, o) => aiCall(parts, { ...o, aiModel: job.aiModel || TED_EDIT_MODEL, ownAgentFallback: true }),
+        { liveUrl: P.liveUrl, log: (m) => console.log(`edit job ${job.draftId}: new page — ${m}`) });
+      np.swaps.forEach((s) => swaps.push(s));
+      np.handled.forEach((n) => headHandled.add(n));
+      if (np.swaps.length) ({ manifest, source } = scanTheme());
     }
     // Which checklist items wrote which files, and which ids a structural
     // command meant to remove or add — both read by the commit gate below.
@@ -14871,7 +14889,7 @@ async function runEditJob(job) {
       // is reported rather than retried again: past one attempt this stops
       // converging and starts churning the same files.
       // An item the editor checked and left alone is answered, not missed.
-      const isChecked = (r) => !!(tedItems && tedItems[r.n - 1] && ((tedItems[r.n - 1].result && tedItems[r.n - 1].result.status === "checked") || tedItems[r.n - 1].headVerificationTag));
+      const isChecked = (r) => !!(tedItems && tedItems[r.n - 1] && ((tedItems[r.n - 1].result && tedItems[r.n - 1].result.status === "checked") || tedItems[r.n - 1].headVerificationTag || tedItems[r.n - 1].newPageUrl));
       if (check && check.missed && check.results.some((r) => r.done === false && !isChecked(r))) {
         jobStep(job, 3, "running", `${check.missed} of ${check.total} item(s) not done — trying once more…`);
         const again = check.results.filter((r) => r.done === false && !isChecked(r));
@@ -14919,6 +14937,11 @@ async function runEditJob(job) {
           // The diff proves the snippet was written. The live source check below
           // decides whether WordPress actually printed it after deployment.
           it.result = { status: "unsure", note: "Head snippet written; waiting for the live page-source check" };
+        }
+        // Written and checked in code (lib/ted/new-page.js); the live check after
+        // deploy says whether the page answers at its address.
+        if (it.newPageUrl && !(it.result && it.result.status === "not_done")) {
+          it.result = { status: "unsure", note: `New page written (${it.newPageUrl}); waiting for the live check` };
         }
         if (!it.result) it.result = { status: "unsure", note: "no check was possible" };
         if (it.capped && it.result.status === "done") it.result = { status: "unsure", note: it.capped };

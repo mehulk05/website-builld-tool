@@ -117,6 +117,7 @@ function header(rel, refs) {
     "                                    is not one level too high — e.g. a whole team instead of one card)",
     "       DUPLICATE <id>               (the copy goes right after it; or add BEFORE|AFTER <id> / INTO <id> FIRST|LAST)",
     refs.length ? "       COPY <page>:<id> BEFORE|AFTER <id>      COPY <page>:<id> INTO <id> FIRST|LAST" : null,
+    refs.length ? "       COPY <page>:<id> AT END                 (the end of the page - the only place on a page with no sections yet)" : null,
     refs.length ? "       REPLACE <id> WITH <page>:<id>           (swap a section for the other page's version — ITS WORDS TOO)" : null,
     refs.length ? "       REPLACE <id> WITH <page>:<id> KEEP TEXT (the other page's design, THIS page's words. Use it for" : null,
     refs.length ? "                                               \"same design as\" requests; refused if the pieces differ)" : null,
@@ -151,12 +152,16 @@ function parseCommands(text) {
   const body = String(text || "").replace(/<!--[\s\S]*?-->/g, "");
   const cmds = [], bad = [];
   for (const raw of body.split(/\r?\n/)) {
-    const line = raw.trim().replace(/^[-*]\s+/, "").replace(/`/g, "");
+    // Ids may come back as the outline prints them, "[32b4376]" (Kimi, new-page
+    // trial 2026-10-12: a right DUPLICATE/REMOVE refused for its brackets).
+    const line = raw.trim().replace(/^[-*]\s+/, "").replace(/`/g, "").replace(/\[([A-Za-z0-9]+)\]/g, "$1");
     const verb = (line.match(/^([A-Z]+)\b/) || [])[1];
     if (!verb || !VERBS.includes(verb)) continue;
-    const id = "([A-Za-z0-9]+)", ref = "(?:([a-z0-9_-]+):)?([A-Za-z0-9]+)", where = "(?:\\s+(BEFORE|AFTER)\\s+([A-Za-z0-9]+)|\\s+INTO\\s+([A-Za-z0-9]+)(?:\\s+(FIRST|LAST))?)";
+    // AT END: the end of the page - the only place a section can go on a page
+    // that has none yet (a new page is built by copying sections into it).
+    const id = "([A-Za-z0-9]+)", ref = "(?:([a-z0-9_-]+):)?([A-Za-z0-9]+)", where = "(?:\\s+(BEFORE|AFTER)\\s+([A-Za-z0-9]+)|\\s+INTO\\s+([A-Za-z0-9]+)(?:\\s+(FIRST|LAST))?|\\s+AT\\s+(END))";
     let m;
-    const pos = (m, i) => (m[i] ? { rel: m[i], target: m[i + 1] } : m[i + 2] ? { rel: m[i + 3] === "FIRST" ? "FIRST" : "LAST", target: m[i + 2], into: true } : null);
+    const pos = (m, i) => (m[i] ? { rel: m[i], target: m[i + 1] } : m[i + 2] ? { rel: m[i + 3] === "FIRST" ? "FIRST" : "LAST", target: m[i + 2], into: true } : m[i + 4] ? { end: true } : null);
     if ((m = line.match(new RegExp(`^MOVE\\s+${id}${where}\\s*$`)))) cmds.push({ op: "MOVE", id: m[1], at: pos(m, 2), line });
     else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}(?:\\s+CONTAINING\\s+"([^"]+)")?(?:\\s+NOT\\s+"([^"]+)")?\\s*$`)))) {
       cmds.push({ op: "REMOVE", id: m[1], contains: m[2] || "", absent: (m[3] || "").split(";").map((s) => s.trim()).filter(Boolean), line });
@@ -396,6 +401,7 @@ function sameBarIds(a, b) {
 
 function place(elements, node, at, fallback) {
   if (!at) { fallback.list.splice(fallback.i + 1, 0, node); return; }
+  if (at.end) { elements.push(node); return; }
   const t = locate(elements, at.target);
   // Only reachable when an earlier command moved the target inside the element
   // now being placed — refused rather than lost.
@@ -433,7 +439,7 @@ function applyLayout(doc, text, root, file) {
   const problems = [];
   const exists = (id) => !removed.has(id) && !!locate(elements, id);
   const checkAt = (c, at) => {
-    if (!at) return;
+    if (!at || at.end) return;
     if (!exists(at.target)) problems.push(`${c.line}: there is no element ${at.target} on this page`);
     else if (at.into && !isContainer(locate(elements, at.target).el)) problems.push(`${c.line}: ${at.target} is a widget — only a section or container can hold other elements`);
   };
