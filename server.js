@@ -29617,9 +29617,27 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client is required — the beta site URL" });
       const row = await HISTORY_DB.latestScan(key);
       if (!row) return json(res, 404, { error: "not scanned yet", client: key });
+      // The scan is a saved snapshot: pages pushed to the beta site afterwards do not show until a rescan
+      // (Aesthetics Montecito, 12 Oct 2026: six service pages built after the scan were "missing").
+      // Compare its beta page list with the site's pages now, so the page can say so.
+      let betaDrift = null;
+      if (row.status === "done" && row.beta_url && row.result && Array.isArray(row.result.betaPages)) {
+        try {
+          const now = await Promise.race([
+            require("./lib/coverage/scan").betaPageList(row.beta_url),
+            new Promise((r) => setTimeout(() => r({ ok: false }), 8000)),
+          ]);
+          if (now.ok) {
+            const was = new Set(row.result.betaPages.map((x) => x.path));
+            const is = new Set(now.pages.map((x) => x.path));
+            const added = [...is].filter((x) => !was.has(x)), removed = [...was].filter((x) => !is.has(x));
+            betaDrift = { scanned: was.size, now: is.size, added, removed };
+          }
+        } catch (e) { /* the site did not answer: no drift line */ }
+      }
       return json(res, 200, {
         id: row.id, client: row.client_key, status: row.status, liveUrl: row.live_url, betaUrl: row.beta_url,
-        startedAt: row.created_at, finishedAt: row.finished_at, error: row.error, totals: row.totals, result: row.result,
+        startedAt: row.created_at, finishedAt: row.finished_at, error: row.error, totals: row.totals, result: row.result, betaDrift,
       });
     }
 
@@ -31621,6 +31639,13 @@ const server = http.createServer(async (req, res) => {
               t.liveThemes = THEME_ALIGN.themesInHtml(html);
             } catch (e) { t.notes.push("live probe failed: " + String(e.message).slice(0, 60)); }
           }
+          // A brand-new site's home page loads none of Pro's assets, so the HTML check above says "free" while
+          // Pro is installed (Aesthetics Montecito, PR #1, 11 Oct 2026: core pages shipped a Pro Nav Menu
+          // widget with no menu behind it and showed no header). Ask WordPress which plugins answer.
+          if (liveUrl && !t.elementorPro) {
+            const pro = await betaHasElementorPro(new URL(liveUrl).origin);
+            if (pro) { t.elementorPro = true; t.notes.push("Elementor Pro found via /wp-json (the home page loads no Pro assets yet)"); }
+          }
           t.pageTemplate = t.elementor ? "elementor_canvas" : "";
           t.cssTarget = "Customizer Additional CSS" + (t.elementorPro ? " + page custom_css (Pro)" : "");
           if (t.templates.includes("header") || t.templates.includes("footer")) {
@@ -31676,6 +31701,22 @@ const server = http.createServer(async (req, res) => {
           const chromeG = require("./lib/oneshot/chrome").loadChrome(siteDirG);
           if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
+          // No menu entry may point at a page the site will not have after this push (lib/gitops/dead-links.js).
+          const repoSlugsG = (() => { try { return fs.readdirSync(path.join(tmpG, "resources", "pages")); } catch { return []; } })();
+          const pushedSlugsG = [...files.keys()].map((k) => (k.match(/^resources\/pages\/([^/]+)\/resource\.json$/) || [])[1]).filter(Boolean);
+          const siteSlugsG = new Set([...repoSlugsG, ...pushedSlugsG, "home"]);
+          const deadG = require("./lib/gitops/dead-links").pruneDeadLinks(files, (s) => siteSlugsG.has(s));
+          if (deadG.removed.length) console.warn(`[gitops] removed ${deadG.removed.length} menu/link target(s) with no page: ${deadG.removed.join(", ")}`);
+          // Colours the new pages use that no existing page does (measured, reported in the PR).
+          const offColoursG = (() => {
+            const fresh = {};
+            for (const s of pushedSlugsG) if (!repoSlugsG.includes(s) && files.has(`resources/pages/${s}/elementor.json`)) fresh[s] = files.get(`resources/pages/${s}/elementor.json`);
+            const existing = repoSlugsG.filter((s) => !pushedSlugsG.includes(s)).map((s) => {
+              try { return fs.readFileSync(path.join(tmpG, "resources", "pages", s, "elementor.json"), "utf8"); } catch { return ""; }
+            });
+            return require("./lib/gitops/palette-check").offPalette(fresh, existing);
+          })();
+          if (offColoursG.length) console.warn(`[gitops] colours not used by the site's other pages: ${offColoursG.slice(0, 8).map((c) => `${c.colour}×${c.count} on ${c.slug}`).join(", ")}`);
           // When inlining, we do not ship the managed stylesheet at all, and we
           // drop any copy an earlier push left in the repo (it would keep failing).
           if (useInline && !pagesOnly) {
@@ -31885,6 +31926,8 @@ const server = http.createServer(async (req, res) => {
               : `Each section is its own Elementor container + \`html\` widget, compiled by the Growth99 Website Build Tool webgen engine.\\n\\n`)
             + `**Detected target:** theme \`${target.theme || "?"}\` · Elementor ${target.elementor ? (target.elementorPro ? "Pro" : "free") : "not detected"} · page template \`${target.pageTemplate || "(theme default)"}\` · CSS → ${target.cssTarget}`
             + (target.notes.length ? `\\n\\n_${target.notes.join(" · ")}_` : "")
+            + (deadG.removed.length ? `\\n\\n**Links to pages not built yet were removed** (they return once the page is built): ${deadG.removed.join(", ")}.` : "")
+            + (offColoursG.length ? `\\n\\n**Check colours:** used on the new pages but on no other page of the site — ${offColoursG.slice(0, 8).map((c) => `${c.colour} (${c.count}× on ${c.slug})`).join(", ")}.` : "")
             + (motion.patched ? `\\n\\n**Motion channel self-healed** on this repo's g99-control so premium.js renders site-wide: ${motion.notes.join("; ")}.` : "")
             + (zipRel ? `\\n\\n**Site archive:** \\\`${zipRel}\\\` — the built site as a downloadable zip. Not read by the MU-plugin; it sits outside \\\`resources/\\\` purely as the build artifact.` : "");
           r = await runG(`gh pr create --repo ${repo} --base ${baseG} --head "${branchG}" --title "GitOps: ${aG.business_name} generated pages" --body "${prBodyG}"`, tmpG);

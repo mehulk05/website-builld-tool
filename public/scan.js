@@ -157,6 +157,15 @@ function failed() {
 }
 
 function staleBanner() {
+  // Pages pushed to (or removed from) the beta site since this scan: the scan cannot show them yet.
+  const drift = SCAN && SCAN.betaDrift;
+  if (drift && (drift.added.length || drift.removed.length)) {
+    const parts = [];
+    if (drift.added.length) parts.push(`${drift.added.length} page${drift.added.length === 1 ? "" : "s"} added (${esc(drift.added.slice(0, 6).join(", "))}${drift.added.length > 6 ? "…" : ""})`);
+    if (drift.removed.length) parts.push(`${drift.removed.length} removed`);
+    return `<div class="banner bn-amber">${I.clock}<span class="grow"><b>The beta site changed since this scan:</b> ${parts.join(" · ")}. It had ${drift.scanned} page${drift.scanned === 1 ? "" : "s"} then and has ${drift.now} now — rescan to see them here.</span>
+    <button class="btn2 sm" data-act="rescan">${I.refresh}Rescan now</button></div>`;
+  }
   const d = Math.floor(ageDays());
   if (d < STALE_DAYS) return "";
   return `<div class="banner bn-amber">${I.clock}<span class="grow"><b>This scan is ${d} days old.</b> Pages built since then show as not started — rescan before building.</span>
