@@ -31699,7 +31699,8 @@ const server = http.createServer(async (req, res) => {
           // One-shot site chrome: header/footer as Theme Builder templates + the menu as a WordPress menu for
           // Pro's Nav Menu widget (lib/oneshot/chrome.js). Needs Pro; without it the pages keep their own.
           const chromeG = require("./lib/oneshot/chrome").loadChrome(siteDirG);
-          if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly }));
+          const templatesInRepoG = fs.existsSync(path.join(tmpG, "resources", "templates", "g99-header", "resource.json"));
+          if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly, templatesInRepo: templatesInRepoG }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
           // No menu entry may point at a page the site will not have after this push (lib/gitops/dead-links.js).
           const repoSlugsG = (() => { try { return fs.readdirSync(path.join(tmpG, "resources", "pages")); } catch { return []; } })();
