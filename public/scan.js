@@ -270,6 +270,21 @@ function sections(res, t) {
   return html || `<div class="card"><p class="empty">No pages match${QUERY ? ` “${esc(QUERY)}”` : ""} in this tab.</p></div>`;
 }
 
+// The second source of the beta site's pages: every service the onboarding answers name (typed by the client
+// or pre-filled by AI). Each must have its page on the beta site and a link in the menu.
+function onboardingSection() {
+  const o = SCAN && SCAN.onboarding;
+  if (!o || !o.total) return "";
+  const left = o.services.filter((s) => s.status !== "built");
+  const rows = [...left, ...o.services.filter((s) => s.status === "built")].map((s) => `<div class="row"><span></span>
+    <span class="t"><b>${esc(s.name)}</b>${s.betaPath ? link(SCAN.betaUrl ? new URL(SCAN.betaUrl).origin : "", s.betaPath) : `<span class="to">/${esc(s.slug)}/ — not on the beta site yet</span>`}</span>
+    <span class="to">onboarding form</span>${stBadge(s.status === "built" ? "Built" : "Not started", s.status === "built" ? "built" : "missing")}</div>`).join("");
+  return `<h3 class="src-h">From the onboarding form <span>services named in the answers (typed or pre-filled)</span></h3>
+  <section class="card grp" data-g="Onboarding services"><header data-toggle="Onboarding services">${I.chev.replace("<svg", '<svg class="chev"')}<h2>Onboarding services</h2><span class="cnt">${o.total}</span>
+    <span class="mini">${o.built} built · ${left.length} not started ${pbar({ built: o.built, partial: 0, pages: o.total })}</span></header>
+    <div class="body">${rows}</div></section>`;
+}
+
 // The rest of the sitemap: shown, not counted.
 function extras(res) {
   const rows = res.rows || [];
@@ -294,7 +309,7 @@ function results() {
   return staleBanner()
     + `<div class="${dim}" style="display:flex;flex-direction:column;gap:18px">${kpis(t)}${infoLine(t)}${insights(res)}</div>`
     + toolbar(t)
-    + `<div id="secs" style="display:flex;flex-direction:column;gap:12px">${sections(res, t)}${extras(res)}</div>`
+    + `<div id="secs" style="display:flex;flex-direction:column;gap:12px"><h3 class="src-h">From the existing site <span>every page of ${esc(res.liveOrigin || "the live site")}</span></h3>${sections(res, t)}${onboardingSection()}${extras(res)}</div>`
     + `<p class="foot">Pages are read from the live site's sitemap and the beta site's own WordPress pages. Claude decides what each URL is and which beta page covers it; the counts are worked out from those rows. Only pages that are not started can be ticked — the build writes them in the beta site's current design from the live pages' content.</p>`;
 }
 

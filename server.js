@@ -8874,6 +8874,9 @@ if (HISTORY_DB.enabled()) {
     // minute or two and its rows are not ours to close.
     setTimeout(() => healInterruptedRuns().catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)),
       INTERRUPTED_RUN_GRACE_MS).unref();
+    // Once more later: a slow rolling deploy can leave the old task's rows "running" past the first pass.
+    setTimeout(() => healInterruptedRuns().catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)),
+      3 * INTERRUPTED_RUN_GRACE_MS).unref();
     // Builds paused for a missing repo / beta URL wait across deploys (see pauseBuild).
     loadPausedBuilds().catch((e) => console.warn("job runs: could not reload paused builds:", e.message));
     // Older runs learn their TED client, so the Clients screen can group them (TED_CLIENT_BACKFILL=off).
@@ -10001,7 +10004,7 @@ function retryInterruptedBuild(job) {
     enabled: (process.env.RESTART_RETRY || "on").toLowerCase() !== "off",
   });
   if (!payload) return false;
-  const { job: nj, dedupe } = enqueueJob(payload);
+  const { job: nj, dedupe } = job.type === "services" ? { job: enqueueServicesJob(payload), dedupe: false } : enqueueJob(payload);
   if (dedupe) return false;
   console.log(`job runs: ${job.draftId} (${job.businessName}) was cut off by a deploy — started again (${payload.restartRetries}/${RESTART_RETRY.RESTART_RETRY_LIMIT})`);
   notify(`♻️ Build *${nj.businessName}* was cut off by a deploy and has started again on its own.`);
@@ -16905,7 +16908,8 @@ async function runServicesJob(job) {
 
     const A = P.answers || {};
     // allRemaining (after a one-shot build): every service not yet on the site, in this one run.
-    const perRun = P.allRemaining ? Math.max(1, Number(process.env.SERVICES_MAX_PER_RUN) || 40) : MAX_NEW_SERVICE_PAGES;
+    // In batches (default 6): each batch pushes before the next starts, so a restart loses one batch, not all.
+    const perRun = P.allRemaining ? Math.max(1, Number(process.env.SERVICES_MAX_PER_RUN) || MAX_NEW_SERVICE_PAGES) : MAX_NEW_SERVICE_PAGES;
     const { services, total, truncated, remaining } = selectServices(A, perRun,
       { has: (slug) => fs.existsSync(path.join(siteDir, `${slug}.html`)), only: P.only });
     if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); jobStep(job, 5, "skipped", "no service pages to push"); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
@@ -17185,6 +17189,13 @@ async function runServicesJob(job) {
     await pushServicePages(job, P, services, siteDir);
     job.status = "done";
     mirrorToParent(job, "done", `${services.length} service page(s) added`);
+    // The next batch: the same run's payload; selectServices skips the pages now on the site.
+    if (P.allRemaining && truncated) {
+      const { restartRetries, ...next } = P;
+      const nj = enqueueServicesJob({ ...next, batch: (P.batch || 1) + 1 });
+      job.nextBatchJobId = nj.draftId;
+      console.log(`[services ${job.draftId}] batch ${P.batch || 1} pushed — next batch queued as ${nj.draftId}`);
+    }
   } catch (e) {
     job.status = "error"; job.error = String(e.message || e);
     if (job.steps[job.currentStep] && job.steps[job.currentStep].status === "running") job.steps[job.currentStep].status = "error";
@@ -29635,9 +29646,32 @@ const server = http.createServer(async (req, res) => {
           }
         } catch (e) { /* the site did not answer: no drift line */ }
       }
+      // The second half of the coverage: every service the onboarding answers name (typed by the client or
+      // pre-filled by AI) — built on the beta site or not. Read live, from the latest finished build's answers
+      // and the beta site's pages now, so it is right even when the saved scan is older.
+      let onboarding = null;
+      try {
+        const builds = (await HISTORY_DB.listJobRuns({ clientKey: key, limit: 200 }).catch(() => []))
+          .filter((j) => j.type === "build" && j.payload && j.payload.answers)
+          .sort((a, b) => String(b.finishedAt || b.createdAt || "").localeCompare(String(a.finishedAt || a.createdAt || "")));
+        if (builds[0] && row.beta_url) {
+          const SP = require("./lib/site-plan");
+          const now = await Promise.race([require("./lib/coverage/scan").betaPageList(row.beta_url),
+            new Promise((r) => setTimeout(() => r({ ok: false }), 8000))]);
+          const beta = now.ok ? now.pages : (row.result && row.result.betaPages) || [];
+          const services = selectServices(builds[0].payload.answers, Infinity).all.map((s) => {
+            const page = beta.find((p) => {
+              const slug = (String(p.path).replace(/\/+$/, "").split("/").pop() || "").toLowerCase();
+              return slug === s.slug || SP.sameThing(s.name, slug.replace(/-/g, " ")) || SP.sameThing(s.name, p.title || "");
+            });
+            return { name: s.name, slug: s.slug, status: page ? "built" : "missing", betaPath: page ? page.path : null };
+          });
+          onboarding = { fromBuild: builds[0].draftId, total: services.length, built: services.filter((s) => s.status === "built").length, services };
+        }
+      } catch (e) { /* the group is left out; the rest of the scan still shows */ }
       return json(res, 200, {
         id: row.id, client: row.client_key, status: row.status, liveUrl: row.live_url, betaUrl: row.beta_url,
-        startedAt: row.created_at, finishedAt: row.finished_at, error: row.error, totals: row.totals, result: row.result, betaDrift,
+        startedAt: row.created_at, finishedAt: row.finished_at, error: row.error, totals: row.totals, result: row.result, betaDrift, onboarding,
       });
     }
 
@@ -31701,12 +31735,12 @@ const server = http.createServer(async (req, res) => {
           const chromeG = require("./lib/oneshot/chrome").loadChrome(siteDirG);
           if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
-          // No menu entry may point at a page the site will not have after this push (lib/gitops/dead-links.js).
+          // Links to pages the site does not have yet are REPORTED, never removed: every page of the existing site and every onboarding service is built and stays linked (lib/site-plan.js). Pruned on a copy only.
           const repoSlugsG = (() => { try { return fs.readdirSync(path.join(tmpG, "resources", "pages")); } catch { return []; } })();
           const pushedSlugsG = [...files.keys()].map((k) => (k.match(/^resources\/pages\/([^/]+)\/resource\.json$/) || [])[1]).filter(Boolean);
           const siteSlugsG = new Set([...repoSlugsG, ...pushedSlugsG, "home"]);
-          const deadG = require("./lib/gitops/dead-links").pruneDeadLinks(files, (s) => siteSlugsG.has(s));
-          if (deadG.removed.length) console.warn(`[gitops] removed ${deadG.removed.length} menu/link target(s) with no page: ${deadG.removed.join(", ")}`);
+          const deadG = require("./lib/gitops/dead-links").pruneDeadLinks(new Map(files), (s) => siteSlugsG.has(s));
+          if (deadG.removed.length) console.warn(`[gitops] ${deadG.removed.length} linked page(s) not built yet: ${deadG.removed.join(", ")}`);
           // Colours the new pages use that no existing page does (measured, reported in the PR).
           const offColoursG = (() => {
             const fresh = {};
@@ -31926,7 +31960,7 @@ const server = http.createServer(async (req, res) => {
               : `Each section is its own Elementor container + \`html\` widget, compiled by the Growth99 Website Build Tool webgen engine.\\n\\n`)
             + `**Detected target:** theme \`${target.theme || "?"}\` · Elementor ${target.elementor ? (target.elementorPro ? "Pro" : "free") : "not detected"} · page template \`${target.pageTemplate || "(theme default)"}\` · CSS → ${target.cssTarget}`
             + (target.notes.length ? `\\n\\n_${target.notes.join(" · ")}_` : "")
-            + (deadG.removed.length ? `\\n\\n**Links to pages not built yet were removed** (they return once the page is built): ${deadG.removed.join(", ")}.` : "")
+            + (deadG.removed.length ? `\\n\\n**Linked but not built yet** (build them before release; the links stay): ${deadG.removed.join(", ")}.` : "")
             + (offColoursG.length ? `\\n\\n**Check colours:** used on the new pages but on no other page of the site — ${offColoursG.slice(0, 8).map((c) => `${c.colour} (${c.count}× on ${c.slug})`).join(", ")}.` : "")
             + (motion.patched ? `\\n\\n**Motion channel self-healed** on this repo's g99-control so premium.js renders site-wide: ${motion.notes.join("; ")}.` : "")
             + (zipRel ? `\\n\\n**Site archive:** \\\`${zipRel}\\\` — the built site as a downloadable zip. Not read by the MU-plugin; it sits outside \\\`resources/\\\` purely as the build artifact.` : "");
