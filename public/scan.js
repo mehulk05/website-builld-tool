@@ -62,7 +62,7 @@ const isDone = () => SCAN && SCAN.status === "done" && SCAN.result;
 const isRunning = () => SCAN && SCAN.status === "running";
 const ageDays = () => (SCAN && SCAN.finishedAt ? (Date.now() - new Date(SCAN.finishedAt).getTime()) / 864e5 : 0);
 const buildable = (r) => r.kind === "page" && r.status === "missing" && r.path !== "/";
-const realRows = () => ((SCAN && SCAN.result && SCAN.result.rows) || []).filter((r) => r.kind === "page" || r.kind === "blog");
+const realRows = () => ((SCAN && SCAN.result && SCAN.result.rows) || []).filter((r) => r.kind === "page" || r.kind === "blog" || r.kind === "product");
 const buildableRows = () => realRows().filter(buildable);
 
 function link(origin, p) {
@@ -170,7 +170,7 @@ function kpis(t) {
   return `<div class="kpis">
     <div class="kpi"><div class="top"><span class="tile t-indigo">${I.pages}</span><span class="lb">Coverage</span></div>
       <div class="v num">${t.incomplete ? "—" : `${t.coveragePct}%`}</div>
-      <div class="s">${t.incomplete ? "scan incomplete" : `of <span class="num">${t.total != null ? t.total : t.pages}</span> pages${blog ? ` (${real} + ${blog} blog)` : ""}`}</div>${pbar(t)}</div>
+      <div class="s">${t.incomplete ? "scan incomplete" : `of <span class="num">${t.total != null ? t.total : t.pages}</span> pages${blog || t.products ? ` (${real}${blog ? ` + ${blog} blog` : ""}${t.products ? ` + ${t.products} products` : ""})` : ""}`}</div>${pbar(t)}</div>
     ${[["built", "Built", "t-green", I.check, "on the beta site"], ["partial", "Partly built", "t-amber", I.half, "beta has some of it"], ["missing", "Not started", "t-grey", I.x, `${buildableRows().length} can be built`]].map(([k, l, c, ic, s]) =>
     `<button class="kpi ${FILTER === k ? "on" : ""}" data-f="${k}"><div class="top"><span class="tile ${c}">${ic}</span><span class="lb">${l}</span></div>
       <div class="v num">${t[k] || 0}</div><div class="s">${s}</div></button>`).join("")}
@@ -184,9 +184,11 @@ function infoLine(t) {
     t.blog ? `<b>${t.blog}</b> blog` : "",
     ex.archives ? `${ex.archives} category / FAQ archives` : "",
     ex.utility ? `${ex.utility} other` : "",
-    ex.products ? `${ex.products} products` : "",
+    t.products ? `<b>${t.products}</b> products` : "",
+    // Product categories: counted, not listed (older scans counted products here too).
+    t.products == null ? (ex.products ? `${ex.products} products` : "") : ex.products > t.products ? `${ex.products - t.products} product categories` : "",
   ].filter(Boolean);
-  return `<div class="info">The live sitemap lists ${t.urls != null ? `<b>${t.urls}</b> URLs` : "these URLs"}: ${parts.join(" · ")}. Pages and blog count towards coverage (partly built counts as half); archives and fragments are listed but not counted.${t.real ? ` Real pages only: <b>${t.real.coveragePct}%</b>.` : ""}</div>`;
+  return `<div class="info">The live sitemap lists ${t.urls != null ? `<b>${t.urls}</b> URLs` : "these URLs"}: ${parts.join(" · ")}. Pages, blog and products count towards coverage (partly built counts as half); archives and fragments are listed but not counted.${t.real ? ` Real pages only: <b>${t.real.coveragePct}%</b>.` : ""}</div>`;
 }
 
 function insights(res) {
@@ -214,7 +216,7 @@ function row(r, res) {
   const on = SEL.has(r.path);
   const box = can
     ? `<input type="checkbox" data-path="${esc(r.path)}" ${on ? "checked" : ""} aria-label="Select ${esc(r.title || r.path)}">`
-    : `<input type="checkbox" disabled title="${r.kind === "blog" ? "Blog posts are copied by Migrate blog" : r.status === "missing" ? "The home page is built with the beta site" : "Already on the beta site"}">`;
+    : `<input type="checkbox" disabled title="${r.kind === "blog" ? "Blog posts are copied by Migrate blog" : r.kind === "product" ? "Products are copied by Migrate products" : r.status === "missing" ? "The home page is built with the beta site" : "Already on the beta site"}">`;
   return `<div class="row ${on ? "sel" : ""}">
     ${box}
     <span class="t"><b title="${esc(r.title)}">${esc(r.title || r.path)}</b>${link(res.liveOrigin, r.path)}</span>

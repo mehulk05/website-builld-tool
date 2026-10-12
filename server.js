@@ -9773,7 +9773,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob, "onboarding-qa": runOnboardingQaJob };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) {
     console.error("job runner crashed:", e);
@@ -10046,7 +10046,7 @@ async function afterJobReminders(job) {
 function categoryLabel(type) {
   return ({ build: "Beta site build", services: "Service pages", restyle: "Restyle from mockup",
     enhancement: "Designer upload", edit: "Website edit", "perform-pr": "TED change request", restore: "Undo a change",
-    "content-plan": "Content plan", "blog-migrate": "Blog migration", "build-pages": "Build pages" })[type] || ("Run · " + type);
+    "content-plan": "Content plan", "blog-migrate": "Blog migration", "product-migrate": "Product migration", "build-pages": "Build pages" })[type] || ("Run · " + type);
 }
 
 // ---- The Design Agent (lib/design-agent) --------------------------------------
@@ -10483,6 +10483,199 @@ async function designAgentFetchText(url) {
     clearTimeout(t);
     return r.ok ? await r.text() : "";
   } catch (e) { return ""; }
+}
+
+// ---- Product migration (lib/products/migrate.js) ---------------------------------------------
+// A client's WooCommerce products on their current site, copied to the beta site as product resources
+// (resources/products/<slug>/ resource.json + product.json, images in resources/media). Unlike the blog,
+// code converts: the Store API is structured data, so there is nothing for an agent to judge. A dry run
+// writes the files and the report; "Push" sends exactly what the dry run wrote.
+// The beta site needs WooCommerce active, or g99-control skips every product with a notice
+// (PostTypeSupport::deployable) — tedtest.gogroth.com did not have it on 12 Oct 2026.
+const PRODUCTS = require("./lib/products/migrate");
+// The store's look, its menu entry, the push guard and the header check (lib/products/shop.js). After the
+// first live push (tedtest, 12 Oct 2026) the shop pages were off-brand and unreachable from the menu.
+const SHOP = require("./lib/products/shop");
+const PRODUCT_STEPS = ["Read the products", "Convert", "Images into resources/media", "Shop style and menu", "Push, merge, deploy"];
+
+// The home page's header, as HTML, for the before/after check around a product push ("" when unreachable).
+async function betaHeaderSignature(betaUrl) {
+  const u = String(betaUrl || "").replace(/\/+$/, "") + "/?g99hdr=" + Date.now();
+  return SHOP.headerSignature(await designAgentFetchText(u));
+}
+
+function newProductJob(p) {
+  return { type: "product-migrate", draftId: `products-${Date.now()}`, businessName: p.businessName || "Client",
+    status: "queued", currentStep: 0, steps: PRODUCT_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
+    repo: p.repo, liveUrl: p.betaUrl, payload: p, error: null, cost: { claude: 0 }, cancelRequested: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
+}
+
+async function runProductMigrateJob(job) {
+  const P = job.payload;
+  job.status = "running"; job.startedAt = new Date().toISOString();
+  const work = path.join(GEN, "exports", job.draftId);
+  const outDir = path.join(work, "out"), repoDir = path.join(work, "repo");
+  try {
+    if (P.dryRun) {
+      fs.rmSync(work, { recursive: true, force: true });
+      fs.mkdirSync(outDir, { recursive: true });
+      // 0 — read
+      const read = await PRODUCTS.readProducts(P.liveUrl, { limit: P.limit || Infinity, log: (m) => jobStep(job, 0, "running", m) });
+      const via = read.source === "store-api" ? "the WooCommerce Store API" : read.source === "sitemap" ? "the product sitemap (Store API closed)" : "nowhere: no Store API and no product sitemap";
+      jobStep(job, 0, read.products.length ? "done" : "error", `${read.products.length} product(s) from ${via}`
+        + (read.unread.length ? ` · ${read.unread.length} page(s) without product data` : ""));
+      if (!read.products.length) throw new Error("no product could be read from the live site");
+      // 1 + 2 — convert and bring the images in, in one pass: a product's media refs depend on which images arrived.
+      jobStep(job, 1, "running", `Converting ${read.products.length} product(s)…`);
+      const w = await PRODUCTS.writeProducts(read.products, { outDir, encode: (buf) => webpUnderBudget(buf, IMG_MAX_BYTES),
+        log: (m) => jobStep(job, 2, "running", m) });
+      const warned = w.rows.filter((r) => (r.warnings || []).length).length;
+      jobStep(job, 1, "done", `${w.converted} converted · ${w.skipped.length} skipped`
+        + (w.skipped.length ? `: ${w.skipped.map((s) => `${s.slug} (${s.reason})`).join(", ").slice(0, 300)}` : "")
+        + (warned ? ` · ${warned} with a warning` : ""));
+      jobStep(job, 2, "done", `${w.images.written} of ${w.images.found} image(s) into resources/media`
+        + (w.images.failed.length ? ` · ${w.images.failed.length} not reachable` : ""));
+      job.products = { source: read.source, found: read.products.length, converted: w.converted,
+        skipped: w.skipped.concat(read.unread.map((u) => ({ slug: u.url, reason: u.reason }))),
+        images: { found: w.images.found, written: w.images.written, failed: w.images.failed.length }, rows: w.rows,
+        liveOrigin: new URL(P.liveUrl).origin, betaUrl: P.betaUrl, dryRun: true };
+      jobStep(job, 3, "skipped", "Dry run — the shop style and the Shop menu item are made on Push, from the beta site's own design");
+      jobStep(job, 4, "skipped", `Dry run — nothing pushed. ${w.converted} product(s) ready; press Push to send them to the beta site.`);
+      job.status = "done";
+    } else {
+      // "Push" after a dry run: its files, as written. Products only — pages, templates and site.json are not touched.
+      const prev = JOBS.get(P.fromJobId) || await HISTORY_DB.readJobRun(P.fromJobId);
+      const prevOut = prev && path.join(GEN, "exports", prev.draftId, "out", "resources");
+      if (!prev || !prev.products || !fs.existsSync(path.join(prevOut, "products"))) throw new Error("the dry run's files are gone — run the dry run again");
+      await refuseTeamRepo(job, P.repo);
+      const base = await resolveDeployBranch(P.repo);
+      // The header as visitors see it before anything is pushed; compared after the deploy.
+      const headerBefore = P.betaUrl ? await betaHeaderSignature(P.betaUrl) : null;
+      fs.rmSync(work, { recursive: true, force: true });
+      fs.mkdirSync(work, { recursive: true });
+      await cloneDeployBranch(P.repo, repoDir, base);
+      jobStep(job, 0, "done", `${prev.products.converted} product(s) from dry run ${prev.draftId}`);
+      // A product already in the repo keeps its git_id, so the push updates it instead of adding a second copy.
+      const ids = PRODUCTS.existingGitIds(repoDir);
+      let kept = 0;
+      for (const d of fs.readdirSync(path.join(prevOut, "products"))) {
+        fs.cpSync(path.join(prevOut, "products", d), path.join(repoDir, "resources", "products", d), { recursive: true });
+        const f = path.join(repoDir, "resources", "products", d, "resource.json");
+        if (ids[d]) { const r = JSON.parse(fs.readFileSync(f, "utf8")); r.git_id = ids[d]; fs.writeFileSync(f, JSON.stringify(r, null, 4) + "\n"); kept++; }
+      }
+      jobStep(job, 1, "done", `Converted in the dry run${kept ? ` · ${kept} already in the repo, git_id kept` : ""}`);
+      if (fs.existsSync(path.join(prevOut, "media"))) fs.cpSync(path.join(prevOut, "media"), path.join(repoDir, "resources", "media"), { recursive: true });
+      if (fs.existsSync(path.join(prevOut, "product-attributes.json"))) {
+        // Merged by name: definitions the beta site already has stay as they are.
+        const attrsFile = path.join(repoDir, "resources", "product-attributes.json");
+        const mine = JSON.parse(fs.readFileSync(path.join(prevOut, "product-attributes.json"), "utf8"));
+        let theirs = { schema_version: 1, attributes: [] };
+        try { theirs = JSON.parse(fs.readFileSync(attrsFile, "utf8")); } catch (e) { /* none yet */ }
+        const have = new Set((theirs.attributes || []).map((a) => a.attribute_name));
+        theirs.attributes = (theirs.attributes || []).concat(mine.attributes.filter((a) => !have.has(a.attribute_name)));
+        fs.writeFileSync(attrsFile, JSON.stringify(theirs, null, 4) + "\n");
+      }
+      jobStep(job, 2, "done", `${prev.products.images.written} image(s) into resources/media`);
+      // A fresh WooCommerce install starts in "Coming soon" mode: visitors get "Great things are on the
+      // horizon" instead of the shop, so the migrated products are invisible (tedtest, 12 Oct 2026).
+      // Open the store through the plugin's own settings sync — this one option only; the rest of the
+      // site's WooCommerce settings stay exactly as the repo has them. (The product URL base,
+      // woocommerce_permalinks, is on the plugin's deny list and stays a wp-admin setting.)
+      const settingsFile = path.join(repoDir, "resources", "plugin-settings.json");
+      job.storeOpened = false;
+      try {
+        const ps = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+        const woo = ps.plugins && ps.plugins.woocommerce;
+        if (woo && woo.options && woo.options.woocommerce_coming_soon !== "no") {
+          woo.options.woocommerce_coming_soon = "no";
+          fs.writeFileSync(settingsFile, JSON.stringify(ps, null, 4) + "\n");
+          job.storeOpened = true;
+        }
+      } catch (e) { /* no settings export yet: WooCommerce was never exported here, nothing to open */ }
+      // 3 — the store in the site's design, and a way to reach it. WooCommerce's default stylesheet gave
+      // tedtest's shop the system font, pink titles and grey 3px buttons (12 Oct 2026). Claude reads the beta
+      // site's own header, front page and kit and writes WooCommerce-only CSS (SHOP-STYLE.md); code keeps the
+      // rules scoped to WooCommerce pages and ships them as one Custom Code snippet, replaced on every push.
+      // A failed style is reported, not fatal: the products still go out.
+      jobStep(job, 3, "running", "Writing the shop style from the beta site's design…");
+      const shopNotes = [];
+      job.shopStyle = null;
+      try {
+        const st = await SHOP.generateShopCss({ repoDir,
+          callJSON: async (parts, schema) => { const t = await CLAUDE.claudeCallJSON(parts, schema, { timeoutMs: 300000 }); bumpUsage("claude"); return t; } });
+        job.shopStyle = { kept: st.kept, dropped: st.dropped, droppedSamples: st.droppedSamples, notes: st.notes, sources: st.sources, bytes: st.css.length };
+        if (st.css && st.kept) {
+          const f = path.join(repoDir, ...SHOP.SHOP_SNIPPET_PATH.split("/"));
+          fs.mkdirSync(path.dirname(f), { recursive: true });
+          fs.writeFileSync(f, JSON.stringify(SHOP.shopSnippetDoc(st.css), null, 4) + "\n");
+          shopNotes.push(`shop style: ${st.kept} rule(s)${st.dropped ? `, ${st.dropped} dropped (not scoped to WooCommerce pages)` : ""}`);
+        } else shopNotes.push(`shop style: nothing usable (${st.dropped} rule(s) dropped)`);
+      } catch (e) { shopNotes.push(`shop style not written: ${String(e.message || e).slice(0, 160)}`); }
+      // The Shop menu item, only when the main menu has no link to /shop/ — existing items are never touched.
+      const menusFile = path.join(repoDir, "resources", "menus.json");
+      let menuChanged = false;
+      try {
+        const m = SHOP.ensureShopMenuItem(JSON.parse(fs.readFileSync(menusFile, "utf8")));
+        if (m.changed) { fs.writeFileSync(menusFile, JSON.stringify(m.doc, null, 4) + "\n"); menuChanged = true; }
+        shopNotes.push(m.reason);
+      } catch (e) { shopNotes.push("no menus.json — no Shop menu item"); }
+      jobStep(job, 3, "done", shopNotes.join(" · "));
+      job.products = { ...prev.products, dryRun: false };
+      const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await sh(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
+      const branch = `g99/products-${Date.now()}`;
+      let r = await sh(`git checkout -b "${branch}"`, repoDir);
+      for (const p of ["resources/products", "resources/media", "resources/product-attributes.json", path.posix.dirname(SHOP.SHOP_SNIPPET_PATH),
+        ...(job.storeOpened ? ["resources/plugin-settings.json"] : []), ...(menuChanged ? ["resources/menus.json"] : [])]) {
+        if (fs.existsSync(path.join(repoDir, p))) await sh(`git add -A "${p}"`, repoDir);
+      }
+      const staged = (await sh(`git diff --cached --name-only`, repoDir)).stdout.trim();
+      // The hard stop: a product push changes products, their media and the few shared bits above — nothing
+      // else of the site. Checked on what git actually staged, before anything is committed or pushed.
+      const atHead = (rel) => sh(`git show "HEAD:${rel}"`, repoDir).then((x) => { try { return x.code ? null : JSON.parse(x.stdout); } catch (e) { return null; } });
+      const readNow = (rel) => { try { return JSON.parse(fs.readFileSync(path.join(repoDir, rel), "utf8")); } catch (e) { return null; } };
+      const refused = SHOP.pushGuard({ staged: staged ? staged.split(/\r?\n/) : [],
+        settingsBefore: await atHead("resources/plugin-settings.json"), settingsAfter: readNow("resources/plugin-settings.json"),
+        menusBefore: await atHead("resources/menus.json"), menusAfter: readNow("resources/menus.json") });
+      if (refused.length) throw new Error("product push refused, nothing pushed — " + refused.join("; "));
+      if (!staged) { jobStep(job, 4, "done", "Every product is already on the beta site as it is — nothing to push"); job.status = "done"; }
+      else {
+        const title = `Products: ${prev.products.converted} from ${P.liveUrl.replace(/^https?:\/\//, "").replace(/\/+$/, "")} for ${job.businessName}`;
+        r = await sh(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${title.replace(/"/g, "'")}"`, repoDir);
+        if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-160));
+        r = await runRetry(`git push -u origin "${branch}"`, repoDir);
+        if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
+        const bodyFile = path.join(work, "pr-body.md");
+        fs.writeFileSync(bodyFile, `WooCommerce products copied from ${P.liveUrl} by the build tool (job ${job.draftId}).\n\n`
+          + `Needs WooCommerce active on the beta site; without it g99-control skips every product.\n\n`
+          + (shopNotes.length ? `Shop: ${shopNotes.join(" · ")}\n\n` : "")
+          + prev.products.rows.filter((x) => x.ok).map((x) => `- ${x.name} — ${x.price || "no price"}${(x.warnings || []).length ? ` (${x.warnings.join("; ")})` : ""}`).join("\n"));
+        r = await runRetry(`gh pr create --repo ${P.repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, repoDir);
+        job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
+        if (!job.prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
+        jobStep(job, 4, "running", `Merging ${job.prUrl}…`);
+        await localApi("/api/pr-merge", { prUrl: job.prUrl });
+        await awaitRevisionDeploy(job, 4, P.betaUrl, base);
+        // The push never ships the header, so a changed header means something else did (a stylesheet leaking
+        // in, a menu edit) — said on the step, not failed: the products are live by now.
+        if (headerBefore && headerBefore.found) {
+          const after = await betaHeaderSignature(P.betaUrl);
+          const diff = SHOP.headerDiff(headerBefore, after, { ignoreAddedLink: menuChanged ? /\/shop\/?$/i : null });
+          if (diff) {
+            job.headerChanged = diff.slice(0, 600);
+            jobStep(job, 4, "done", `${job.steps[4].detail} · warning: header changed after product push (${job.headerChanged.slice(0, 240)})`);
+          }
+        }
+        job.status = "done";
+      }
+    }
+  } catch (e) {
+    job.status = "error"; job.error = String(e.message || e).slice(0, 2000);
+    const at = Math.max(0, job.steps.findIndex((s) => s.status === "running" || s.status === "pending"));
+    jobStep(job, at, "error", job.error);
+  }
+  job.finishedAt = new Date().toISOString();
+  saveJobs();
 }
 
 // The @TED Content Agent (lib/ted/content-agent). Built on first use because the
@@ -29150,6 +29343,28 @@ const server = http.createServer(async (req, res) => {
       if (!src || src.type !== "blog-migrate" || !src.blog) return json(res, 404, { error: "no finished blog dry run with that id" });
       const P = src.payload;
       const job = newBlogJob({ ...P, dryRun: false, fromJobId: src.draftId });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
+    }
+    // Product migration: the live site's WooCommerce products, dry run first. Body {liveUrl, betaUrl, repo,
+    // businessName, limit?}. "Push" (below) sends what a finished dry run wrote, nothing else.
+    if (p === "/api/product-migrate" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const url = (u) => { try { return /^https?:$/.test(new URL(u).protocol) ? String(u) : ""; } catch (e) { return ""; } };
+      if (!url(body.liveUrl)) return json(res, 400, { error: "liveUrl is required (the client's current site)" });
+      if (!url(body.betaUrl) || !/^[\w.-]+\/[\w.-]+$/.test(String(body.repo || ""))) return json(res, 400, { error: "betaUrl and repo (owner/name) are required" });
+      const job = newProductJob({ liveUrl: url(body.liveUrl), betaUrl: url(body.betaUrl), repo: body.repo, businessName: body.businessName || "",
+        limit: Math.max(0, Number(body.limit) || 0) || undefined, dryRun: true, requestedBy: req.headers["x-user-email"] || "" });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
+    }
+    if (p === "/api/product-migrate/push" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
+      if (!src || src.type !== "product-migrate" || src.status !== "done" || !src.products || !src.products.dryRun || !src.products.converted) {
+        return json(res, 404, { error: "no finished product dry run with that id" });
+      }
+      const job = newProductJob({ ...src.payload, dryRun: false, fromJobId: src.draftId });
       JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
     }

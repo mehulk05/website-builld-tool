@@ -41,6 +41,10 @@ The header menu and the footer are built ONCE, complete, so later pages never ch
 - Read the `<header>` / `<nav>` and the `<footer>` of `{{WORK}}/site/home.html` (the client's current site).
   Rebuild the SAME menu: every top-level item, every dropdown and every child, in the same order, with the
   client's own labels (e.g. "Medical Aesthetics", not "Services"). Parents that are "#" stay non-clickable.
+- Casing: keep the client's wording, but not shouting. When the client's menu mixes ALL-CAPS labels with
+  normal ones ("HOME", "SHOP" next to "Conditions", "About Us"), write the all-caps ones in Title Case
+  ("Home", "Shop"; acronyms such as "IV" or "FAQ" stay). If every label is all caps, that is the client's
+  style: keep it as it is.
 - Each item links to its page on THIS site:
   - a page built in this run (the table above) → its slug, `/<slug>/` (home is `/`). Match by meaning, not
     spelling: "Neurotoxins (wrinkle relaxing injections)" is the Botox and Dysport page.

@@ -6,6 +6,20 @@ let fail = 0, pass = 0;
 const t = (n, f) => { try { f(); pass++; console.log("  ok  ", n); } catch (e) { fail++; console.log("  FAIL", n, "\n      ", e.message); } };
 const services = [{ name: "Awake Liposuction", slug: "awake-liposuction" }, { name: "Carboxytherapy", slug: "carboxytherapy" }];
 
+t("menu labels: all-caps ones become Title Case only when the menu mixes them with normal case", () => {
+  const CH = require("./lib/oneshot/chrome");
+  // NUVO's live menu (tedtest, 12 Oct 2026): "HOME" and "SHOP" next to "Conditions" and "About Us".
+  const mixed = CH.menusDoc([{ label: "HOME", href: "/" }, { label: "Conditions", href: "/conditions/" },
+    { label: "SHOP", href: "#", children: [{ label: "IV THERAPY", href: "/iv/" }, { label: "Gift Cards", href: "https://x.example/gc" }] },
+    { label: "About Us", href: "/about/" }]);
+  assert.deepStrictEqual(mixed.menus[0].items.map((i) => i.title), ["Home", "Conditions", "Shop", "IV Therapy", "Gift Cards", "About Us"]);
+  assert.deepStrictEqual(mixed.menus[0].items.map((i) => i.menu_order), [1, 2, 3, 4, 5, 6], "order unchanged");
+  const allCaps = CH.menusDoc([{ label: "HOME", href: "/" }, { label: "ABOUT US", href: "/about/" }]);
+  assert.deepStrictEqual(allCaps.menus[0].items.map((i) => i.title), ["HOME", "ABOUT US"], "an all-caps menu is the client's style");
+  const normal = CH.menusDoc([{ label: "Home", href: "/" }, { label: "FAQs and more", href: "/faq/" }]);
+  assert.deepStrictEqual(normal.menus[0].items.map((i) => i.title), ["Home", "FAQs and more"]);
+  assert.strictEqual(CH.titleCase("BOOK AN APPOINTMENT"), "Book an Appointment");
+});
 t("four core pages plus one page per service", () => {
   const p = ONE.pageList(services);
   assert.deepStrictEqual(p.map((x) => x.slug), ["home", "services", "about", "contact", "awake-liposuction", "carboxytherapy"]);

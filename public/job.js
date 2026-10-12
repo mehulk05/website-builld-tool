@@ -541,7 +541,7 @@ function actions(j) {
   return b.join("");
 }
 
-const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload", "blog-migrate": "Blog migration", "perform-pr": "Pre-release", restyle: "Restyle", "restyle-ship": "Ship design", "build-pages": "Build pages", "content-plan": "Content plan", feedback: "Content revision" };
+const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload", "blog-migrate": "Blog migration", "product-migrate": "Product migration", "perform-pr": "Pre-release", restyle: "Restyle", "restyle-ship": "Ship design", "build-pages": "Build pages", "content-plan": "Content plan", feedback: "Content revision" };
 
 // ---- SEO run detail ----------------------------------------------------------
 // What the run decided, page by page, plus the two things it deliberately did
@@ -784,6 +784,42 @@ function blogCard(j) {
       ${words(r)}
     </div>`).join("")}</div>
   </section>`;
+}
+
+// Product migration: the counts, every product held back with its reason, and the first products as they
+// will be sent (name, price, images). Converted by code, so there is no word check to show.
+function productCard(j) {
+  const b = j.products, rows = b.rows || [], ok = rows.filter((r) => r.ok), held = b.skipped || [];
+  const push = b.dryRun && j.status === "done" && ok.length
+    ? `<button type="button" class="btn primary" id="productpush">Push ${ok.length} product${ok.length === 1 ? "" : "s"}</button>` : "";
+  const first = ok.slice(0, 12);
+  const via = b.source === "store-api" ? "WooCommerce Store API" : b.source === "sitemap" ? "product sitemap (Store API closed)" : b.source;
+  return `<section class="card blogcard">
+    <div class="bc-head">
+      <div class="card-h"><h2>Products</h2><span class="card-sub">${b.found} found · ${b.converted} converted · ${held.length} skipped · read from the ${esc(via)}</span>${push ? `<span class="right">${push}</span>` : ""}</div>
+      ${b.dryRun ? `<p class="blog-hint">Converted; nothing is on the beta site yet. The beta site needs WooCommerce active, or every product is skipped on deploy.</p>` : ""}
+    </div>
+    <div class="blogrows">${held.map((r) => `<div class="brow held"><span class="bdot" title="skipped"></span><div class="bmain"><span class="bt">${esc(r.name || r.slug)}</span><span class="bwhy">Skipped · ${esc(r.reason)}</span></div><span class="bw"></span></div>`).join("")}
+    ${first.map((r) => `<div class="brow"><span class="bdot" title="ready"></span><div class="bmain">
+        <a class="bt" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.name)}</a>
+        <span class="bp">/${esc(r.slug)}/ · ${r.imagesWritten != null ? r.imagesWritten : r.images} image${(r.imagesWritten != null ? r.imagesWritten : r.images) === 1 ? "" : "s"}${(r.categories || []).length ? " · " + esc(r.categories.join(", ")) : ""}</span>
+        ${(r.warnings || []).length ? `<span class="bwhy">${esc(r.warnings.join(" · "))}</span>` : ""}
+      </div><span class="bw">${r.price ? "$" + esc(r.price) : "no price"}${r.salePrice ? `<i> / was $${esc(r.regularPrice)}</i>` : ""}</span></div>`).join("")}
+    ${ok.length > first.length ? `<div class="brow"><span></span><div class="bmain"><span class="bp">and ${ok.length - first.length} more</span></div><span></span></div>` : ""}</div>
+  </section>`;
+}
+function productBanner(j) {
+  const b = j.products;
+  if (b.dryRun) return `<div class="banner">${svg("check", 18)}<div style="flex:1"><div class="bt">Dry run finished — ${b.converted} of ${b.found} products ready</div><div class="bd">Nothing has been pushed.${(b.skipped || []).length ? ` ${b.skipped.length} skipped; they will not be sent.` : ""} Check the list, then press Push.</div></div></div>`;
+  return `<div class="banner good">${svg("check", 18)}<div style="flex:1"><div class="bt">${b.converted} product${b.converted === 1 ? "" : "s"} sent to the beta site</div><div class="bd">${j.prUrl ? `<a href="${esc(j.prUrl)}" target="_blank" rel="noopener">pull request</a>` : ""}</div></div></div>`;
+}
+function productKpis(j) {
+  const b = j.products;
+  return `<div class="kpis">
+    ${kpiTile("Ready", `${b.converted} of ${b.found}`, b.dryRun ? "dry run" : "pushed")}
+    ${kpiTile("Held back", String((b.skipped || []).length), (b.skipped || []).length ? "not sent" : "none", (b.skipped || []).length ? "warn" : "")}
+    ${kpiTile("Images", `${b.images.written} of ${b.images.found}`, b.images.failed ? `${b.images.failed} not reachable` : "into resources/media")}
+  </div>`;
 }
 
 // Blog run banner: a dry run says what is ready, a real run where the posts went.
@@ -1059,7 +1095,7 @@ function render() {
         <span class="ava lg" style="width:44px;height:44px;border-radius:50%;font-size:15px;font-weight:600;background:${pastelOf(j.businessName)[0]};color:${pastelOf(j.businessName)[1]}">${esc(initials(j.businessName))}</span>
         <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : j.type === "blog-migrate" ? (j.blog && j.blog.dryRun ? "Blog dry run — " : "Blog migration — ") + j.businessName : "Build " + j.businessName))}</h1>
+            <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : j.type === "blog-migrate" ? (j.blog && j.blog.dryRun ? "Blog dry run — " : "Blog migration — ") + j.businessName : j.type === "product-migrate" ? (j.products && j.products.dryRun ? "Products dry run — " : "Product migration — ") + j.businessName : "Build " + j.businessName))}</h1>
             <span class="pill ${st.cls}">${esc(st.label)}</span>
           </div>
           <div class="meta">${isAgentJob(j) ? "Content Agent" : TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))}${j.aiServedBy ? ` · AI: <b title="${esc(j.aiFallback || "")}">${esc(j.aiServedBy === "claude" ? "Claude" : j.aiServedBy === "gemini" ? "Gemini" : j.aiServedBy)}</b>${j.aiFallback ? " (fallback)" : ""}` : ""} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
@@ -1071,16 +1107,17 @@ function render() {
     ${j.awaitingApproval && !j.approved ? `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused for your approval${j.verification ? ` — ${j.verification.done} of ${j.verification.total} item(s) done` : ""}</div><div class="bd">${j.verification && j.verification.missed ? `${j.verification.missed} requested item(s) could not be found in the changes — listed above.` : "The change is written and the pull request is open — it merges only once you approve."}</div></div></div>` : ""}
     ${j.status === "paused" ? pausedBanner(j) : ""}
     ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div><div class="bd brieftext">${esc(j.error || "")}</div></div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
-    ${j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
+    ${j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.type === "product-migrate" ? (j.status === "done" && j.products ? productBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
 
-    ${j.type === "blog-migrate" && j.blog ? blogKpis(j) : kpiStrip(j)}
+    ${j.type === "blog-migrate" && j.blog ? blogKpis(j) : j.type === "product-migrate" ? (j.products ? productKpis(j) : "") : kpiStrip(j)}
 
     <div class="jd-grid">
     <div class="jd-main">
 
     ${j.type === "blog-migrate" && j.blog ? blogCard(j) : ""}
+    ${j.type === "product-migrate" && j.products ? productCard(j) : ""}
 
-    ${j.type === "blog-migrate" && (!j.blog || j.blog.dryRun) ? "" : outputsCard(j)}
+    ${(j.type === "blog-migrate" && (!j.blog || j.blog.dryRun)) || (j.type === "product-migrate" && (!j.products || j.products.dryRun)) ? "" : outputsCard(j)}
 
     ${j.type === "services" && j.status === "done" ? sitePreviewCard(j) : ""}
 
@@ -1774,6 +1811,17 @@ document.addEventListener("click", async (e) => {
   b.disabled = true; b.textContent = "Starting the push…";
   try {
     const r = await postJSON("/api/blog-migrate/push", { jobId: ID });
+    location.href = r.jobUrl;
+  } catch (err) { b.disabled = false; b.textContent = "Push to the beta site"; toast(err.message || "could not start the push", true); }
+});
+
+// Product dry run → Push: the same, for /api/product-migrate/push.
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("#productpush");
+  if (!b || b.disabled) return;
+  b.disabled = true; b.textContent = "Starting the push…";
+  try {
+    const r = await postJSON("/api/product-migrate/push", { jobId: ID });
     location.href = r.jobUrl;
   } catch (err) { b.disabled = false; b.textContent = "Push to the beta site"; toast(err.message || "could not start the push", true); }
 });

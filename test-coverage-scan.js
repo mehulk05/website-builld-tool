@@ -80,7 +80,7 @@ const row = (path, o) => ({ path, title: path, kind: "page", category: "Treatmen
   console.log("\nwhat is kept, whatever comes back");
   await t("a row Claude invented is dropped", () => assert.ok(!by("/invented-by-the-model/")));
   await t("every URL sent comes back exactly once", () => {
-    const sentRows = result.rows.filter((r) => r.group !== "Posts");
+    const sentRows = result.rows.filter((r) => r.group !== "Posts" && r.kind !== "product");
     assert.strictEqual(sentRows.length, 5);
     assert.strictEqual(new Set(sentRows.map((r) => r.path)).size, 5);
   });
@@ -91,6 +91,22 @@ const row = (path, o) => ({ path, title: path, kind: "page", category: "Treatmen
     assert.strictEqual(totals.urls, 8);
   });
 
+  await t("products are listed as rows; a beta site without WooCommerce reads them all missing, with a note", () => {
+    const p = result.rows.filter((r) => r.kind === "product");
+    assert.deepStrictEqual(p.map((r) => [r.path, r.category, r.status, r.title]), [["/shop/serum/", "Products", "missing", "Serum"]]);
+    assert.ok(result.notes.some((n) => /no WooCommerce shop/.test(n)));
+  });
+  await t("a product the beta shop already has is built", async () => {
+    const real = global.fetch;
+    global.fetch = async (u) => (String(u).includes("/wp-json/wp/v2/product?") ? { ok: true, text: async () => JSON.stringify([{ slug: "serum", link: "https://beta.test/product/serum/" }]) } : real(u));
+    const r = await scanSite({ liveUrl: "https://live.test", betaUrl: "https://beta.test/", crawl,
+      callJSON: async () => ({ pages: [], betaOnly: [], notes: [] }) });
+    global.fetch = real;
+    const p = r.result.rows.find((x) => x.kind === "product");
+    assert.deepStrictEqual([p.status, p.betaPath], ["built", "/shop/serum/"]);
+    assert.ok(!r.result.notes.some((n) => /WooCommerce/.test(n)));
+    assert.strictEqual(r.totals.excluded.products, 1);   // kept for the clients list, which still reads it
+  });
   await t("a beta page that covers a live page is never beta-only", () => {
     assert.deepStrictEqual(result.betaOnly.map((x) => x.path), ["/sample-page/"]);
   });
@@ -121,11 +137,13 @@ const row = (path, o) => ({ path, title: path, kind: "page", category: "Treatmen
     assert.deepStrictEqual([totals.real.built, totals.real.partial, totals.real.missing], [2, 1, 1]);
     assert.strictEqual(totals.real.coveragePct, 63);   // (2 + 1/2) / 4
   });
-  await t("the total counts blog posts too, archives left out", () => {
-    assert.strictEqual(totals.total, 6);                // 4 pages + 2 posts
+  await t("the total counts blog posts and products too, archives left out", () => {
+    assert.strictEqual(totals.total, 7);                // 4 pages + 2 posts + 1 product
     assert.strictEqual(totals.blog, 2);
-    assert.deepStrictEqual([totals.built, totals.partial, totals.missing], [2, 1, 3]);
-    assert.strictEqual(totals.coveragePct, 42);        // (2 + 1/2) / 6
+    assert.strictEqual(totals.products, 1);
+    assert.deepStrictEqual([totals.built, totals.partial, totals.missing], [2, 1, 4]);
+    assert.strictEqual(totals.coveragePct, 36);        // (2 + 1/2) / 7
+    assert.deepStrictEqual(totals.byCategory.Products, { pages: 1, built: 0, partial: 0, missing: 1 });
     assert.strictEqual(totals.excluded.archives, 1);
     assert.deepStrictEqual(totals.byCategory.Blog, { pages: 2, built: 0, partial: 0, missing: 2 });
     assert.deepStrictEqual(totals.byCategory.Treatments, { pages: 2, built: 0, partial: 1, missing: 1 });
@@ -134,7 +152,7 @@ const row = (path, o) => ({ path, title: path, kind: "page", category: "Treatmen
     const r = await scanSite({ liveUrl: "https://live.test", betaUrl: "https://beta.test/", crawl,
       callJSON: async () => ({ pages: [], betaOnly: [], notes: [] }) });
     assert.strictEqual(r.totals.realPages, 5);
-    assert.ok(r.result.rows.filter((x) => x.group !== "Posts").every((x) => x.status === "missing" && /no row/.test(x.note)));
+    assert.ok(r.result.rows.filter((x) => x.group !== "Posts" && x.kind !== "product").every((x) => x.status === "missing" && /no row/.test(x.note)));
   });
   await t("an unreadable beta site says so instead of reading as zero built", async () => {
     const real = global.fetch;

@@ -35,7 +35,7 @@ const initials = (n) => String(n || "?").replace(/[^\w\s]/g, " ").split(/\s+/).f
 
 // A build paused for a missing repo / beta URL waits on a person; so does an approval.
 const needsYou = (j) => j.status === "paused" || (j.awaitingApproval && !j.approved && isActiveJob(j));
-const NAMED = { restyle: "Restyle from mockup", "restyle-ship": "Ship the new design", "build-pages": "Build missing pages", "blog-migrate": "Migrate blog posts",
+const NAMED = { restyle: "Restyle from mockup", "restyle-ship": "Ship the new design", "build-pages": "Build missing pages", "blog-migrate": "Migrate blog posts", "product-migrate": "Migrate products",
   services: "Service pages", enhancement: "Designer upload" };
 const agentTitle = (j) => {
   const P = j.payload || {};
