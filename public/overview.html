@@ -3,6 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  (function () {
+    var choice = "light";
+    try { choice = localStorage.getItem("g99ColorTheme") || "light"; } catch (e) {}
+    if (!["light", "dark", "system"].includes(choice)) choice = "light";
+    var resolved = choice === "system"
+      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : choice;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  })();
+</script>
 <title>Growth99 · Overview</title>
 <link rel="stylesheet" href="/theme.css?v=11">
 <style>
@@ -45,6 +58,7 @@
   .act .nm { font-size: 12.5px; font-weight: 600; color: var(--ink); }
   .act .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
 </style>
+<link rel="stylesheet" href="/dark.css?v=2">
 </head>
 <body data-title="Overview">
 <main class="wrap" id="g99main">
@@ -92,7 +106,7 @@
   </div>
 </main>
 <div class="toast" id="toast"></div>
-<script src="/nav.js?v=3"></script>
+<script src="/nav.js?v=4"></script>
 <script src="/overview.js"></script>
 </body>
 </html>

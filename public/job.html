@@ -3,6 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  (function () {
+    var choice = "light";
+    try { choice = localStorage.getItem("g99ColorTheme") || "light"; } catch (e) {}
+    if (!["light", "dark", "system"].includes(choice)) choice = "light";
+    var resolved = choice === "system"
+      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : choice;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  })();
+</script>
 <title>Growth99 · Run detail</title>
 <link rel="stylesheet" href="/theme.css?v=11">
 <style>
@@ -518,13 +531,14 @@
   .disc-btn .t { font-size: 15px; font-weight: 600; color: #18181b; }
   .disc-btn .h { font-size: 13px; color: #71717a; }
 </style>
+<link rel="stylesheet" href="/dark.css?v=2">
 </head>
 <body data-title="Run detail">
 <main class="wrap" id="wrap">
   <p class="empty"><span class="spin"></span>Loading run…</p>
 </main>
 <div class="toast" id="toast"></div>
-<script src="/nav.js?v=3"></script>
+<script src="/nav.js?v=4"></script>
 <script src="/rules-view.js"></script>
 <script src="/job.js?v=7"></script>
 </body>

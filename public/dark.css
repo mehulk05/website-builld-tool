@@ -115,8 +115,41 @@ html[data-theme="dark"] .c-tab[aria-selected="true"] .c-count { background: var(
 html[data-theme="dark"] .sbox:focus-within,
 html[data-theme="dark"] .c-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
+/* Content comparison also owns its palette on body. */
+html[data-theme="dark"] body[data-title="Content comparison"] {
+  --bg: #101117; --surface: #1b1d28; --surface-2: #232633;
+  --ink: #f3f4fa; --ink-2: #d2d5e2; --ink-3: #b6bacb; --muted: #a3a8ba;
+  --line: #343746; --line-2: #292c3a;
+  --accent: #a99fff; --accent-2: #c6beff; --accent-soft: #302c50;
+  --good: #50d68b; --good-ink: #7be5a6; --good-soft: #17392d;
+  --warn: #f3bd64; --warn-ink: #ffd18a; --warn-soft: #3b2c1d;
+  --bad: #ff858e; --bad-ink: #ff9fa6; --bad-soft: #43252e;
+  --writer: #8fb0ff; --writer-soft: #1e3050;
+  --claude: #f0b079; --claude-soft: #3b2a21; --mark: #5a3934;
+  background: var(--bg); color: var(--ink);
+}
+html[data-theme="dark"] body[data-title="Content comparison"] .cbtn.primary { color: var(--accent-ink); }
+html[data-theme="dark"] body[data-title="Content comparison"] ins { background: var(--warn-soft); }
+
 /* Run detail and client list have a second layer of page-specific colors. */
+/* Run detail sets light tokens directly on body, so restore the dark scale there. */
+html[data-theme="dark"] body[data-title="Run detail"] {
+  --bg: #101117; --bg-2: #171923; --surface: #1b1d28; --surface-2: #232633;
+  --panel: var(--surface); --bg-input: var(--surface-2);
+  --ink: #f3f4fa; --ink-2: #d2d5e2; --ink-3: #b6bacb; --muted: #a3a8ba;
+  --line: #343746; --line-2: #292c3a;
+  --accent: #a99fff; --accent-2: #c6beff; --accent-soft: #302c50;
+  --ink-btn: #b4aaff; --ink-btn-ink: #17132f;
+  --good: #50d68b; --good-ink: #7be5a6; --good-soft: #17392d;
+  --warn: #f3bd64; --warn-ink: #ffd18a; --warn-soft: #3b2c1d;
+  --bad: #ff858e; --bad-ink: #ff9fa6; --bad-soft: #43252e;
+  --text: var(--ink); --text-2: var(--ink-2); --border: var(--line);
+  background: var(--bg); color: var(--ink);
+}
+html[data-theme="dark"] body[data-title="Run detail"] .ag-warn { color: var(--warn-ink); }
+html[data-theme="dark"] body[data-title="Run detail"] #km_saveBtn { color: var(--accent-ink) !important; }
 html[data-theme="dark"] :is(.hero .acts .btn,.wrap .btn,.sb,.pager button,.bmain .bwhy) { background: var(--surface); color: var(--ink); border-color: var(--line); }
+html[data-theme="dark"] .wrap .btn.warn { background: var(--warn-strong); border-color: var(--warn-strong); color: #fff; }
 html[data-theme="dark"] .wrap .btn:hover { background: var(--surface-2); border-color: var(--accent); }
 html[data-theme="dark"] .wrap .btn.primary { background: var(--ink-btn); border-color: var(--ink-btn); color: var(--ink-btn-ink); }
 html[data-theme="dark"] .wrap .btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); color: var(--ink-btn-ink); }
@@ -132,6 +165,8 @@ html[data-theme="dark"] .banner.bad { background: var(--bad-soft); border-color:
 html[data-theme="dark"] :is(.card-sub,.out-s,.jstep .dt,.card .kv .k,.rel-s,.disc-btn .h,.ted code) { color: var(--ink-3); }
 html[data-theme="dark"] :is(.out-a,.rel-a,.card .kv a.v) { color: var(--accent-2); }
 html[data-theme="dark"] :is(.outputs .pad-h,.out,.teds,.ted,.card .kv,.jstep::before) { border-color: var(--line); }
+html[data-theme="dark"] .jstep::before { background: var(--line); }
+html[data-theme="dark"] .jstep.running .ic { border-color: var(--accent); color: var(--accent); }
 html[data-theme="dark"] .trow .flag { color: var(--bad-ink); background: var(--bad-soft); }
 html[data-theme="dark"] .sb.miss { background: var(--warn-soft); color: var(--warn-ink); border-color: var(--warn); }
 html[data-theme="dark"] .sb.miss b { color: var(--warn-ink); }

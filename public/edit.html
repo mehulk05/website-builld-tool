@@ -3,6 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  (function () {
+    var choice = "light";
+    try { choice = localStorage.getItem("g99ColorTheme") || "light"; } catch (e) {}
+    if (!["light", "dark", "system"].includes(choice)) choice = "light";
+    var resolved = choice === "system"
+      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : choice;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  })();
+</script>
 <title>Growth99 · Edit a site</title>
 <link rel="stylesheet" href="/theme.css?v=11">
 <style>
@@ -188,13 +201,14 @@
   .picker .it .nm { font-size: 13.5px; font-weight: 700; }
   .picker .it .dm { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 1px; }
 </style>
+<link rel="stylesheet" href="/dark.css?v=2">
 </head>
 <body data-shell="none" data-title="Edit a site">
 <div class="shell" id="shell">
   <p class="empty"><span class="spin"></span>Loading…</p>
 </div>
 <div class="toast" id="toast"></div>
-<script src="/nav.js?v=3"></script>
+<script src="/nav.js?v=4"></script>
 <script src="/edit.js"></script>
 </body>
 </html>
