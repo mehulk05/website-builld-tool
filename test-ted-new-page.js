@@ -91,7 +91,7 @@ t("understanding: a new page without its words is for the content team", async (
 });
 t("understanding: the prompt offers new pages and keeps 'no words given' for a person", async () => {
   const p = U.buildPrompt({ title: "", text: "x", imageCount: 0, inventory: "/", businessName: "B", liveUrl: "u" });
-  assert.ok(/It CAN create ONE NEW PAGE/.test(p) && /a new page whose words were not given/.test(p) && /"newPage":null/.test(p));
+  assert.ok(/It CAN create NEW PAGES on this site \(up to 4 per request\)/.test(p) && /EXPLICITLY asks/.test(p) && /ONLY when the sender says so for THAT page/.test(p) && /a new page whose words were not given/.test(p) && /"newPage":null/.test(p));
   assert.ok(U.KINDS.includes("new-page"));
 });
 
@@ -251,6 +251,104 @@ t("build: an item that is not a new page is left alone", async () => {
   const other = { n: 1, kind: "text", action: "do", title: "x" };
   const r = await NP.applyTedItems(root, [other], model(), {});
   assert.strictEqual(r.swaps.length + r.handled.size, 0);
+});
+
+// ---- v3: order, widths, notes, buttons, several pages (prodteam run 2, 2026-10-12) ----
+t("v3: the plans come right after the banner - the intro section moves below them", async () => {
+  const card = (i) => ({ id: `c${i}`, elType: "container", settings: {}, elements: [{ id: `h${i}`, elType: "widget", widgetType: "heading", settings: {}, elements: [] }] });
+  const doc = { elements: [{ id: "banner", elType: "container", elements: [] }, { id: "intro", elType: "container", elements: [{ id: "img", elType: "widget", widgetType: "image", elements: [] }] },
+    { id: "plans", elType: "container", elements: [{ id: "inner", elType: "container", elements: [1, 2, 3].map(card) }] }, { id: "cta", elType: "container", elements: [] }] };
+  assert.strictEqual(NP.orderPlansFirst(doc, 3), true);
+  assert.deepStrictEqual(doc.elements.map((e) => e.id), ["banner", "plans", "intro", "cta"]);
+  assert.strictEqual(NP.orderPlansFirst(doc, 3), false, "already in place");
+});
+t("v3: two 40% cards become three -> 26.67% on computers; tablet and phone widths untouched", async () => {
+  const card = (i) => ({ id: `c${i}`, elType: "container", settings: { width: { unit: "%", size: 40 }, width_tablet: { unit: "%", size: 45 }, width_mobile: "" },
+    elements: [{ id: `w${i}`, elType: "widget", widgetType: "flip-box", elements: [] }] });
+  const doc = { elements: [{ id: "r", elType: "container", settings: { flex_wrap: "wrap" }, elements: [card(1), card(2)] }] };
+  NP.fitCards(doc, 3);
+  const cards = doc.elements[0].elements;
+  assert.strictEqual(cards.length, 3);
+  for (const c of cards) {
+    assert.deepStrictEqual(c.settings.width, { unit: "%", size: 26.67 });
+    assert.deepStrictEqual(c.settings.width_tablet, { unit: "%", size: 45 });
+    assert.strictEqual(c.settings.width_mobile, "");
+  }
+  const same = { elements: [{ id: "r", elType: "container", elements: [card(1), card(2), card(3)] }] };
+  NP.fitCards(same, 3);
+  assert.deepStrictEqual(same.elements[0].elements[0].settings.width, { unit: "%", size: 40 }, "count unchanged -> width unchanged");
+});
+t("v3: the all-plans note is a line of its own; plan lines and instructions are not", async () => {
+  const np = { title: "Membership Plans", content: PRODTEAM_CONTENT + "\nPlease do not add it to the menu.", keyTerms: ["Basic", "Advanced", "Pro"] };
+  assert.deepStrictEqual(NP.noteLines(np), ["Membership Plans - choose the plan that fits your skin goals.", "All plans: 12-month commitment. Cancel anytime after 12 months."]);
+});
+t("v3: a missing all-plans note is added in a text block right under the plans", async () => {
+  const doc = prodteamCards();
+  doc.elements.unshift({ id: "banner", elType: "container", settings: {}, elements: [{ id: "bt", elType: "widget", widgetType: "text-editor", settings: { editor: "<p>x</p>", text_color: "#2C2C2C" }, elements: [] }] });
+  doc.elements.push({ id: "cta", elType: "container", settings: {}, elements: [] });
+  const np = { title: "Membership Plans", content: PRODTEAM_CONTENT, keyTerms: ["Basic", "Advanced", "Pro"] };
+  const shown = "Membership Plans choose the plan that fits your skin goals Basic Advanced Pro";
+  assert.strictEqual(NP.addMissingNotes(doc, np, shown), 1);
+  assert.deepStrictEqual(doc.elements.map((e) => e.id).filter((x) => ["banner", "row", "cta"].includes(x)), ["banner", "row", "cta"]);
+  const note = doc.elements[2].elements[0];
+  assert.strictEqual(note.widgetType, "text-editor");
+  assert.strictEqual(note.settings.editor, "<p>All plans: 12-month commitment. Cancel anytime after 12 months.</p>");
+  assert.strictEqual(note.settings.text_color, "#2C2C2C", "styled like the other text on the page");
+  assert.strictEqual(NP.addMissingNotes(doc, np, shown + " All plans 12-month commitment Cancel anytime after 12 months"), 0, "shown -> nothing added");
+});
+t("v3: a made-up button label goes back; general labels and the sender's words stay", async () => {
+  const b = (id, text) => ({ id, elType: "widget", widgetType: "button", settings: { text }, elements: [] });
+  const doc = { elements: [{ id: "s", elType: "container", elements: [b("b1", "Unlock Your Glow"), b("b2", "Join Now"), b("b3", "Priority booking"), b("b4", "Learn More")] }] };
+  const before = new Map([["b1", "Book Now"], ["b2", "Book Now"], ["b3", "Book Now"], ["b4", "Learn More"]]);
+  assert.strictEqual(NP.guardButtons(doc, before, PRODTEAM_CONTENT), 1);
+  assert.deepStrictEqual(doc.elements[0].elements.map((e) => e.settings.text), ["Book Now", "Join Now", "Priority booking", "Learn More"]);
+});
+t("v3: the whole build puts the plans first and adds the missing note", async () => {
+  const root = makeSite();
+  // Banner, then the call to action, then the cards: the model's order.
+  const call = model({ structure: (v) => `${v}\nCOPY home:aa11aa1 AT END\nCOPY home:cc33cc1 AT END\nCOPY home:bb22bb1 AT END\n` });
+  const it = item({ newPage: { title: "Membership Plans", path: "/membership-plans/", content: CONTENT + "\nAll plans: 12-month commitment.", keyTerms: ["Basic", "Advanced", "Pro"] } });
+  await NP.applyTedItems(root, [it], call, {});
+  assert.strictEqual(it.result, undefined, JSON.stringify(it.result));
+  const doc = pageDoc(root);
+  assert.strictEqual(doc.elements[1].elements.length, 3, "the cards are second");
+  assert.ok(JSON.stringify(doc.elements[2]).includes("All plans: 12-month commitment."), "the note sits right under them");
+});
+t("v3: two new pages in one request - both built, neither copies from the other", async () => {
+  const root = makeSite();
+  const seenViews = [];
+  const base = model();
+  const call = async (parts, o) => {
+    if (/building ONE NEW PAGE/.test(parts[0].text)) seenViews.push(parts[0].text);
+    const out = await base(parts, o);
+    // The scripted words are the membership page's: the second page gets its own title.
+    return /editable text of a NEW page/.test(parts[0].text) && /Facial Plans/.test(parts[0].text) ? out.replace(/>Membership Plans</g, ">Facial Plans<") : out;
+  };
+  const a = item({ n: 1 }), b = item({ n: 2, newPage: { title: "Facial Plans", path: "/facial-plans/", content: CONTENT, keyTerms: ["Basic", "Advanced", "Pro"] } });
+  const r = await NP.applyTedItems(root, [a, b], call, { liveUrl: "https://glow.gogroth.com" });
+  assert.deepStrictEqual([a.result, b.result], [undefined, undefined]);
+  assert.deepStrictEqual([a.newPageUrl, b.newPageUrl], ["https://glow.gogroth.com/membership-plans/", "https://glow.gogroth.com/facial-plans/"]);
+  assert.strictEqual(r.swaps.length, 2);
+  assert.ok(!/membership-plans/.test(seenViews[1]), "the first new page is not a reference for the second");
+});
+t("v3: five new pages -> none is built; the sender is asked which four first", async () => {
+  const root = makeSite();
+  const call = model();
+  const many = [1, 2, 3, 4, 5].map((n) => item({ n, newPage: { title: `Page ${n}`, path: `/page-${n}/`, content: CONTENT, keyTerms: [] } }));
+  const r = await NP.applyTedItems(root, many, call, {});
+  assert.strictEqual(r.swaps.length, 0);
+  assert.strictEqual(call.seen.length, 0);
+  assert.ok(many.every((i) => i.action === "question" && /Which 4 should be created first/.test(i.question)));
+  const u = U.normalize({ items: [...[1, 2, 3, 4, 5].map((n) => ({ quote: "q", title: `p${n}`, kind: "new-page", action: "do", pages: [], newPage: { title: `Page ${n}`, path: `/page-${n}/`, content: CONTENT } })),
+    { quote: "add Page 1 to the menu at /page-1/", title: "menu", kind: "menu", action: "do", pages: ["header"], instruction: "link to /page-1/" }] }, [...PAGES, { path: "/header/", slug: "header", title: "Header" }]);
+  assert.ok(u.items.slice(0, 5).every((i) => i.action === "question" && /up to 4/.test(i.question)));
+  assert.strictEqual(u.items[5].action, "question", "no menu link to a page that is not being built");
+});
+t("v3: four new pages are fine; two at one address are asked about", async () => {
+  const four = U.normalize({ items: [1, 2, 3, 4].map((n) => ({ quote: "q", title: `p${n}`, kind: "new-page", action: "do", pages: [], newPage: { title: `Page ${n}`, path: `/page-${n}/`, content: CONTENT } })) }, PAGES);
+  assert.ok(four.items.every((i) => i.action === "do"));
+  const dup = U.normalize({ items: [1, 2].map((n) => ({ quote: "q", title: `p${n}`, kind: "new-page", action: "do", pages: [], newPage: { title: `Plans ${n}`, path: "/plans/", content: CONTENT } })) }, PAGES);
+  assert.ok(dup.items.every((i) => i.action === "question" && /would both be at \/plans\//.test(i.question)));
 });
 
 // ---- after deploy, and the TED reply --------------------------------------------------

@@ -7717,7 +7717,22 @@ async function tedVisualCheck(job) {
     it.result = { ...verdict, how: "page source" };
   }
   // A new page: it answers at its address and shows its title and plan names.
-  for (const it of items.filter((i) => i.newPageUrl)) it.result = { ...(await NEW_PAGE.verifyLivePage(it.newPageUrl, it)), how: "page source" };
+  for (const it of items.filter((i) => i.newPageUrl)) {
+    it.result = { ...(await NEW_PAGE.verifyLivePage(it.newPageUrl, it)), how: "page source" };
+    if (it.result.status === "not_done") continue;
+    // And on every screen: Onboarding QA's responsive check on this one page.
+    // The header's own checks (menu, sticky) are the site's, not the new page's.
+    try {
+      const r = await QA_RESPONSIVE.runResponsive({ pages: [{ url: it.newPageUrl, label: (it.newPage && it.newPage.title) || it.newPageUrl, kind: "page" }], concurrency: 1, shots: 0 });
+      const found = responsiveItems(r).filter((x) => !["menu", "sticky"].includes(x.area));
+      if (found.length) {
+        const must = found.filter((x) => x.level === 1);
+        it.result.note += ` Screen check: ${found.slice(0, 4).map((x) => `${x.level === 1 ? "Must fix" : x.level === 2 ? "Should fix" : "Check"} - ${x.name}${x.seenAt ? ` (${x.seenAt})` : ""}`).join("; ")}${found.length > 4 ? `; and ${found.length - 4} more` : ""}.`;
+        if (must.length && it.result.status === "done") it.result.status = "unsure";
+      } else it.result.note += " Screen check: no problems on phones, tablets or computers.";
+      it.result.how = "page source + screen check";
+    } catch (e) { it.result.note += ` (The screen check could not run: ${String(e.message).slice(0, 80)}.)`; }
+  }
   items = items.filter((i) => !i.headVerificationTag && !i.newPageUrl);
   if (!items.length) return;
   if (browserCheckOn()) {
@@ -15157,6 +15172,30 @@ function undoConflictMessage({ files = [], later = [], src = "edit" } = {}) {
   ].join(" ");
 }
 
+// A page the undone change CREATED. Reverting deletes its files, but the
+// deployer never unpublishes a page whose files are gone (prodteam
+// /membership-plans/ stayed live after "Change undone", 2026-10-12). So the
+// page comes back as a draft instead: the deployer then takes it off the site.
+async function undoDraftCreatedPages(tmp, full, themePath, run) {
+  const added = (await run(`git diff --name-only --diff-filter=A ${full}~1 ${full}`, tmp)).stdout
+    .split("\n").map((l) => l.trim()).filter((f) => new RegExp(`^${themePath}/pages/[^/]+/resource\\.json$`).test(f));
+  const drafted = [];
+  for (const res of added) {
+    const dir = path.posix.dirname(res);
+    const back = await run(`git checkout ${full} -- "${dir}"`, tmp);
+    if (back.code) continue;
+    const abs = path.join(tmp, res);
+    try {
+      const j = JSON.parse(fs.readFileSync(abs, "utf8"));
+      j.status = "draft";
+      fs.writeFileSync(abs, JSON.stringify(j, null, 4) + "\n");
+      await run(`git add -- "${dir}"`, tmp);
+      drafted.push({ dir, title: String(j.title || path.posix.basename(dir)), path: `/${path.posix.basename(dir)}/` });
+    } catch (e) { /* unreadable: left deleted, as git reverted it */ }
+  }
+  return drafted;
+}
+
 // Resolves a conflicted revert by merging each clashing JSON file as a tree:
 // base = the file right after the change, ours = right before it (what the
 // undo restores), theirs = the file now. Every clashing file must be JSON and
@@ -15263,6 +15302,12 @@ async function runRestoreJob(job) {
         const later = log.split("\n").filter(Boolean).map((l) => { const [sha, date, author, ...subj] = l.split("\t"); return { sha, date, author, subject: subj.join("\t") }; });
         throw new Error(undoConflictMessage({ files: clashed, later, src: P.undoSrc }));
       }
+      // Pages the change created go back as drafts, so the site unpublishes them.
+      const drafted = await undoDraftCreatedPages(tmp, full, P.themePath, run);
+      if (drafted.length) {
+        job.undoDrafted = drafted;
+        jobStep(job, 1, "running", `New page${drafted.length === 1 ? "" : "s"} ${drafted.map((d) => d.path).join(", ")} set to draft - taken off the site`);
+      }
     } else {
     // 2 — swap the theme tree for the one at that commit. Removing first is what
     // makes this a snapshot: files added after the version go away too.
@@ -15368,6 +15413,7 @@ async function runRestoreJob(job) {
         "",
         P.undoSummary ? `Reversed: ${P.undoSummary}` : `Reversed ${P.sha.slice(0, 7)}.`,
         job.prUrl ? `Pull request: ${job.prUrl}` : "",
+        (job.undoDrafted || []).length ? `New page${job.undoDrafted.length === 1 ? "" : "s"} set to draft (taken off the site): ${job.undoDrafted.map((d) => d.path).join(", ")}` : "",
         job.deployUnconfirmed ? "\nThe revert is merged, but the site did not confirm the deploy - please check the page." : "",
       ].filter((l, i) => l !== "" || i === 4).join("\n"), null, 0, P.tedTaskId ? String(P.tedTaskId) : null);
     } else if (P.undo && P.tedTaskId) {
