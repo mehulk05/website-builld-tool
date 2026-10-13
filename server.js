@@ -20007,6 +20007,10 @@ const ONBOARDING_QA_CHECKLIST = [
     task: "Check the site uses the client details written in the Onboarding QA task description.",
     verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products, plus the header, footer, pop-ups and Call Now button. It is compared with the task description: 1) the phone number and email are the confirmed ones, and no other number or email appears; 2) the confirmed address is on the site; 3) every Book / Schedule / Appointment button goes to the confirmed booking link; 4) social icons go to the client's own accounts; 5) every confirmed service has its own page, and every service page is a confirmed service; 6) brand names are written exactly as the trademark rules say (for example Botox®); 7) booking, call and contact buttons use the approved CTA wording. A detail missing from the task description is listed under Needs Verification instead of being guessed.",
     fix: "Nothing is changed automatically. A person updates each item listed, following its Action. To check a missing detail, add it to the task description as 'Label: value' and run the QA again." },
+  { key: "readability", title: "Readability & Visibility - Text Contrast, Text on Pictures, Faces, Hidden Pictures & Small Text Check",
+    task: "Check every piece of text can be read and every picture can be seen, on a computer and on a phone.",
+    verify: "Every page is opened in a real browser on a computer (1440 px) and a phone (380 px). The colour of every piece of text is measured against the pixels actually behind it - a plain colour, a picture, an overlay or a gradient - using the web accessibility rule (WCAG 2.2): at least 4.5:1, or 3:1 for large text; logos are exempt. Text over a picture is also measured on its worst part. Pictures that cannot be seen are listed: hidden under an overlay of 85% or more, covered by a solid box, shrunk to nothing, faded out, or never loaded. Text smaller than 12 px on computers and tablets is listed (phones are the Responsive check's), and reading text under 14 px is listed to verify. AI looks at each picture that has text on it and says whether the text or a button covers a face or the main subject. Text on a background video is listed for a person to check, as the video is not played. Each item shows a screenshot with the text outlined in red.",
+    fix: "Nothing is changed automatically. A person fixes each item in Elementor's matching device view, following its Action - the colour to use is named for each contrast item." },
 ].map((it) => ({ ...it, what: it.verify }));
 
 // ---- phase 0: the client's current live site ---------------------------------
@@ -26438,6 +26442,76 @@ function responsiveItemReport(job, item, verdict) {
 }
 const responsiveVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
+// ---- Onboarding QA: readability & visibility (report only) ---------------------
+// lib/qa/readability-visibility measures every text against the pixels behind it and finds
+// pictures a visitor cannot see; the AI (the Images & Videos check's models)
+// looks at each picture that has text on it for a covered face.
+const QA_READABILITY = require("./lib/qa/readability-visibility");
+async function checkReadability(docs, betaUrl, opts = {}) {
+  const origin = String(betaUrl || "").replace(/\/+$/, "");
+  const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
+  const modelsUsed = {};
+  const ai = opts.ai === false ? null : (opts.ai || ((parts, o) => qaVisionCall(parts, o, (m) => { modelsUsed[m] = (modelsUsed[m] || 0) + 1; })));
+  const r = await QA_READABILITY.runReadability({ pages, ai, parseJson: TED_UNDERSTAND.parseJsonLoose, concurrency: opts.concurrency, shots: opts.shots, onProgress: opts.onProgress, onVisionProgress: opts.onVisionProgress });
+  r.visionModels = modelsUsed;
+  return { ...r, coverage: QA_PAGES.coverageLines({ sampled: opts.sampled || [] }), items: QA_READABILITY.itemsOf(r), counts: (docs || []).reduce((m, d) => ((m[d.kind] = (m[d.kind] || 0) + 1), m), {}) };
+}
+function readabilityItemReport(job, item, verdict) {
+  const c = job.readabilityCheck || { items: [], counts: {}, unread: [], shots: [] };
+  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
+  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
+  const where = AREAS.map(([k, l]) => `${l} (${(c.counts || {})[k] || 0})`).join(", ");
+  const at = (n) => c.items.filter((i) => i.level === n);
+  const models = Object.keys(c.visionModels || {});
+  const intro = [
+    `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - in a real browser on a computer (1440 px) and a phone (380 px), and measured every piece of text against what is actually behind it: the web accessibility rule (WCAG 2.2) asks for a contrast of 4.5:1, or 3:1 for large text. Text size was also checked on a tablet (768 px).`,
+    ...(c.coverage || []),
+    c.aiSkipped ? "AI did not look at the pictures in this run, so faces covered by text were not checked."
+      : `AI${models.length ? ` (${models.join(", ")})` : ""} looked at ${plural(c.aiLooked || 0, "picture")} that ${c.aiLooked === 1 ? "has" : "have"} text on ${c.aiLooked === 1 ? "it" : "them"}, for text covering a face or the main subject.`,
+    `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
+    ...((c.shots || []).length ? ["Each item shows a screenshot with the text or picture outlined in red."] : []),
+  ];
+  const shotById = new Map((c.shots || []).filter((s) => s && s.buf).map((s) => [s.id, s]));
+  const placeLine = (p) => (p.heading ? p.label : p.siteWide ? `${p.label} (${p.pages > 1 ? `${p.pages} pages` : "1 page"})${p.example && p.example.url ? `, e.g. ${p.example.label} - ${p.example.url}` : ""}` : `${p.label} - ${p.url}`);
+  const blocks = [];
+  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
+    if (!at(n).length) continue;
+    blocks.push({ head: true, name: `${word} (${at(n).length})`, lines: [] });
+    for (const i of at(n)) blocks.push({ name: i.name, lines: [...i.at.map(placeLine),
+      ...(i.seenAt ? [`Seen on: ${i.seenAt}`] : []), ...(i.element ? [`Element: ${i.element}`] : []), ...(i.measured ? [`Measured: ${i.measured}`] : []),
+      ...(i.shot ? [`Screenshot: ${i.shot}`] : []), `Action: ${i.action}`] });
+  }
+  const passed = [];
+  if (!c.items.some((i) => i.area === "contrast")) passed.push("All text on plain backgrounds has enough contrast.");
+  if (!c.items.some((i) => i.area === "contrast-picture")) passed.push("Text over pictures and gradients can be read.");
+  if (!c.items.some((i) => i.area === "picture")) passed.push("No picture is hidden by an overlay, covered, shrunk, faded or left unloaded.");
+  if (!c.aiSkipped && !c.items.some((i) => i.area === "face")) passed.push("No text or button covers a face or the main subject of a picture.");
+  if (!c.items.some((i) => i.area === "small")) passed.push("No text under 12 px on computers or tablets.");
+  if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
+  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages on a phone and a computer and check the text and pictures by hand."] });
+  const T = [title, "", ...intro];
+  for (const b of blocks) T.push("", b.name, ...b.lines);
+  const stamp = runStamp(job);
+  T.push("", stamp);
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;]+/g, (u) => `<a href="${u}">${u}</a>`);
+  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
+  for (const b of blocks) {
+    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
+    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
+  }
+  H.push(`<p>${esc(stamp)}</p>`);
+  // Each "Screenshot: V3" / "F1" line becomes the picture itself (Action always follows it).
+  const html = H.join("").replace(/Screenshot: ([VF]\d+)<br>/g, (all, id) => {
+    const s = shotById.get(id);
+    return s ? `</p><img src="data:image/jpeg;base64,${s.buf.toString("base64")}" data-attachment-type="image" data-filename="${esc(s.name)}" /><p>` : all;
+  });
+  return { text: T.join("\n"), html };
+}
+const readabilityVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
+
 // ---- Onboarding QA: images & videos (report only) ------------------------------
 // lib/qa/media measures and (with a vision model) looks at every picture and
 // video; this turns that into items, each carrying the picture as evidence.
@@ -26840,7 +26914,7 @@ const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs 
 // description, Assign to AI ticked. No TED template key - the title is the key.
 const ONBOARDING_QA_TITLE = /^\s*qa\s+onboarding\b/i;
 const ONBOARDING_QA_STEPS = ["Read the task and the client", "Check the beta site", "Read the site's pages",
-  "Responsive", "Images & Videos", "Forms & Interactive", "Client Info Match", "Post the index"];
+  "Responsive", "Images & Videos", "Forms & Interactive", "Client Info Match", "Readability & Visibility", "Post the index"];
 SIDE_LANE_TYPES.add("onboarding-qa");
 function newOnboardingQaJob(payload) {
   return {
@@ -26940,7 +27014,7 @@ async function runOnboardingQaJob(job) {
     jobStep(job, 2, "done", `${docs.length} pages${plan.docs.length < docs.length ? ` - ${plan.docs.length} opened, the rest share a template` : ""}`);
     if (taskId && !P.dryRun) await createOnboardingQaSubtasks(job, taskId, items).catch((e) => console.warn(`onboarding-qa: subtasks not created (${e.message})`));
 
-    // 4-7. The checks, one after another; each report is posted the moment it is ready.
+    // 4-8. The checks, one after another; each report is posted the moment it is ready.
     const view = { draftId: job.draftId, startedAt: job.startedAt, payload: { liveUrl: site.liveUrl } };
     const progress = (i) => (n, t) => { if (n === t || n % 10 === 0) jobStep(job, i, "running", `${n}/${t} pages`); };
     const RUN = {
@@ -26948,6 +27022,7 @@ async function runOnboardingQaJob(job) {
       images: { step: 4, prop: "mediaCheck", go: () => checkMedia(docs, site.liveUrl, { clientName: info.fields.name || site.businessName, onProgress: progress(4), onVisionProgress: (n, t) => { if (n === t || n % 60 < 6) jobStep(job, 4, "running", `AI looked at ${n}/${t} pictures`); } }), report: mediaItemReport, verdict: mediaVerdict },
       forms: { step: 5, prop: "formsCheck", go: () => checkFormsInteractive(plan.docs, site.liveUrl, { root: tmp, allDocs: docs, sampled: plan.sampled, liveUrl: site.existingSiteUrl, booking: info.fields.booking, businessId: info.fields.businessId, onProgress: progress(5) }), report: formsItemReport, verdict: formsVerdict },
       "client-info": { step: 6, prop: "clientInfoCheck", go: () => checkClientInfo(docs, site.liveUrl, info, { tedClientName: site.businessName }), report: clientInfoItemReport, verdict: clientInfoVerdict },
+      readability: { step: 7, prop: "readabilityCheck", go: () => checkReadability(plan.docs, site.liveUrl, { sampled: plan.sampled, onProgress: progress(7), onVisionProgress: (n, t) => { if (n === t) jobStep(job, 7, "running", `AI looked at ${n} pictures with text on them`); } }), report: readabilityItemReport, verdict: readabilityVerdict },
     };
     for (const item of ONBOARDING_QA_CHECKLIST) {
       const R = RUN[item.key];
@@ -26978,8 +27053,8 @@ async function runOnboardingQaJob(job) {
       saveJobs();
     }
 
-    // 8. The index on the task: one line per check, linked to its subtask.
-    jobStep(job, 7, "running", "");
+    // 9. The index on the task: one line per check, linked to its subtask.
+    jobStep(job, 8, "running", "");
     const rows = items.map((i) => {
       const q = job.qa[i.key] || {}, sub = (job.qaSubtasks || {})[i.key];
       const counts = q.error ? `could not run (${q.error})` : `${q.must || 0} must fix, ${q.should || 0} should fix, ${q.verify || 0} to verify`;
@@ -26988,7 +27063,7 @@ async function runOnboardingQaJob(job) {
     const missing = (info.missing || []).filter((k) => k !== "figma").map((k) => info.labels[k]);
     // noIndex: a re-run of some checks leaves the task's index to whoever posts the full one.
     if (!P.noIndex) await say(`<p><strong>Onboarding QA for ${esc(site.businessName)} - ${esc(site.liveUrl)}</strong></p><p>${docs.length} pages checked. Report only: nothing on the site was changed. Each check's full report is on its subtask.</p><ul>${rows}</ul>${missing.length ? `<p>Details missing from this task's description (listed as Needs Verification): ${esc(missing.join(", "))}.</p>` : ""}<p>Run ${esc(job.draftId)}. [automated: Growth99 Studio]</p>`, "index");
-    jobStep(job, 7, "done", P.dryRun ? "test run - nothing posted" : P.noIndex ? "index not posted (re-run of some checks)" : "posted");
+    jobStep(job, 8, "done", P.dryRun ? "test run - nothing posted" : P.noIndex ? "index not posted (re-run of some checks)" : "posted");
     job.status = "done";
   } catch (e) {
     job.status = "error";
@@ -32971,7 +33046,7 @@ module.exports = {
   editReportHtml, writeEditReport, genericJobReportHtml, writeGenericJobReport,
   detectAttachmentKind, unzipEntry, extractDocxText, extractPdfText, isLegacyOfficeFile,
   PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport, scopedKeys, CHECK_KEY_BY_LABEL,
-  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, qaEventFacts, qaWebhookSkip, QA_START_STATUS, createOnboardingQaSubtasks, runOnboardingQaJob,
+  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, checkReadability, readabilityItemReport, readabilityVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, qaEventFacts, qaWebhookSkip, QA_START_STATUS, createOnboardingQaSubtasks, runOnboardingQaJob,
   srcRead, srcWrite, findingsGitopsFavicon, fixGitops404, fixGitopsCallNow, fixGitopsBlogSidebar,
   gitopsFixImages, gitopsImageTargets, gitopsRewriteImages, webpUnderBudget,
   PRE_RELEASE_AUTOFIX, gitopsGroomLocalMedia, localMediaRefs, gitopsOptimiseImages, gitopsRepointExternal, encodeImageForSop, settleImageFindings,

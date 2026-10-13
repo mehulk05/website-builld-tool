@@ -115,9 +115,10 @@ t("subtasks: the existing 'QA: Responsive ...' is reused, the other checks are c
   const before = calls.length;
   const made = await S.createOnboardingQaSubtasks(job, "500", S.ONBOARDING_QA_CHECKLIST);
   assert.strictEqual(made.responsive, "601");
-  assert.deepStrictEqual(Object.keys(made).sort(), ["client-info", "forms", "images", "responsive"]);
+  assert.deepStrictEqual(Object.keys(made).sort(), ["client-info", "forms", "images", "readability", "responsive"]);
   const created = calls.slice(before).filter((c) => c.method === "POST");
-  assert.strictEqual(created.length, 3, JSON.stringify(calls.slice(before).map((c) => c.method + " " + c.url)));
+  assert.strictEqual(created.length, 4, JSON.stringify(calls.slice(before).map((c) => c.method + " " + c.url)));
+  assert.ok(created.some((c) => /QA: Readability &(amp;)? Visibility/.test(c.body)), "the fifth check gets its own subtask");
   assert.ok(created.every((c) => /QA: /.test(c.body)), "titled 'QA: <check>'");
 });
 
