@@ -8886,6 +8886,12 @@ if (HISTORY_DB.enabled()) {
       ? "generation history: ON (postgres reachable, schema current)"
       : "generation history: OFF — " + HISTORY_DB.whyDisabled());
     if (!ok) return;
+    // Theme migrations resume where they stopped. After the deploy overlap: until the old task is gone
+    // its batches are still running, and their pages are not ours to put back in the queue.
+    if (process.env.THEME_MIGRATION_WORKER !== "0") {
+      setTimeout(() => themeMigration().boot().then(() => console.log("theme migration: worker on"))
+        .catch((e) => console.warn("theme migration: could not start the worker:", e.message)), Number(process.env.THEME_MIGRATION_BOOT_DELAY_MS || 3 * 60 * 1000));
+    }
     // No explicit backfill here on purpose. loadJobs() ends by calling
     // saveJobs(), and that flush finds every job unsaved on a fresh process, so
     // whatever jobs.json still holds is written to job_runs by the one path
@@ -10100,6 +10106,62 @@ function categoryLabel(type) {
 
 // ---- The Design Agent (lib/design-agent) --------------------------------------
 let DESIGN_AGENT = null;
+// Theme migration (lib/theme-migration): the pages still in a site's old design, moved onto its new
+// one in batches, after a person asked (TED's Regenerate step, or coverage here).
+let THEME_MIGRATION = null;
+function themeMigration() {
+  return THEME_MIGRATION ||= require("./lib/theme-migration").createThemeMigration({
+    pool: () => { const p = HISTORY_DB._internals.getPool(); if (!p) throw new Error("the history database is off"); return p; },
+    db: HISTORY_DB,
+    claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+    DA: DESIGN_AGENT_KIT,
+    queueShip: (wave) => queueWaveShip(wave),
+    shipState: async (id) => { const j = JOBS.get(id) || await HISTORY_DB.readJobRun(id); return j ? { status: j.status, error: j.error || null } : null; },
+    readJobRun: async (id) => JOBS.get(id) || await HISTORY_DB.readJobRun(id),
+    // Building what the beta is missing (phases): live pages to read, and the blog and product jobs.
+    fetchText: (u) => designAgentFetchText(u),
+    startBlogJob: (p) => {
+      const job = newBlogJob({ ...p, posts: (p.posts || []).map((x) => ({ ...x, slug: BLOG.slugOfPath(x.url) })) });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return job;
+    },
+    startProductJob: (p) => {
+      let payload = p;
+      if (p.fromJobId) {
+        const src = JOBS.get(p.fromJobId);
+        if (!src) throw new Error(`product dry run ${p.fromJobId} is not in this process any more`);
+        payload = { ...src.payload, dryRun: false, fromJobId: src.draftId, requestedBy: p.requestedBy };
+      }
+      const job = newProductJob(payload);
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return job;
+    },
+    jobState: async (id) => {
+      const j = JOBS.get(id) || await HISTORY_DB.readJobRun(id);
+      return j ? { status: j.status, error: j.error || null, blog: j.blog || null, products: j.products || null } : null;
+    },
+  });
+}
+
+/** The beta site (client_key) TED's client id points at: the newest one linked to it. */
+async function clientKeyOfTed(tedClientId) {
+  const r = await HISTORY_DB._internals.q("SELECT client_key FROM clients WHERE ted_client_id = $1 ORDER BY id DESC LIMIT 1", [tedClientId]);
+  return r && r.rows[0] ? r.rows[0].client_key : null;
+}
+async function tedClientOfKey(key) {
+  const r = await HISTORY_DB._internals.q("SELECT ted_client_id FROM clients WHERE client_key = $1", [key]);
+  return r && r.rows[0] && r.rows[0].ted_client_id ? Number(r.rows[0].ted_client_id) : null;
+}
+
+/** Ship one wave of a theme migration: the same push, merge, deploy and style check as a restyle. */
+function queueWaveShip(w) {
+  const job = { type: "restyle-ship", draftId: `restyle-ship-${Date.now()}-m${w.migrationId}w${w.wave}`, businessName: w.businessName || w.clientKey,
+    status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
+    repo: w.repo, liveUrl: w.liveUrl, payload: { clientKey: w.clientKey, migrationId: w.migrationId, wave: w },
+    error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
+  JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+  return job;
+}
 function designAgent() {
   return DESIGN_AGENT ||= DESIGN_AGENT_KIT.createDesignAgent({
     claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
@@ -10268,8 +10330,14 @@ async function runRestyleShip(job) {
   const STEP = 0;
   job.status = "running"; job.startedAt = new Date().toISOString();
   try {
-    const src = JOBS.get(P.restyleJobId) || await HISTORY_DB.readJobRun(P.restyleJobId);
+    // A theme migration's wave has no restyle job: its pages are in the version the wave stored.
+    const src = P.wave
+      ? { draftId: `theme-migration-${P.migrationId}`, repo: P.wave.repo, liveUrl: P.wave.liveUrl, payload: { clientKey: P.wave.clientKey },
+        restyle: { version: P.wave.version, pages: P.wave.slugs.map((slug) => ({ slug, ok: true })) } }
+      : JOBS.get(P.restyleJobId) || await HISTORY_DB.readJobRun(P.restyleJobId);
     if (!src || !src.restyle) throw new Error(`restyle ${P.restyleJobId} has no preview to ship`);
+    job._shipSrc = { key: src.payload.clientKey, designJobId: src.restyle.designJobId || null,
+      slugs: src.restyle.pages.filter((x) => x.ok && !x.unchanged && !x.brandGuide).map((x) => x.slug) };
     const key = src.payload.clientKey;
     const siteDir = path.join(GEN, "exports", job.draftId, "site");
     fs.mkdirSync(siteDir, { recursive: true });
@@ -10306,13 +10374,20 @@ async function runRestyleShip(job) {
       if (kept) jobStep(job, STEP, "done", kept);
     }
     job.status = "done";
-    unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
+    if (P.restyleJobId) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
   } catch (e) {
     job.status = "error"; job.error = String(e.message || e);
     jobStep(job, STEP, "error", job.error);
   }
   job.finishedAt = new Date().toISOString();
   saveJobs();
+  // Which pages are now on the beta in which design: the theme counts in coverage come from this.
+  try {
+    if (P.migrationId) await themeMigration().shipEnded(P.migrationId, job.draftId, { status: job.status, error: job.error });
+    else if (job.status === "done" && job._shipSrc && job._shipSrc.designJobId && job._shipSrc.slugs.length) {
+      await themeMigration().recordShipped(job._shipSrc.key, job._shipSrc.slugs, job._shipSrc.designJobId, job.draftId);
+    }
+  } catch (e) { console.warn(`[restyle-ship ${job.draftId}] could not record the pages' design: ${e.message}`); }
   if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
 }
 
@@ -10405,7 +10480,7 @@ async function runBlogMigrateJob(job) {
       jobStep(job, 1, "running", `${read.length} post(s) in ${batches.length} batch(es)…`);
       await Promise.all(batches.map(async (posts) => {
         await CLAUDE.claudeCall([{ text: BLOG.brief({ posts, srcDir, repoDir, liveOrigin: P.liveOrigin, betaOrigin: P.betaUrl, example, sitePaths }) }],
-          { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 25 * 60 * 1000 });
+          { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 25 * 60 * 1000, lane: P.lane });
         bumpUsage("claude");
         jobStep(job, 1, "running", `${++doneBatches} of ${batches.length} batch(es) converted`);
       }));
@@ -29445,6 +29520,75 @@ const server = http.createServer(async (req, res) => {
       console.log(`ted-build-retry: client ${clientId} retried build ${jobId} -> ${nj.draftId}`);
       await report("accepted", `Build ${nj.draftId} queued`);
       return json(res, 202, { ok: true, jobId: nj.draftId });
+    }
+
+    // ---- Theme migration (lib/theme-migration) ----
+    // TED's "Migrate all to the new theme": like the build retry above, the body only names the client;
+    // what to do is read back from TED with our token, so a forged call can only do what a person asked.
+    if (p === "/api/webhook/ted-theme-migration" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set — cannot confirm the request with TED" });
+      const clientId = Number(body.tedClientId);
+      if (!Number.isInteger(clientId) || clientId <= 0) return json(res, 400, { error: "tedClientId is required" });
+      let ask;
+      try { ask = await tedFetchJson(`/api/onboarding-flow/theme-migration/${clientId}/request`); }
+      catch (e) { return json(res, 403, { error: "could not confirm the request with TED: " + e.message }); }
+      if (!ask || !ask.requested || !ask.action) return json(res, 409, { error: "TED has no theme migration request for this client" });
+      const report = (status, message, migrationId) => tedFetchJson(`/api/onboarding-flow/theme-migration/${clientId}/request`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, message, migrationId: migrationId || null }) })
+        .catch((e) => console.warn(`ted-theme-migration: could not report ${status} for client ${clientId}: ${e.message}`));
+      try {
+        const key = await clientKeyOfTed(clientId);
+        if (!key) throw new Error("the build tool has no beta site for this client");
+        const TM = themeMigration();
+        const cur = await TM.latestMigration(key);
+        const act = String(ask.action);
+        let m;
+        if (act === "start") m = (await TM.start({ clientKey: key, tedClientId: clientId, by: ask.requestedBy || "", source: "ted",
+          phase: String(ask.phase || "theme"), business: String(ask.business || "") })).migration;
+        else if (!cur) throw new Error("this site has no migration to " + act);
+        else if (act === "pause") m = await TM.pause(cur.id);
+        else if (act === "resume") m = await TM.resume(cur.id);
+        else if (act === "cancel") m = await TM.cancel(cur.id);
+        else if (act === "retry") m = await TM.retry(cur.id, ask.slugs || null);
+        else throw new Error(`unknown action ${act}`);
+        console.log(`ted-theme-migration: client ${clientId} ${act} -> migration ${m.id} (${m.status})`);
+        await report("accepted", `${act}: migration ${m.id} is ${m.status}`, m.id);
+        return json(res, 202, { ok: true, migration: m });
+      } catch (e) {
+        await report("failed", e.message);
+        return json(res, 409, { error: e.message });
+      }
+    }
+    if (p === "/api/theme" && req.method === "GET") {
+      const key = HISTORY_DB.clientKey(String(u.searchParams.get("client") || ""));
+      if (!key) return json(res, 400, { error: "client is required" });
+      try { return json(res, 200, await themeMigration().status(key)); }
+      catch (e) { return json(res, 503, { error: e.message }); }
+    }
+    if (p === "/api/theme/migrate" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const key = HISTORY_DB.clientKey(String(body.client || ""));
+      if (!key) return json(res, 400, { error: "client is required" });
+      try {
+        const r = await themeMigration().start({ clientKey: key, by: req.headers["x-user-email"] || "build tool", source: "build-tool",
+          tedClientId: await tedClientOfKey(key), phase: String(body.phase || "theme"), business: String(body.business || "") });
+        return json(res, r.existing ? 200 : 202, r);
+      } catch (e) { return json(res, 409, { error: e.message }); }
+    }
+    {
+      const mm = p.match(/^\/api\/theme\/migration\/(\d+)\/(pause|resume|cancel|retry)$/);
+      if (mm && req.method === "POST") {
+        const body = JSON.parse(await readBody(req) || "{}");
+        const TM = themeMigration();
+        try {
+          const id = Number(mm[1]);
+          const m = mm[2] === "pause" ? await TM.pause(id) : mm[2] === "resume" ? await TM.resume(id)
+            : mm[2] === "cancel" ? await TM.cancel(id) : await TM.retry(id, body.slugs || null);
+          return json(res, 200, { migration: m });
+        } catch (e) { return json(res, 409, { error: e.message }); }
+      }
     }
 
     if (p === "/api/build-pages/next" && req.method === "POST") {
