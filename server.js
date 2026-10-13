@@ -7,6 +7,7 @@ const path = require("path");
 const os = require("os");
 const crypto = require("crypto");   // GitHub App JWT signing
 const { exec, spawn } = require("child_process");
+const shellQuote = require("./lib/shell-quote");
 const { URL } = require("url");
 const zlib = require("zlib");
 // GitOps JSON sites (resources/**.json) presented to the edit pipeline as text
@@ -15078,7 +15079,7 @@ async function runEditJob(job) {
     const branch = `g99/edit-${P.themeSlug.replace(/^g99-/, "")}-${stamp}`;
     await run(`git checkout -b "${branch}"`, tmp);
     await run(`git add -A "${P.themePath}" ${P.muPath ? `"${P.muPath}"` : ""}`, tmp);
-    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}"`, tmp);
+    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m ${shellQuote(`Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`)}`, tmp);
     if (r.code) throw new Error("commit failed (no changes?): " + (r.stderr || r.stdout).slice(-160));
     r = await runRetry(`git push -u origin "${branch}"`, tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
@@ -15089,7 +15090,7 @@ async function runEditJob(job) {
         + check.results.map((r2) => `\\n- ${r2.done === true ? "[x]" : r2.done === false ? "[ ] NOT DONE —" : "[ ] unverified —"} ${String(r2.what).replace(/"/g, "'").slice(0, 120)}`).join("")
       : "";
     const prBody = `Automated edit for **${P.businessName}**.\\n\\n**Request:** ${P.prompt.replace(/"/g, "'").slice(0, 300)}\\n\\n**Plan:** ${(plan.summary || "").replace(/"/g, "'")}\\n\\nFiles: ${plan.files.map(f => `${f.op} ${f.path}`).join(", ")}${checkLine}`;
-    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "Edit ${P.businessName}: ${(plan.summary || "AI change").replace(/"/g, "'").slice(0, 60)}" --body "${prBody}"`, tmp);
+    r = await runRetry(`gh pr create --repo ${shellQuote(repo)} --base ${shellQuote(base)} --head ${shellQuote(branch)} --title ${shellQuote(`Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`)} --body ${shellQuote(prBody)}`, tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
     fs.rmSync(tmp, { recursive: true, force: true });
