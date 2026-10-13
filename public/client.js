@@ -596,9 +596,8 @@ function render(client, arts, alerts) {
   const oldSite = client.tedLive
     || (latest && (latest.existingWebsite || (latest.payload || {}).existingWebsite)) || "";
   // The stored scan, not the old live crawl (that one read the beta as the client's own site).
-  const covHref = client.betaSite
-    ? "/scan?" + new URLSearchParams({ client: client.betaSite, live: oldSite, name: client.client || "", repo: client.repo || "", ted: client.tedClientId || "" })
-    : "";
+  // Always offered: without a beta site the scan page asks which site to scan against.
+  const covHref = "/scan?" + new URLSearchParams({ client: client.betaSite || "", live: oldSite, name: client.client || "", repo: client.repo || "", ted: client.tedClientId || "" });
   const status = active
     ? { icon: I.running, label: "Running", sub: `${active} run${active === 1 ? "" : "s"} in progress` }
     : client.status && client.status !== "done"
