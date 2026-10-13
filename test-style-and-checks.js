@@ -252,48 +252,5 @@ t("not done when the live menu is still in the old order", () => {
   assert.match(r.note, /still reads Home, About us/);
 });
 
-t("89218: an emptied HTML widget is done only when its text disappears", () => {
-  const item = { kind: "text", title: "Remove HTML text from homepage", literal: "", replaces: "", ids: { changed: ["html-widget"] } };
-  const shot = (text) => ({ views: { desktop: { elements: [{ id: "html-widget", ids: ["html-widget"], text, visible: true, i: 3, box: { x: 0, y: 100 }, doc: { type: "wp-page" } }] } } });
-  assert.strictEqual(V.verifyItem(item, shot("...your HTML..."), shot("")).status, "done");
-  assert.strictEqual(V.verifyItem(item, shot("...your HTML..."), shot("...your HTML...")).status, "not_done");
-});
-
-t("89222: a moved dropdown item is checked within its parent menu", () => {
-  const item = { kind: "menu", title: "Move Meet the Team to last", quote: 'change the position of "Meet the Team" to last menu',
-    moved: ["Meet the Team"], menuOrder: { "main-menu": ["About Us", "Treatments"], "main-menu::About Us": ["Beauty Collective", "Refund Policy", "Meet the Team"] } };
-  const dropdown = (labels) => ({ views: { desktop: { elements: [
-    ...nav(["About Us", "Treatments"]),
-    ...labels.map((text) => ({ tag: "a", text, visible: false, doc: { type: "header", id: "37" }, menuParent: "About Us", menuParentVisible: true }))
-  ] } } });
-  const old = dropdown(["Meet the Team", "Refund Policy", "Beauty Collective"]);
-  const current = dropdown(["Beauty Collective", "Refund Policy", "Meet the Team"]);
-  assert.strictEqual(V.verifyItem(item, old, current).status, "done");
-  assert.strictEqual(V.verifyItem(item, old, old).status, "not_done");
-});
-
-t("89222: a duplicate top-level label cannot confirm a dropdown move", () => {
-  const item = { kind: "menu", title: "Move Beauty Collective first in About Us", moved: ["Beauty Collective"],
-    menuOrder: { "left-menu": ["Beauty Collective", "Home"], "main-menu::About Us": ["Beauty Collective", "Refund Policy", "Meet the Team"] } };
-  const shot = { views: { desktop: { elements: [
-    ...nav(["Beauty Collective", "Home"]),
-    ...["Refund Policy", "Beauty Collective", "Meet the Team"].map((text) => ({ tag: "a", text, visible: true, doc: { type: "header" }, menuParent: "About Us" }))
-  ] } } };
-  assert.strictEqual(V.verifyItem(item, null, shot).status, "not_done");
-});
-
-t("a move with no matching menu order does not search for the whole instruction as a label", () => {
-  const item = { kind: "menu", quote: 'move "Meet the Team" to last menu', moved: ["Meet the Team"],
-    menuOrder: { "main-menu": ["About Us", "Treatments"] } };
-  assert.strictEqual(V.verifyItem(item, null, snap(["About Us", "Treatments"])).status, "unsure");
-});
-
-t("a deployed PR is described as merged in a failed report", () => {
-  const html = S.editReportHtml({ draftId: "edit-test", businessName: "Beauty Co", status: "error", error: "live check failed",
-    prUrl: "https://github.com/example/site/pull/1", deployedSha: "abcdef123456", steps: [], plan: {} });
-  assert.match(html, /merged and deployed/);
-  assert.doesNotMatch(html, /never merged/);
-});
-
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

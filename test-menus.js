@@ -151,13 +151,6 @@ t("move to first: the moved line's item is first, the rest keep their order", ()
   const items = menu(read(dir), "main-menu").items;
   assert.deepStrictEqual(items.map((x) => x.menu_order), items.map((_, k) => k + 1), "renumbered 1..n");
 });
-t("a moved dropdown item records the order within its parent", () => {
-  const dir = site();
-  const view = G.readVirtual(dir, REL);
-  const r = G.writeVirtual(dir, REL, moveLine(view, "main-menu-13025", "main-menu-776"));
-  assert.ok(r.menuOrder["main-menu::About Us"].includes("Meet the Team"));
-  assert.strictEqual(r.menuOrder["main-menu::About Us"].at(-1), "Meet the Team");
-});
 t("a moved item keeps its link, its id and its type", () => {
   const dir = site();
   const was = item(read(dir), "main-menu", "Reviews");

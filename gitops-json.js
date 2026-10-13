@@ -674,15 +674,11 @@ function applyMenu(j, content, file) {
   }
   if (!seen && !adds.length) throw new Error(`${file}: no menu items came back`);
   if (!changed) throw new Error(`${file}: nothing changed — every menu item came back as it was`);
-  // The top level and each dropdown as they now read, for the after-deploy check.
+  // The top level of each menu as it now reads, for the after-deploy check of a move.
   const order = {};
   for (const menu of menus) {
-    const sorted = (menu.items || []).slice().sort((x, y) => (Number(x.menu_order) || 0) - (Number(y.menu_order) || 0));
-    order[menu.slug] = sorted.filter((x) => !x.parent_source_id).map((x) => x.title);
-    for (const parent of sorted) {
-      const children = sorted.filter((x) => String(x.parent_source_id) === String(parent.source_id));
-      if (children.length) order[`${menu.slug}::${parent.title}`] = children.map((x) => x.title);
-    }
+    order[menu.slug] = (menu.items || []).slice().sort((x, y) => (Number(x.menu_order) || 0) - (Number(y.menu_order) || 0))
+      .filter((x) => !x.parent_source_id).map((x) => x.title);
   }
   return { updated: changed, removed: removed.length, added: adds.length, moved, menuOrder: moved.length ? order : null };
 }
