@@ -10118,6 +10118,28 @@ function themeMigration() {
     queueShip: (wave) => queueWaveShip(wave),
     shipState: async (id) => { const j = JOBS.get(id) || await HISTORY_DB.readJobRun(id); return j ? { status: j.status, error: j.error || null } : null; },
     readJobRun: async (id) => JOBS.get(id) || await HISTORY_DB.readJobRun(id),
+    // Building what the beta is missing (phases): live pages to read, and the blog and product jobs.
+    fetchText: (u) => designAgentFetchText(u),
+    startBlogJob: (p) => {
+      const job = newBlogJob({ ...p, posts: (p.posts || []).map((x) => ({ ...x, slug: BLOG.slugOfPath(x.url) })) });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return job;
+    },
+    startProductJob: (p) => {
+      let payload = p;
+      if (p.fromJobId) {
+        const src = JOBS.get(p.fromJobId);
+        if (!src) throw new Error(`product dry run ${p.fromJobId} is not in this process any more`);
+        payload = { ...src.payload, dryRun: false, fromJobId: src.draftId, requestedBy: p.requestedBy };
+      }
+      const job = newProductJob(payload);
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return job;
+    },
+    jobState: async (id) => {
+      const j = JOBS.get(id) || await HISTORY_DB.readJobRun(id);
+      return j ? { status: j.status, error: j.error || null, blog: j.blog || null, products: j.products || null } : null;
+    },
   });
 }
 
@@ -10458,7 +10480,7 @@ async function runBlogMigrateJob(job) {
       jobStep(job, 1, "running", `${read.length} post(s) in ${batches.length} batch(es)…`);
       await Promise.all(batches.map(async (posts) => {
         await CLAUDE.claudeCall([{ text: BLOG.brief({ posts, srcDir, repoDir, liveOrigin: P.liveOrigin, betaOrigin: P.betaUrl, example, sitePaths }) }],
-          { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 25 * 60 * 1000 });
+          { tools: "Read,Write,Edit,Glob,Grep", permissionMode: "acceptEdits", addDir: work, timeoutMs: 25 * 60 * 1000, lane: P.lane });
         bumpUsage("claude");
         jobStep(job, 1, "running", `${++doneBatches} of ${batches.length} batch(es) converted`);
       }));
@@ -29525,7 +29547,8 @@ const server = http.createServer(async (req, res) => {
         const cur = await TM.latestMigration(key);
         const act = String(ask.action);
         let m;
-        if (act === "start") m = (await TM.start({ clientKey: key, tedClientId: clientId, by: ask.requestedBy || "", source: "ted" })).migration;
+        if (act === "start") m = (await TM.start({ clientKey: key, tedClientId: clientId, by: ask.requestedBy || "", source: "ted",
+          phase: String(ask.phase || "theme"), business: String(ask.business || "") })).migration;
         else if (!cur) throw new Error("this site has no migration to " + act);
         else if (act === "pause") m = await TM.pause(cur.id);
         else if (act === "resume") m = await TM.resume(cur.id);
@@ -29552,7 +29575,7 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client is required" });
       try {
         const r = await themeMigration().start({ clientKey: key, by: req.headers["x-user-email"] || "build tool", source: "build-tool",
-          tedClientId: await tedClientOfKey(key) });
+          tedClientId: await tedClientOfKey(key), phase: String(body.phase || "theme"), business: String(body.business || "") });
         return json(res, r.existing ? 200 : 202, r);
       } catch (e) { return json(res, 409, { error: e.message }); }
     }

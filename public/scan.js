@@ -320,26 +320,37 @@ function results() {
 let THEME = null;
 const TM_LABEL = { pending: "waiting", running: "building", checked: "built · not shipped yet", shipping: "shipping", shipped: "on the beta site",
   kept_old: "kept the old design", failed: "failed" };
+// The migration running now, whatever it does: the new theme for every page, or a phase of what the
+// beta is missing. One per site at a time, so one banner.
+function activeMigration() {
+  const m = THEME && THEME.migration;
+  return m && ["running", "paused"].includes(m.status) ? m : null;
+}
+function migrationBanner(m) {
+  const c = m.counts || {};
+  const job = m.phase === "blog" || m.phase === "products";
+  const done = c.shipped || 0, built = (c.checked || 0) + (c.shipping || 0), todo = (c.pending || 0) + (c.running || 0);
+  const bad = m.pages.filter((p) => ["kept_old", "failed"].includes(p.status));
+  const paused = m.status === "paused";
+  const what = m.phase === "theme" ? "Migrating to the new theme" : `Building: ${esc(m.phaseLabel || m.phase)}`;
+  const unit = m.phase === "blog" ? "post" : m.phase === "products" ? "product" : "page";
+  const why = paused ? (m.pauseReason === "claude_limit" ? `Paused: Claude's limit${m.resumeAt ? ` · resumes by itself ${esc(relTime(m.resumeAt))}` : ""}`
+    : m.pauseReason === "ship_failed" ? "Paused: two ships in a row failed" : "Paused") : "";
+  const jobLink = job && m.pages.find((p) => p.status === "running" && p.jobId);
+  return `<div class="banner ${paused ? "bn-amber" : "bn-run"} tm">${paused ? "" : '<span class="spin"></span>'}
+    <span class="grow"><b>${paused ? why : what}</b> · ${done} of ${m.total} on the beta site${job ? "" : ` · ${built} built, not shipped yet`} · ${todo} to do${m.wavesShipped ? ` · ${m.wavesShipped} wave${m.wavesShipped === 1 ? "" : "s"} shipped` : ""}
+      ${m.pauseMessage && paused ? `<br><small>${esc(m.pauseMessage)}</small>` : ""}
+      ${bad.length ? `<br><small>${bad.length} ${unit}${bad.length === 1 ? "" : "s"} ${m.phase === "theme" ? "kept the old design" : "not done"}: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || TM_LABEL[p.status])})`).join(" · ")}</small>` : ""}
+      <span class="tmbar"><i style="width:${m.total ? Math.round(done / m.total * 100) : 0}%"></i><i class="b" style="width:${m.total ? Math.round(built / m.total * 100) : 0}%"></i></span></span>
+    ${jobLink ? `<a class="btn2 sm" href="/job?id=${encodeURIComponent(jobLink.jobId)}">Job ↗</a>` : ""}
+    ${paused ? `<button class="btn2 sm" data-tm="resume">Resume</button>` : `<button class="btn2 sm" data-tm="pause">Pause</button>`}
+    ${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
+    <button class="btn2 sm" data-tm="cancel">Cancel</button></div>`;
+}
 function themeBanner() {
-  if (!THEME || !THEME.design) return "";
+  if (!THEME || !THEME.design || activeMigration()) return "";
   const nNew = THEME.inTheme.length, nOld = THEME.oldTheme.length;
-  const m = THEME.migration && THEME.migration.designJobId === THEME.design.jobId ? THEME.migration : null;
-  const c = (m && m.counts) || {};
-  if (m && ["running", "paused"].includes(m.status)) {
-    const done = c.shipped || 0, built = (c.checked || 0) + (c.shipping || 0);
-    const bad = m.pages.filter((p) => ["kept_old", "failed"].includes(p.status));
-    const paused = m.status === "paused";
-    const why = paused ? (m.pauseReason === "claude_limit" ? `Paused: Claude's limit${m.resumeAt ? ` · resumes by itself ${esc(relTime(m.resumeAt))}` : ""}`
-      : m.pauseReason === "ship_failed" ? "Paused: two ships in a row failed" : "Paused") : "";
-    return `<div class="banner ${paused ? "bn-amber" : "bn-run"} tm">${paused ? "" : '<span class="spin"></span>'}
-      <span class="grow"><b>${paused ? why : "Migrating to the new theme"}</b> · ${done} of ${m.total} on the beta site · ${built} built, not shipped yet · ${(c.pending || 0) + (c.running || 0)} to build${m.wavesShipped ? ` · ${m.wavesShipped} wave${m.wavesShipped === 1 ? "" : "s"} shipped` : ""}
-        ${m.pauseMessage && paused ? `<br><small>${esc(m.pauseMessage)}</small>` : ""}
-        ${bad.length ? `<br><small>${bad.length} page${bad.length === 1 ? "" : "s"} kept the old design: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || TM_LABEL[p.status])})`).join(" · ")}</small>` : ""}
-        <span class="tmbar"><i style="width:${m.total ? Math.round(done / m.total * 100) : 0}%"></i><i class="b" style="width:${m.total ? Math.round(built / m.total * 100) : 0}%"></i></span></span>
-      ${paused ? `<button class="btn2 sm" data-tm="resume">Resume</button>` : `<button class="btn2 sm" data-tm="pause">Pause</button>`}
-      ${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
-      <button class="btn2 sm" data-tm="cancel">Cancel</button></div>`;
-  }
+  const m = THEME.migration && THEME.migration.phase === "theme" && THEME.migration.designJobId === THEME.design.jobId ? THEME.migration : null;
   if (!nOld) return `<div class="banner bn-green tm"><span class="grow"><b>Every page is in the new theme</b> · ${nNew} page${nNew === 1 ? "" : "s"}</span></div>`;
   if (!nNew) return "";
   const bad = m && m.status === "done" ? m.pages.filter((p) => ["kept_old", "failed"].includes(p.status)) : [];
@@ -347,7 +358,31 @@ function themeBanner() {
       Migrate them all to the new theme? They are rebuilt in batches in the background and shipped to the beta site in waves of 10;
       every word stays.${bad.length ? `<br><small>The last migration kept the old design on: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || "")})`).join(" · ")}</small>` : ""}</span>
     ${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
-    <button class="btn2 sm dark" data-tm="start">Migrate all ${nOld}</button></div>`;
+    <button class="btn2 sm dark" data-tm="start" data-phase="theme">Migrate all ${nOld}</button></div>`;
+}
+// What the beta is still missing from the live site, in phases a person starts one at a time.
+const PHASE_NOTE = {
+  "pages-core": "built from their live page in the site's design, 6 per Claude call, shipped in waves of 10",
+  "pages-other": "memberships, offers, locations, proof, legal — the same way",
+  blog: "copied as posts, 16 per job (two Claude calls), each chunk pushed when it passes the check",
+  products: "read from the live store, a dry run then its push (WooCommerce must be active on the beta)",
+};
+function phasesCard() {
+  const ph = (THEME && THEME.phases) || [];
+  if (!ph.some((x) => x.remaining)) return "";
+  const busy = activeMigration();
+  const last = THEME.migration && THEME.migration.status === "done" && THEME.migration.phase !== "theme" ? THEME.migration : null;
+  const bad = last ? last.pages.filter((p) => p.status === "failed") : [];
+  return `<div class="card phases"><div class="ph-h"><b>Build what the beta site is missing</b>
+      <small>One phase at a time — a person starts each. Every new page is made in the site's current design.</small></div>
+    ${ph.map((x, i) => `<div class="ph-row${x.remaining ? "" : " dim"}">
+      <span class="ph-n">${i + 1}</span>
+      <span class="grow"><b>${esc(x.label)}</b> · ${x.remaining ? `${x.remaining} to build` : "nothing left"}<br><small>${esc(PHASE_NOTE[x.phase] || "")}</small></span>
+      ${x.remaining ? `<button class="btn2 sm${busy ? "" : " dark"}" data-tm="start" data-phase="${esc(x.phase)}" data-n="${x.remaining}"${busy ? ` disabled title="${esc((busy.phaseLabel || "A migration") + " is running — one at a time")}"` : ""}>Start</button>` : ""}
+    </div>`).join("")}
+    ${bad.length ? `<p class="ph-bad">${esc(last.phaseLabel)}: ${bad.length} not done — ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || "")})`).join(" · ")}
+      <button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button></p>` : ""}
+  </div>`;
 }
 async function loadTheme() {
   const beta = betaOf();
@@ -356,19 +391,24 @@ async function loadTheme() {
 }
 async function themeAction(act, btn) {
   const m = THEME && THEME.migration;
-  if (act === "start" && !confirm(`Migrate ${THEME.oldTheme.length} pages to the new theme? This uses Claude in the background for a while.`)) return;
-  if (act === "cancel" && !confirm("Cancel the migration? Pages already on the beta site stay in the new theme.")) return;
+  const phase = btn.dataset.phase || "theme";
+  if (act === "start" && phase === "theme" && !confirm(`Migrate ${THEME.oldTheme.length} pages to the new theme? This uses Claude in the background for a while.`)) return;
+  if (act === "start" && phase !== "theme") {
+    const x = (THEME.phases || []).find((y) => y.phase === phase);
+    if (!confirm(`Start "${x ? x.label : phase}": ${btn.dataset.n || ""} to build? It runs in the background and ships to the beta site as it goes.`)) return;
+  }
+  if (act === "cancel" && !confirm("Cancel? What is already on the beta site stays.")) return;
   btn.disabled = true;
   try {
-    if (act === "start") await postJSON("/api/theme/migrate", { client: betaOf() });
+    if (act === "start") await postJSON("/api/theme/migrate", { client: betaOf(), phase, business: CLIENT.name || "" });
     else await postJSON(`/api/theme/migration/${m.id}/${act}`, {});
-    toast(act === "start" ? "Migration started" : `Migration: ${act}`);
+    toast(act === "start" ? "Started" : `Migration: ${act}`);
   } catch (e) { toast(e.message || "could not " + act, true); }
   await load();
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-tm]");
-  if (b) themeAction(b.dataset.tm, b);
+  if (b && !b.disabled) themeAction(b.dataset.tm, b);
 });
 
 // ---------- render ----------
@@ -381,7 +421,8 @@ function render() {
   else if (isDone()) body = results();
   else body = `<div class="card"><p class="empty">Scan status: ${esc(SCAN.status)}</p></div>`;
   const y = window.scrollY;
-  $("wrap").innerHTML = header() + buildBanner() + themeBanner() + body;
+  const active = activeMigration();
+  $("wrap").innerHTML = header() + buildBanner() + (active ? migrationBanner(active) : "") + themeBanner() + phasesCard() + body;
   for (const s of document.querySelectorAll(".grp.closed-default")) if (!OPEN_EXTRA.has(s.dataset.g)) s.classList.add("closed");
   window.scrollTo(0, y);
   selbar();

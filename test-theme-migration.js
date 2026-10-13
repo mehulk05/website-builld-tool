@@ -40,11 +40,21 @@ const calls = [];
 async function claude(parts, opts) {
   const text = parts[0].text;
   const work = text.match(/The working folder is (.+)\n/)[1];
-  const slugs = fs.readFileSync(path.join(work, "BATCH-1.md"), "utf8").trim().split("\n");
-  calls.push({ slugs, lane: opts.lane, feedback: fs.existsSync(path.join(work, "FEEDBACK-1.md")), request: fs.readFileSync(path.join(work, "REQUEST.md"), "utf8") });
+  const lines = fs.readFileSync(path.join(work, "BATCH-1.md"), "utf8").trim().split("\n");
+  const building = lines[0].includes(" | ");
+  const slugs = lines.map((l) => l.split(" | ")[0]);
+  const req = path.join(work, "REQUEST.md");
+  calls.push({ slugs, lane: opts.lane, building, feedback: fs.existsSync(path.join(work, "FEEDBACK-1.md")), request: fs.existsSync(req) ? fs.readFileSync(req, "utf8") : "",
+    live: building ? fs.readFileSync(path.join(work, "live", `${slugs[0]}.md`), "utf8") : "" });
   const how = (failIf && failIf(slugs)) ? { write: "none", throw: "claude exited 1" } : plan.shift() || { write: "all" };
   const write = how.write === "all" ? slugs : how.write === "none" ? [] : slugs.slice(0, how.write);
   for (const s of write) {
+    if (building) {
+      const short = (how.short || []).includes(s);
+      fs.writeFileSync(path.join(work, "out", `${s}.html`), short ? "<!doctype html><html><body>tiny</body></html>"
+        : restyled(page(s, `<p>Built from the live page.</p>${"<p>More about it.</p>".repeat(250)}`)));
+      continue;
+    }
     let html = restyled(fs.readFileSync(path.join(work, "site", `${s}.html`), "utf8"));
     if ((how.changeText || []).includes(s) || badWords.has(s)) html = html.replace("</h1>", " now</h1>");
     fs.writeFileSync(path.join(work, "out", `${s}.html`), html);
@@ -53,6 +63,8 @@ async function claude(parts, opts) {
   return "done";
 }
 
+const jobs = new Map();   // the blog / product jobs the queue started, by id
+let jobSeq = 0;
 const ships = [];
 let shipOutcome = () => ({ status: "done" });
 let TM;
@@ -62,6 +74,10 @@ function make() {
     queueShip: (w) => { const job = { draftId: `ship-${ships.length + 1}` }; ships.push({ ...w, id: job.draftId }); return job; },
     shipState: async () => null,
     readJobRun: async (id) => (id.startsWith("restyle-") ? { draftId: id, repo: "G99agency/acme.com", liveUrl: "https://acme.test", businessName: "Acme" } : null),
+    fetchText: async (u) => `<html><body><h1>${u}</h1><p>Live text.</p></body></html>`,
+    startBlogJob: (p) => { const j = { draftId: `blog-${++jobSeq}`, kind: "blog", payload: p, status: "running" }; jobs.set(j.draftId, j); return j; },
+    startProductJob: (p) => { const j = { draftId: `products-${++jobSeq}`, kind: "products", payload: p, status: "running" }; jobs.set(j.draftId, j); return j; },
+    jobState: async (id) => jobs.get(id) || null,
   });
   return TM;
 }
@@ -80,7 +96,20 @@ async function seed() {
   await DB.saveDesign({ clientKey: KEY, source: "ted", jobId: "restyle-1", brief: "# Design\nTeal on dark.".padEnd(300, "."), kind: "theme" });
   // Coverage put the services in one group.
   const scan = await DB.startScan({ clientKey: KEY, repo: "G99agency/acme.com", liveUrl: "https://acme.com", betaUrl: "https://acme.test" });
-  await DB.finishScan(scan, { status: "done", result: { rows: SERVICES.map((s) => ({ path: `/${s}/`, betaPath: `/${s}/`, category: "Treatments", status: "built" })) } });
+  const MISSING = [
+    { path: "/membership-perks/", title: "Membership perks", kind: "page", category: "Offers & memberships", status: "missing" },
+    { path: "/lip-filler/", title: "Lip filler", kind: "page", category: "Treatments", status: "missing" },
+    { path: "/our-story/", title: "Our story", kind: "page", category: "Core", status: "missing" },
+    { path: "/contact-us/", title: "Contact us", kind: "page", category: "Core", status: "missing" },
+    { path: "/about/", title: "About", kind: "page", category: "Core", status: "missing" },   // stored already: not to build
+    { path: "/", title: "Home", kind: "page", category: "Core", status: "missing" },
+    { path: "/tag/botox/", title: "Botox tag", kind: "archive", category: "Other", status: "not-needed" },
+  ];
+  const POSTS = Array.from({ length: 20 }, (_, i) => ({ path: `/blog/post-${i + 1}/`, title: `Post ${i + 1}`, kind: "blog", source: "post", category: "Blog", status: "missing" }));
+  const PRODUCTS = ["serum", "cream", "mask"].map((x) => ({ path: `/product/${x}/`, title: x, kind: "product", category: "Products", status: "missing" }));
+  await DB.finishScan(scan, { status: "done", result: { liveOrigin: "https://acme.com", rows: [
+    ...SERVICES.map((s) => ({ path: `/${s}/`, betaPath: `/${s}/`, kind: "page", category: "Treatments", status: "built" })),
+    ...MISSING, ...POSTS, ...PRODUCTS] } });
 }
 
 /** Run the worker until it has nothing left to do right now. */
@@ -307,11 +336,122 @@ const shipAll = async () => { for (const s of ships.splice(0)) await TM.shipEnde
   });
   await t("a newer design approved mid-run cancels the migration", async () => {
     mig = await begin([{ write: "none", throw: "You've hit your usage limit" }]);
-    await TM.resume(mig.id).catch(() => {});
+    // The new design lands while it is paused; on Resume the worker sees it before building anything.
     await DB.saveDesign({ clientKey: KEY, source: "ted", jobId: "restyle-2", brief: "# Another design".padEnd(300, "."), kind: "theme" });
-    await TM.tick(); await TM.settle();
+    await TM.resume(mig.id).catch(() => {});
+    await TM.settle(); await TM.tick(); await TM.settle();
     const m = await statusOf(mig.id);
     assert.strictEqual(m.status, "cancelled"); assert.match(m.pause_message, /newer design/);
+  });
+
+  console.log("building what the beta is missing (phases)");
+  const phaseCounts = async () => Object.fromEntries((await TM.phases(KEY)).map((x) => [x.phase, x.remaining]));
+  await seed(); make(); ships.length = 0; calls.length = 0; plan = []; jobs.clear();
+  await t("the scan becomes four phases: pages already stored, the front page and archives are not counted", async () => {
+    assert.deepStrictEqual(await phaseCounts(), { "pages-core": 3, "pages-other": 1, blog: 20, products: 3 });
+  });
+  await t("phase 1 builds core first, then services, with the live page and the build prompt, in the background lane", async () => {
+    mig = (await TM.start({ clientKey: KEY, phase: "pages-core", by: "mehul", business: "Acme" })).migration;
+    assert.deepStrictEqual(mig.pages.map((x) => x.slug), ["our-story", "contact-us", "lip-filler"]);
+    await drain();
+    assert.ok(calls.length && calls.every((c) => c.building && c.lane === "background"));
+    assert.match(calls[0].live, /Live page: https:\/\/acme\.com\/our-story\//);
+    assert.strictEqual(ships.length, 1); assert.deepStrictEqual(ships[0].slugs.sort(), ["contact-us", "lip-filler", "our-story"]);
+  });
+  await t("one migration per site: another phase waits until this one is done", async () => {
+    const r = await TM.start({ clientKey: KEY, phase: "blog" });
+    assert.strictEqual(r.existing, true); assert.strictEqual(r.migration.phase, "pages-core");
+  });
+  await t("the wave stores the new pages; once shipped they count as built and the phase is done", async () => {
+    const stored = new Set(await DB.latestSlugs(KEY));
+    assert.ok(["our-story", "contact-us", "lip-filler"].every((x) => stored.has(x)), "new pages stored for the ship");
+    await shipAll(); await drain();
+    assert.strictEqual((await statusOf(mig.id)).status, "done");
+    const c = await phaseCounts();
+    assert.strictEqual(c["pages-core"], 0); assert.strictEqual(c["pages-other"], 1);
+    // They were built in the site's design, so they count as new theme.
+    assert.ok((await TM.status(KEY)).inTheme.includes("lip-filler"));
+  });
+  await t("a page too short to be a page is retried, then failed; Claude's limit pauses phase 2 like a theme migration", async () => {
+    calls.length = 0;
+    const reset = Math.floor(Date.now() / 1000) + 600;
+    plan = [{ write: "none", throw: `Claude AI usage limit reached|${reset}` }];
+    mig = (await TM.start({ clientKey: KEY, phase: "pages-other", business: "Acme" })).migration;
+    await TM.settle(); await drain(2);
+    let m = await statusOf(mig.id);
+    assert.strictEqual(m.status, "paused"); assert.strictEqual(m.pause_reason, "claude_limit");
+    assert.strictEqual((await pagesOf(mig.id))[0].attempts, 0, "a limit uses no attempt");
+    await sql("UPDATE theme_migrations SET resume_at = now() WHERE id = $1", [mig.id]);
+    plan = [{ write: "all", short: ["membership-perks"] }, { write: "all", short: ["membership-perks"] }, { write: "all", short: ["membership-perks"] }];
+    await drain(10);
+    const pg = (await pagesOf(mig.id))[0];
+    assert.strictEqual(pg.status, "failed"); assert.match(pg.reason, /too short/);
+    assert.strictEqual((await statusOf(mig.id)).status, "done");
+  });
+  await t("a page someone built on the beta meanwhile is skipped, not written again", async () => {
+    await TM.retry(mig.id);
+    const id = await DB.clientIdOf(KEY);
+    const g = await DB.startGeneration({ clientId: id, engine: "build-pages", jobDraftId: "build-x" });
+    await DB.savePage(g.id, "membership-perks", page("Membership perks", "<p>Built by hand.</p>"));
+    await DB.finishGeneration(g.id, { status: "done", brand: {} });
+    calls.length = 0;
+    await drain();
+    assert.strictEqual(calls.length, 0);
+    assert.strictEqual((await pagesOf(mig.id))[0].status, "skipped");
+  });
+  await t("blog: chunks of 16 posts, one job at a time, in the background lane; held-back posts are named", async () => {
+    mig = (await TM.start({ clientKey: KEY, phase: "blog", business: "Acme" })).migration;
+    assert.strictEqual(mig.total, 20);
+    await drain(2);
+    let running = [...jobs.values()].filter((j) => j.kind === "blog");
+    assert.strictEqual(running.length, 1); assert.strictEqual(running[0].payload.posts.length, 16);
+    assert.strictEqual(running[0].payload.lane, "background"); assert.strictEqual(running[0].payload.dryRun, false);
+    const j1 = running[0];
+    j1.status = "done";
+    j1.blog = { rows: j1.payload.posts.map((x, i) => ({ url: x.url, ok: i !== 3, problems: i === 3 ? ["links to pages the beta does not have"] : [] })) };
+    await drain(2);
+    const j2 = [...jobs.values()].filter((j) => j.kind === "blog" && j !== j1)[0];
+    assert.ok(j2, "the next chunk started"); assert.strictEqual(j2.payload.posts.length, 4);
+    // Claude's limit in the second chunk: those posts wait, the migration pauses.
+    j2.status = "error"; j2.error = "You've hit your usage limit";
+    await drain(2);
+    assert.strictEqual((await statusOf(mig.id)).pause_reason, "claude_limit");
+    await sql("UPDATE theme_migrations SET resume_at = now() WHERE id = $1", [mig.id]);
+    await drain(2);
+    const j3 = [...jobs.values()].filter((j) => j.kind === "blog" && j !== j1 && j !== j2)[0];
+    j3.status = "done"; j3.blog = { rows: j3.payload.posts.map((x) => ({ url: x.url, ok: true })) };
+    await drain(2);
+    const ps = await pagesOf(mig.id);
+    assert.strictEqual(ps.filter((x) => x.status === "shipped").length, 19);
+    assert.match(ps.find((x) => x.status === "failed").reason, /links to pages/);
+    assert.strictEqual((await statusOf(mig.id)).status, "done");
+    assert.strictEqual((await phaseCounts()).blog, 1);
+  });
+  await t("products: a dry run, then its push; products not in the store's data are named", async () => {
+    mig = (await TM.start({ clientKey: KEY, phase: "products", business: "Acme" })).migration;
+    await drain(2);
+    const dry = [...jobs.values()].filter((j) => j.kind === "products")[0];
+    assert.strictEqual(dry.payload.dryRun, true); assert.strictEqual(dry.payload.liveUrl, "https://acme.com");
+    dry.status = "done"; dry.products = { dryRun: true, converted: 2, skipped: [{ slug: "mask", reason: "no price" }] };
+    await drain(2);
+    const push = [...jobs.values()].filter((j) => j.kind === "products" && j !== dry)[0];
+    assert.strictEqual(push.payload.fromJobId, dry.draftId);
+    push.status = "done"; push.products = { dryRun: false, rows: [{ slug: "serum", ok: true }, { slug: "cream", ok: true }, { slug: "mask", ok: false }], skipped: [{ slug: "mask", reason: "no price" }] };
+    await drain(2);
+    const ps = await pagesOf(mig.id);
+    assert.deepStrictEqual(ps.map((x) => x.status).sort(), ["failed", "shipped", "shipped"]);
+    assert.strictEqual(ps.find((x) => x.slug === "mask").reason, "no price");
+    assert.strictEqual((await statusOf(mig.id)).status, "done");
+  });
+  await t("a blog job cut off by a restart: its chunk goes again, nothing is lost", async () => {
+    await seed(); make(); jobs.clear();
+    mig = (await TM.start({ clientKey: KEY, phase: "blog", business: "Acme" })).migration;
+    await drain(2);
+    jobs.clear();   // the process restarted: the job is gone
+    make(); await TM.boot(); TM.stop(); await TM.settle();
+    await drain(2);
+    const again = [...jobs.values()].filter((j) => j.kind === "blog");
+    assert.strictEqual(again.length, 1); assert.strictEqual(again[0].payload.posts.length, 16);
   });
 
   console.log(`\n${pass} passed, ${fail} failed`);
