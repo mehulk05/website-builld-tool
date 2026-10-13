@@ -51,5 +51,17 @@ t("a body that dropped or added words is caught, and says where", () => {
   assert.match(DA.textDifference(DA.bodyOf(mockup), DA.bodyOf(added)), /words before/);
 });
 
+t("the <title> is not body: a converted page (no <head>) with the same body has lost no word", () => {
+  const page = `<html><head><title>NUVO Aesthetics Clinic | Aesthetics &amp; Functional Wellness in Sycamore, IL</title></head><body>${mockup}</body></html>`;
+  const converted = "<div><h1>Cosmetic dentistry in Georgetown</h1><b>24 yrs</b><span>experience</span><a>Learn more →</a></div>";
+  assert.deepStrictEqual(DA.wordsOf(DA.bodyOf(page)), DA.wordsOf(DA.bodyOf(converted)));
+});
+
+t("class names the WordPress theme boxes are found (site-footer cropped the infratest home footer)", () => {
+  const live = '<header class="site-header"><nav class="menu"></nav></header><main class="hero"></main><footer class="site-footer"><div class="wrap foot-top"></div></footer>';
+  assert.deepStrictEqual(DA.themeClasses(live), ["site-header", "site-footer"]);
+  assert.deepStrictEqual(DA.themeClasses('<footer class="g99-site-footer"><div class="footer-inner-x"></div></footer>'), []);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

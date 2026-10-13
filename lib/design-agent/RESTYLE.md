@@ -41,6 +41,10 @@ in `BATCH.md` so they look like they belong to the same site as the new home pag
   pattern in the design. Do not keep any colour, font or component style from the old page.
 - Header and footer: copied from `out/home.html`, not re-invented.
 - One self-contained HTML document per page, like `out/home.html`.
+- No class names the WordPress theme styles itself (`site-header`, `site-footer`, `site-main`,
+  `site-branding`, `site-navigation`, `page-header`, `page-content`, `entry-title`,
+  `entry-content`): the theme boxes them and the footer is cropped. Use the anchor's renamed
+  ones (`g99-site-footer` …). A program checks for them.
 
 Do the pages one after another and write each file as soon as it is finished. Write only
 into `out/`. If a page cannot be done, skip it and continue with the next.
