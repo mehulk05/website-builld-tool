@@ -265,13 +265,54 @@
     location.href = "/login?loggedOut=1";
   }
 
+  // "Claude is near its limit", on every page (lib/llm/claude-usage.js reads it every 10 minutes): red when
+  // a window is over (a job started now fails or pauses until the reset), amber at 80% or more, nothing
+  // otherwise. Each window says when it resets: the weekly one can be days away while the 5-hour one is hours.
+  function claudeUsageStrip() {
+    const when = (iso) => {
+      if (!iso) return "";
+      const t = new Date(iso), ms = t - Date.now(), mins = Math.max(0, Math.round(ms / 60000));
+      const clock = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).toLowerCase();
+      const day = t.toDateString() === new Date().toDateString() ? clock : `${t.toLocaleDateString([], { month: "short", day: "numeric" })}, ${clock}`;
+      const left = mins < 60 ? `${mins}m` : mins < 2880 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${Math.round(mins / 1440)} days`;
+      return `${day} (in ${left})`;
+    };
+    const pct = (w) => (w && w.utilization != null ? Math.round(w.utilization * 100) : null);
+    const draw = (u) => {
+      let el = document.getElementById("g99-claude-usage");
+      const level = u && u.level;
+      if (level !== "limit" && level !== "warn") { if (el) el.remove(); return; }
+      const five = u.fiveHour || {}, week = u.sevenDay || {};
+      const over = five.status === "rejected" ? five : week.status === "rejected" ? week : (pct(five) || 0) >= (pct(week) || 0) ? five : week;
+      const red = level === "limit";
+      const head = red ? "Claude's limit is reached — new jobs will stop" : `Claude is at ${Math.max(pct(five) || 0, pct(week) || 0)}% of its limit`;
+      const body = red ? `A job started now fails or pauses until ${over.resetAt ? when(over.resetAt) : "the reset"}.`
+        : `A big job may run into the limit partway${over.resetAt ? `; it resets ${when(over.resetAt)}` : ""}.`;
+      const cap = u.overage && u.overage.status === "rejected" && /spend_cap/.test(u.overage.reason || "") ? " The monthly spend cap is also reached." : "";
+      const foot = `5-hour ${pct(five) ?? "–"}%${five.resetAt ? ` (resets ${when(five.resetAt)})` : ""} · weekly ${pct(week) ?? "–"}%${week.resetAt ? ` (resets ${when(week.resetAt)})` : ""}`;
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "g99-claude-usage";
+        el.setAttribute("role", red ? "alert" : "status");
+        const main = document.querySelector("main") || document.body.firstElementChild;
+        (main && main.parentNode ? main.parentNode : document.body).insertBefore(el, main || null);
+      }
+      el.style.cssText = `margin:12px auto 0;max-width:1240px;box-sizing:border-box;padding:10px 14px;border-radius:10px;font:13px/1.5 inherit;`
+        + (red ? "background:#fef0ec;border:1px solid #f7c1c1;color:#912018;" : "background:#fef6e7;border:1px solid #fac775;color:#7a4f00;");
+      el.innerHTML = `<b style="font-weight:600">${head}</b> · ${body}${cap}<br><span style="font-size:12px;opacity:.85">${foot}. Running migrations pause and resume by themselves at the reset.</span>`;
+    };
+    const load = () => fetch("/api/claude/usage", { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null)).then(draw).catch(() => {});
+    load();
+    setInterval(load, 5 * 60 * 1000);
+  }
+
   async function ensureAuth() {
     await consumeTedSso();
     // No password set on this deployment, or one already stored and still good:
     // nothing is shown at all.
     const r = await fetch("/api/auth-check", { headers: { "x-login": "1" } }).catch(() => null);
     if (!r) return false;              // server unreachable — not an auth failure
-    if (r.status !== 401) return true;
+    if (r.status !== 401) { claudeUsageStrip(); return true; }
     const body = await r.json().catch(() => ({}));
     if (body && body.tedLoginUrl) {
       // Bounce through our own /login page rather than straight to TED — it is the one place that
