@@ -7,7 +7,6 @@ const path = require("path");
 const os = require("os");
 const crypto = require("crypto");   // GitHub App JWT signing
 const { exec, spawn } = require("child_process");
-const shellQuote = require("./lib/shell-quote");
 const { URL } = require("url");
 const zlib = require("zlib");
 // GitOps JSON sites (resources/**.json) presented to the edit pipeline as text
@@ -15127,7 +15126,7 @@ async function runEditJob(job) {
     const branch = `g99/edit-${P.themeSlug.replace(/^g99-/, "")}-${stamp}`;
     await run(`git checkout -b "${branch}"`, tmp);
     await run(`git add -A "${P.themePath}" ${P.muPath ? `"${P.muPath}"` : ""}`, tmp);
-    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m ${shellQuote(`Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`)}`, tmp);
+    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}"`, tmp);
     if (r.code) throw new Error("commit failed (no changes?): " + (r.stderr || r.stdout).slice(-160));
     r = await runRetry(`git push -u origin "${branch}"`, tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
@@ -15138,7 +15137,7 @@ async function runEditJob(job) {
         + check.results.map((r2) => `\\n- ${r2.done === true ? "[x]" : r2.done === false ? "[ ] NOT DONE —" : "[ ] unverified —"} ${String(r2.what).replace(/"/g, "'").slice(0, 120)}`).join("")
       : "";
     const prBody = `Automated edit for **${P.businessName}**.\\n\\n**Request:** ${P.prompt.replace(/"/g, "'").slice(0, 300)}\\n\\n**Plan:** ${(plan.summary || "").replace(/"/g, "'")}\\n\\nFiles: ${plan.files.map(f => `${f.op} ${f.path}`).join(", ")}${checkLine}`;
-    r = await runRetry(`gh pr create --repo ${shellQuote(repo)} --base ${shellQuote(base)} --head ${shellQuote(branch)} --title ${shellQuote(`Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`)} --body ${shellQuote(prBody)}`, tmp);
+    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "Edit ${P.businessName}: ${(plan.summary || "AI change").replace(/"/g, "'").slice(0, 60)}" --body "${prBody}"`, tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -15617,16 +15616,11 @@ function editReportHtml(job) {
   // work order could be built (still reports something, rather than nothing).
   const results = (check && check.results) || [];
   const resultFor = (what) => results.find((r) => r.what === what);
-  const outcomeFor = (r) => {
-    if (!r) return job.status === "done" ? "unverified" : "not-attempted";
-    if (r.done !== true) return r.done === false ? "not-done" : "unverified";
-    if (job.status === "error" || job.status === "cancelled") return job.prUrl ? "unverified" : "not-done";
-    return "done";
-  };
   const requestedRows = wo && wo.changes && wo.changes.length
     ? wo.changes.map((c) => {
         const r = resultFor(c.what);
-        const outcome = outcomeFor(r);
+        const outcome = r ? (r.done === true ? "done" : r.done === false ? "not-done" : "unverified")
+          : (job.status === "done" ? "unverified" : "not-attempted");
         return { what: c.what, where: c.where || "", outcome };
       })
     : [{ what: P.prompt || "(no structured request captured)", where: "", outcome: job.status === "done" ? "done" : "not-attempted" }];
@@ -15677,7 +15671,7 @@ function editReportHtml(job) {
   </table>
   ${unclear.length ? `<p style="margin:10px 0 0;font-size:12.5px;color:#a65a12">Not actioned — too vague to do without guessing: ${e(unclear.join("; "))}</p>` : ""}
 
-  <h2 style="font-size:16px;margin:28px 0 10px">${job.status === "done" ? "What was done" : "What was prepared locally"}</h2>
+  <h2 style="font-size:16px;margin:28px 0 10px">What was done</h2>
   <div style="background:#fff;border:1px solid #e6e8f0;border-radius:10px;padding:14px 16px;font-size:14px">${e(job.editSummary || "(no summary recorded)")}</div>
   ${(job.editPlan || []).length ? `<table style="width:100%;border-collapse:collapse;font-size:13px;background:#fff;border:1px solid #e6e8f0;border-radius:10px;overflow:hidden;margin-top:14px">
     <tr style="background:#fafbfe;color:#6b6f82"><th style="text-align:left;padding:9px 12px;width:100px">Action</th><th style="text-align:left;padding:9px 12px">File</th></tr>
