@@ -3,7 +3,7 @@
 const assert = require("assert");
 const { editModelFor, fallbackNote } = require("./lib/ai-route");
 
-const isOllama = (m) => /^(kimi|qwen|gemma|glm|mistral|minimax)/i.test(String(m || ""));
+const isOllama = (m) => /^(kimi|qwen|gemma|glm|mistral|minimax|deepseek)/i.test(String(m || ""));
 let passed = 0;
 const test = (name, fn) => { fn(); passed++; console.log("ok -", name); };
 
@@ -23,6 +23,7 @@ test("an Ollama model picked in the edit chat still wins", () => {
 
 test("a TED checklist run uses TED_EDIT_MODEL only when it is an Ollama model", () => {
   assert.strictEqual(editModelFor({}, { isOllama, tedChecklistRun: true, tedEditModel: "kimi-k3:cloud" }), "kimi-k3:cloud");
+  assert.strictEqual(editModelFor({ refImages: [{}] }, { isOllama, tedChecklistRun: true, tedEditModel: "deepseek-v4.1-flash:cloud" }), "deepseek-v4.1-flash:cloud");
   assert.strictEqual(editModelFor({}, { isOllama, tedChecklistRun: true, tedEditModel: "gemini" }), "");
   assert.strictEqual(editModelFor({}, { isOllama, tedChecklistRun: false, tedEditModel: "kimi-k3:cloud" }), "");
 });

@@ -7410,18 +7410,16 @@ async function tedOutcomeShot(job) {
 // a per-item outcome last. See lib/ted/*. Off with TED_CHECKLIST=off, which puts
 // TED runs back on the one-pass reading every other channel uses.
 const TED_CHECKLIST = !/^(0|off|false|no)$/i.test(process.env.TED_CHECKLIST || "on");
-const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "kimi-k3:cloud";
-// Kimi K3 by default: the same model that read the request (and its
-// screenshots) plans and writes the change. GLM 5.3 is text-only, and on
-// edit-1790254968514 it failed the planning step, which fell back to a Gemini
-// that answered 503, and a one-line menu change was reported "not done".
-const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "kimi-k3:cloud";
+const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "deepseek-v4.1-flash:cloud";
+// Trial: DeepSeek V4.1 Flash reads the request, then plans and writes the change.
+// TED_UNDERSTAND_MODEL and TED_EDIT_MODEL can be overridden independently.
+// Gemini remains the fallback if the Ollama Cloud call fails.
+const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "deepseek-v4.1-flash:cloud";
 // A request like "on every service page, both locations" is dozens of pages.
 // Each is a model rewrite, so an item is capped, and the cap is said out loud.
 const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
-// Models that can be sent a picture. The editing model is text-only by
-// default; the checklist has already put what each screenshot shows into words.
-const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini/i;
+// Models that can be sent a picture. The checklist also puts screenshots into words.
+const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini|deepseek-v4\.1-flash/i;
 // Page photographs for the outcome comment, held in memory only — they are
 // megabytes, and a job record is written to disk and to the database.
 const TED_SHOTS = new Map();
