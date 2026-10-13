@@ -425,6 +425,31 @@ function serve(routes) {
       finally { global.fetch = real; }
       assert.strictEqual(closed, false);
     });
+    await t("the responsive check is pre-release check 14 (16 with WooCommerce), with Onboarding QA's report", () => {
+      const keys = S.PRE_RELEASE_CHECKLIST.filter((i) => !i.woo).map((i) => i.key);
+      assert.strictEqual(keys.length, 14);
+      assert.strictEqual(keys[13], "responsive");
+      assert.strictEqual(S.PRE_RELEASE_CHECKLIST.length, 16);
+      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "responsive");
+      assert.strictEqual(item.title, "Responsive - Phone, Tablet & Desktop Layout Check");
+      const job = { payload: { liveUrl: "https://prodteam.gogroth.com" }, draftId: "perform-pr-9",
+        prTasks: [{ label: "Responsive", status: "fail", detail: "" }],
+        prFindings: [{ task: "responsive", severity: "high", page: "https://prodteam.gogroth.com/", message: "Page scrolls sideways on phones" }],
+        responsiveCheck: { pagesChecked: 12, counts: { page: 10, service: 2 }, widths: [], coverage: [], shots: [],
+          items: [{ level: 1, area: "sidescroll", name: "Page scrolls sideways on phones", at: [{ label: "Home", url: "https://prodteam.gogroth.com/" }], seenAt: "phones 380 px", action: "Make the wide element fit the screen." }] } };
+      const r = S.checklistItemReport(job, item);
+      assert.strictEqual(r.verdict, "Needs attention");
+      assert.match(r.text, /^Responsive - Phone, Tablet & Desktop Layout Check/);
+      assert.match(r.text, /Page scrolls sideways on phones/);
+      assert.ok(r.html && /MUST FIX BEFORE LAUNCH/.test(r.html), "the QA report, as HTML");
+    });
+    await t("after a run the release task and every check are left In Progress for the developer, not Completed", () => {
+      assert.strictEqual(S.PRE_RELEASE_HANDBACK_STATUS, "In Progress");
+      // Both hand-backs (each check's sub-task, and the release task) use it.
+      const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+      assert.strictEqual((src.match(/tedUpdateTask\(taskId, \{ aiAssigned: true, status: PRE_RELEASE_HANDBACK_STATUS \}\)/g) || []).length, 2);
+      assert.ok(!/tedUpdateTask\(taskId, \{ aiAssigned: true, status: "Completed" \}\)/.test(src));
+    });
   }
   await t("the site-title to-do is the only name line left once the rename is done", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "identity");

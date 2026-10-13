@@ -19970,6 +19970,14 @@ const PRE_RELEASE_CHECKLIST = [
     verify: "Google PageSpeed Insights scores for phones and computers - Performance, Accessibility, Best Practices and SEO - with links to both reports. Passed when phone performance is 70 or more and every other score is 90 or more; SEO is not judged on the beta site, which is hidden from Google until launch. The four areas the SOP asks a developer to review are listed: large images, third-party scripts, render-blocking resources, and other issues a developer can fix.",
     fix: "Nothing is changed automatically. A developer fixes what the platform allows and notes in the task anything that cannot be fixed (a client requirement, a third-party service).",
     labels: ["PageSpeed"], slugs: ["pagespeed"] },
+  // The Onboarding QA responsive check, run as a pre-release check too (user,
+  // 2026-10-13): same measuring, same report, same screenshots. Its sub-task is
+  // also where the phone-view videos land once the release task is Completed.
+  { key: "responsive", title: "Responsive - Phone, Tablet & Desktop Layout Check",
+    task: "Check that every page looks right and works on phones, tablets and computers.",
+    verify: "Every website page and service page on the beta site - and a few blog posts and products, which share one template - is opened in a real browser at five screen sizes: phones 380 and 440 px, tablet 768 px, laptop 1320 px and desktop 1440 px. It flags a page that scrolls sideways, words sticking out of their box (off-centre, under the floating buttons or onto the next item), words on top of other words, text smaller than 12 px on phones, links and buttons too small to tap, a header that does not stay on screen, a phone menu that is missing, does not open or misses links, and headings shown on computers but not on phones. Each item has a screenshot with the problem outlined in red. It is the same check as Onboarding QA.",
+    fix: "Nothing is changed automatically. A developer fixes each item listed, following its Action.",
+    labels: ["Responsive"], slugs: ["responsive"] },
   // WooCommerce sites only (`woo`): created once the run has seen the repository
   // is a shop (GP.wooState), and never on a site without one.
   { key: "woo-store", woo: true, title: "WooCommerce - Store, Tax, Shipping & Payments Check",
@@ -27110,6 +27118,8 @@ function checklistItemReport(job, item) {
   if (item.key === "notfound" && job.notFoundCheck) return { verdict, ...notFoundItemReport(job, item, verdict) };
   if (item.key === "theme" && job.themeCheck) return { verdict, ...themeItemReport(job, item, verdict) };
   if (item.key === "pagespeed" && (job.pageSpeed || []).some((r) => r && r.areas)) return { verdict, ...pageSpeedItemReport(job, item, verdict) };
+  // Onboarding QA's own report, screenshots inline, ASCII-safe for TED.
+  if (item.key === "responsive" && job.responsiveCheck) { const r = responsiveItemReport(job, item, verdict); return { verdict, text: r.text, html: qaAsciiHtml(r.html) }; }
   if (item.key === "woo-store" && job.wooStore) return { verdict, ...wooStoreReport(job, item, verdict) };
   if (item.key === "woo-emails" && job.wooEmails) return { verdict, ...wooEmailsReport(job, item, verdict) };
   if (item.key === "sitemap" && job.pageRows && job.liveSite) {
@@ -27211,7 +27221,10 @@ async function postChecklistToTed(job) {
     // Left open when the site refused the release: the check ran, but its fix
     // is not live, and a closed subtask would say the work is done.
     if (!dry && report.verdict !== "Not run" && !job.deployRejected) {
-      const r = await tedUpdateTask(taskId, { aiAssigned: true, status: "Completed" });
+      // In Progress, not Completed (user, 2026-10-13): the sub-task lists what a
+      // developer still has to fix, and the developer marks it Completed once
+      // done - also when the check found nothing.
+      const r = await tedUpdateTask(taskId, { aiAssigned: true, status: PRE_RELEASE_HANDBACK_STATUS });
       if (r.ok) job.checklistClosed = (job.checklistClosed || 0) + 1;
       else console.warn(`pre-release: could not close subtask ${taskId}: ${r.reason}`);
     }
@@ -27313,6 +27326,9 @@ async function postPerformPrToTed(job, extra, phase = "final") {
 //
 // A run that never opened a pull request leaves the ticket open on purpose:
 // there is no release to report, only an audit.
+// What a pre-release run leaves its TED tasks at: the issues it lists are the
+// developer's to fix, and Completed is theirs to set (user, 2026-10-13).
+const PRE_RELEASE_HANDBACK_STATUS = (process.env.TED_PRE_RELEASE_STATUS || "In Progress").trim();
 async function closeTedTaskIfFinal(job, taskId, phase) {
   if (phase !== "final") return;
   // A dry run audited the site and changed nothing. Closing the release task off
@@ -27344,8 +27360,10 @@ async function closeTedTaskIfFinal(job, taskId, phase) {
   }
   const subs = Object.values(job.checklistSubtasks || {}).filter(Boolean);
   const done = job.checklistClosed || 0;
-  const r = await tedUpdateTask(taskId, { aiAssigned: true, status: "Completed" });
-  if (r.ok) console.log(`TED task ${taskId} marked Completed and assigned to AI - ${done}/${subs.length || PRE_RELEASE_CHECKLIST.length} checklist subtask(s) reported`);
+  // The main pre-release task too: In Progress until the developer has worked
+  // through the sub-tasks and marks it Completed themselves.
+  const r = await tedUpdateTask(taskId, { aiAssigned: true, status: PRE_RELEASE_HANDBACK_STATUS });
+  if (r.ok) console.log(`TED task ${taskId} marked ${PRE_RELEASE_HANDBACK_STATUS} and assigned to AI - ${done}/${subs.length || PRE_RELEASE_CHECKLIST.length} checklist subtask(s) reported`);
   else console.warn(`TED task ${taskId} could not be updated: ${r.reason}`);
 }
 
@@ -27660,6 +27678,22 @@ async function runPerformPrJob(job) {
           task("WooCommerce emails", job.wooEmails.problems.length ? "fail" : "pass", job.wooEmails.problems[0] || "order emails set up per the SOP",
             job.wooEmails.problems.map((m) => prFinding("woo-emails", "medium", "(emails)", m, { fix: "proposed" })));
         }
+      }
+    }
+    if (gitops && wants("responsive")) {
+      // The Onboarding QA responsive check (lib/qa/responsive), on the same pages it
+      // opens there: blog posts and products on one template are sampled. Report only.
+      try {
+        const plan = QA_PAGES.sampleTemplatePages(tmp, GP.publishedDocs(tmp));
+        job.responsiveCheck = await checkResponsive(plan.docs, P.liveUrl, { sampled: plan.sampled });
+        const its = job.responsiveCheck.items || [];
+        const rf = its.filter((i) => i.level <= 2).map((i) => prFinding("responsive", i.level === 1 ? "high" : "medium",
+          ((i.at || [])[0] || {}).url || "(site-wide)", String(i.name).slice(0, 220), { fix: "proposed" }));
+        const n = (l) => its.filter((i) => i.level === l).length;
+        task("Responsive", rf.length ? "fail" : "pass", `${job.responsiveCheck.pagesChecked || 0} page(s) at five screen sizes: ${n(1)} must fix, ${n(2)} should fix, ${n(3)} to verify`, rf);
+      } catch (e) {
+        console.warn(`pre-release: responsive check failed (${e.message})`);
+        task("Responsive", "skipped", `could not run: ${String(e.message || e).slice(0, 160)}`, []);
       }
     }
     if (gitops && wants("notfound")) {
@@ -32951,7 +32985,7 @@ module.exports = {
   writeRedirectMap, readRedirectMap, fixUrlStructure, findingsInternalLinks, bestRedirectTarget, fixInternalLinks, themeChromePages,
   closeSupersededPerformPrs, reusableChecklistSubtasks, checklistReuse, checklistDescription, buildLogoShareCard,
   fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
-  tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal,
+  tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal, PRE_RELEASE_HANDBACK_STATUS,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
