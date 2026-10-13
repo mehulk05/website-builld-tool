@@ -7412,9 +7412,9 @@ async function tedOutcomeShot(job) {
 const TED_CHECKLIST = !/^(0|off|false|no)$/i.test(process.env.TED_CHECKLIST || "on");
 const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "kimi-k3:cloud";
 const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "kimi-k3:cloud";
-// Set both for a client-scoped trial. With either unset, production defaults stay in place.
-const TED_TRIAL_CLIENT_ID = process.env.TED_TRIAL_CLIENT_ID || "";
-const TED_TRIAL_MODEL = process.env.TED_TRIAL_MODEL || "";
+// Temporary client-scoped trial. A deploy of this commit activates DeepSeek for Beauty Co.
+const TED_TRIAL_CLIENT_ID = "2264";
+const TED_TRIAL_MODEL = "deepseek-v4.1-flash:cloud";
 const tedModelFor = (clientId, defaultModel) => AI_ROUTE.tedTrialModel(clientId, defaultModel,
   { trialClientId: TED_TRIAL_CLIENT_ID, trialModel: TED_TRIAL_MODEL, isOllama: isOllamaModel });
 // A request like "on every service page, both locations" is dozens of pages.
