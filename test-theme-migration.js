@@ -60,7 +60,7 @@ async function claude(parts, opts) {
     fs.writeFileSync(path.join(work, "out", `${s}.html`), html);
   }
   if (how.throw) throw new Error(how.throw);
-  return "done";
+  return how.reply || "done";
 }
 
 const jobs = new Map();   // the blog / product jobs the queue started, by id
@@ -345,6 +345,18 @@ const shipAll = async () => { for (const s of ships.splice(0)) await TM.shipEnde
   });
 
   console.log("building what the beta is missing (phases)");
+  await t("a live site of a different business pauses the phase at the first such reply, using no attempts", async () => {
+    await seed(); make(); ships.length = 0; calls.length = 0; jobs.clear();
+    const said = "I didn't write it. The page in this batch comes from a different business than the beta site.";
+    plan = [{ write: "none", reply: said }, { write: "none", reply: said }];
+    mig = (await TM.start({ clientKey: KEY, phase: "pages-core", business: "Acme" })).migration;
+    await TM.settle(); await drain(3);
+    const m = await statusOf(mig.id);
+    assert.strictEqual(m.status, "paused"); assert.strictEqual(m.pause_reason, "wrong_site"); assert.match(m.pause_message, /different business/);
+    assert.ok((await pagesOf(mig.id)).every((x) => x.status === "pending" && x.attempts === 0));
+    assert.ok(calls.length <= 2, `stopped after the first replies (${calls.length} calls)`);
+    await TM.cancel(mig.id);
+  });
   const phaseCounts = async () => Object.fromEntries((await TM.phases(KEY)).map((x) => [x.phase, x.remaining]));
   await seed(); make(); ships.length = 0; calls.length = 0; plan = []; jobs.clear();
   await t("the scan becomes four phases: pages already stored, the front page and archives are not counted", async () => {

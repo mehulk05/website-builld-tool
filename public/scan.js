@@ -335,7 +335,8 @@ function migrationBanner(m) {
   const what = m.phase === "theme" ? "Migrating to the new theme" : `Building: ${esc(m.phaseLabel || m.phase)}`;
   const unit = m.phase === "blog" ? "post" : m.phase === "products" ? "product" : "page";
   const why = paused ? (m.pauseReason === "claude_limit" ? `Paused: Claude's limit${m.resumeAt ? ` · resumes by itself ${esc(relTime(m.resumeAt))}` : ""}`
-    : m.pauseReason === "ship_failed" ? "Paused: two ships in a row failed" : "Paused") : "";
+    : m.pauseReason === "ship_failed" ? "Paused: two ships in a row failed"
+    : m.pauseReason === "wrong_site" ? "Paused: the live site does not match the beta site" : "Paused") : "";
   const jobLink = job && m.pages.find((p) => p.status === "running" && p.jobId);
   return `<div class="banner ${paused ? "bn-amber" : "bn-run"} tm">${paused ? "" : '<span class="spin"></span>'}
     <span class="grow"><b>${paused ? why : what}</b> · ${done} of ${m.total} on the beta site${job ? "" : ` · ${built} built, not shipped yet`} · ${todo} to do${m.wavesShipped ? ` · ${m.wavesShipped} wave${m.wavesShipped === 1 ? "" : "s"} shipped` : ""}
