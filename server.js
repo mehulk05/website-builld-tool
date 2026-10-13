@@ -10398,6 +10398,8 @@ async function runRestyleShip(job) {
       await awaitRevisionDeploy(job, STEP, src.liveUrl, base);
       if (kept) jobStep(job, STEP, "done", kept);
     }
+    try { await restyleShipReadable(job, STEP, src, siteDir, pages); }
+    catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Readability check failed: ${String(e.message || e).slice(0, 200)}`]; }
     job.status = "done";
     if (P.restyleJobId) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
   } catch (e) {
@@ -10408,12 +10410,66 @@ async function runRestyleShip(job) {
   saveJobs();
   // Which pages are now on the beta in which design: the theme counts in coverage come from this.
   try {
-    if (P.migrationId) await themeMigration().shipEnded(P.migrationId, job.draftId, { status: job.status, error: job.error });
+    const unreadable = ((job.readability || {}).unreadable || []).map((r) => ({ slug: r.slug, problems: r.problems }));
+    if (P.migrationId) await themeMigration().shipEnded(P.migrationId, job.draftId, { status: job.status, error: job.error, unreadable });
     else if (job.status === "done" && job._shipSrc && job._shipSrc.designJobId && job._shipSrc.slugs.length) {
-      await themeMigration().recordShipped(job._shipSrc.key, job._shipSrc.slugs, job._shipSrc.designJobId, job.draftId);
+      const bad = new Set(unreadable.map((r) => r.slug));
+      const slugs = job._shipSrc.slugs.filter((s) => !bad.has(s));
+      if (slugs.length) await themeMigration().recordShipped(job._shipSrc.key, slugs, job._shipSrc.designJobId, job.draftId);
     }
   } catch (e) { console.warn(`[restyle-ship ${job.draftId}] could not record the pages' design: ${e.message}`); }
   if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
+}
+
+/**
+ * Can every shipped page be read on the beta? h1 and body text against their real background
+ * (lib/qa/readability.js). A page under 3:1 that shipped as native widgets ships again as html
+ * widgets; what is still unreadable after that is on job.readability.unreadable and the job's warnings.
+ * A check that cannot run (no live URL, no browser) is a warning, never a failed ship.
+ */
+async function restyleShipReadable(job, step, src, siteDir, pages) {
+  if (!src.liveUrl) return;
+  const RD = require("./lib/qa/readability");
+  if (!require("./lib/browser/inspector").available()) {
+    job.agentWarnings = [...(job.agentWarnings || []), "Readability not checked: no browser on this server."];
+    return;
+  }
+  jobStep(job, step, "running", `Checking ${pages.length} page(s) can be read on ${src.liveUrl}…`);
+  let stored = {};
+  try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { /* none: every page shipped as html */ }
+  const out = await RD.shipUntilReadable({
+    pages: pages.map((pg) => ({ slug: pg.slug, url: mobilePageUrl(src.liveUrl, pg.slug) })),
+    check: (list) => RD.checkPages(list),
+    isNative: (slug) => !!(stored[slug] && stored[slug].doc),
+    log: (m) => console.warn(`[restyle-ship ${job.draftId}] ${m}`),
+    reshipAsHtml: async (slugs) => {
+      for (const s of slugs) delete stored[s];
+      fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(stored));
+      jobStep(job, step, "running", `Unreadable as native widgets — shipping ${slugs.join(", ")} as html widgets…`);
+      const push = await localApi("/api/push-wordpress", {
+        format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir,
+        pages: pages.filter((pg) => slugs.includes(pg.slug)), pagesOnly: true,
+      }, 15 * 60 * 1000);
+      if (push.noChanges) return;
+      if (job.prUrl) job.firstPrUrl = job.prUrl;
+      job.prUrl = push.prUrl;
+      const base = push.baseBranch || await resolveDeployBranch(src.repo);
+      await localApi("/api/pr-merge", { prUrl: push.prUrl });
+      await awaitRevisionDeploy(job, step, src.liveUrl, base);
+    },
+  });
+  job.readability = {
+    pages: out.results.map((r) => ({ slug: r.slug, ok: r.ok, unchecked: !!r.unchecked, reshipped: !!r.reshipped,
+      h1: r.h1 && r.h1.ratio, body: r.body && r.body.ratio, problems: r.problems })),
+    reshipped: out.reshipped, unreadable: out.unreadable.map((r) => ({ slug: r.slug, problems: r.problems })),
+  };
+  const notes = [];
+  if (out.reshipped.length) notes.push(`Shipped as html widgets to stay readable: ${out.reshipped.join(", ")}.`);
+  if (out.unreadable.length) notes.push(`Unreadable on the beta (contrast under ${RD.MIN_RATIO}:1): ${out.unreadable.map((r) => `${r.slug} — ${r.problems.join("; ")}`).join(" · ")}`);
+  const unchecked = out.results.filter((r) => r.unchecked).map((r) => r.slug);
+  if (unchecked.length) notes.push(`Readability not checked (page did not open): ${unchecked.join(", ")}.`);
+  if (notes.length) job.agentWarnings = [...(job.agentWarnings || []), ...notes];
+  jobStep(job, step, "done", [`Readable: ${out.results.filter((r) => r.ok && !r.unchecked).length}/${out.results.length}`, ...notes].join(" "));
 }
 
 /**
