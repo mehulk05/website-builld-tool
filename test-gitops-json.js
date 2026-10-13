@@ -272,6 +272,24 @@ console.log("\nother views");
   eq("slug survived", rj.slug, "home");
 }
 
+console.log("\nmenu move evidence");
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gj-menu-"));
+  fs.mkdirSync(path.join(dir, "resources"));
+  fs.writeFileSync(path.join(dir, "resources", "menus.json"), JSON.stringify({ menus: [
+    { slug: "other", items: [{ source_id: 1, title: "Home", menu_order: 1 }, { source_id: 2, title: "Contact", menu_order: 2 }] },
+    { slug: "main", items: [{ source_id: 3, title: "Treatments", menu_order: 1 }, { source_id: 4, title: "About Us", menu_order: 2 }] },
+  ] }));
+  const rel = "resources/menus.json" + G.SEP + "doc";
+  const lines = G.readVirtual(dir, rel).split("\n");
+  const first = lines.findIndex((line) => line.includes("<!--G99 main-3 title-->"));
+  const second = lines.findIndex((line) => line.includes("<!--G99 main-4 title-->"));
+  [lines[first], lines[second]] = [lines[second], lines[first]];
+  const report = G.writeVirtual(dir, rel, lines.join("\n"));
+  eq("menu order evidence names only the changed menu", Object.keys(report.menuOrder).join(","), "main");
+  eq("changed menu starts with About Us", report.menuOrder.main[0], "About Us");
+}
+
 console.log("\nformatting");
 {
   const raw = fs.readFileSync(path.join(root, "resources/pages/home/seo.json"), "utf8");
