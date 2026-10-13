@@ -623,12 +623,14 @@ function applyMenu(j, content, file) {
   // Moves. Lines that did not come back keep their slots; the ones that did
   // fill the remaining slots in the order they came back.
   const moved = [];
+  const movedMenus = new Set();
   for (const [menu, back] of cameBack) {
     const items = (menu.items || []).slice().sort((x, y) => (Number(x.menu_order) || 0) - (Number(y.menu_order) || 0));
     const backSet = new Set(back.filter((x) => items.includes(x)));
     const queue = back.filter((x) => backSet.has(x));
     const next = items.map((x) => (backSet.has(x) ? queue.shift() : x));
     if (next.every((x, i) => x === items[i])) continue;
+    movedMenus.add(menu.slug);
     // Which items moved: the ones outside the longest run still in their old
     // order. Moving one item shifts its neighbours, and they did not move.
     const old = next.map((x) => items.indexOf(x));
@@ -677,6 +679,7 @@ function applyMenu(j, content, file) {
   // The top level of each menu as it now reads, for the after-deploy check of a move.
   const order = {};
   for (const menu of menus) {
+    if (!movedMenus.has(menu.slug)) continue;
     order[menu.slug] = (menu.items || []).slice().sort((x, y) => (Number(x.menu_order) || 0) - (Number(y.menu_order) || 0))
       .filter((x) => !x.parent_source_id).map((x) => x.title);
   }

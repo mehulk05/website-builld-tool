@@ -246,6 +246,23 @@ t("done when the visible menu reads in the new order", () => {
   assert.strictEqual(r.status, "done", r.note);
   assert.match(r.note, /now reads Facial Aesthetics, Home/);
 });
+t("a moved submenu does not hide a correct top-level menu swap", () => {
+  const item = { kind: "menu", quote: 'Swap the menu items "Treatments" and "About Us"',
+    moved: ["About Us", "Beauty Collective", "Refund Policy", "Blogs"],
+    menuOrder: {
+      "left-menu": ["Home", "Treatments", "About Us", "Beauty Collective", "Blogs"],
+      "main-menu": ["About Us", "Treatments", "Gift Cards", "Shop", "Reviews", "Contact Us"],
+      "right-menu": ["Self Assessment", "Reviews", "Contact Us"],
+    } };
+  const before = snap(["Treatments", "About Us", "Gift Cards", "Shop", "Reviews", "Contact Us"]);
+  const after = snap(["About Us", "Treatments", "Gift Cards", "Shop", "Reviews", "Contact Us"]);
+  const r = V.verifyItem(item, before, after);
+  assert.strictEqual(r.status, "done", r.note);
+  assert.match(r.note, /menu now reads About Us, Treatments/);
+  const old = V.verifyItem(item, before, before);
+  assert.strictEqual(old.status, "not_done", old.note);
+  assert.match(old.note, /still reads Treatments, About Us/);
+});
 t("not done when the live menu is still in the old order", () => {
   const r = V.verifyItem(moveItem, null, snap(["Home", "About us", "Dental Services", "Facial Aesthetics", "Contact"]));
   assert.strictEqual(r.status, "not_done");
