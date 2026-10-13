@@ -606,7 +606,7 @@ async function load() {
 
 ensureAuth().then((ok) => {
   if (!ok) { $("wrap").innerHTML = '<p class="empty">Unauthorized — reload and enter the admin password.</p>'; return; }
-  if (!CLIENT.beta && !CLIENT.live) { $("wrap").innerHTML = '<p class="empty">No client given. <a href="/clients">← all clients</a></p>'; return; }
+  if (!CLIENT.beta && !CLIENT.live && !CLIENT.ted && !CLIENT.name) { $("wrap").innerHTML = '<p class="empty">No client given. <a href="/clients">← all clients</a></p>'; return; }
   // No live site in the link: TED's record of the client says which site it is (before a past
   // scan's, which may have been run against the wrong site).
   const fromTed = !CLIENT.live && CLIENT.ted
