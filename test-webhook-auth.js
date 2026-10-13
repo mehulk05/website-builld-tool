@@ -326,6 +326,34 @@ const post = (headers, body) => fetch(`http://127.0.0.1:${PORT}/api/webhook/ted-
     });
   } finally { s.child.kill(); }
 
+  // Pre-release phone videos: the Responsive sub-task moved to Completed. TED is
+  // unreachable here, so anything that reaches a TED call answers 502.
+  s = boot({ TED_SUBTASK_WEBHOOK_SECRET: "vid-s3cret" });
+  try {
+    await ready();
+    const vid = (headers, body) => fetch(`http://127.0.0.1:${PORT}/api/webhook/pre-release-videos`, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    const RESP = "Pre-Release: Responsive - Phone, Tablet & Desktop Layout Check";
+    await t("phone videos: no secret or a wrong one is refused", async () => {
+      assert.strictEqual((await vid({}, { data: { id: "800" } })).status, 401);
+      assert.strictEqual((await vid({ "x-ted-webhook-secret": "nope" }, { data: { id: "800" } })).status, 401);
+    });
+    await t("phone videos: another sub-task, another change, another status - turned away without a TED call", async () => {
+      for (const [data, re] of [[{ id: "802", title: "Pre-Release: Favicon - Site Icon & Search Results Check", changedFields: ["status"], status: "Completed" }, /not the Responsive sub-task/],
+        [{ id: "800", title: RESP, changedFields: ["description"] }, /only description changed/],
+        [{ id: "800", title: RESP, changedFields: ["status"], status: "In Progress" }, /moved to In Progress, not Completed/]]) {
+        const r = await vid({ "x-ted-webhook-secret": "vid-s3cret" }, { event: "TASK_UPDATED", data });
+        const body = await r.json();
+        assert.strictEqual(r.status, 200, JSON.stringify(body));
+        assert.ok(body.ignored && re.test(body.reason), JSON.stringify(body));
+      }
+    });
+    await t("phone videos: the Responsive sub-task moved to Completed goes on to read TED", async () => {
+      const r = await vid({ "x-ted-webhook-secret": "vid-s3cret" }, { event: "TASK_UPDATED", data: { id: "800", title: RESP, changedFields: ["status"], status: "Completed" } });
+      assert.strictEqual(r.status, 502, "reached the TED lookup (unreachable here)");
+    });
+  } finally { s.child.kill(); }
+
   console.log(`\n${pass} passed, ${fail} failed\n`);
   process.exitCode = fail ? 1 : 0;
 })();

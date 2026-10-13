@@ -9951,7 +9951,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) {
     console.error("job runner crashed:", e);
@@ -27010,6 +27010,127 @@ async function runOnboardingQaJob(job) {
   }
 }
 
+// ---- Pre-release: phone-view videos (user, 2026-10-13) --------------------------
+// A developer marks the "Pre-Release: Responsive ..." sub-task Completed, and every
+// WordPress Page of the beta site (not blog posts, services or products) is
+// recorded on an iPhone 17 Pro-sized screen, scrolling top to bottom; the videos
+// are attached to that same sub-task. TED's "Subtask Activity" webhook under
+// release.pre_dev sends the edit (tested 2026-10-13 on Beauty Co Test 85727).
+const PHONE_VIDEO = require("./lib/qa/phone-video");
+const PRE_RELEASE_VIDEO_TITLE = /^\s*pre-release:\s*responsive\b/i;
+const PRE_RELEASE_VIDEO_STEPS = ["Read the sub-task and the client", "Read the site's pages", "Record the phone videos", "Attach them to the sub-task"];
+// The move to Completed this run answers, from TED's own history of the task.
+async function tedLastCompleted(taskId) {
+  const h = await tedFetchJson(`/api/tasks/${taskId}/history?page=1&pageSize=50`);
+  const rows = Array.isArray(h) ? h : (h && (h.items || h.data)) || [];
+  return rows.filter((r) => r && /^status$/i.test(String(r.fieldName || "")) && /^completed$/i.test(String(r.newValue || "").trim()))
+    .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))[0] || null;
+}
+const videoMark = (changeId) => `[videos for status change ${changeId}]`;
+async function startPreReleaseVideosFromTed(taskId, opts = {}) {
+  const fail = (m) => { const e = new Error(m); e.ignore = true; throw e; };
+  const busy = [...JOBS.values()].find((j) => j.type === "pre-release-videos" && j.payload && String(j.payload.tedSubtaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
+  if (busy) return { dedupe: true, jobId: busy.draftId };
+  const task = await tedFetchJson(`/api/tasks/${taskId}`);
+  if (!task || !task.id) fail(`task ${taskId} could not be read`);
+  if (!task.parentId) fail("not a sub-task");
+  if (!PRE_RELEASE_VIDEO_TITLE.test(String(task.title || ""))) fail(`"${String(task.title || "").slice(0, 80)}" is not the pre-release Responsive sub-task`);
+  if (!opts.force && !/^completed$/i.test(String(task.status || "").trim())) fail(`the sub-task is ${task.status || "without a status"} - videos are made when it is marked Completed`);
+  // Once per move to Completed: an edit to a Completed sub-task (this run's own
+  // uploads among them) sends the same webhook again.
+  const change = await tedLastCompleted(taskId).catch(() => null);
+  if (!opts.force) {
+    if (!change) fail("TED's history shows no move to Completed");
+    const said = (await tedTaskComments(taskId).catch(() => [])).some((c) => String(c.text || "").includes(videoMark(change.id)));
+    if (said) fail("videos were already made for this move to Completed - move it out of Completed and back to record again");
+  }
+  const parent = await tedFetchJson(`/api/tasks/${task.parentId}`).catch(() => ({}));
+  const job = enqueuePreReleaseVideosJob({ jobId: (opts.dryRun ? "pre-release-videos-dry-" : "pre-release-videos-") + Date.now(),
+    tedSubtaskId: String(taskId), tedParentId: String(task.parentId), changeId: change ? String(change.id) : "",
+    tedClientId: String(task.clientId || (parent && parent.clientId) || ""), businessName: task.clientName || (parent && parent.clientName) || "",
+    dryRun: !!opts.dryRun, ...(opts.betaUrl ? { betaUrl: String(opts.betaUrl) } : {}), ...(opts.githubRepo ? { githubRepo: String(opts.githubRepo) } : {}),
+    ...(opts.limit ? { limit: Number(opts.limit) } : {}) });
+  return { jobId: job.draftId };
+}
+function enqueuePreReleaseVideosJob(payload) {
+  const job = {
+    type: "pre-release-videos", draftId: String(payload.jobId), businessId: null, businessName: payload.businessName || "Site",
+    status: "queued", currentStep: 0, steps: PRE_RELEASE_VIDEO_STEPS.map((label) => ({ label, status: "pending", detail: "" })), payload,
+    videos: [], error: null, cost: { gemini: 0, stitch: 0 }, cancelRequested: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+  };
+  JOBS.set(job.draftId, job);
+  JOB_QUEUE.push(job.draftId);
+  saveJobs();
+  processJobQueue();
+  return job;
+}
+async function runPreReleaseVideosJob(job) {
+  job.status = "running";
+  job.startedAt = new Date().toISOString();
+  const P = job.payload;
+  const sub = String(P.tedSubtaskId || "");
+  const tmp = path.join(os.tmpdir(), "g99vid-" + Date.now());
+  const outDir = path.join(GEN, "pre-release-videos", job.draftId);
+  // Never under a person's name: AI Agent, or nothing.
+  const say = (html, key) => (P.dryRun || !sub ? Promise.resolve(false) : tedAiComment(sub, qaAsciiHtml(html), `pre-release-videos:${sub}:${key}:${job.draftId}`, { rawHtml: true }).then((r) => r.ok).catch(() => false));
+  try {
+    jobStep(job, 0, "running", `TED sub-task ${sub}`);
+    const clientId = String(P.tedClientId || "");
+    if (!clientId) throw new Error(`TED sub-task ${sub} has no client`);
+    const site = await tedClientSite(clientId, P.businessName);
+    if (P.betaUrl) site.liveUrl = String(P.betaUrl);
+    if (P.githubRepo) site.githubRepo = String(P.githubRepo);
+    if (!site.liveUrl) throw new Error(`TED client ${clientId} has no beta site URL`);
+    job.businessName = site.businessName;
+    jobStep(job, 0, "done", `${site.businessName} - ${site.liveUrl}`);
+
+    // WordPress Pages only, the home page first.
+    jobStep(job, 1, "running", "Cloning " + site.githubRepo);
+    const base = await resolveDeployBranch(site.githubRepo);
+    await cloneDeployBranch(site.githubRepo, tmp, base, { retry: async (c) => { let r; for (let i = 1; i <= 3; i++) { r = await sh(c); if (!r.code) return r; await sleep(3000 * i); } return r; } });
+    const origin = site.liveUrl.replace(/\/+$/, "");
+    let pages = GP.publishedDocs(tmp).filter((d) => d.kind === "page").sort((a, b) => (a.path === "/" ? -1 : b.path === "/" ? 1 : 0));
+    if (P.limit) pages = pages.slice(0, P.limit);
+    if (!pages.length) throw new Error("the site has no published pages");
+    jobStep(job, 1, "done", `${pages.length} page(s)`);
+    await say(`<p><strong>Recording phone-view videos</strong> - ${pages.length} page(s) of ${esc(origin)} on an ${esc(PHONE_VIDEO.PHONE.name)}-sized screen (${PHONE_VIDEO.PHONE.width} x ${PHONE_VIDEO.PHONE.height}), top to bottom. They will be attached here.</p><p>${esc(videoMark(P.changeId || job.draftId))} [automated: Growth99 Studio]</p>`, "start");
+
+    jobStep(job, 2, "running", `0/${pages.length}`);
+    job.videos = await PHONE_VIDEO.recordPhoneVideos(pages.map((d) => ({ url: origin + d.path, label: d.name, path: d.path })), outDir,
+      { onProgress: (n, t) => { jobStep(job, 2, "running", `${n}/${t}`); saveJobs(); } });
+    const ok = job.videos.filter((v) => v.file && !v.tooLarge);
+    jobStep(job, 2, "done", `${ok.length} of ${pages.length} recorded`);
+
+    jobStep(job, 3, "running", "");
+    for (const v of ok) {
+      if (P.dryRun) continue;
+      const buf = fs.readFileSync(path.join(outDir, v.file));
+      const r = await tedUploadTaskMedia(sub, `data:video/webm;base64,${buf.toString("base64")}`, v.file).catch((e) => ({ ok: false, error: e.message }));
+      v.attached = !!r.ok;
+      if (!r.ok) v.error = `not attached: ${r.error}`;
+    }
+    const mb = (b) => `${(b / 1048576).toFixed(1)} MB`;
+    const line = (v) => `<li><strong>${esc(v.label)}</strong> - <a href="${esc(v.url)}">${esc(v.url)}</a> - ${v.attached ? `${esc(v.file)} (${mb(v.bytes)}${v.reached === false ? ", stopped before the bottom - the page is very long" : ""})`
+      : v.tooLarge ? `recorded, but ${mb(v.bytes)} is over TED's limit - not attached` : esc(v.error || "not recorded")}</li>`;
+    const attached = job.videos.filter((v) => v.attached).length;
+    await say(`<p><strong>Phone-view videos: ${attached} of ${job.videos.length} page(s) attached to this task</strong></p><p>${esc(PHONE_VIDEO.PHONE.name)}-sized screen, ${PHONE_VIDEO.PHONE.width} x ${PHONE_VIDEO.PHONE.height}, each page from the top to the bottom. Find them in this task's files.</p><ul>${job.videos.map(line).join("")}</ul><p>To record again, move this task out of Completed and back to Completed. Run ${esc(job.draftId)}. [automated: Growth99 Studio]</p>`, "done");
+    jobStep(job, 3, "done", P.dryRun ? `test run - ${ok.length} video(s) kept on the server, nothing posted` : `${attached} attached`);
+    job.status = "done";
+  } catch (e) {
+    job.status = "error";
+    job.error = String(e.message || e).slice(0, 2000);
+    console.error(`pre-release-videos ${job.draftId}:`, job.error);
+    await say(`<p><strong>Phone-view videos could not be made:</strong> ${esc(job.error.slice(0, 300))}</p><p>Move this task out of Completed and back to try again. [automated: Growth99 Studio]</p>`, "error");
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    fs.rm(tmp, { recursive: true, force: true }, () => {});
+    // The videos live on the TED task; a test run keeps them here to look at.
+    if (!P.dryRun) fs.rm(outDir, { recursive: true, force: true }, () => {});
+    saveJobs();
+  }
+}
+
 // Onboarding QA runs after pre-release: every "Pre-Release: ..." subtask the
 // pre-release run made for this client must be Completed in TED first. They hang
 // off whichever task started that run - release.pre_dev or
@@ -28910,6 +29031,42 @@ const server = http.createServer(async (req, res) => {
         if (e && e.ignore) return json(res, 200, { ignored: true, taskId, reason: e.message });
         return json(res, 502, { error: `could not start Onboarding QA for ${taskId}: ${e.message}` });
       }
+    }
+    // Pre-release phone videos: TED's "Subtask Activity" webhook under release.pre_dev
+    // (task-row "Subtask edited"). Only the Responsive sub-task moved to Completed counts.
+    if (p === "/api/webhook/pre-release-videos" && req.method === "POST") {
+      const secret = webhookSecret("TED_SUBTASK_WEBHOOK_SECRET");
+      if (!secret) return json(res, 401, { error: "webhook not configured on this deployment" });
+      const sent = String(req.headers["x-ted-webhook-secret"] || req.headers["x-webhook-secret"] || req.headers["x-ted-secret"]
+        || String(req.headers["authorization"] || "").replace(/^Bearer\s+/i, "")).trim();
+      if (sent !== secret) return json(res, 401, { error: "bad webhook secret" });
+      let body = {};
+      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      const { taskId, isPing } = tedSubtaskIdFromPayload(body);
+      if (!taskId) return isPing ? json(res, 200, { ok: true, test: true, message: "Endpoint reachable and authenticated." }) : json(res, 422, { error: "no task id in payload" });
+      // Turned away without a TED call when the event says enough: another sub-task,
+      // a change that is not the status, or a move to anything but Completed.
+      const evTitle = [body.data, body.trigger, body.task, body.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle || o.subtaskTitle : "").find(Boolean);
+      if (evTitle && !PRE_RELEASE_VIDEO_TITLE.test(String(evTitle))) return json(res, 200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not the Responsive sub-task` });
+      const ev = qaEventFacts(body);
+      if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return json(res, 200, { ignored: true, taskId, reason: `only ${ev.changed.join(", ") || "nothing"} changed` });
+      if (ev.status && !/^completed$/i.test(ev.status)) return json(res, 200, { ignored: true, taskId, reason: `moved to ${ev.status}, not Completed` });
+      try {
+        const out = await startPreReleaseVideosFromTed(taskId, { dryRun: !!body.dryRun });
+        return json(res, 202, { accepted: true, taskId, ...out });
+      } catch (e) {
+        if (e && e.ignore) return json(res, 200, { ignored: true, taskId, reason: e.message });
+        return json(res, 502, { error: `could not start the phone videos for ${taskId}: ${e.message}` });
+      }
+    }
+    // Manual phone-video run (testing): { tedSubtaskId, dryRun?, limit?, siteUrl?, githubRepo? }.
+    if (p === "/api/pre-release-videos-run" && req.method === "POST") {
+      const { tedSubtaskId, dryRun, limit, siteUrl, githubRepo } = JSON.parse(await readBody(req) || "{}");
+      if (!tedSubtaskId) return json(res, 400, { error: "tedSubtaskId is required" });
+      try {
+        const out = await startPreReleaseVideosFromTed(String(tedSubtaskId), { dryRun: !!dryRun, force: true, limit, betaUrl: siteUrl, githubRepo });
+        return json(res, 202, { ...out, dryRun: !!dryRun, monitor: "/jobs" });
+      } catch (e) { return json(res, e && e.ignore ? 409 : 502, { error: e.message }); }
     }
     // Manual Onboarding QA run (testing): { tedTaskId, dryRun?, only?: ["responsive", ...] }.
     // dryRun posts nothing to TED; the reports are written under generated/onboarding-qa/<job>/.
@@ -32986,6 +33143,7 @@ module.exports = {
   closeSupersededPerformPrs, reusableChecklistSubtasks, checklistReuse, checklistDescription, buildLogoShareCard,
   fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal, PRE_RELEASE_HANDBACK_STATUS,
+  startPreReleaseVideosFromTed, runPreReleaseVideosJob, tedLastCompleted, PRE_RELEASE_VIDEO_TITLE,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
