@@ -104,6 +104,12 @@ Otherwise take `site/home.html` and rebuild its look in the mockup's design. Rul
 - Keep it one self-contained HTML document: `<!doctype html>`, a `<style>` block (or the
   mockup's CSS inlined), Google Fonts `<link>` if needed. No build step, no local files
   outside what is already referenced.
+- **No class names the WordPress theme styles itself**: `site-header`, `site-footer`,
+  `site-main`, `site-branding`, `site-navigation`, `page-header`, `page-content`,
+  `entry-title`, `entry-content`. The theme boxes them (`.site-footer { max-width: 1140px }`),
+  so a full-width footer ends up cropped on both sides. Rename them in the markup and the CSS
+  alike (`g99-site-footer` …) — also in an exact copy: a class name is not visible, the page
+  still looks exactly like the mockup. A program checks for them.
 - The header and the footer you write here are copied onto every other page, so make
   them complete.
 
