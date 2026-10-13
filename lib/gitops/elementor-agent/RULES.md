@@ -145,6 +145,15 @@ never emit a backslash escape anywhere in the file.
   and the blog page (the build tool does this for migrated blogs, `lib/blog/chrome.js`), so every URL looks the same.
 - Pages with `elementor_canvas` keep their own header/footer either way; the Pro templates do not show on them.
 
+## Page background
+
+The source's own `body` / `html` background (often `body{background:var(--bg)}`) is the colour behind
+every section that sets none. WordPress does not have it: a canvas page is white there, and light text
+on white cannot be read (infratest, 2026-10-13: an h1 at 1.1:1). Resolve it to a hex and set **both**
+`document_settings.background_background: "classic"` + `background_color: "#hex"` and a first rule
+`body{background:#hex}` in `document_settings.custom_css` (unscoped — the one exception to the rule
+below). Skip only when the source sets no page background.
+
 ## Page custom CSS
 
 `document_settings.custom_css` is for what no control can express (font
@@ -168,3 +177,4 @@ Re-read `out/elementor.json` and check, fixing anything that fails:
 9. Every heading and button sets `typography_text_transform` and `typography_font_family`.
 10. The file contains no backslash characters except JSON's own `\"` and `\n` quoting.
 11. The file is valid JSON and ids are unique.
+12. If the source sets a body/html background, `document_settings` carries it (see Page background).
