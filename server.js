@@ -15641,7 +15641,7 @@ function editReportHtml(job) {
   // The single question this report exists to answer beyond a pass/fail pill:
   // is there anything left only a person can resolve, and what exactly is it.
   const humanActions = [];
-  if (job.status === "error") humanActions.push(`The run failed: ${job.error || "see the failed check above"}.${job.prUrl ? ` Inspect the open branch/PR (${job.prUrl}) — it was pushed but never merged — then fix and re-push, or retry the run.` : " No pull request was opened; retry the run once the underlying issue is fixed."}`);
+  if (job.status === "error") humanActions.push(`The run failed: ${job.error || "see the failed check above"}.${job.deployedSha ? ` The PR (${job.prUrl || "see the job"}) merged and deployed; inspect the live-site check before retrying.` : job.prUrl ? ` Inspect the open branch/PR (${job.prUrl}) — it was pushed but never merged — then fix and re-push, or retry the run.` : " No pull request was opened; retry the run once the underlying issue is fixed."}`);
   if (job.awaitingApproval && !job.approved) humanActions.push(`This site requires approval before merge.${job.prUrl ? ` Open the pull request (${job.prUrl})` : " Open the job"} and approve it to ship the change.`);
   if (unclear.length) humanActions.push(`${unclear.length} part${unclear.length > 1 ? "s" : ""} of the request ${unclear.length > 1 ? "were" : "was"} too vague to act on without guessing: ${unclear.join("; ")}. Reply with more detail if ${unclear.length > 1 ? "these still need" : "it still needs"} doing.`);
   const notDone = results.filter((r) => r.done === false);
