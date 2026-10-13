@@ -351,7 +351,6 @@ function render() {
         <button class="btn" id="enrichBtn">${svg("spark", 15)}Add service pages</button>
         <button class="btn" id="seoBtn" title="Shift-click for a dry run — writes the result to a preview folder, no pull request">${svg("search", 15)}Perform SEO</button>
         <button class="btn" id="preReleaseBtn" title="Mobile responsiveness pass across every registered page">${svg("mobile", 15)}Perform PR</button>
-        <button class="btn" id="performPrBtn" title="Pre-release checks: business name, contact details, CTAs, favicon, images, spelling — auto-fixes what is deterministic, reports the rest">${svg("check", 15)}Perform PR (new)</button>
         <button class="btn" id="imgBtn"${IMG_RUNNING ? " disabled" : ""}>${svg("panel", 15)}${IMG_RUNNING ? "Checking images…" : "Check images"}</button>
         <a class="btn" href="/coverage?siteId=${encodeURIComponent(SITE.siteId)}">${svg("sites", 15)}Page coverage</a>
         <button class="btn" id="editWith">${svg("code", 15)}Edit with…</button>
@@ -484,21 +483,8 @@ Current task: capture and audit every registered page at a mobile viewport, fix 
       setTimeout(() => { location.href = "/job?id=" + encodeURIComponent(d.jobId); }, 800);
     } catch (e) { prb.disabled = false; toast("Could not start: " + (e.message || "failed")); }
   };
-  const ppr = $("performPrBtn");
-  if (ppr) ppr.onclick = async () => {
-    const msg = `Run pre-release checks for "${SITE.businessName}"?
-
-Audits the built site against the client's live site: business name, contact details, clickable phone/email, CTAs, favicon, image naming and weight, spelling, and a page-by-page content audit.
-
-Auto-fixes only what has one correct answer (favicon, 404, Call Now, BLVD button IDs, blog link colour, clickable contact), opens one PR, then verifies links and sharing images on the deployed site. Everything else is reported, not guessed.`;
-    if (!confirm(msg)) return;
-    ppr.disabled = true;
-    try {
-      const d = await postJSON("/api/perform-pr-run", { siteId: SITE.siteId });
-      toast(d.dedupe ? "A pre-release run is already going — opening it…" : "Pre-release run started — opening Activity…");
-      setTimeout(() => { location.href = "/job?id=" + encodeURIComponent(d.jobId); }, 800);
-    } catch (e) { ppr.disabled = false; toast("Could not start: " + (e.message || "failed")); }
-  };
+  // The 15 pre-release checks are started from TED only (user, 2026-10-13): the
+  // "Obtain beta site release approval" task, Completed or "Trigger manually".
   const ib = $("imgBtn");
   if (ib) ib.onclick = async () => {
     IMG_RUNNING = true; render();
