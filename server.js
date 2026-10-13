@@ -8888,6 +8888,8 @@ if (HISTORY_DB.enabled()) {
     if (!ok) return;
     // Theme migrations resume where they stopped. After the deploy overlap: until the old task is gone
     // its batches are still running, and their pages are not ours to put back in the queue.
+    // The Claude subscription's usage, every 10 minutes, for TED's "Claude is near its limit" banner.
+    if (process.env.CLAUDE_USAGE_CHECK !== "0") claudeUsage().start();
     if (process.env.THEME_MIGRATION_WORKER !== "0") {
       setTimeout(() => themeMigration().boot().then(() => console.log("theme migration: worker on"))
         .catch((e) => console.warn("theme migration: could not start the worker:", e.message)), Number(process.env.THEME_MIGRATION_BOOT_DELAY_MS || 3 * 60 * 1000));
@@ -10139,6 +10141,29 @@ function themeMigration() {
     jobState: async (id) => {
       const j = JOBS.get(id) || await HISTORY_DB.readJobRun(id);
       return j ? { status: j.status, error: j.error || null, blog: j.blog || null, products: j.products || null } : null;
+    },
+  });
+}
+
+// How much of the Claude subscription is used (lib/llm/claude-usage.js), stored for TED (migration 017).
+let CLAUDE_USAGE = null;
+function claudeUsage() {
+  return CLAUDE_USAGE ||= require("./lib/llm/claude-usage").createClaudeUsage({
+    save: async (r) => {
+      const p = HISTORY_DB._internals.getPool();
+      if (!p) return;
+      const w = (x) => x || {};
+      await p.query(`INSERT INTO claude_usage (checked_at, known, level, status, representative, reset_at,
+          five_hour_util, five_hour_status, five_hour_reset_at, seven_day_util, seven_day_status, seven_day_reset_at,
+          overage_status, overage_reason, overage_reset_at, http_status, error)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+      [r.checkedAt, !!r.known, r.level, r.status || null, r.representative || null, r.resetAt || null,
+        w(r.fiveHour).utilization ?? null, w(r.fiveHour).status || null, w(r.fiveHour).resetAt || null,
+        w(r.sevenDay).utilization ?? null, w(r.sevenDay).status || null, w(r.sevenDay).resetAt || null,
+        w(r.overage).status || null, w(r.overage).reason || null, w(r.overage).resetAt || null,
+        r.httpStatus ?? null, r.error || null]);
+      // A week of readings is plenty; the banner only reads the newest.
+      await p.query("DELETE FROM claude_usage WHERE checked_at < now() - interval '7 days'");
     },
   });
 }
@@ -29560,6 +29585,14 @@ const server = http.createServer(async (req, res) => {
         await report("failed", e.message);
         return json(res, 409, { error: e.message });
       }
+    }
+    // The Claude subscription's usage: the last reading, or a fresh one (?fresh=1, at most once a minute).
+    if (p === "/api/claude/usage" && req.method === "GET") {
+      const CU = claudeUsage();
+      const last = CU.last();
+      const stale = !last || Date.now() - new Date(last.checkedAt).getTime() > 60 * 1000;
+      try { return json(res, 200, u.searchParams.get("fresh") === "1" && stale ? await CU.check() : (last || await CU.check())); }
+      catch (e) { return json(res, 503, { error: e.message }); }
     }
     if (p === "/api/theme" && req.method === "GET") {
       const key = HISTORY_DB.clientKey(String(u.searchParams.get("client") || ""));
