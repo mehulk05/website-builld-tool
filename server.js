@@ -6293,8 +6293,8 @@ async function tedSiteFields(clientName, hubspotId) {
 // be fuzzily matched and can land on a clone ("... v2 (clone)") or on nothing.
 //
 // siteId is synthesised as ted-<id> so per-site state still has a key.
-async function tedClientSite(clientId, fallbackName) {
-  const info = await tedGetClientInfo(clientId);
+async function tedClientSite(clientId, fallbackName, known) {
+  const info = known || await tedGetClientInfo(clientId);
   if (!info) throw new Error(`TED has no client ${clientId} (or the token cannot see it)`);
   const repo = parseRepoSlug(info.githubRepo || "") || String(info.githubRepo || "").trim();
   if (!repo) throw new Error(`TED client ${clientId} has no GitHub repository set`);
@@ -6310,6 +6310,30 @@ async function tedClientSite(clientId, fallbackName) {
     repoUrl: `https://github.com/${repo}`, githubRepo: repo,
     tedClientId: String(clientId), resolvedFrom: "ted",
   };
+}
+
+// The pre-release run's site, from TED alone: { site } when the client's TED
+// record has both a GitHub repository and a beta site URL, otherwise
+// { missing: [...] } naming what TED lacks ("client" when the record itself
+// could not be read), for the comment that asks for it.
+async function tedPreReleaseSite(clientId, clientName, getInfo = tedGetClientInfo) {
+  const info = clientId ? await getInfo(clientId) : null;
+  if (!info) return { missing: ["client"] };
+  const repo = parseRepoSlug(info.githubRepo || "") || String(info.githubRepo || "").trim();
+  const missing = [...(repo ? [] : ["GitHub repo"]), ...(String(info.betaSiteUrl || "").trim() ? [] : ["beta site URL"])];
+  if (missing.length) return { missing };
+  return { site: await tedClientSite(clientId, clientName, info) };
+}
+const PRE_RELEASE_MISSING_SAID = new Map();   // TED task id -> when its "TED is missing" comment went up
+// The comment on the pre-release task when TED lacks what the run needs. Dated,
+// because TED drops a comment identical to one already on the task.
+function tedMissingComment(clientName, missing, when = new Date()) {
+  const name = esc(clientName || "this client");
+  const what = missing.filter((m) => m !== "client").join(" and ");
+  const body = missing.includes("client")
+    ? "This task's client could not be read from TED, so the pre-release checks could not run. Please check the task belongs to the right client in TED, then complete this task again to run the checks."
+    : `No ${what} ${missing.length > 1 ? "are" : "is"} added in TED for this client, so the pre-release checks could not run. Please add the ${what} in TED, then complete this task again to run the checks.`;
+  return `<p><strong>Pre-release checks did not run for ${name}</strong></p><p>${body}</p><p>Checked ${when.toISOString().replace("T", " ").slice(0, 16)} UTC</p><p>[automated: Growth99 Studio]</p>`;
 }
 
 // The check that makes TED-first safe. A repository the pipeline cannot edit is
@@ -19635,18 +19659,14 @@ const ONBOARDING_QA_CHECKLIST = [
 ].map((it) => ({ ...it, what: it.verify }));
 
 // ---- phase 0: the client's current live site ---------------------------------
-// Their real site is the beta domain with the Growth99 staging label taken out:
-// brew-aesthetics.gogroth.com -> brew-aesthetics.com. Per product decision the
-// TLD is always .com. Anything we cannot derive is reported, never guessed —
-// crawling a stranger's website because a hostname did not match is worse than
-// running the rest of the audit without a live-site comparison.
-function liveSiteCandidate(betaUrl) {
-  let host = "";
-  try { host = new URL(String(betaUrl || "")).hostname.toLowerCase(); } catch (_) { return ""; }
-  const labels = host.split(".").filter(Boolean);
-  const at = labels.findIndex((l) => /^gogro(w)?th$/.test(l));
-  if (at < 1) return "";
-  return "https://" + labels.slice(0, at).join(".") + ".com";
+// The client's live site is the Live Site URL on their TED record, and nothing
+// else (user, 2026-10-13). It is never guessed: no URL in TED means no live site,
+// and the report says so. Guessing it from the beta domain (x.gogroth.com ->
+// x.com) compared clients with websites that were not theirs.
+function tedLiveSiteUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  return (/^https?:\/\//i.test(s) ? s : "https://" + s.replace(/^\/+/, "")).replace(/\/+$/, "");
 }
 // Distinctive words of the business name — "the", "and", "med" match everything.
 function nameTokens(businessName) {
@@ -19672,34 +19692,20 @@ async function fetchText(url, timeoutMs = 20000) {
 // business's own name, phone, email and address — an old site is frequently out
 // of date, and letting it argue with the new one produces noise, not findings.
 //
-// The name check is a safety gate, not a comparison: without it, a parked domain
-// or a squatter on the .com would hand us a sitemap and we would report dozens
-// of "missing" pages that were never the client's.
-// The Live Site column in NocoDB is the answer whenever it is filled in. Deriving
-// it from the beta domain only ever worked by luck: Brew Aesthetics builds on
-// prodteam.gogroth.com but its real site is nuvoaestheticsclinic.com, which no
-// amount of string-stripping will produce. Derivation stays as a fallback for
-// rows where the column is still empty.
-async function resolveLiveSite(betaUrl, businessName, existingSiteUrl) {
-  const declared = String(existingSiteUrl || "").trim();
-  const candidate = declared ? (/^https?:\/\//i.test(declared) ? declared : "https://" + declared.replace(/^\/+/, ""))
-    : liveSiteCandidate(betaUrl);
-  const source = declared ? "NocoDB Live Site" : "derived from the beta domain";
-  if (!candidate) return { ok: false, url: "", source, reason: "no existing-site URL set, and none could be derived from the beta domain" };
-  const r = await fetchText(candidate);
-  if (!r.ok) return { ok: false, url: candidate, source, reason: r.error ? `unreachable (${r.error})` : `unreachable (HTTP ${r.status})` };
-  // The name gate protects against a parked domain or a squatter handing us a
-  // sitemap — but only when we guessed. A URL a human typed into NocoDB is
-  // trusted: plenty of real clinics trade under a name that never appears
-  // verbatim in their homepage copy.
-  if (!declared) {
-    const tokens = nameTokens(businessName);
-    const text = pageText(r.html).toLowerCase();
-    if (tokens.length && !tokens.some((t) => text.includes(t))) {
-      return { ok: false, url: candidate, source, reason: `resolved but does not mention "${businessName}" — not treated as the client's site. Set existingSiteUrl for this site to fix this.` };
-    }
-  }
-  return { ok: true, url: candidate, source };
+//
+// Its state is what the report words plainly: "none" (no Live Site URL in TED),
+// "unreachable" (the URL did not open) or "ok". The platform does not matter -
+// WordPress, Wix, Squarespace, Webflow or hand-written HTML all publish a sitemap
+// the same way, and the caller asks for it even when the home page did not open,
+// because a home page that refuses a robot can sit beside a sitemap that does not.
+async function resolveLiveSite(liveSiteUrl, fetchPage = fetchText) {
+  const url = tedLiveSiteUrl(liveSiteUrl);
+  const source = "TED Live Site URL";
+  if (!url) return { ok: false, state: "none", url: "", source, reason: "no live site URL in TED" };
+  const r = await fetchPage(url);
+  // Any answer below 400 is a site that opened, HTML or not.
+  if (r.ok || (r.status && r.status < 400)) return { ok: true, state: "ok", url, source };
+  return { ok: false, state: "unreachable", url, source, reason: r.error ? `the live site did not open (${r.error})` : `the live site did not open (HTTP ${r.status})` };
 }
 
 // ---- the client's existing page list, from their sitemap ---------------------
@@ -19736,9 +19742,12 @@ async function sitemapFromRobots(root) {
 // leaving a real page out is worse than listing one extra.
 function sitemapKind(sitemapUrl) {
   const name = String(sitemapUrl || "").toLowerCase().split(/[?#]/)[0].split("/").pop();
-  if (/^post-sitemap|posts-post-/.test(name)) return "post";
+  // Other platforms name theirs the same way: Wix blog-posts-sitemap.xml and
+  // store-products-sitemap.xml, Shopify sitemap_blogs_1.xml and its shop
+  // categories, sitemap_collections_1.xml.
+  if (/^post-sitemap|posts-post-|blog/.test(name)) return "post";
   if (/product/.test(name)) return "product";
-  if (/categor|tag|author|users|taxonom|format/.test(name)) return "archive";
+  if (/categor|tag|author|users|taxonom|format|collection/.test(name)) return "archive";
   if (/^(local|video|news|image)-sitemap/.test(name)) return "other";
   return "page";
 }
@@ -24849,6 +24858,22 @@ function imageItemReport(job, item, verdict) {
   return L.join("\n");
 }
 
+// Why the pages were not compared, in the words the TED comment uses. Runs
+// recorded before the state existed are read off their reason.
+function liveSiteState(live) {
+  if (live.state) return live.state;
+  if (/sitemap/i.test(live.reason || "")) return "no-sitemap";
+  return live.url ? "unreachable" : "none";
+}
+const LIVE_SITE_TITLE = { none: "No Live Site URL in TED", unreachable: "Live Site Did Not Open", "no-sitemap": "No Sitemap Found" };
+function liveSiteWhy(live) {
+  const host = String(live.url || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const state = liveSiteState(live);
+  if (state === "none") return "No live site URL is added in TED for this client, so there is no live site to compare the beta site with. If the client has a live website, add its URL in TED and run pre-release again.";
+  if (state === "unreachable") return `The live site URL in TED (${host}) did not open, so the pages could not be compared.`;
+  if (state === "no-sitemap") return `No sitemap was found on the live website (${host}), so the pages could not be compared. We looked at ${host}/sitemap.xml, the other usual sitemap addresses and the site's robots.txt.`;
+  return `The pages were not compared: ${live.reason || "unknown reason"}.`;
+}
 // The page check, in the onboarding team's own format: every page and service
 // page, each as its name, its address on the current site and on the dev site,
 // "Not Found" on the side that does not have it. All of them, always — the list
@@ -24876,12 +24901,8 @@ function sitemapItemReport(job, item, verdict) {
       `${plural(both, "page")} ${both === 1 ? "is" : "are"} on both`,
     ].filter(Boolean).join(", ") + "."];
   } else {
-    // A live site that answered but had no readable sitemap is not "no live site".
-    const why = /no readable sitemap|no sitemap/i.test(live.reason || "")
-      ? `Live site found (${host(live.url)}), but its page list (sitemap) could not be read, so the pages could not be compared.`
-      : live.url ? `No Live Site Found: ${host(live.url)} could not be used as the client's current site.` : "No Live Site Found";
-    title = head(/^Live site found/.test(why) ? "Not compared" : "No Live Site Found");
-    intro = [why, `Beta Site URLs Added Below - ${plural(rows.length, "page")}:`];
+    title = head(LIVE_SITE_TITLE[liveSiteState(live)] || "Not Compared");
+    intro = [liveSiteWhy(live), `Beta Site URLs Added Below - ${plural(rows.length, "page")}:`];
   }
   const stamp = runStamp(job);
 
@@ -24991,6 +25012,8 @@ function linksItemReport(job, item, verdict) {
   const intro = [
     `We checked ${plural(rows.length, "link")} on ${host}: ${where}.`,
     `${count("broken")} broken, ${count("live")} ${count("live") === 1 ? "points" : "point"} to the live site, ${count("redirect")} ${count("redirect") === 1 ? "redirects" : "redirect"}, ${count("ok")} ${count("ok") === 1 ? "works" : "work"}.`,
+    // Recorded as "" only when TED had no live site URL; older runs have no field.
+    ...(job.linkCheck && job.linkCheck.liveHost === "" ? ["No live site URL is added in TED for this client, so links that still point to the client's current website could not be picked out."] : []),
   ];
   // One block per page + link + place: the same wrong link in two places is two edits.
   const seen = new Set(), blocks = [];
@@ -25580,7 +25603,8 @@ function wooEmailsReport(job, item, verdict) {
       ...p, ...(p.length ? ["Action: In WooCommerce > Settings > Emails, set the base colour to the brand's main colour, and the background and text colours to match the website."] : ["Correct."]),
     ] });
   }
-  const intro = [`WooCommerce order emails on ${String((job.payload && job.payload.liveUrl) || "").replace(/^https?:\/\//, "")}, against the SOP "Onboarding - Test Woo-commerce Emails Settings".`];
+  const intro = [`WooCommerce order emails on ${String((job.payload && job.payload.liveUrl) || "").replace(/^https?:\/\//, "")}, against the SOP "Onboarding - Test Woo-commerce Emails Settings".`,
+    ...(e.domain ? [] : ["No live site URL is added in TED for this client, so its email domain is not known: addresses were checked for Growth99 ones only."])];
   return wooReportOut(job, title, intro, blocks);
 }
 function wooReportOut(job, title, intro, blocks) {
@@ -27084,33 +27108,34 @@ async function runPerformPrJob(job) {
 
     // The live site is read for one thing only: its sitemap, which tells us which
     // pages the client publishes today. Everything else about the business comes
-    // from the site we built.
-    jobStep(job, 1, "running", P.existingSiteUrl ? `Reading ${P.existingSiteUrl}...` : "Deriving the client's live domain...");
+    // from the site we built. Its address is the TED client's Live Site URL.
+    jobStep(job, 1, "running", P.existingSiteUrl ? `Reading ${P.existingSiteUrl}...` : "No live site URL in TED");
     // The sitemap exists to answer one check. A scoped run that does not include
     // it should not be fetching a client's live site at all.
     const live = wants("sitemap")
-      ? await resolveLiveSite(P.liveUrl, P.businessName, P.existingSiteUrl)
-      : { ok: false, url: "", source: "", reason: "out of scope for this run" };
-    job.liveSite = { ok: live.ok, url: live.url, source: live.source, reason: live.reason || "" };
+      ? await resolveLiveSite(P.existingSiteUrl)
+      : { ok: false, state: "skipped", url: "", source: "", reason: "out of scope for this run" };
+    job.liveSite = { ok: false, state: live.state, url: live.url, source: live.source, reason: live.reason || "" };
     let liveUrls = [], liveEntries = [];
-    if (live.ok) {
+    if (live.url) {
       jobStep(job, 1, "running", `Fetching the sitemap from ${live.url}...`);
       const sitemap = await fetchLiveSitemap(live.url);
       liveUrls = sitemap.urls || [];
       liveEntries = sitemap.entries || [];
       job.liveSite.sitemapUrl = sitemap.url || "";
       job.liveSite.pageCount = liveUrls.length;
-      if (!sitemap.ok) {
-        job.liveSite.ok = false;
-        job.liveSite.reason = sitemap.reason || "no sitemap";
-        jobStep(job, 1, "done", "no sitemap — page comparison skipped");
-      } else {
+      if (sitemap.ok) {
+        Object.assign(job.liveSite, { ok: true, state: "ok", reason: "" });
         jobStep(job, 1, "done", `${liveUrls.length} page(s) in ${sitemap.url}`);
+      } else {
+        // A site that did not open stays "did not open": it has no sitemap to give either.
+        if (live.state !== "unreachable") Object.assign(job.liveSite, { state: "no-sitemap", reason: "no sitemap found on the live site" });
+        jobStep(job, 1, "done", "not compared - " + job.liveSite.reason);
       }
     } else {
       // Not fatal: every audit that reads the built site still runs. Only the
       // missing-pages comparison is skipped, and the report says so plainly.
-      jobStep(job, 1, "done", "not compared — " + job.liveSite.reason);
+      jobStep(job, 1, "done", "not compared - " + job.liveSite.reason);
     }
 
     jobStep(job, 2, "running", "Reading contact details off the built site...");
@@ -27170,9 +27195,9 @@ async function runPerformPrJob(job) {
     if (gitops) {
       // Every link on the site, wherever it sits (menus, pages, service pages,
       // blog posts, products, templates), checked on the beta. Report only.
-      const liveHost = siteHostOf((job.liveSite && job.liveSite.url) || P.existingSiteUrl || liveSiteCandidate(P.liveUrl));
+      const liveHost = siteHostOf((job.liveSite && job.liveSite.url) || tedLiveSiteUrl(P.existingSiteUrl));
       const rows = await checkSiteLinks(GP.siteLinks(tmp, liveHost ? [liveHost] : []), P.liveUrl);
-      job.linkCheck = { rows };
+      job.linkCheck = { rows, liveHost };
       const problems = rows.filter((r) => r.state !== "ok");
       const linkF = problems.map((r) => prFinding("internal-links", r.state === "redirect" ? "low" : "high", r.from.name,
         r.state === "broken" ? `Links to ${r.url}, which does not open (${r.httpStatus || "no answer"})`
@@ -27279,7 +27304,7 @@ async function runPerformPrJob(job) {
             job.wooStore.problems.map((m) => prFinding("woo-store", "medium", "(store)", m, { fix: "proposed" })));
         }
         if (wants("woo-emails")) {
-          const clientDomain = siteHostOf((job.liveSite && job.liveSite.url) || P.existingSiteUrl || liveSiteCandidate(P.liveUrl));
+          const clientDomain = siteHostOf((job.liveSite && job.liveSite.url) || tedLiveSiteUrl(P.existingSiteUrl));
           job.wooEmails = await checkWooEmails(job.woo, P.liveUrl, { clientDomain, businessName: contentName });
           task("WooCommerce emails", job.wooEmails.problems.length ? "fail" : "pass", job.wooEmails.problems[0] || "order emails set up per the SOP",
             job.wooEmails.problems.map((m) => prFinding("woo-emails", "medium", "(emails)", m, { fix: "proposed" })));
@@ -27297,7 +27322,7 @@ async function runPerformPrJob(job) {
     if (gitops && wants("images")) {
       // Report only, every image on the rendered site (see checkImages).
       const cities = ((job.urlCheck && job.urlCheck.locations) || []).map((l) => String(l.label || "").split(",")[0].trim()).filter(Boolean);
-      const liveHost = siteHostOf((job.liveSite && job.liveSite.url) || P.existingSiteUrl || liveSiteCandidate(P.liveUrl));
+      const liveHost = siteHostOf((job.liveSite && job.liveSite.url) || tedLiveSiteUrl(P.existingSiteUrl));
       job.imageCheck = await checkImages(GP.publishedDocs(tmp), P.liveUrl, { name: contentName, cities, liveHost });
       const asF = (task2, im) => prFinding(task2, IMG_LEVEL1.has((im.problems[0] || {}).rule) ? "high" : "medium", (im.uses[0] || {}).url || "(site-wide)",
         `${im.file}: ${im.problems.map((p) => p.why).join("; ")}`.slice(0, 220), { found: im.file, fix: "proposed" });
@@ -28259,68 +28284,27 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ignored: true, reason: `status ${status} is not ${wantStatus}` });
       }
 
-      // TED's own record for the id on the event, ahead of the name lookup below.
-      // The name path is not merely less precise here, it is unsafe: TED sends
-      // "NUVO Aesthetics Clinic v2 (clone)", NocoDB holds "NUVO Aesthetics
-      // Clinic", and the loose match links them confidently to a row pointing at
-      // an entirely different repository and domain. This run clones, audits and
-      // auto-merges, so a confident wrong answer is the worst possible one.
-      let site = null;
-      if (clientId) {
-        site = await tedClientSite(clientId, clientName).catch((e) => {
-          console.log(`pre-release: TED client ${clientId} not usable (${e.message}) — falling back to the site list`);
-          return null;
-        });
-      }
-      if (site && !site.liveUrl) {
-        console.log(`pre-release: TED client ${clientId} has no beta site URL — falling back to the site list`);
-        site = null;
-      }
-      // The event does not always carry a client id — the live subscription is
-      // scoped by template key and sends a name. Without one, the block above
-      // never asks TED at all and the request falls straight through to a
-      // hand-written list of three sites, which is how a client TED knows
-      // perfectly well came back as "no NocoDB site matches". The name plus the
-      // hubspot id identify the client in TED exactly as they do everywhere
-      // else, so ask there before giving up. See tedClientIdFor: it refuses to
-      // choose between two clients of the same name rather than guessing.
-      if (!site && clientName) {
-        const tedId = await tedClientIdFor(clientName, hubspotId).catch(() => null);
-        if (tedId) {
-          site = await tedClientSite(tedId, clientName).catch((e) => {
-            console.log(`pre-release: TED client ${tedId} ("${clientName}") not usable (${e.message})`);
-            return null;
-          });
-          if (site && !site.liveUrl) {
-            console.log(`pre-release: TED client ${tedId} ("${clientName}") has no beta site URL`);
-            site = null;
-          }
+      // TED is the only source for this run (user, 2026-10-13): the client's
+      // repository, beta site and live site come from its TED record - no site
+      // list behind it and no guessing. The id on the event first; the name plus
+      // hubspot id otherwise (tedClientIdFor refuses to choose between two
+      // clients of the same name). When TED lacks the repository or the beta site
+      // URL nothing can be checked, and the pre-release task says what to add.
+      const prTaskId = String(targetTask || dig("id", "taskId") || "");
+      const tedId = clientId || (clientName ? await tedClientIdFor(clientName, hubspotId).catch(() => null) : null);
+      const found = await tedPreReleaseSite(tedId, clientName);
+      if (!found.site) {
+        console.log(`pre-release: ${clientName || "TED client " + clientId} - not run, TED is missing: ${found.missing.join(", ")}`);
+        // Once per task per window: TED can fire this hook again on the same task.
+        const said = PRE_RELEASE_MISSING_SAID.get(prTaskId);
+        if (prTaskId && !(said && Date.now() - said < 10 * 60000)) {
+          PRE_RELEASE_MISSING_SAID.set(prTaskId, Date.now());
+          tedSayAsAi(prTaskId, tedMissingComment(clientName, found.missing), `perform-pr:${prTaskId}:ted-missing:${Date.now()}`, { rawHtml: true }).catch(() => {});
         }
+        return json(res, 409, { error: `not run - TED is missing: ${found.missing.join(", ")}`, missing: found.missing, commentedOn: prTaskId || null });
       }
-      if (!site) {
-        if (!clientName) return json(res, 409, { error: `TED client ${clientId} has no usable repository or beta site, and the event carried no client name to fall back to` });
-        let sites; try { sites = await getWebsites(true); } catch (e) { return json(res, 502, { error: "site list lookup failed: " + e.message }); }
-        const norm = (s) => String(s || "").toLowerCase().replace(/\(.*?\)/g, "").replace(/[^a-z0-9]+/g, " ").trim();
-        const want = norm(clientName);
-        const exact = sites.filter((s) => norm(s.businessName) === want);
-        const loose = exact.length ? exact : sites.filter((s) => norm(s.businessName).includes(want) || want.includes(norm(s.businessName)));
-        if (loose.length !== 1) {
-          return json(res, 409, {
-            // Names what was actually consulted. The old wording said "NocoDB",
-            // which has been off behind a flag since 2026-08-27 — so the one
-            // line telling somebody why their release stalled pointed them at a
-            // system that had not been asked.
-            error: loose.length
-              ? `"${clientName}" matches ${loose.length} sites`
-              : `no site matches "${clientName}" — TED has no client of that name with both a repository and a beta site URL, and it is not in the hand-named site list either`,
-            candidates: loose.map((s) => s.businessName).slice(0, 5),
-          });
-        }
-        site = loose[0];
-        if (!site.githubRepo) return json(res, 409, { error: site.businessName + " has no repository set" });
-        if (!site.liveUrl) return json(res, 409, { error: site.businessName + " has no domain set" });
-      }
-      console.log(`pre-release: ${site.businessName} resolved from ${site.resolvedFrom === "ted" ? "TED client " + site.tedClientId : "the site list"} — ${site.githubRepo} / ${site.liveUrl}`);
+      const site = found.site;
+      console.log(`pre-release: ${site.businessName} resolved from TED client ${site.tedClientId} — ${site.githubRepo} / ${site.liveUrl}`);
       let target; try { target = await resolveEditTarget(site); } catch (e) { return json(res, 409, { error: e.message }); }
       const running = [...JOBS.values()].find((j) => j.type === "perform-pr"
         && (j.status === "queued" || j.status === "running") && j.payload && j.payload.siteId === site.siteId);
@@ -32496,7 +32480,7 @@ module.exports = {
   safeArtifactName, mobilePageUrl, isSafeArtifactSegment, browserlessScreenshotRequest, browserlessLayoutRequest, captureMobileLayout, issueSupportedByLayout, selectPrChecks, preReleaseMarkerUrl, screenshotBuffersEqual, issueSupportedBySource, safeResponsivePlanFiles, verifyResponsiveDiff, repairResponsiveFile, readMuPages,
   // Perform PR: the pure halves are exported so the audits and fixes can be
   // exercised against a real theme without cloning a repo or opening a PR.
-  liveSiteCandidate, nameTokens, textNodesOutsideAnchors, extractSocials, themeBrandColor, themeLogoUrl, siteHostOf,
+  tedLiveSiteUrl, liveSiteWhy, tedPreReleaseSite, tedMissingComment, nameTokens, textNodesOutsideAnchors, extractSocials, themeBrandColor, themeLogoUrl, siteHostOf,
   findingsBusinessName, findingsContact, findingsClickable, findingsCta, findingsFavicon,
   fetchLiveSitemap, sitemapLocs, urlSlug, sitemapKind, comparePages, groupServiceLocations, urlItemReport, checkSiteLinks, linksItemReport, stylePathsFor, checkPageStyles, checkIdentity, identityFindings, identityItemReport, elementorRegion, siteWideRegions, checkCtaSections, ctaItemReport, checkClickableContact, clickableIn, clickableItemReport, readRenderedSite, checkContent, contentItemReport, checkImages, imageCheckReport, imageNameProblems, imgBaseName, checkFavicon, faviconItemReport, faviconSnippetCode, checkSocialImage, socialItemReport, checkNotFound, notFoundProblems, notFoundItemReport, checkThemeConventions, themeProblems, themeItemReport, psiAreas, psiFailing, pageSpeedItemReport, checkWooStore, checkWooEmails, wooTestCart, siteAddressParts, wooStoreReport, wooEmailsReport, createPreReleaseSubtasks, nameVariantPairs, contentRuleIssues, namePageRows, sortPageRows, sitemapItemReport, resolveLiveSite,
   splitLocationSlug, findingsUrlStructure, pageSpeedRun, findingsPageSpeed, psiReportUrl, collapseFindings,
