@@ -528,22 +528,83 @@ function serve(routes) {
     await S.namePageRows(r);
     assert.deepStrictEqual(r.map((x) => x.name), ["Medical Weight Loss in Nashville TN", "IV Therapy and Drips"]);
   });
-  await t("with no live site, the comment says so and lists every beta page", () => {
+  // The live site is the TED client's Live Site URL, never a guess (user,
+  // 2026-10-13). Whatever stops the comparison, the comment says it in one plain
+  // sentence and still lists every beta page.
+  {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "sitemap");
-    const job = { payload: { liveUrl: "https://prodteam.gogroth.com" }, draftId: "x",
-      liveSite: { ok: false, url: "", reason: "no existing-site URL set, and none could be derived from the beta domain" },
-      pageRows: [{ name: "About Us", current: "", dev: "https://prodteam.gogroth.com/about-us/" }, { name: "Our Gallery", current: "", dev: "https://prodteam.gogroth.com/our-gallery/" }],
-      prTasks: [{ label: "Pages from the live site", status: "skipped", detail: "no existing-site URL set" }], prFindings: [] };
-    const r = S.checklistItemReport(job, item);
-    assert.ok(r.text.startsWith("Missing Pages Check - Live vs Beta: No Live Site Found\n\nNo Live Site Found\nBeta Site URLs Added Below - 2 pages:"), r.text.slice(0, 160));
-    assert.ok(r.text.includes("About Us\nDev Site: https://prodteam.gogroth.com/about-us/"));
-    assert.ok(!/Current Site/.test(r.text), "no Current Site lines when there is no live site");
+    const betaRows = [{ name: "About Us", current: "", dev: "https://prodteam.gogroth.com/about-us/" }, { name: "Our Gallery", current: "", dev: "https://prodteam.gogroth.com/our-gallery/" }];
+    const report = (liveSite) => S.checklistItemReport({ payload: { liveUrl: "https://prodteam.gogroth.com" }, draftId: "x", liveSite, pageRows: betaRows,
+      prTasks: [{ label: "Pages from the live site", status: "skipped", detail: liveSite.reason }], prFindings: [] }, item);
+    const listsBeta = (r) => {
+      assert.ok(r.text.includes("Beta Site URLs Added Below - 2 pages:"), r.text);
+      assert.ok(r.text.includes("About Us\nDev Site: https://prodteam.gogroth.com/about-us/") && r.text.includes("Our Gallery\nDev Site:"), r.text);
+      assert.ok(!/Current Site/.test(r.text), "no Current Site lines when nothing was compared");
+    };
+    await t("no live site URL in TED: the comment says so and lists every beta page", () => {
+      const r = report({ ok: false, state: "none", url: "", reason: "no live site URL in TED" });
+      assert.ok(r.text.startsWith("Missing Pages Check - Live vs Beta: No Live Site URL in TED\n\nNo live site URL is added in TED for this client"), r.text.slice(0, 200));
+      listsBeta(r);
+    });
+    await t("a live site URL in TED that does not open: said plainly, beta pages still listed", () => {
+      const r = report({ ok: false, state: "unreachable", url: "https://btyco.com", reason: "the live site did not open (HTTP 0)" });
+      assert.ok(r.text.startsWith("Missing Pages Check - Live vs Beta: Live Site Did Not Open"), r.text.slice(0, 120));
+      assert.ok(r.text.includes("The live site URL in TED (btyco.com) did not open, so the pages could not be compared."), r.text);
+      assert.ok(!/HTTP 0/.test(r.text), "no technical code in the comment");
+      listsBeta(r);
+    });
+    await t("a live site with no sitemap, on any platform: said plainly, beta pages still listed", () => {
+      const r = report({ ok: false, state: "no-sitemap", url: "https://btyco.com", reason: "no sitemap found on the live site" });
+      assert.ok(r.text.startsWith("Missing Pages Check - Live vs Beta: No Sitemap Found"), r.text.slice(0, 120));
+      assert.ok(r.text.includes("No sitemap was found on the live website (btyco.com), so the pages could not be compared."), r.text);
+      listsBeta(r);
+    });
+    await t("a run recorded before the plain wording still reads right", () => {
+      assert.ok(report({ ok: false, url: "https://btyco.com", reason: "no readable sitemap found on the live site" }).text.includes("No sitemap was found on the live website (btyco.com)"));
+      assert.ok(report({ ok: false, url: "", reason: "no existing-site URL set" }).text.includes("No live site URL is added in TED"));
+    });
+  }
+  await t("the live site is TED's URL or nothing - never guessed from the beta domain", async () => {
+    let asked = 0;
+    const none = await S.resolveLiveSite("", async () => { asked++; return { ok: true, status: 200 }; });
+    assert.deepStrictEqual([none.ok, none.state, none.url, asked], [false, "none", "", 0]);
+    assert.strictEqual(S.tedLiveSiteUrl("  btyco.com/ "), "https://btyco.com");
+    assert.strictEqual(S.tedLiveSiteUrl("http://btyco.com"), "http://btyco.com");
+    const down = await S.resolveLiveSite("btyco.com", async () => ({ ok: false, status: 0, error: "fetch failed" }));
+    assert.deepStrictEqual([down.ok, down.state, down.url], [false, "unreachable", "https://btyco.com"]);
+    // A Wix or Squarespace home page is a page whatever its content type says.
+    const up = await S.resolveLiveSite("https://btyco.com", async () => ({ ok: false, status: 200, type: "application/xhtml+xml" }));
+    assert.deepStrictEqual([up.ok, up.state, up.source], [true, "ok", "TED Live Site URL"]);
+    assert.strictEqual(S.liveSiteCandidate, undefined, "the .com guess is gone");
   });
-  await t("a live site with no readable sitemap is not called 'no live site'", () => {
-    const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "sitemap");
-    const job = { payload: {}, draftId: "x", liveSite: { ok: false, url: "https://btyco.com", reason: "no readable sitemap found on the live site" },
-      pageRows: [], prTasks: [{ label: "Pages from the live site", status: "skipped", detail: "" }], prFindings: [] };
-    assert.ok(S.checklistItemReport(job, item).text.includes("Live site found (btyco.com), but its page list (sitemap) could not be read"));
+  await t("TED is the only source: what it lacks is named, nothing falls back to a site list", async () => {
+    const info = (o) => async () => o;
+    assert.deepStrictEqual(await S.tedPreReleaseSite("1", "Beauty Co", info(null)), { missing: ["client"] });
+    assert.deepStrictEqual(await S.tedPreReleaseSite("", "Beauty Co", info({ githubRepo: "G99agency/x", betaSiteUrl: "https://x.gogroth.com" })), { missing: ["client"] });
+    assert.deepStrictEqual(await S.tedPreReleaseSite("1", "Beauty Co", info({ githubRepo: "", betaSiteUrl: "" })), { missing: ["GitHub repo", "beta site URL"] });
+    assert.deepStrictEqual(await S.tedPreReleaseSite("1", "Beauty Co", info({ githubRepo: "G99agency/x", betaSiteUrl: " " })), { missing: ["beta site URL"] });
+    const ok = await S.tedPreReleaseSite("7", "Beauty Co", info({ githubRepo: "G99agency/btyco", betaSiteUrl: "https://prodteam.gogroth.com", liveSiteUrl: "btyco.com" }));
+    assert.deepStrictEqual([ok.site.githubRepo, ok.site.liveUrl, ok.site.existingSiteUrl, ok.site.resolvedFrom], ["G99agency/btyco", "https://prodteam.gogroth.com", "btyco.com", "ted"]);
+  });
+  await t("the pre-release task is told exactly what to add in TED", () => {
+    const when = new Date("2026-10-13T09:30:00Z");
+    const both = S.tedMissingComment("Beauty Co", ["GitHub repo", "beta site URL"], when);
+    assert.ok(both.includes("<strong>Pre-release checks did not run for Beauty Co</strong>"), both);
+    assert.ok(both.includes("No GitHub repo and beta site URL are added in TED for this client") && both.includes("Please add the GitHub repo and beta site URL in TED"), both);
+    assert.ok(both.includes("Checked 2026-10-13 09:30 UTC") && both.includes("[automated: Growth99 Studio]"), "dated, so TED does not drop a repeat as identical");
+    assert.ok(S.tedMissingComment("Beauty Co", ["beta site URL"], when).includes("No beta site URL is added in TED"));
+    assert.ok(S.tedMissingComment("<b>X</b>", ["client"], when).includes("could not be read from TED") && !S.tedMissingComment("<b>X</b>", ["client"], when).includes("<b>X"));
+  });
+  await t("Internal Links and WooCommerce emails say which part needed the live site URL", () => {
+    const links = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "links");
+    const base = { payload: { liveUrl: "https://prodteam.gogroth.com" }, draftId: "x", prFindings: [], prTasks: [{ label: "Internal links", status: "pass", detail: "" }] };
+    const note = "No live site URL is added in TED for this client, so links that still point to the client's current website could not be picked out.";
+    assert.ok(S.linksItemReport({ ...base, linkCheck: { rows: [], liveHost: "" } }, links, "pass").text.includes(note));
+    assert.ok(!S.linksItemReport({ ...base, linkCheck: { rows: [], liveHost: "btyco.com" } }, links, "pass").text.includes(note));
+    const woo = { from: "info@x.com", fromName: "Beauty Co", fromNameSource: "set", recipients: [], domain: "", colours: {}, brand: {}, problems: [] };
+    const wooItem = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "woo-emails");
+    assert.ok(S.wooEmailsReport({ ...base, wooEmails: woo }, wooItem, "pass").text.includes("its email domain is not known"));
+    assert.ok(!S.wooEmailsReport({ ...base, wooEmails: { ...woo, domain: "btyco.com" } }, wooItem, "pass").text.includes("its email domain is not known"));
   });
   await t("a re-run reuses the subtask made under the old title, and renames it", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "sitemap");
@@ -1543,6 +1604,13 @@ function serve(routes) {
     assert.strictEqual(S.sitemapKind("https://x.com/page-sitemap.xml"), "page");
     assert.strictEqual(S.sitemapKind("https://x.com/astra-portfolio-sitemap.xml"), "page");
     assert.strictEqual(S.sitemapKind("https://x.com/wp-sitemap-posts-page-1.xml"), "page");
+    // Live sites on other platforms (Wix, Shopify) name theirs the same way.
+    assert.strictEqual(S.sitemapKind("https://x.com/pages-sitemap.xml"), "page");
+    assert.strictEqual(S.sitemapKind("https://x.com/blog-posts-sitemap.xml"), "post");
+    assert.strictEqual(S.sitemapKind("https://x.com/store-products-sitemap.xml"), "product");
+    assert.strictEqual(S.sitemapKind("https://x.com/sitemap_pages_1.xml?from=1&to=9"), "page");
+    assert.strictEqual(S.sitemapKind("https://x.com/sitemap_blogs_1.xml"), "post");
+    assert.strictEqual(S.sitemapKind("https://x.com/sitemap_collections_1.xml"), "archive");
   });
   await t("a blog colour the run may not write is a to-do with the CSS, not 'no brand colour'", () => {
     const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "theme");
