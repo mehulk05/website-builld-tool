@@ -251,22 +251,18 @@ const OWNER = { engineer: "Onboarding Engineer", content: "Content team", design
 function tedChecklist(j) {
   const c = j.tedChecklist;
   const items = c.items || [];
-  const stopped = j.status === "error" || j.status === "cancelled";
   const mark = (it) => {
     const r = it.result;
     if (!r || r.status === "unsure") return `<span class="vk none" title="${esc(r ? r.note || "Could not be confirmed" : "Not checked yet")}"></span>`;
-    if (stopped && r.status === "done") return `<span class="vk none" title="Checked locally, but the run did not finish"></span>`;
     return r.status === "done"
       ? `<span class="vk yes" title="${r.how === "screenshot" ? "Seen on the live page" : "Confirmed in the change"}">${svg("check", 11, 3.4)}</span>`
       : `<span class="vk no" title="${esc(r.note || "Not done")}">${svg("close", 11, 3.4)}</span>`;
   };
   const pages = (it) => (it.pages || []).length ? ` <span class="whr">· ${esc(it.pages.slice(0, 3).join(", "))}${it.pages.length > 3 ? ` +${it.pages.length - 3}` : ""}</span>` : "";
-  const why = (it) => stopped && it.result && it.result.status === "done"
-    ? `<div class="wo-note">Checked locally, but the run did not finish. Confirm the change on the live site.</div>`
-    : it.result && it.result.status !== "done" && it.result.note ? `<div class="wo-note">${esc(it.result.note)}</div>` : "";
+  const why = (it) => it.result && it.result.status !== "done" && it.result.note ? `<div class="wo-note">${esc(it.result.note)}</div>` : "";
   const group = (label, list, row) => list.length ? `<div class="wo-hd">${label} (${list.length})</div><ul class="wo">${list.map(row).join("")}</ul>` : "";
   const doing = items.filter((i) => i.action === "do");
-  const done = stopped ? 0 : doing.filter((i) => i.result && i.result.status === "done").length;
+  const done = doing.filter((i) => i.result && i.result.status === "done").length;
   return `<div class="wo-hd">Understood by ${esc(c.model || "the model")} · ${c.imageCount || 0} screenshot(s) read · ${c.pageCount || 0} pages known${doing.some((i) => i.result) ? ` · ${done} of ${doing.length} done` : ""}</div>`
     + (c.summary ? `<p class="req" style="margin-top:6px">${esc(c.summary)}</p>` : "")
     + group("For the tool", doing, (it) => `<li>${mark(it)}${esc(it.title)}${pages(it)}${why(it)}</li>`)

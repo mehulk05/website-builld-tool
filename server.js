@@ -7,7 +7,6 @@ const path = require("path");
 const os = require("os");
 const crypto = require("crypto");   // GitHub App JWT signing
 const { exec, spawn } = require("child_process");
-const shellQuote = require("./lib/shell-quote");
 const { URL } = require("url");
 const zlib = require("zlib");
 // GitOps JSON sites (resources/**.json) presented to the edit pipeline as text
@@ -7084,7 +7083,7 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
     // reply path keys off that. The subtask id is what makes the outcome
     // comment land back where the request was made.
     source: "ted-subtask", requestedBy: r.task.reporterName || "TED",
-    tedSubtaskId: String(taskId), tedClientId: r.site.tedClientId || "", liveUrl: r.site.liveUrl || "",
+    tedSubtaskId: String(taskId), liveUrl: r.site.liveUrl || "",
     // For the checklist run: the title the sender gave, who to tag when a
     // person is needed, and every URL in the request.
     tedTaskTitle: r.task.title || "", tedAssignee: r.task.assignedToName || "", tedLinks: r.links || [],
@@ -7413,17 +7412,17 @@ async function tedOutcomeShot(job) {
 // TED runs back on the one-pass reading every other channel uses.
 const TED_CHECKLIST = !/^(0|off|false|no)$/i.test(process.env.TED_CHECKLIST || "on");
 const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "kimi-k3:cloud";
+// Kimi K3 by default: the same model that read the request (and its
+// screenshots) plans and writes the change. GLM 5.3 is text-only, and on
+// edit-1790254968514 it failed the planning step, which fell back to a Gemini
+// that answered 503, and a one-line menu change was reported "not done".
 const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "kimi-k3:cloud";
-// Temporary client-scoped trial. A deploy of this commit activates DeepSeek for Beauty Co.
-const TED_TRIAL_CLIENT_ID = "2264";
-const TED_TRIAL_MODEL = "deepseek-v4.1-flash:cloud";
-const tedModelFor = (clientId, defaultModel) => AI_ROUTE.tedTrialModel(clientId, defaultModel,
-  { trialClientId: TED_TRIAL_CLIENT_ID, trialModel: TED_TRIAL_MODEL, isOllama: isOllamaModel });
 // A request like "on every service page, both locations" is dozens of pages.
 // Each is a model rewrite, so an item is capped, and the cap is said out loud.
 const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
-// Models that can be sent a picture. The checklist also puts screenshots into words.
-const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini|deepseek-v4\.1-flash/i;
+// Models that can be sent a picture. The editing model is text-only by
+// default; the checklist has already put what each screenshot shows into words.
+const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini/i;
 // Page photographs for the outcome comment, held in memory only — they are
 // megabytes, and a job record is written to disk and to the database.
 const TED_SHOTS = new Map();
@@ -7501,14 +7500,14 @@ async function tedPostHtml(taskId, html, eventKey) {
 
 // The checklist for one request. The page list comes from the live site
 // (what the sender was looking at), or the repository when the site says nothing.
-async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links, model = TED_UNDERSTAND_MODEL }) {
+async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links }) {
   let pages = await TED_INV.fromLiveSite(liveUrl).catch(() => []);
   if (!pages.length && root) pages = TED_INV.fromRepo(root);
   const images = (refImages || []).map((im) => {
     try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path) }; } catch (e) { return null; }
   }).filter(Boolean);
-  let usedModel = model;
-  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: model,
+  let usedModel = TED_UNDERSTAND_MODEL;
+  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL,
     onFallback: (m, why) => { usedModel = `gemini (${m} failed: ${String(why).slice(0, 80)})`; } });
   const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl }, call);
   checklist.model = usedModel;
@@ -7797,7 +7796,7 @@ async function tedVisualCheck(job) {
     }).filter(Boolean);
     return { url: sh.url, items: its, slices: sh.slices, refs: r, device: sh.device, width: sh.width };
   });
-  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: tedModelFor(P.tedClientId, TED_UNDERSTAND_MODEL) });
+  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL });
   const verdicts = await TED_VISUAL.judge(pagesToJudge, call, TED_UNDERSTAND.parseJsonLoose);
   for (const it of items) {
     const v = verdicts.get(it.n);
@@ -14428,8 +14427,7 @@ async function runEditJob(job) {
     // A TED sub-task is understood first and worked from a checklist. A work
     // order handed in by the caller (a content review) already IS one.
     const tedChecklistRun = P.source === "ted-subtask" && TED_CHECKLIST && !P.workOrder;
-    const tedEditModel = tedChecklistRun ? tedModelFor(P.tedClientId, TED_EDIT_MODEL) : TED_EDIT_MODEL;
-    job.aiModel = AI_ROUTE.editModelFor(P, { isOllama: isOllamaModel, tedEditModel, tedChecklistRun });
+    job.aiModel = AI_ROUTE.editModelFor(P, { isOllama: isOllamaModel, tedEditModel: TED_EDIT_MODEL, tedChecklistRun });
     const ai = {
       aiModel: job.aiModel,
       // Content Agent changes: Claude, then our own model (Ollama), and Gemini only when both fail.
@@ -14519,12 +14517,11 @@ async function runEditJob(job) {
       if (report) tedPostOutcome(job, { ok: true, detail: why });
     };
     if (tedChecklistRun) {
-      jobStep(job, 1, "running", `Reading the request and ${(P.refImages || []).length} screenshot(s)… (${tedModelFor(P.tedClientId, TED_UNDERSTAND_MODEL)})`);
+      jobStep(job, 1, "running", `Reading the request and ${(P.refImages || []).length} screenshot(s)… (${TED_UNDERSTAND_MODEL})`);
       try {
         const { checklist, pages } = await tedUnderstand({
           title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl,
           root: tmp, businessName: P.businessName, links: P.tedLinks,
-          model: tedModelFor(P.tedClientId, TED_UNDERSTAND_MODEL),
         });
         if (gitops) HEAD_VERIFICATION.promoteTedItems(P.prompt, checklist.items);
         for (const it of checklist.items) {
@@ -15127,7 +15124,7 @@ async function runEditJob(job) {
     const branch = `g99/edit-${P.themeSlug.replace(/^g99-/, "")}-${stamp}`;
     await run(`git checkout -b "${branch}"`, tmp);
     await run(`git add -A "${P.themePath}" ${P.muPath ? `"${P.muPath}"` : ""}`, tmp);
-    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m ${shellQuote(`Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`)}`, tmp);
+    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}"`, tmp);
     if (r.code) throw new Error("commit failed (no changes?): " + (r.stderr || r.stdout).slice(-160));
     r = await runRetry(`git push -u origin "${branch}"`, tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
@@ -15138,7 +15135,7 @@ async function runEditJob(job) {
         + check.results.map((r2) => `\\n- ${r2.done === true ? "[x]" : r2.done === false ? "[ ] NOT DONE —" : "[ ] unverified —"} ${String(r2.what).replace(/"/g, "'").slice(0, 120)}`).join("")
       : "";
     const prBody = `Automated edit for **${P.businessName}**.\\n\\n**Request:** ${P.prompt.replace(/"/g, "'").slice(0, 300)}\\n\\n**Plan:** ${(plan.summary || "").replace(/"/g, "'")}\\n\\nFiles: ${plan.files.map(f => `${f.op} ${f.path}`).join(", ")}${checkLine}`;
-    r = await runRetry(`gh pr create --repo ${shellQuote(repo)} --base ${shellQuote(base)} --head ${shellQuote(branch)} --title ${shellQuote(`Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`)} --body ${shellQuote(prBody)}`, tmp);
+    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "Edit ${P.businessName}: ${(plan.summary || "AI change").replace(/"/g, "'").slice(0, 60)}" --body "${prBody}"`, tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -15617,16 +15614,11 @@ function editReportHtml(job) {
   // work order could be built (still reports something, rather than nothing).
   const results = (check && check.results) || [];
   const resultFor = (what) => results.find((r) => r.what === what);
-  const outcomeFor = (r) => {
-    if (!r) return job.status === "done" ? "unverified" : "not-attempted";
-    if (r.done !== true) return r.done === false ? "not-done" : "unverified";
-    if (job.status === "error" || job.status === "cancelled") return job.prUrl ? "unverified" : "not-done";
-    return "done";
-  };
   const requestedRows = wo && wo.changes && wo.changes.length
     ? wo.changes.map((c) => {
         const r = resultFor(c.what);
-        const outcome = outcomeFor(r);
+        const outcome = r ? (r.done === true ? "done" : r.done === false ? "not-done" : "unverified")
+          : (job.status === "done" ? "unverified" : "not-attempted");
         return { what: c.what, where: c.where || "", outcome };
       })
     : [{ what: P.prompt || "(no structured request captured)", where: "", outcome: job.status === "done" ? "done" : "not-attempted" }];
@@ -15641,7 +15633,7 @@ function editReportHtml(job) {
   // The single question this report exists to answer beyond a pass/fail pill:
   // is there anything left only a person can resolve, and what exactly is it.
   const humanActions = [];
-  if (job.status === "error") humanActions.push(`The run failed: ${job.error || "see the failed check above"}.${job.deployedSha ? ` The PR (${job.prUrl || "see the job"}) merged and deployed; inspect the live-site check before retrying.` : job.prUrl ? ` Inspect the open branch/PR (${job.prUrl}) — it was pushed but never merged — then fix and re-push, or retry the run.` : " No pull request was opened; retry the run once the underlying issue is fixed."}`);
+  if (job.status === "error") humanActions.push(`The run failed: ${job.error || "see the failed check above"}.${job.prUrl ? ` Inspect the open branch/PR (${job.prUrl}) — it was pushed but never merged — then fix and re-push, or retry the run.` : " No pull request was opened; retry the run once the underlying issue is fixed."}`);
   if (job.awaitingApproval && !job.approved) humanActions.push(`This site requires approval before merge.${job.prUrl ? ` Open the pull request (${job.prUrl})` : " Open the job"} and approve it to ship the change.`);
   if (unclear.length) humanActions.push(`${unclear.length} part${unclear.length > 1 ? "s" : ""} of the request ${unclear.length > 1 ? "were" : "was"} too vague to act on without guessing: ${unclear.join("; ")}. Reply with more detail if ${unclear.length > 1 ? "these still need" : "it still needs"} doing.`);
   const notDone = results.filter((r) => r.done === false);
@@ -15677,7 +15669,7 @@ function editReportHtml(job) {
   </table>
   ${unclear.length ? `<p style="margin:10px 0 0;font-size:12.5px;color:#a65a12">Not actioned — too vague to do without guessing: ${e(unclear.join("; "))}</p>` : ""}
 
-  <h2 style="font-size:16px;margin:28px 0 10px">${job.status === "done" ? "What was done" : "What was prepared locally"}</h2>
+  <h2 style="font-size:16px;margin:28px 0 10px">What was done</h2>
   <div style="background:#fff;border:1px solid #e6e8f0;border-radius:10px;padding:14px 16px;font-size:14px">${e(job.editSummary || "(no summary recorded)")}</div>
   ${(job.editPlan || []).length ? `<table style="width:100%;border-collapse:collapse;font-size:13px;background:#fff;border:1px solid #e6e8f0;border-radius:10px;overflow:hidden;margin-top:14px">
     <tr style="background:#fafbfe;color:#6b6f82"><th style="text-align:left;padding:9px 12px;width:100px">Action</th><th style="text-align:left;padding:9px 12px">File</th></tr>
