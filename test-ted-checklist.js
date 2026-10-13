@@ -178,6 +178,13 @@ const PAGES = [
     assert.match(x, /Changes could not be completed/);
     assert.match(x, /The run stopped: CI failed/);
   });
+  await t("a failed commit does not report a locally checked edit as done", () => {
+    const one = { items: [{ n: 1, action: "do", title: "Remove placeholder", pages: ["/"], result: { status: "done", how: "diff" } }] };
+    const x = R.outcomeComment(one, { jobId: "edit-1", error: "commit failed" });
+    assert.match(x, /Changes could not be completed/);
+    assert.match(x, /Not done \(1\).*no pull request was opened or deployed/);
+    assert.doesNotMatch(x, /Done \(1\)/);
+  });
   await t("with no one found to tag, the name is still written", () => assert.strictEqual(R.mentionHtml({ name: "Sam" }), "@Sam"));
   await t("a change checked in the browser says what was seen; unasked changes go under 'Please check'", () => {
     const one = JSON.parse(JSON.stringify(cl));
