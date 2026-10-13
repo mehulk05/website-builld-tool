@@ -5211,6 +5211,7 @@ function jobStep(job, i, status, detail) {
   }
   saveJobs();                       // local state always current — the UI polls this
   if (job.payload && job.payload.contentAgent) contentAgent().onStep(job, i, status);
+  if (job.type === "restyle-ship") tedShipProgress(job);
   const sig = jobSignature(job);
   if (sig === job._lastReportedSig) return;   // detail-only churn: nothing to report outward
   job._lastReportedSig = sig;
@@ -10135,6 +10136,7 @@ function designAgent() {
 
 // Stream the design job's live steps to the TED card (fire-and-forget). TED stores the snapshot
 // and shows which step is running; it posts no comment for these, so they are not spammy.
+const TED_STEP_CHAIN = new Map();
 function tedDesignStepCallback(job) {
   const ted = job && job.payload && job.payload.ted;
   if (!ted || !ted.callbackUrl) return;
@@ -10142,9 +10144,15 @@ function tedDesignStepCallback(job) {
     const u = new URL(ted.callbackUrl);
     if (u.origin !== new URL(TED_BASE).origin) return;
     const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status, detail: s.detail || "" }));
-    tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "running", jobId: job.draftId, steps }) })
+    // One at a time per job: two quick updates sent side by side can land out of order, and TED
+    // would keep the older snapshot (a running step shown as waiting).
+    const body = JSON.stringify({ status: "running", jobId: job.draftId, steps });
+    const prev = TED_STEP_CHAIN.get(job.draftId) || Promise.resolve();
+    const next = prev.then(() => tedFetchJson(u.pathname + u.search, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body }))
       .catch(() => { /* a dropped step update is cosmetic — the final callback still lands */ });
+    TED_STEP_CHAIN.set(job.draftId, next);
+    next.then(() => { if (TED_STEP_CHAIN.get(job.draftId) === next) TED_STEP_CHAIN.delete(job.draftId); });
   } catch (e) { /* ignore */ }
 }
 
@@ -10177,8 +10185,42 @@ function queueRestyleShip(src) {
     status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
     repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted },
     error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
+  // The restyle's own page shows this ship (shipOf), so "done" there never reads as "live".
+  src.shipJobId = job.draftId;
   JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
   return job;
+}
+
+/** A restyle's ship, for its job page: the job TED or the Studio queued, newest first. */
+function shipOf(restyle) {
+  if (!restyle || restyle.type !== "restyle") return null;
+  const ship = (restyle.shipJobId && JOBS.get(restyle.shipJobId))
+    || [...JOBS.values()].filter((j) => j.type === "restyle-ship" && j.payload && j.payload.restyleJobId === restyle.draftId)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+  if (!ship) return restyle.shipJobId ? { id: restyle.shipJobId, status: "unknown" } : null;
+  const step = (ship.steps || [])[0] || {};
+  return { id: ship.draftId, status: ship.status, detail: step.detail || "", error: ship.error || null,
+    startedAt: ship.startedAt, finishedAt: ship.finishedAt, prUrl: ship.prUrl || null };
+}
+
+/**
+ * While an approved ship runs, tell TED what it is doing ("Converting 1 of 2 pages…", "Merged into beta —
+ * waiting for WordPress…"), so TED shows the ship as a running step instead of a finished rebuild. Only when
+ * the line changes; fire-and-forget — the final shipped/failed callback is what counts.
+ */
+function tedShipProgress(job) {
+  const ted = job && job.payload && job.payload.ted;
+  if (!ted || !ted.callbackUrl || job.status !== "running") return;
+  const detail = String(((job.steps || [])[0] || {}).detail || "");
+  if (!detail || detail === job._tedShipLine) return;
+  job._tedShipLine = detail;
+  try {
+    const u = new URL(ted.callbackUrl);
+    if (u.origin !== new URL(TED_BASE).origin) return;
+    tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "shipping", jobId: job.draftId, message: detail.slice(0, 300) }) })
+      .catch(() => { /* a dropped progress line is cosmetic */ });
+  } catch (e) { /* ignore */ }
 }
 
 // Tell TED how an approved ship ended. Status and message only: the card keeps the restyle's own
@@ -29017,7 +29059,9 @@ const server = http.createServer(async (req, res) => {
       const id = u.searchParams.get("id");
       // Same precedence, same reason: live if we have it, stored otherwise.
       const j = JOBS.get(id) || await HISTORY_DB.readJobRun(id);
-      return j ? json(res, 200, j) : json(res, 404, { error: "job not found" });
+      if (!j) return json(res, 404, { error: "job not found" });
+      // A restyle only saves a preview; whether the beta site has it is its ship's status.
+      return json(res, 200, j.type === "restyle" ? { ...j, ship: shipOf(j) } : j);
     }
     // Import job history into the live server WITHOUT a redeploy or file access —
     // the deploy-safe way to restore /jobs on Render (disk is ephemeral). Accepts

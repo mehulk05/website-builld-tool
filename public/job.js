@@ -858,6 +858,20 @@ function sitePreviewCard(j) {
   </div>`;
 }
 
+// A restyle saves a preview; the beta site changes only when its ship (a separate job) finishes.
+// Saying "All done — the site is live" here was wrong while the ship still ran (infratest, 2026-10-13).
+function restyleShipBanner(j) {
+  const s = j.ship;
+  const link = s && s.id ? ` · <a href="/job?id=${encodeURIComponent(s.id)}">ship job</a>` : "";
+  if (!s) return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Preview ready — not on the beta site yet</div><div class="bd">Ship it to put it on the beta site.</div></div></div>`;
+  if (s.status === "queued" || s.status === "running") {
+    return `<div class="banner"><span class="spin"></span><div style="flex:1"><div class="bt">Shipping to the beta site — not live yet</div><div class="bd">${esc(s.detail || "Waiting to start…")}${link}</div></div></div>`;
+  }
+  if (s.status === "done") return successBanner(j).replace("All done — the site is live", "Shipped — live on the beta site").replace("</div></div></div>", `${link}</div></div></div>`);
+  if (s.status === "error") return `<div class="banner bad">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">The ship to the beta site failed — the beta site still has the old design</div><div class="bd brieftext">${esc(s.error || "")}${link}</div></div></div>`;
+  return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Ship status unknown</div><div class="bd">${link.replace(" · ", "")}</div></div></div>`;
+}
+
 function successBanner(j) {
   const base = String(j.liveUrl).replace(/\/+$/, "");
   const enriched = j.type === "enrich" || (j.steps || []).some((s) => /^Service pages/.test(s.label) && s.status === "done");
@@ -1025,8 +1039,13 @@ function outputsCard(j) {
     j.pushed && j.pushed.commit ? `${j.pushed.noChanges ? "no changes" : "pushed"} · ${String(j.pushed.commit).slice(0, 8)}` : (j.branch || "open"), j.prUrl, "Open PR", ext));
   if (j.zipUrl) rows.push(item("download", "", "Site archive", (j.pushed && j.pushed.siteZip) ? String(j.pushed.siteZip).split("/").pop() : "zip of the assembled site", j.zipUrl, "Download", ' data-act="zip"'));
   if (j.liveUrl) {
-    const live = j.deployConfirmed ? "verified live" : j.status === "error" ? "not verified" : "waiting for deploy";
-    rows.push(item("ext", j.deployConfirmed ? "good" : j.status === "error" ? "bad" : "", "Live site", live, j.liveUrl, "Open site", ext));
+    // A restyle goes live through its ship job, so the ship's outcome is the live state.
+    const shipSt = j.type === "restyle" && j.ship ? j.ship.status : null;
+    const ok = j.deployConfirmed || shipSt === "done";
+    const bad = j.status === "error" || shipSt === "error";
+    const live = ok ? (shipSt === "done" ? "shipped · live" : "verified live") : bad ? "not verified"
+      : shipSt === "queued" || shipSt === "running" ? "shipping · not live yet" : j.type === "restyle" && !shipSt ? "not shipped yet" : "waiting for deploy";
+    rows.push(item("ext", ok ? "good" : bad ? "bad" : "", "Live site", live, j.liveUrl, "Open site", ext));
   }
   if (j.servicesJobId || j.enrichJobId) rows.push(item("spark", "", "Services run", "child run", `/job?id=${encodeURIComponent(j.servicesJobId || j.enrichJobId)}`, "View run"));
   if (parent) rows.push(item("back", "", "Build run", "parent run", `/job?id=${encodeURIComponent(parent)}`, "View run"));
@@ -1081,7 +1100,13 @@ function relatedRunCard(j) {
 
 function render() {
   const j = JOB;
-  const st = jobState(j);
+  // A finished restyle is not the end: its ship decides what the title chip says.
+  const ship = j.type === "restyle" && j.status === "done" ? j.ship : null;
+  const st = !ship ? jobState(j)
+    : ship.status === "done" ? { key: "done", label: "Shipped", cls: "good" }
+    : ship.status === "error" ? { key: "error", label: "Ship failed", cls: "bad" }
+    : ship.status === "queued" || ship.status === "running" ? { key: "running", label: "Shipping", cls: "accent" }
+    : { key: "preview", label: "Preview ready", cls: "warn" };
   const isEdit = j.type === "edit";
   const isEnrich = j.type === "enrich";
   const site = (j.payload && j.payload.siteId) || null;
@@ -1107,7 +1132,7 @@ function render() {
     ${j.awaitingApproval && !j.approved ? `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused for your approval${j.verification ? ` — ${j.verification.done} of ${j.verification.total} item(s) done` : ""}</div><div class="bd">${j.verification && j.verification.missed ? `${j.verification.missed} requested item(s) could not be found in the changes — listed above.` : "The change is written and the pull request is open — it merges only once you approve."}</div></div></div>` : ""}
     ${j.status === "paused" ? pausedBanner(j) : ""}
     ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div><div class="bd brieftext">${esc(j.error || "")}</div></div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
-    ${j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.type === "product-migrate" ? (j.status === "done" && j.products ? productBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
+    ${j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.type === "product-migrate" ? (j.status === "done" && j.products ? productBanner(j) : "") : j.type === "restyle" ? (j.status === "done" ? restyleShipBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
 
     ${j.type === "blog-migrate" && j.blog ? blogKpis(j) : j.type === "product-migrate" ? (j.products ? productKpis(j) : "") : kpiStrip(j)}
 
