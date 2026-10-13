@@ -262,21 +262,39 @@ t("v3: the plans come right after the banner - the intro section moves below the
   assert.deepStrictEqual(doc.elements.map((e) => e.id), ["banner", "plans", "intro", "cta"]);
   assert.strictEqual(NP.orderPlansFirst(doc, 3), false, "already in place");
 });
-t("v3: two 40% cards become three -> 26.67% on computers; tablet and phone widths untouched", async () => {
+t("v3: every plan in one row on computers - three 40% boxes (prodteam run 3) become 30.99%; tablet and phone untouched", async () => {
   const card = (i) => ({ id: `c${i}`, elType: "container", settings: { width: { unit: "%", size: 40 }, width_tablet: { unit: "%", size: 45 }, width_mobile: "" },
     elements: [{ id: `w${i}`, elType: "widget", widgetType: "flip-box", elements: [] }] });
-  const doc = { elements: [{ id: "r", elType: "container", settings: { flex_wrap: "wrap" }, elements: [card(1), card(2)] }] };
-  NP.fitCards(doc, 3);
-  const cards = doc.elements[0].elements;
-  assert.strictEqual(cards.length, 3);
-  for (const c of cards) {
-    assert.deepStrictEqual(c.settings.width, { unit: "%", size: 26.67 });
+  // The count did not change: the site's own row already had three cards, built to wrap.
+  const doc = { elements: [{ id: "r", elType: "container", settings: { flex_wrap: "wrap", flex_gap: { unit: "px", size: 40, column: "40", row: "40" } }, elements: [card(1), card(2), card(3)] }] };
+  assert.strictEqual(NP.fitCards(doc, 3).from, 3);
+  assert.deepStrictEqual(NP.fitDesktopRow(doc, 3), { row: "r", size: 30.99 });
+  for (const c of doc.elements[0].elements) {
+    assert.deepStrictEqual(c.settings.width, { unit: "%", size: 30.99 });
     assert.deepStrictEqual(c.settings.width_tablet, { unit: "%", size: 45 });
     assert.strictEqual(c.settings.width_mobile, "");
   }
-  const same = { elements: [{ id: "r", elType: "container", elements: [card(1), card(2), card(3)] }] };
-  NP.fitCards(same, 3);
-  assert.deepStrictEqual(same.elements[0].elements[0].settings.width, { unit: "%", size: 40 }, "count unchanged -> width unchanged");
+  assert.strictEqual(NP.fitDesktopRow(doc, 3), null, "already one row -> left alone");
+  // Two cards made three in code, default 20 px gap.
+  const two = { elements: [{ id: "r", elType: "container", settings: { flex_wrap: "wrap" }, elements: [card(1), card(2)] }] };
+  NP.fitCards(two, 3);
+  assert.deepStrictEqual(NP.fitDesktopRow(two, 3), { row: "r", size: 32.16 });
+  // Cards with no % width (px, or none) are the site's design: left alone.
+  const px = { elements: [{ id: "r", elType: "container", settings: {}, elements: [1, 2, 3].map((i) => ({ ...card(i), settings: { width: { unit: "px", size: 500 } } })) }] };
+  assert.strictEqual(NP.fitDesktopRow(px, 3), null);
+});
+t("v3: a page that starts with a picture-and-words section gets the plans above it (prodteam run 3)", async () => {
+  const card = (i) => ({ id: `c${i}`, elType: "container", settings: {}, elements: [{ id: `h${i}`, elType: "widget", widgetType: "heading", settings: {}, elements: [] }] });
+  const doc = { elements: [{ id: "intro", elType: "container", elements: [{ id: "col", elType: "container", elements: [{ id: "img", elType: "widget", widgetType: "image", elements: [] }] }, { id: "btn", elType: "widget", widgetType: "button", elements: [] }] },
+    { id: "plans", elType: "container", elements: [1, 2, 3].map(card) }, { id: "cta", elType: "container", elements: [] }] };
+  assert.strictEqual(NP.orderPlansFirst(doc, 3), true);
+  assert.deepStrictEqual(doc.elements.map((e) => e.id), ["plans", "intro", "cta"]);
+  assert.strictEqual(NP.orderPlansFirst(doc, 3), false, "already first");
+});
+t("v3: the TED reply shows the new page's screen check, also when it is done", async () => {
+  const html = R.outcomeComment({ items: [{ n: 1, action: "do", title: "Create Membership Plans page", pages: [], newPageUrl: "https://g/m/",
+    result: { status: "done", how: "page source + screen check", note: "New page published: https://g/m/ Screen check: no problems on phones, tablets or computers." } }] }, { businessName: "Glow", jobId: "edit-1" });
+  assert.ok(/new page: <a href="https:\/\/g\/m\/">https:\/\/g\/m\/<\/a> - Screen check: no problems on phones, tablets or computers\./.test(html), html);
 });
 t("v3: the all-plans note is a line of its own; plan lines and instructions are not", async () => {
   const np = { title: "Membership Plans", content: PRODTEAM_CONTENT + "\nPlease do not add it to the menu.", keyTerms: ["Basic", "Advanced", "Pro"] };

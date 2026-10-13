@@ -313,7 +313,11 @@ function applyImages(doc, text, root, file) {
  * the ::images view offers them as new:<n>. Outside resources/, so never committed.
  * @param photos [{ n, path, mime, what }]
  */
-async function stageIncoming(root, photos, sharp) {
+// `encode` (the pre-release image SOP: .webp, 150 KB, 2560 px, server.js
+// encodeImageForSop) takes over from webReady when given: a photo attached to a
+// TED request went up at up to ~1.5 MB, ten times the limit the pre-release
+// image check then reported on the same site (user, 2026-10-13).
+async function stageIncoming(root, photos, sharp, encode) {
   const dir = path.join(root, INCOMING);
   fs.rmSync(dir, { recursive: true, force: true });
   if (!photos || !photos.length) return [];
@@ -323,12 +327,16 @@ async function stageIncoming(root, photos, sharp) {
     try {
       const raw = fs.readFileSync(p.path);
       const ext = (String(p.mime || "").split("/")[1] || path.extname(p.path).slice(1) || "png").replace("jpeg", "jpg").replace("svg+xml", "svg");
-      const web = await webReady(raw, ext, sharp);
+      // An SVG or an animation keeps the old path: re-encoding either to a still
+      // .webp would change what it is.
+      const sop = encode && ext !== "svg" ? await encode(raw).catch(() => null) : null;
+      const web = sop && sop.buf ? { bytes: sop.buf, ext: "webp" } : await webReady(raw, ext, sharp);
       const file = `new-${p.n}.${web.ext}`;
       fs.writeFileSync(path.join(dir, file), web.bytes);
       let width = null, height = null;
       if (sharp) { const meta = await sharp(web.bytes).metadata().catch(() => ({})); width = meta.width || null; height = meta.height || null; }
-      manifest.push({ n: p.n, file, what: String(p.what || "photo").slice(0, 120), width, height });
+      manifest.push({ n: p.n, file, what: String(p.what || "photo").slice(0, 120), width, height, kb: Math.round(web.bytes.length / 1024),
+        ...(sop && sop.buf ? { optimised: true, over: !!sop.over, fromKb: Math.round(raw.length / 1024) } : {}) });
     } catch (e) { manifest.push({ n: p.n, file: null, what: `could not be prepared: ${e.message}` }); }
   }
   const usable = manifest.filter((m) => m.file);

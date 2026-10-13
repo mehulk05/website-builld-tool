@@ -6918,7 +6918,7 @@ function tedSayNoSite(taskId, clientName, assignee, reason) {
     const html = [
       `<p><strong>Growth99 Studio cannot start this task</strong>${who ? " " + TED_REPORT.mentionHtml(who) : ""}</p>`,
       `<p>It could not work out which website "${esc(clientName)}" is: ${esc(reason)}.</p>`,
-      `<p>Check the client's <strong>GitHub site URL</strong> and <strong>Beta site URL</strong> in TED, then add a comment here to start it again.</p>`,
+      `<p>Check the client's <strong>GitHub site URL</strong> and <strong>Beta site URL</strong> in TED, then create a new sub-task with the same request (Assign to AI ticked) to start it again - comments and edits on this one do not restart it.</p>`,
       `<p>[automated: Growth99 Studio]</p>`,
     ].join("");
     const key = `ted-nosite:${taskId}:${crypto.createHash("sha1").update(String(reason)).digest("hex").slice(0, 10)}`;
@@ -14499,7 +14499,13 @@ async function runEditJob(job) {
             const d = (checklist.photos || []).find((p) => p.n === n);
             return m && m.path ? { n, path: m.path, mime: m.contentType, what: d && d.what } : null;
           }).filter(Boolean);
-          job.photosStaged = await IMAGES.stageIncoming(tmp, photos, imageCodec());
+          // To the image SOP (.webp, 150 KB, 2560 px), as the pre-release image
+          // check measures it - not merely "web-ready" at ~1.5 MB.
+          job.photosStaged = await IMAGES.stageIncoming(tmp, photos, imageCodec(), encodeImageForSop);
+          for (const it of checklist.items) {
+            const mine = (it.publish || []).map((n) => job.photosStaged.find((m) => m.n === n)).filter((m) => m && m.file);
+            if (mine.length) it.photosPrepared = mine;
+          }
         }
         tedItems = checklist.items.filter((i) => i.action === "do" && !i.result);
         for (const it of tedItems) for (const rel of it.files || []) tedExtra.add(rel);

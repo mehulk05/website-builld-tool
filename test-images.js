@@ -127,6 +127,41 @@ t("stageIncoming refuses what it cannot prepare, and leaves nothing to commit", 
   assert.ok(!IMG.INCOMING.startsWith("resources"));
 });
 
+// The image SOP as server.js holds it (server.js starts the app when required).
+function sopEncoder(sharp) {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const pick = (re) => (src.match(re) || [])[0];
+  const code = [pick(/const IMG_LIMIT_KB = [^\n]*/), pick(/const IMG_FIX_MAX_PX = [^\n]*/), pick(/const IMG_FIX_SIDES = [^\n]*/), pick(/const IMG_FIX_QUALITY = [^\n]*/),
+    pick(/async function encodeImageForSop\([\s\S]*?\n}\r?\n/)].join("\n");
+  return new Function("imageCodec", `${code}\nreturn encodeImageForSop;`)(() => sharp);
+}
+t("an attached photo goes up within the image SOP: .webp, 150 KB, 2560 px at most", async () => {
+  let sharp;
+  try { sharp = require("sharp"); } catch (e) { return; }   // no encoder on this checkout
+  const root = site();
+  // A noisy 3600 x 2400 photo: several MB as a JPEG, far over the SOP.
+  const w = 3600, h = 2400, px = Buffer.alloc(w * h * 3);
+  for (let i = 0; i < px.length; i++) px[i] = (i * 2654435761) >>> 24;
+  await sharp(px, { raw: { width: w, height: h, channels: 3 } }).jpeg({ quality: 95 }).toFile(path.join(root, "incoming/big.jpg"));
+  const fromKb = Math.round(fs.statSync(path.join(root, "incoming/big.jpg")).size / 1024);
+  const m = await IMG.stageIncoming(root, [{ n: 1, path: path.join(root, "incoming/big.jpg"), mime: "image/jpeg", what: "clinic lobby" }], sharp, sopEncoder(sharp));
+  assert.strictEqual(m[0].file, "new-1.webp");
+  assert.strictEqual(m[0].optimised, true);
+  assert.strictEqual(m[0].fromKb, fromKb);
+  assert.ok(m[0].kb <= 150 || m[0].over, JSON.stringify(m[0]));
+  assert.ok(Math.max(m[0].width, m[0].height) <= 2560, JSON.stringify(m[0]));
+  // And the TED reply says so on the item that used it.
+  const R = require("./lib/ted/report");
+  const html = R.outcomeComment({ items: [{ n: 1, action: "do", title: "Use the attached photo", pages: ["/about/"], imaged: [{ to: "lobby.webp" }], photosPrepared: m, result: { status: "done" } }] }, { jobId: "edit-1", businessName: "Glow" });
+  assert.match(html, new RegExp(`attached photo 1 optimised: ${fromKb} KB to ${m[0].kb} KB \\.webp`));
+});
+t("an SVG, or no SOP encoder, keeps the plain web-ready path", async () => {
+  const root = site();
+  const m = await IMG.stageIncoming(root, [{ n: 3, path: path.join(root, "incoming/headshot.png"), mime: "image/png" }], null, async () => { throw new Error("encoder down"); });
+  assert.strictEqual(m[0].file, "new-3.png");
+  assert.strictEqual(m[0].optimised, undefined);
+});
+
 t("understanding: only attached images an item publishes, within what was attached, are photos", () => {
   const U = require("./lib/ted/understand");
   const c = U.normalize({
