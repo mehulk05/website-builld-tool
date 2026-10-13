@@ -313,6 +313,64 @@ function results() {
     + `<p class="foot">Pages are read from the live site's sitemap and the beta site's own WordPress pages. Claude decides what each URL is and which beta page covers it; the counts are worked out from those rows. Only pages that are not started can be ticked — the build writes them in the beta site's current design from the live pages' content.</p>`;
 }
 
+// ---------- theme: pages in the old design, and the migration that moves them ----------
+// After a Regenerate only the pages someone picked are in the new design. This says how many are
+// still in the old one, offers to migrate them (a person decides: the design may not be liked yet),
+// and shows the migration's batches and waves while it runs (lib/theme-migration).
+let THEME = null;
+const TM_LABEL = { pending: "waiting", running: "building", checked: "built · not shipped yet", shipping: "shipping", shipped: "on the beta site",
+  kept_old: "kept the old design", failed: "failed" };
+function themeBanner() {
+  if (!THEME || !THEME.design) return "";
+  const nNew = THEME.inTheme.length, nOld = THEME.oldTheme.length;
+  const m = THEME.migration && THEME.migration.designJobId === THEME.design.jobId ? THEME.migration : null;
+  const c = (m && m.counts) || {};
+  if (m && ["running", "paused"].includes(m.status)) {
+    const done = c.shipped || 0, built = (c.checked || 0) + (c.shipping || 0);
+    const bad = m.pages.filter((p) => ["kept_old", "failed"].includes(p.status));
+    const paused = m.status === "paused";
+    const why = paused ? (m.pauseReason === "claude_limit" ? `Paused: Claude's limit${m.resumeAt ? ` · resumes by itself ${esc(relTime(m.resumeAt))}` : ""}`
+      : m.pauseReason === "ship_failed" ? "Paused: two ships in a row failed" : "Paused") : "";
+    return `<div class="banner ${paused ? "bn-amber" : "bn-run"} tm">${paused ? "" : '<span class="spin"></span>'}
+      <span class="grow"><b>${paused ? why : "Migrating to the new theme"}</b> · ${done} of ${m.total} on the beta site · ${built} built, not shipped yet · ${(c.pending || 0) + (c.running || 0)} to build${m.wavesShipped ? ` · ${m.wavesShipped} wave${m.wavesShipped === 1 ? "" : "s"} shipped` : ""}
+        ${m.pauseMessage && paused ? `<br><small>${esc(m.pauseMessage)}</small>` : ""}
+        ${bad.length ? `<br><small>${bad.length} page${bad.length === 1 ? "" : "s"} kept the old design: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || TM_LABEL[p.status])})`).join(" · ")}</small>` : ""}
+        <span class="tmbar"><i style="width:${m.total ? Math.round(done / m.total * 100) : 0}%"></i><i class="b" style="width:${m.total ? Math.round(built / m.total * 100) : 0}%"></i></span></span>
+      ${paused ? `<button class="btn2 sm" data-tm="resume">Resume</button>` : `<button class="btn2 sm" data-tm="pause">Pause</button>`}
+      ${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
+      <button class="btn2 sm" data-tm="cancel">Cancel</button></div>`;
+  }
+  if (!nOld) return `<div class="banner bn-green tm"><span class="grow"><b>Every page is in the new theme</b> · ${nNew} page${nNew === 1 ? "" : "s"}</span></div>`;
+  if (!nNew) return "";
+  const bad = m && m.status === "done" ? m.pages.filter((p) => ["kept_old", "failed"].includes(p.status)) : [];
+  return `<div class="banner bn-amber tm"><span class="grow"><b>${nOld} page${nOld === 1 ? " is" : "s are"} still in the old theme</b> · ${nNew} in the new theme.
+      Migrate them all to the new theme? They are rebuilt in batches in the background and shipped to the beta site in waves of 10;
+      every word stays.${bad.length ? `<br><small>The last migration kept the old design on: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || "")})`).join(" · ")}</small>` : ""}</span>
+    ${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
+    <button class="btn2 sm dark" data-tm="start">Migrate all ${nOld}</button></div>`;
+}
+async function loadTheme() {
+  const beta = betaOf();
+  if (!beta) { THEME = null; return; }
+  try { THEME = await getJSON("/api/theme?client=" + encodeURIComponent(beta)); } catch { THEME = null; }
+}
+async function themeAction(act, btn) {
+  const m = THEME && THEME.migration;
+  if (act === "start" && !confirm(`Migrate ${THEME.oldTheme.length} pages to the new theme? This uses Claude in the background for a while.`)) return;
+  if (act === "cancel" && !confirm("Cancel the migration? Pages already on the beta site stay in the new theme.")) return;
+  btn.disabled = true;
+  try {
+    if (act === "start") await postJSON("/api/theme/migrate", { client: betaOf() });
+    else await postJSON(`/api/theme/migration/${m.id}/${act}`, {});
+    toast(act === "start" ? "Migration started" : `Migration: ${act}`);
+  } catch (e) { toast(e.message || "could not " + act, true); }
+  await load();
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tm]");
+  if (b) themeAction(b.dataset.tm, b);
+});
+
 // ---------- render ----------
 function render() {
   // Extras start collapsed until someone opens them.
@@ -323,7 +381,7 @@ function render() {
   else if (isDone()) body = results();
   else body = `<div class="card"><p class="empty">Scan status: ${esc(SCAN.status)}</p></div>`;
   const y = window.scrollY;
-  $("wrap").innerHTML = header() + buildBanner() + body;
+  $("wrap").innerHTML = header() + buildBanner() + themeBanner() + body;
   for (const s of document.querySelectorAll(".grp.closed-default")) if (!OPEN_EXTRA.has(s.dataset.g)) s.classList.add("closed");
   window.scrollTo(0, y);
   selbar();
@@ -494,13 +552,14 @@ async function load() {
     if (e.status === 404) SCAN = null;
     else { $("wrap").innerHTML = header() + `<div class="card"><p class="empty">Could not read the scan: ${esc(e.message)}</p></div>`; return; }
   }
-  await loadBuilds();
+  await Promise.all([loadBuilds(), loadTheme()]);
   // Drop ticks that are no longer buildable (a rescan landed).
   const ok = new Set(isDone() ? buildableRows().map((r) => r.path) : []);
   for (const p of [...SEL]) if (!ok.has(p)) SEL.delete(p);
   render();
+  const migrating = THEME && THEME.migration && ["running", "paused"].includes(THEME.migration.status);
   if (isRunning()) POLL = setTimeout(load, 4000);
-  else if (BUILDS.length) POLL = setTimeout(load, 15000);
+  else if (BUILDS.length || migrating) POLL = setTimeout(load, 15000);
 }
 
 ensureAuth().then((ok) => {
