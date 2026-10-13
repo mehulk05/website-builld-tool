@@ -26,20 +26,31 @@ the scope is already decided.
 
 - **`Mode: replica`** — `mockup/` holds the design of ONE page (`The mockup is of the page: …`),
   as HTML or as a Figma export (an image or a PDF — open it and study it closely). Make
-  `out/<anchor>.html` an **exact replica** of that design: the same sections in the same
-  order, the same layout of each section, the same components, spacing, colours, fonts,
-  shapes, header and footer. Only the words change — they come from `site/<anchor>.html`,
-  placed where the mockup has text of the same role (heading where it has a heading, button
-  label where it has a button). For an image mockup, measure what you see: colours by eye
-  into hex, fonts by their look (name the closest Google Font), sizes in proportion to the
-  frame. In `out/DESIGN.md`, describe this design as the theme every other selected page
-  follows.
+  `out/<anchor>.html` an **exact copy** of that page — the client approved it as it is:
+  - **The body is the mockup's, unchanged**: every section between the header and the footer,
+    in the same order, with the same words (headings, paragraphs, labels, numbers, badges,
+    stars, "Learn more →"), the same images (same `src` and `alt`), the same links, layout,
+    spacing, colours, fonts and CSS. Do not add, drop, reword or move anything, and take
+    nothing from `site/<anchor>.html` into the body. For an HTML mockup, copy its markup and
+    CSS; for an image or PDF mockup, rebuild what you see and transcribe its text word for word
+    (colours by eye into hex, fonts by their look — name the closest Google Font).
+  - **Only the header and the footer are the site's**: keep the mockup's header and footer
+    design, but their menu items, links, logo, phone and footer text come from
+    `site/<anchor>.html` (the site's own menu, so every page shares it).
+  - A program compares the visible words of the mockup's body with yours; a difference sends
+    the page back to you with the words it found.
+  In `out/DESIGN.md`, describe this design as the theme every other selected page follows.
+  When `REQUEST.md` has an `## Exact copies` list, `mockup/` holds several page designs, one
+  per listed page; the anchor's is named in `REQUEST.md` (`The mockup of the anchor page is …`).
+  Read them all, so `out/DESIGN.md` covers every section pattern they use.
 - **`Mode: brand`** — `mockup/` holds a brand guideline (PDF, image, HTML or a Markdown file), not a page.
   Recreate the design from it: its colours, typefaces, logo use, imagery style, tone and any
   components it shows. You design the layout of each page anew in that brand — a new design,
   not the old page recoloured. `out/DESIGN.md` is the brand turned into a web design system.
 
-In both modes the rules below still hold: every word, link and photo of the page stays.
+In both modes the rules below still hold — every word, link and photo of the page stays —
+except for an exact copy (`Mode: replica` anchor, or a page under `## Exact copies`): its body
+is the mockup's, word for word, as said above.
 
 ## 1. Write `out/DESIGN.md`
 
@@ -77,7 +88,10 @@ With a mockup there is no scope: a new mockup is a new design for every page, so
 (Skip this step when `out/SCOPE.json` lists pages and `home` is not one of them — then the
 home page must not change.)
 
-Take `site/home.html` and rebuild its look in the mockup's design. Rules:
+For an exact copy (`Mode: replica`), follow Mode above instead: the body is the mockup's,
+word for word, and only the header and footer carry the site's menu and footer content.
+
+Otherwise take `site/home.html` and rebuild its look in the mockup's design. Rules:
 
 - **Every word stays.** Headings, paragraphs, button labels, nav labels, footer text,
   form labels — same words, same order, same spelling and punctuation. Do not add a word,

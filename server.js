@@ -10117,7 +10117,7 @@ function tedDesignStepCallback(job) {
   try {
     const u = new URL(ted.callbackUrl);
     if (u.origin !== new URL(TED_BASE).origin) return;
-    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status }));
+    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status, detail: s.detail || "" }));
     tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: "running", jobId: job.draftId, steps }) })
       .catch(() => { /* a dropped step update is cosmetic — the final callback still lands */ });
@@ -10132,7 +10132,7 @@ async function tedDesignCallback(ted, job, outcome) {
     if (new URL(ted.callbackUrl).origin !== new URL(TED_BASE).origin) throw new Error("callback is not on TED");
     const preview = outcome.previewUrl ? G99_TOOL_PUBLIC_URL + outcome.previewUrl : undefined;
     const u = new URL(ted.callbackUrl);
-    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status }));
+    const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status, detail: s.detail || "" }));
     await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: outcome.status, jobId: job.draftId, previewUrl: preview,
         pages: outcome.pages, brandGuide: outcome.brandGuide || null, steps, message: outcome.message || "" }) });
@@ -10169,6 +10169,34 @@ async function tedShipCallback(ted, job) {
   } catch (e) { console.warn(`design-agent: TED ship callback for ${job.draftId} failed:`, e.message); }
 }
 
+/**
+ * Exact copies whose native Elementor document lost words of the page body (header/footer aside):
+ * their document is dropped, so the push ships that page's html widgets — the copy, unchanged.
+ * Words are counted, not ordered: widgets may hold a section's text in another order.
+ */
+function exactCopiesLostWords(siteDir, list) {
+  if (!list.length) return [];
+  const DA = require("./lib/design-agent");
+  let stored = {};
+  try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { return []; }
+  const lost = [];
+  for (const pg of list) {
+    const s = stored[pg.slug];
+    if (!s || !s.doc) continue;
+    const strings = [];
+    (function walk(o) { if (typeof o === "string") strings.push(o); else if (o && typeof o === "object") Object.values(o).forEach(walk); })(s.doc);
+    const have = new Map();
+    for (const w of DA.wordsOf(strings.join(" "))) have.set(w, (have.get(w) || 0) + 1);
+    const missing = [];
+    for (const w of DA.wordsOf(DA.bodyOf(fs.readFileSync(path.join(siteDir, pg.file), "utf8")))) {
+      if (have.get(w)) have.set(w, have.get(w) - 1); else missing.push(w);
+    }
+    if (missing.length) { delete stored[pg.slug]; lost.push({ slug: pg.slug, missing }); }
+  }
+  if (lost.length) fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(stored));
+  return lost;
+}
+
 async function runRestyleShip(job) {
   const P = job.payload;
   const STEP = 0;
@@ -10189,6 +10217,15 @@ async function runRestyleShip(job) {
       pages.push({ file, slug: pg.slug, title });
     }
     if (!pages.length) throw new Error("no restyled page could be read back");
+    // Native Elementor widgets, as the main build ships (convertSiteToElementor): the Claude agent
+    // converts each page; a page it cannot convert keeps its html-widget version.
+    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
+    catch (e) { console.warn(`[restyle-ship ${job.draftId}] Elementor conversion skipped: ${e.message}`); }
+    // An exact copy must keep every word of its mockup through the conversion: a page whose native
+    // document lost words ships as html widgets instead (still the copy, exactly).
+    const exact = new Set([...((src.payload.copies || []).map((c) => String(c.slug))), ...(src.payload.replicaOf ? [String(src.payload.replicaOf)] : [])]);
+    const lost = exactCopiesLostWords(siteDir, pages.filter((pg) => exact.has(pg.slug)));
+    if (lost.length) console.warn(`[restyle-ship ${job.draftId}] kept as html widgets, words lost in conversion: ${lost.map((l) => `${l.slug} (${l.missing.slice(0, 6).join(" ")})`).join("; ")}`);
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const push = await localApi("/api/push-wordpress", {
       format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, pages, pagesOnly: true,
@@ -29562,6 +29599,9 @@ const server = http.createServer(async (req, res) => {
         const zip = (work.attachments || []).find((a) => /\.zip$/i.test(a.filename || "") || /zip/i.test(a.contentType || ""));
         // TED's onboarding-flow Regenerate may send one HTML page or a Figma export (image / PDF) instead.
         const file = zip ? null : (work.attachments || []).find((a) => /\.(html?|png|jpe?g|webp|pdf|md)$/i.test(a.filename || ""));
+        // Several exact copies (TED Regenerate): every design file goes, each copied page names its own.
+        const copies = !zip && Array.isArray(work.copies) ? work.copies.filter((c) => c && c.slug && c.filename) : [];
+        const designFiles = copies.length ? (work.attachments || []).filter((a) => /\.(html?|png|jpe?g|webp|pdf|md)$/i.test(a.filename || "")) : [];
         const mode = work.mode === "replica" || work.mode === "brand" ? work.mode : null;
         const pagesWanted = Array.isArray(work.pages) ? work.pages.map(String).filter(Boolean) : null;
         if (mode && !(zip || file)) return json(res, 409, { error: `request ${requestId} is a ${mode} regenerate without a design file` });
@@ -29576,7 +29616,9 @@ const server = http.createServer(async (req, res) => {
           clientKey: HISTORY_DB.clientKey(betaUrl), betaUrl, repo: site.githubRepo || "",
           businessName: work.clientName || site.businessName, source: "ted",
           mockupZipBase64: zip ? zip.base64 : "", instruction: work.instruction || "", requestedBy: work.requestedBy || "TED",
-          mockupFile: file ? { name: file.filename, base64: file.base64 } : undefined,
+          mockupFile: file && !designFiles.length ? { name: file.filename, base64: file.base64 } : undefined,
+          mockupFiles: designFiles.length ? designFiles.map((a) => ({ name: a.filename, base64: a.base64 })) : undefined,
+          copies: copies.length ? copies.map((c) => ({ slug: String(c.slug), file: String(c.filename) })) : undefined,
           mode: mode || undefined, pages: pagesWanted && pagesWanted.length ? pagesWanted : undefined,
           replicaOf: mode === "replica" && work.replicaOf ? String(work.replicaOf) : undefined,
           ted: { requestId, taskId: work.taskId, callbackUrl: work.callbackUrl },
