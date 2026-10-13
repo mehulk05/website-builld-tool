@@ -7083,7 +7083,7 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
     // reply path keys off that. The subtask id is what makes the outcome
     // comment land back where the request was made.
     source: "ted-subtask", requestedBy: r.task.reporterName || "TED",
-    tedSubtaskId: String(taskId), tedClientId: r.site.tedClientId || "", liveUrl: r.site.liveUrl || "",
+    tedSubtaskId: String(taskId), liveUrl: r.site.liveUrl || "",
     // For the checklist run: the title the sender gave, who to tag when a
     // person is needed, and every URL in the request.
     tedTaskTitle: r.task.title || "", tedAssignee: r.task.assignedToName || "", tedLinks: r.links || [],
@@ -7412,17 +7412,17 @@ async function tedOutcomeShot(job) {
 // TED runs back on the one-pass reading every other channel uses.
 const TED_CHECKLIST = !/^(0|off|false|no)$/i.test(process.env.TED_CHECKLIST || "on");
 const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "kimi-k3:cloud";
+// Kimi K3 by default: the same model that read the request (and its
+// screenshots) plans and writes the change. GLM 5.3 is text-only, and on
+// edit-1790254968514 it failed the planning step, which fell back to a Gemini
+// that answered 503, and a one-line menu change was reported "not done".
 const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "kimi-k3:cloud";
-// Temporary client-scoped trial. A deploy of this commit activates DeepSeek for Beauty Co.
-const TED_TRIAL_CLIENT_ID = "2264";
-const TED_TRIAL_MODEL = "deepseek-v4.1-flash:cloud";
-const tedModelFor = (clientId, defaultModel) => AI_ROUTE.tedTrialModel(clientId, defaultModel,
-  { trialClientId: TED_TRIAL_CLIENT_ID, trialModel: TED_TRIAL_MODEL, isOllama: isOllamaModel });
 // A request like "on every service page, both locations" is dozens of pages.
 // Each is a model rewrite, so an item is capped, and the cap is said out loud.
 const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
-// Models that can be sent a picture. The checklist also puts screenshots into words.
-const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini|deepseek-v4\.1-flash/i;
+// Models that can be sent a picture. The editing model is text-only by
+// default; the checklist has already put what each screenshot shows into words.
+const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini/i;
 // Page photographs for the outcome comment, held in memory only — they are
 // megabytes, and a job record is written to disk and to the database.
 const TED_SHOTS = new Map();
@@ -7500,14 +7500,14 @@ async function tedPostHtml(taskId, html, eventKey) {
 
 // The checklist for one request. The page list comes from the live site
 // (what the sender was looking at), or the repository when the site says nothing.
-async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links, model = TED_UNDERSTAND_MODEL }) {
+async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links }) {
   let pages = await TED_INV.fromLiveSite(liveUrl).catch(() => []);
   if (!pages.length && root) pages = TED_INV.fromRepo(root);
   const images = (refImages || []).map((im) => {
     try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path) }; } catch (e) { return null; }
   }).filter(Boolean);
-  let usedModel = model;
-  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: model,
+  let usedModel = TED_UNDERSTAND_MODEL;
+  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL,
     onFallback: (m, why) => { usedModel = `gemini (${m} failed: ${String(why).slice(0, 80)})`; } });
   const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl }, call);
   checklist.model = usedModel;
@@ -7796,7 +7796,7 @@ async function tedVisualCheck(job) {
     }).filter(Boolean);
     return { url: sh.url, items: its, slices: sh.slices, refs: r, device: sh.device, width: sh.width };
   });
-  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: tedModelFor(P.tedClientId, TED_UNDERSTAND_MODEL) });
+  const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL });
   const verdicts = await TED_VISUAL.judge(pagesToJudge, call, TED_UNDERSTAND.parseJsonLoose);
   for (const it of items) {
     const v = verdicts.get(it.n);
@@ -14558,8 +14558,7 @@ async function runEditJob(job) {
     // A TED sub-task is understood first and worked from a checklist. A work
     // order handed in by the caller (a content review) already IS one.
     const tedChecklistRun = P.source === "ted-subtask" && TED_CHECKLIST && !P.workOrder;
-    const tedEditModel = tedChecklistRun ? tedModelFor(P.tedClientId, TED_EDIT_MODEL) : TED_EDIT_MODEL;
-    job.aiModel = AI_ROUTE.editModelFor(P, { isOllama: isOllamaModel, tedEditModel, tedChecklistRun });
+    job.aiModel = AI_ROUTE.editModelFor(P, { isOllama: isOllamaModel, tedEditModel: TED_EDIT_MODEL, tedChecklistRun });
     const ai = {
       aiModel: job.aiModel,
       // Content Agent changes: Claude, then our own model (Ollama), and Gemini only when both fail.
@@ -14649,12 +14648,11 @@ async function runEditJob(job) {
       if (report) tedPostOutcome(job, { ok: true, detail: why });
     };
     if (tedChecklistRun) {
-      jobStep(job, 1, "running", `Reading the request and ${(P.refImages || []).length} screenshot(s)… (${tedModelFor(P.tedClientId, TED_UNDERSTAND_MODEL)})`);
+      jobStep(job, 1, "running", `Reading the request and ${(P.refImages || []).length} screenshot(s)… (${TED_UNDERSTAND_MODEL})`);
       try {
         const { checklist, pages } = await tedUnderstand({
           title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl,
           root: tmp, businessName: P.businessName, links: P.tedLinks,
-          model: tedModelFor(P.tedClientId, TED_UNDERSTAND_MODEL),
         });
         if (gitops) HEAD_VERIFICATION.promoteTedItems(P.prompt, checklist.items);
         for (const it of checklist.items) {
