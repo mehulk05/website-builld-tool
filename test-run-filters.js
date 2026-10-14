@@ -62,4 +62,22 @@ test("SQL conditions: content takes Content Agent edits, revision excludes them,
   assert.ok(/NOT \(type = ANY/.test(DB.runFilterConds(p3, { category: "other", knownTypes: ["build"] })[0]));
 });
 
+test("Pre-release and Onboarding QA are their own tabs, off Revisions (2026-10-14)", () => {
+  assert.deepStrictEqual(RF.categoryFilter("pre-release", CATEGORY_OF).types.sort(), ["perform-pr", "pre-release", "pre-release-videos"]);
+  assert.deepStrictEqual(RF.categoryFilter("onboarding-qa", CATEGORY_OF).types, ["onboarding-qa"]);
+  const rev = RF.categoryFilter("revision", CATEGORY_OF).types;
+  for (const t of ["perform-pr", "pre-release", "onboarding-qa"]) assert.ok(!rev.includes(t), t);
+  assert.strictEqual(RF.parseRunFilters(sp("cat=onboarding-qa"), CATEGORY_OF).category, "onboarding-qa");
+  const f = RF.summarizeFacets([
+    { type: "perform-pr", status: "done", n: 3 }, { type: "onboarding-qa", status: "error", n: 1 }, { type: "edit", status: "done", n: 5 },
+  ], categoryOf);
+  assert.strictEqual(f.categories["pre-release"].runs, 3);
+  assert.strictEqual(f.categories["onboarding-qa"].runs, 1);
+  assert.strictEqual(f.categories.revision.runs, 5);
+  // A run stored when it was filed under Revisions takes its tab from its type.
+  const { mergeJobRuns } = require("./lib/history/record");
+  const [old] = mergeJobRuns([{ draftId: "perform-pr-1", type: "perform-pr", category: "revision", createdAt: "2026-10-01T00:00:00Z" }], []);
+  assert.strictEqual(old.category, "pre-release");
+});
+
 console.log(`\n${passed} passed, 0 failed`);

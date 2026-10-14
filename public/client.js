@@ -29,7 +29,10 @@ const CATEGORIES = [
   { id: "other", label: "Other", what: "runs with no category yet", types: [] },
 ];
 
-const inCategory = (j, cat) => (j.category ? j.category === cat.id : cat.types.includes(j.type));
+// Pre-release and Onboarding QA runs have their own tabs on Activity; this screen
+// keeps them under Revisions.
+const AS_REVISION = new Set(["pre-release", "onboarding-qa"]);
+const inCategory = (j, cat) => (j.category ? (AS_REVISION.has(j.category) ? "revision" : j.category) === cat.id : cat.types.includes(j.type));
 const normRepo = (r) => String(r || "").replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "").toLowerCase();
 const urlKey = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
 
