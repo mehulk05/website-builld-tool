@@ -23,6 +23,7 @@ const NEW_PAGE = require("./lib/ted/new-page");
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
 const TED_UNDERSTAND = require("./lib/ted/understand");
+const TED_FOLLOWUP = require("./lib/ted/followup");
 const TED_REPORT = require("./lib/ted/report");
 const TED_VISUAL = require("./lib/ted/visual");
 // Screen wording found through inline tags and entities (TED 86140).
@@ -6771,6 +6772,7 @@ async function tedTaskComments(taskId) {
   const d = await tedFetchJson(`/api/tasks/${taskId}/comments`);
   const arr = Array.isArray(d) ? d : (d.items || d.data || d.list || []);
   return arr.map((c) => ({
+    id: String(c.id || c.commentId || ""),
     // Kept whole as well: a screenshot pasted into a comment lives in its HTML,
     // and the flattened text below throws it away.
     html: String(c.text || c.comment || ""),
@@ -6781,7 +6783,7 @@ async function tedTaskComments(taskId) {
     authorName: c.authorName || "",
     aiGenerated: !!c.aiGenerated,
     createdAt: c.createdAt || "",
-  })).filter((c) => c.text);
+  })).filter((c) => c.text || /<img\b/i.test(c.html));
 }
 
 
@@ -7110,6 +7112,85 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   return { jobId: job.draftId, taskId, businessName: r.site.businessName };
 }
 
+const TED_FOLLOWUP_STARTING = new Set();
+async function tedPreviousPrDiff(run, repo) {
+  const match = String(run.prUrl || "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
+  if (!match || match[1].toLowerCase() !== String(repo || "").toLowerCase()) return "";
+  const token = await ghToken("checks");
+  if (!token) throw new Error("GitHub token unavailable for previous PR context");
+  const response = await fetch(`https://api.github.com/repos/${match[1]}/pulls/${match[2]}/files?per_page=100`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "g99-website-build-tool" },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(`previous PR files could not be read (${response.status})`);
+  const files = await response.json();
+  return (files || []).map((f) => `${f.filename}\n${String(f.patch || "").slice(0, 16000)}`).join("\n\n").slice(0, 32000);
+}
+
+async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
+  if (!commentId) throw tedSkip("comment event has no commentId");
+  if (/^sub_/i.test(String(taskId))) throw tedSkip("comment belongs to a checklist row");
+  const task = await tedFetchJson(`/api/tasks/${taskId}`);
+  if (!task.parentId || (TED_REQUIRE_AI_ASSIGNED && task.aiAssigned !== true)) throw tedSkip("not an AI-assigned revision subtask");
+  const parent = await tedFetchJson(`/api/tasks/${task.parentId}`);
+  if ((parent.automation || {}).templateKey !== TED_PARENT_KEY || isEmailSubtask(task.title)) throw tedSkip("not a manual revision-cycle subtask");
+  const comments = await tedTaskComments(taskId);
+  const comment = TED_FOLLOWUP.selectComment(comments, commentId, TED_AUTOMATION_MARK);
+  if (!comment) throw tedSkip("the comment was posted by the tool");
+  if (comments.some((c) => c.text.includes(TED_AUTOMATION_MARK)
+    && new RegExp(`follow-up comment #${commentId}:`, "i").test(c.text))) {
+    return { dedupe: true, commentId };
+  }
+  const runs = [...JOBS.values()].filter((j) => j.type === "edit" && String((j.payload || {}).tedSubtaskId) === String(taskId));
+  if (HISTORY_DB.enabled()) {
+    const stored = await HISTORY_DB.tedSubtaskRuns(taskId);
+    for (const j of stored) if (!runs.some((x) => x.draftId === j.draftId)) runs.push(j);
+  }
+  if (runs.some((j) => String((j.payload || {}).tedCommentId) === String(commentId))) {
+    return { dedupe: true, jobId: runs.find((j) => String((j.payload || {}).tedCommentId) === String(commentId)).draftId };
+  }
+  const busy = runs.find((j) => j.status === "queued" || j.status === "running");
+  if (busy) {
+    if (!dryRun) await tedPostHtml(taskId, `<p>Follow-up comment #${commentId}: Still working on the previous request. Please add this change again after the result is posted.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-busy:${taskId}:${commentId}`);
+    return { busy: true, jobId: busy.draftId };
+  }
+  const previous = TED_FOLLOWUP.previousRun(runs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))), comment);
+  if (!previous) throw tedSkip("no completed previous revision run before this comment");
+  const clientName = task.clientName && task.clientName !== "[]" ? task.clientName : parent.clientName;
+  const site = await resolveClientSite(clientName, task.hubspotId || parent.hubspotId || "");
+  let context = TED_FOLLOWUP.priorContext(task, previous, comments, comment);
+  context += `\nPREVIOUS PR DIFF (reference only; paths and Elementor IDs help locate elements):\n${await tedPreviousPrDiff(previous, site.githubRepo)}`;
+  const request = await tedRequestFrom(taskId, { title: "", description: comment.html }, []);
+  const latestClarification = comments.filter((c) => String(c.createdAt) < String(comment.createdAt)
+    && String(c.createdAt) > String(previous.finishedAt || previous.createdAt)
+    && c.text.includes("Clarification for follow-up comment #") && c.text.includes(TED_AUTOMATION_MARK))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+  const clarifiedId = latestClarification && (latestClarification.text.match(/Clarification for follow-up comment #(\d+)/) || [])[1];
+  const unresolved = clarifiedId && comments.find((c) => String(c.id) === clarifiedId);
+  const decision = TED_FOLLOWUP.parseDecision(await aiCall([{ text: TED_FOLLOWUP.decisionPrompt(request.instruction, context, unresolved && unresolved.text) }, ...refImageParts(request.media)],
+    { aiModel: TED_UNDERSTAND_MODEL, json: true, temperature: 0.1, maxOutputTokens: 500, timeoutMs: 90000 }));
+  const instruction = decision.clarifies && unresolved
+    ? `Earlier unresolved follow-up: ${unresolved.text}\nNew clarification: ${request.instruction}` : request.instruction;
+  if (decision.action === "ignore") return { ignored: true, reason: "comment has no actionable website revision" };
+  if (decision.action === "question") {
+    if (!dryRun) await tedPostHtml(taskId, `<p>Clarification for follow-up comment #${commentId}: ${String(decision.question).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))}</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-question:${taskId}:${commentId}`);
+    return { question: decision.question };
+  }
+  const target = await resolveEditTarget(site);
+  if (dryRun) return { dryRun: true, commentId, instruction, context, businessName: site.businessName };
+  const job = enqueueEditJob({
+    jobId: `edit-${Date.now()}-${commentId}`, siteId: site.siteId, businessName: site.businessName, githubRepo: site.githubRepo,
+    kind: target.kind, themeSlug: target.themeSlug, themePath: target.themePath, muPath: target.muPath,
+    prompt: instruction, forceApproval: false, source: "ted-subtask", requestedBy: task.reporterName || "TED",
+    tedSubtaskId: String(taskId), tedCommentId: String(commentId), tedFollowupContext: context,
+    liveUrl: site.liveUrl || "", tedTaskTitle: "Follow-up revision", tedAssignee: task.assignedToName || "",
+    tedLinks: request.links || [], refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
+  });
+  if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job);
+  await tedPostHtml(taskId, `<p>Picked up the follow-up request. Studio job: ${job.draftId}. The result will be posted here.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-start:${taskId}:${commentId}`);
+  return { jobId: job.draftId, taskId, businessName: site.businessName };
+}
+
 // Which TED event types have arrived this process, for the log: an event type
 // TED is not subscribed to is simply never seen.
 const TED_WEBHOOK_EVENTS_SEEN = new Set();
@@ -7123,15 +7204,10 @@ function tedWebhookSkip(body) {
   const b = body && typeof body === "object" ? body : {};
   const evt = String(b.event || b.eventType || b.type || "").toUpperCase();
   const d = b.data && typeof b.data === "object" ? b.data : {};
-  // Follow-up comments are not acted on (decided 2 Oct): a revision runs from
-  // the subtask itself — created, or "Assign to AI" ticked — never from a
-  // comment added afterwards. So every TASK_COMMENT_ADDED, including the ones
-  // this tool's own comments produce, is answered here without a TED call.
-  // TED_ACT_ON_COMMENTS=on brings people's comments back; the tool's own
-  // ("AI Agent") are skipped either way.
+  // Human comments are checked against the task and the previous run below.
+  // TED's own AI Agent author can be skipped without a network request.
   if (evt === "TASK_COMMENT_ADDED") {
     if (/^ai[ _-]?agent$/i.test(String(d.commentAuthor || "").trim())) return "a comment the tool itself posted";
-    if (String(process.env.TED_ACT_ON_COMMENTS || "").toLowerCase() !== "on") return "follow-up comments are not acted on";
   }
   // An edit to a subtask arrives as TASK_UPDATED (Mehul's sample, fields under
   // `data`) or as SUBTASK_UPDATED — the name production TED stores for the
@@ -7500,7 +7576,7 @@ async function tedPostHtml(taskId, html, eventKey) {
 
 // The checklist for one request. The page list comes from the live site
 // (what the sender was looking at), or the repository when the site says nothing.
-async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links }) {
+async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links, referenceContext }) {
   let pages = await TED_INV.fromLiveSite(liveUrl).catch(() => []);
   if (!pages.length && root) pages = TED_INV.fromRepo(root);
   const images = (refImages || []).map((im) => {
@@ -7509,7 +7585,7 @@ async function tedUnderstand({ title, text, refImages, liveUrl, root, businessNa
   let usedModel = TED_UNDERSTAND_MODEL;
   const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL,
     onFallback: (m, why) => { usedModel = `gemini (${m} failed: ${String(why).slice(0, 80)})`; } });
-  const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl }, call);
+  const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl, referenceContext }, call);
   checklist.model = usedModel;
   checklist.imageCount = images.length;
   checklist.pageCount = pages.length;
@@ -14677,7 +14753,7 @@ async function runEditJob(job) {
       try {
         const { checklist, pages } = await tedUnderstand({
           title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl,
-          root: tmp, businessName: P.businessName, links: P.tedLinks,
+          root: tmp, businessName: P.businessName, links: P.tedLinks, referenceContext: P.tedFollowupContext,
         });
         if (gitops) HEAD_VERIFICATION.promoteTedItems(P.prompt, checklist.items);
         for (const it of checklist.items) {
@@ -28818,6 +28894,23 @@ const server = http.createServer(async (req, res) => {
       {
         const why = tedWebhookSkip(body);
         if (why) return json(res, 200, { ignored: true, taskId, reason: why });
+      }
+      if (String(body.event || body.eventType || body.type || "").toUpperCase() === "TASK_COMMENT_ADDED") {
+        const commentId = String(dat.commentId || (dat.comment && dat.comment.id) || "").trim();
+        const key = `${taskId}:${commentId}`;
+        if (TED_FOLLOWUP_STARTING.has(key)) return json(res, 202, { dedupe: true, taskId, commentId });
+        TED_FOLLOWUP_STARTING.add(key);
+        try {
+          const out = await startTedCommentRun(taskId, commentId, { dryRun: !!body.dryRun });
+          if (out.ignored) return json(res, 200, { ignored: true, taskId, reason: out.reason });
+          if (out.question) return json(res, 200, { question: out.question, taskId });
+          if (out.dryRun) return json(res, 200, { accepted: true, ...out });
+          return json(res, 202, { ...out, accepted: !out.dedupe && !out.busy, taskId });
+        } catch (e) {
+          if (e && e.ignore) return json(res, 200, { ignored: true, taskId, reason: e.message });
+          console.warn(`ted follow-up ${taskId}/${commentId}:`, e.message);
+          return json(res, 502, { error: `follow-up lookup failed: ${e.message}` });
+        } finally { TED_FOLLOWUP_STARTING.delete(key); }
       }
       // A run already under way for this subtask: its own comments come back here
       // as TASK_COMMENT_ADDED while it works. Answered from memory, not from TED.

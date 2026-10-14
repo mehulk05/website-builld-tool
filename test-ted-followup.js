@@ -1,0 +1,32 @@
+"use strict";
+const assert = require("assert");
+const F = require("./lib/ted/followup");
+const { buildPrompt } = require("./lib/ted/understand");
+
+const mark = "[automated: Growth99 Studio]";
+const comments = [
+  { id: "1", text: "Original note", html: "<p>Original note</p>", createdAt: "2026-10-01T10:00:00Z" },
+  { id: "2", text: `Picked up ${mark}`, aiGenerated: true, createdAt: "2026-10-01T10:01:00Z" },
+  { id: "3", text: "Can we make the heading bold?", html: "<p>Can we make the heading bold?</p>", createdAt: "2026-10-02T10:00:00Z" },
+];
+const old = { draftId: "edit-old", status: "done", createdAt: "2026-10-01T10:01:00Z", prUrl: "https://github.com/G99agency/site/pull/12",
+  payload: { tedSubtaskId: "89578", prompt: "Create the page" }, tedChecklist: { items: [{ title: "Membership heading", pages: ["/membership/"], result: { status: "done" } }] } };
+const newer = { ...old, draftId: "edit-newer", createdAt: "2026-10-03T10:00:00Z" };
+
+assert.strictEqual(F.selectComment(comments, "3", mark).text, "Can we make the heading bold?");
+assert.strictEqual(F.selectComment(comments, "2", mark), null);
+assert.throws(() => F.selectComment(comments, "missing", mark), /not returned/);
+assert.strictEqual(F.previousRun([newer, old], comments[2]).draftId, "edit-old");
+const context = F.priorContext({ description: "<p>Create the page</p>" }, old, comments, comments[2]);
+assert.match(context, /Membership heading/);
+assert.match(context, /\/membership\//);
+assert.doesNotMatch(context, /Picked up/);
+assert.deepStrictEqual(F.parseDecision('{"action":"question","question":"Which heading?"}'), { action: "question", question: "Which heading?", clarifies: false });
+assert.deepStrictEqual(F.parseDecision('```json\n{"action":"ignore","question":""}\n```'), { action: "ignore", question: "", clarifies: false });
+assert.strictEqual(F.parseDecision('{"action":"run","clarifies":true}').clarifies, true);
+assert.throws(() => F.parseDecision('{"action":"question"}'), /empty/);
+const prompt = buildPrompt({ title: "Follow-up revision", text: comments[2].text, imageCount: 0, inventory: "/membership/", referenceContext: context });
+assert.match(prompt, /EARLIER TASK AND RUN \(reference only/);
+assert.match(prompt, /Can we make the heading bold/);
+assert.match(F.decisionPrompt(comments[2].text, context), /No @AI Agent tag is required/);
+console.log("TED follow-up tests passed");
