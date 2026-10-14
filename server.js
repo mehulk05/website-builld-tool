@@ -6874,7 +6874,7 @@ function refImageParts(refImages) {
 // between them wrapped in spans and inline styles. Title, description and each
 // person's comment are parsed as one document so the numbering runs straight
 // through; files attached to the task come after, numbered on.
-async function tedRequestFrom(taskId, task, peopleComments) {
+async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia = true } = {}) {
   const plain = (v) => String(v || "").replace(/[<>&]/g, "");
   const html = [
     task.title ? `<p>${plain(task.title)}</p>` : "",
@@ -6904,7 +6904,7 @@ async function tedRequestFrom(taskId, task, peopleComments) {
   }
   let text = req.text;
   const inline = req.images.length + req.imageUrls.length;
-  const attached = await tedTaskMedia(taskId);
+  const attached = includeTaskMedia ? await tedTaskMedia(taskId) : [];
   attached.forEach((a, i) => media.push({ ...a, n: inline + i + 1 }));
   if (attached.length) {
     text += "\n\nFiles attached to the task: " + attached.map((a, i) => `[Screenshot ${inline + i + 1}] ${a.filename || ""}`.trim()).join(", ");
@@ -7160,7 +7160,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   const site = await resolveClientSite(clientName, task.hubspotId || parent.hubspotId || "");
   let context = TED_FOLLOWUP.priorContext(task, previous, comments, comment);
   context += `\nPREVIOUS PR DIFF (reference only; paths and Elementor IDs help locate elements):\n${await tedPreviousPrDiff(previous, site.githubRepo)}`;
-  const request = await tedRequestFrom(taskId, { title: "", description: comment.html }, []);
+  const request = await tedRequestFrom(taskId, { title: "", description: comment.html }, [], { includeTaskMedia: false });
   const latestClarification = comments.filter((c) => String(c.createdAt) < String(comment.createdAt)
     && String(c.createdAt) > String(previous.finishedAt || previous.createdAt)
     && c.text.includes("Clarification for follow-up comment #") && c.text.includes(TED_AUTOMATION_MARK))
