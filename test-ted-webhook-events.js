@@ -29,6 +29,9 @@ const commentAdded = {
     status: "To Do", commentId: "6692", commentAuthor: "Priya OS", clientId: "1534", clientName: client.clientName },
   client, target: null, targetTemplateKey: "",
 };
+const beautyComment = { ...commentAdded,
+  data: { ...commentAdded.data, id: "88350", parentTaskId: "62711", clientId: "2264", clientName: "Beauty Co" },
+  client: { clientId: "2264", clientName: "Beauty Co" } };
 const updated = (fields, aiAssigned = true) => ({
   event: "TASK_UPDATED",
   data: { id: "62111", templateKey: "beta_site.revision_cycle", aiAssigned, changedFields: fields, title: "Live site changes",
@@ -78,18 +81,11 @@ const post = async (body) => {
   await t("a title or status edit is not", () => assert.match(S.tedWebhookSkip(updated(["title", "status"])), /only title, status changed/));
   // Mehul's TASK_COMMENT_ADDED sample (2 Oct): the author is named in data.commentAuthor.
   const commented = (author) => ({ event: "TASK_COMMENT_ADDED", source: "TED_PLATFORM",
-    data: { id: "45217", parentTaskId: "13540", templateKey: "beta_site.revision_cycle", commentId: "6692", commentAuthor: author, clientId: "1534" },
-    client: { clientId: "1534" }, target: null, targetTemplateKey: "" });
+    data: { id: "88350", parentTaskId: "62711", templateKey: "beta_site.revision_cycle", commentId: "6692", commentAuthor: author, clientId: "2264" },
+    client: { clientId: "2264" }, target: null, targetTemplateKey: "" });
   await t("the tool's own comment (AI Agent) is answered without reading TED", () => assert.match(S.tedWebhookSkip(commented("AI Agent")), /the tool itself posted/));
-  await t("a person's follow-up comment is not acted on", () => assert.match(S.tedWebhookSkip(commented("Priya OS")), /follow-up comments are not acted on/));
-  await t("nor one with no author named", () => assert.match(S.tedWebhookSkip(commented("")), /follow-up comments are not acted on/));
-  await t("TED_ACT_ON_COMMENTS=on lets a person's comment through, never the tool's own", () => {
-    process.env.TED_ACT_ON_COMMENTS = "on";
-    try {
-      assert.strictEqual(S.tedWebhookSkip(commented("Priya OS")), "");
-      assert.match(S.tedWebhookSkip(commented("AI Agent")), /the tool itself posted/);
-    } finally { delete process.env.TED_ACT_ON_COMMENTS; }
-  });
+  await t("a person's untagged follow-up comment is checked", () => assert.strictEqual(S.tedWebhookSkip(commented("Priya OS")), ""));
+  await t("a comment with no author named is checked against TED", () => assert.strictEqual(S.tedWebhookSkip(commented("")), ""));
   await t("Assign to AI ticked later still starts the work", () => assert.strictEqual(S.tedWebhookSkip(updated(["aiAssigned"])), ""));
   // Production TED stores "Subtask updated" as SUBTASK_UPDATED (2 Oct); its
   // fields may sit under `trigger` like SUBTASK_CREATED's, or under `data`.
@@ -107,14 +103,15 @@ const post = async (body) => {
   await t("SUBTASK_UPDATED: AI switched off is not acted on", () => assert.match(S.tedWebhookSkip(subUpdated("trigger", null, false)), /not assigned to AI/));
   await t("SUBTASK_UPDATED with no field list goes on (the run's own guards decide)", () => assert.strictEqual(S.tedWebhookSkip(subUpdated("trigger", null)), ""));
   await t("SUBTASK_UPDATED: the sub-task id is read from trigger.subtaskId", () => assert.strictEqual(S.tedSubtaskIdFromPayload(subUpdated("trigger", ["title"])).taskId, "74044"));
-  await t("the sub-task id in a comment event is data.id", () => assert.strictEqual(S.tedSubtaskIdFromPayload(commented("Priya OS")).taskId, "45217"));
+  await t("the sub-task id in a comment event is data.id", () => assert.strictEqual(S.tedSubtaskIdFromPayload(commented("Priya OS")).taskId, "88350"));
   await t("\"Assign to AI\" unticked is not", () => assert.match(S.tedWebhookSkip(updated(["aiAssigned"], false)), /not assigned/));
   await t("an update that does not say what changed is looked at", () => {
     const b = updated([]); delete b.data.changedFields;
     assert.strictEqual(S.tedWebhookSkip(b), "");
   });
-  await t("new subtasks are always looked at; comments are not (2 Oct)", () => {
-    assert.match(S.tedWebhookSkip(commentAdded), /follow-up comments are not acted on/);
+  await t("only Beauty Co human follow-up comments are looked at", () => {
+    assert.strictEqual(S.tedWebhookSkip(beautyComment), "");
+    assert.match(S.tedWebhookSkip(commentAdded), /only for the Beauty Co test client/);
     assert.strictEqual(S.tedWebhookSkip(created), "");
   });
 
@@ -141,7 +138,11 @@ const post = async (body) => {
       const r = await post(updated(["aiAssigned"]));
       assert.strictEqual(r.status, 502, JSON.stringify(r.body));
     });
-    await t("a comment is answered 200 without going to TED", async () => {
+    await t("Beauty Co's human comment goes to TED lookup", async () => {
+      const r = await post(beautyComment);
+      assert.strictEqual(r.status, 502, JSON.stringify(r.body));
+    });
+    await t("another client's comment is ignored before TED lookup", async () => {
       const r = await post(commentAdded);
       assert.strictEqual(r.status, 200, JSON.stringify(r.body));
       assert.strictEqual(r.body.ignored, true);

@@ -37,24 +37,24 @@ Shared in the repo so everyone working on beta-site revisions can keep it curren
 | Undo | Undo link in the TED reply; merges cleanly even if the page was edited again since | ✅ #30 |
 | Replies as "AI Agent" | Every tool comment in TED is posted as the AI Agent, never under a person's name | ✅ #76 |
 
-## Planned (not built yet)
+## Follow-up comments (implementation ready; live test pending)
 
-### Follow-up comments: tag `@AI Agent` (planned 2026-10-13)
+### Follow-up comments on the same revision sub-task
 
-A small tweak after a run ("can we make the heading bold?") is asked as a comment on the same revision sub-task, tagging `@AI Agent`. Feasibility checked 2026-10-13: all of it is possible with what exists today.
+A small tweak after a run ("can we make the heading bold?") is asked as a comment on the same revision sub-task. No `@AI Agent` tag is needed; a comment with the tag can still be handled. The code is on a test branch and limited to TED client 2264 (Beauty Co); a TED end-to-end run awaits deployment.
 
-| Part | How it will work | Source of the data |
+| Part | How it works | Source of the data |
 |---|---|---|
-| Trigger | Only a comment containing `@AI Agent` (as its own words, not "Infra AI Agent"). No tag = ignored, nothing goes to the job tool. The tool's own comments are always ignored | "comment added" webhook (already subscribed; dropped today by design) |
-| Scope | Only sub-tasks under the beta-site revision cycle, assigned to AI | Existing parent / Assign-to-AI checks |
-| What it acts on | The tagged comment only; the original request is never redone | The comment |
+| Trigger | Each new human comment on an eligible sub-task is checked for an actionable website revision request, with or without `@AI Agent`. Comments without a revision request and the tool's own comments are ignored; neither starts a job | "comment added" webhook |
+| Scope | Only AI-assigned sub-tasks under a beta-site revision-cycle task for TED client 2264 (Beauty Co). Other clients keep their existing sub-task behavior; their comments do not start follow-up jobs | Verified TED client ID on task and parent, plus parent / Assign-to-AI checks |
+| What it acts on | The new comment's revision request only; the original request is never redone | The comment |
 | Context it reads | Original description; what the last run did (items, results, pages, new-page link, PR); other people's comments since | Sub-task description, the job record in the tool's database (kept across deploys), TED comments |
 | Finding "the heading" | Given the pages and element ids the last run changed, so "the heading / that button" points at them | The last run's PR diff in the client repo |
 | Unclear target | Asks in the thread which one; makes no change | — |
 | Run | Same pipeline: PR → beta deploy → live check → reply in the thread, with its own Undo (undoes only the follow-up) | — |
-| While busy | A tag during a running job gets "still working on the previous request"; no second run | — |
-| Tests + E2E | Tests, one PR (user merges), then on prodteam: tag `@AI Agent` "make the heading bold" on the membership sub-task | — |
+| While busy | A follow-up request during a running job gets "still working on the previous request"; no second run | — |
+| Tests + E2E | Local tests pass. After the PR is merged and deployed, comment "make the heading bold" on the Beauty Co Membership Plans 2 sub-task without a tag | TED client 2264, revision task 62711, sub-task 88350; GitHub PR #331 |
 
 Notes:
-- In TED, `@` opens the people list. Press **Esc** (not Enter) after typing `@AI Agent` so it stays plain text. "AI Agent" is not a TED user (only "Infra AI Agent" is, and that's someone else). The tool's replies are only *labelled* AI Agent.
-- Not yet seen: whether TED's "comment added" message carries the comment text. If not, the comments are read from TED (one extra call).
+- No mention is needed in TED. The tool's replies are *labelled* AI Agent; the commenter does not need to select a TED user.
+- TED's "comment added" message carries a comment ID; the tool reads its text from TED.
