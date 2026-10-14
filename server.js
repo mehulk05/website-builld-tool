@@ -7113,6 +7113,9 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
 }
 
 const TED_FOLLOWUP_STARTING = new Set();
+// Temporary rollout: follow-up comments are enabled only for Beauty Co in TED.
+// The client ID is verified from TED's task records below, not trusted from the webhook.
+const TED_FOLLOWUP_TEST_CLIENT_ID = "2264";
 async function tedPreviousPrDiff(run, repo) {
   const match = String(run.prUrl || "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
   if (!match || match[1].toLowerCase() !== String(repo || "").toLowerCase()) return "";
@@ -7134,6 +7137,9 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   if (!task.parentId || (TED_REQUIRE_AI_ASSIGNED && task.aiAssigned !== true)) throw tedSkip("not an AI-assigned revision subtask");
   const parent = await tedFetchJson(`/api/tasks/${task.parentId}`);
   if ((parent.automation || {}).templateKey !== TED_PARENT_KEY || isEmailSubtask(task.title)) throw tedSkip("not a manual revision-cycle subtask");
+  if (!TED_FOLLOWUP.isTestClient(task, parent, TED_FOLLOWUP_TEST_CLIENT_ID)) {
+    throw tedSkip(`follow-up comments are enabled only for TED client ${TED_FOLLOWUP_TEST_CLIENT_ID}`);
+  }
   const comments = await tedTaskComments(taskId);
   const comment = TED_FOLLOWUP.selectComment(comments, commentId, TED_AUTOMATION_MARK);
   if (!comment) throw tedSkip("the comment was posted by the tool");
@@ -7208,6 +7214,8 @@ function tedWebhookSkip(body) {
   // TED's own AI Agent author can be skipped without a network request.
   if (evt === "TASK_COMMENT_ADDED") {
     if (/^ai[ _-]?agent$/i.test(String(d.commentAuthor || "").trim())) return "a comment the tool itself posted";
+    const clientId = d.clientId || (b.client && b.client.clientId);
+    if (clientId && String(clientId) !== TED_FOLLOWUP_TEST_CLIENT_ID) return "follow-up comments are enabled only for the Beauty Co test client";
   }
   // An edit to a subtask arrives as TASK_UPDATED (Mehul's sample, fields under
   // `data`) or as SUBTASK_UPDATED — the name production TED stores for the

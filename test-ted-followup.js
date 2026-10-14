@@ -4,6 +4,10 @@ const F = require("./lib/ted/followup");
 const { buildPrompt } = require("./lib/ted/understand");
 
 const mark = "[automated: Growth99 Studio]";
+assert.strictEqual(F.isTestClient({ clientId: "2264" }, { clientId: "2264" }, "2264"), true);
+assert.strictEqual(F.isTestClient({}, { clientId: "2264" }, "2264"), true);
+assert.strictEqual(F.isTestClient({ clientId: "999" }, { clientId: "2264" }, "2264"), false);
+assert.strictEqual(F.isTestClient({ clientId: "2264" }, { clientId: "999" }, "2264"), false);
 const comments = [
   { id: "1", text: "Original note", html: "<p>Original note</p>", createdAt: "2026-10-01T10:00:00Z" },
   { id: "2", text: `Picked up ${mark}`, aiGenerated: true, createdAt: "2026-10-01T10:01:00Z" },

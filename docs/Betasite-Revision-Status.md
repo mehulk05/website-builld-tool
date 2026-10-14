@@ -41,19 +41,19 @@ Shared in the repo so everyone working on beta-site revisions can keep it curren
 
 ### Follow-up comments on the same revision sub-task
 
-A small tweak after a run ("can we make the heading bold?") is asked as a comment on the same revision sub-task. No `@AI Agent` tag is needed; a comment with the tag can still be handled. The code is on a test branch; a TED end-to-end run awaits deployment.
+A small tweak after a run ("can we make the heading bold?") is asked as a comment on the same revision sub-task. No `@AI Agent` tag is needed; a comment with the tag can still be handled. The code is on a test branch and limited to TED client 2264 (Beauty Co); a TED end-to-end run awaits deployment.
 
 | Part | How it works | Source of the data |
 |---|---|---|
 | Trigger | Each new human comment on an eligible sub-task is checked for an actionable website revision request, with or without `@AI Agent`. Comments without a revision request and the tool's own comments are ignored; neither starts a job | "comment added" webhook |
-| Scope | Only sub-tasks under the beta-site revision cycle, assigned to AI | Existing parent / Assign-to-AI checks |
+| Scope | Only AI-assigned sub-tasks under a beta-site revision-cycle task for TED client 2264 (Beauty Co). Other clients keep their existing sub-task behavior; their comments do not start follow-up jobs | Verified TED client ID on task and parent, plus parent / Assign-to-AI checks |
 | What it acts on | The new comment's revision request only; the original request is never redone | The comment |
 | Context it reads | Original description; what the last run did (items, results, pages, new-page link, PR); other people's comments since | Sub-task description, the job record in the tool's database (kept across deploys), TED comments |
 | Finding "the heading" | Given the pages and element ids the last run changed, so "the heading / that button" points at them | The last run's PR diff in the client repo |
 | Unclear target | Asks in the thread which one; makes no change | — |
 | Run | Same pipeline: PR → beta deploy → live check → reply in the thread, with its own Undo (undoes only the follow-up) | — |
 | While busy | A follow-up request during a running job gets "still working on the previous request"; no second run | — |
-| Tests + E2E | Local tests pass. After the PR is merged and deployed, comment "make the heading bold" on the Beauty Co Membership Plans 2 sub-task without a tag | TED 88350; GitHub PR #331 |
+| Tests + E2E | Local tests pass. After the PR is merged and deployed, comment "make the heading bold" on the Beauty Co Membership Plans 2 sub-task without a tag | TED client 2264, revision task 62711, sub-task 88350; GitHub PR #331 |
 
 Notes:
 - No mention is needed in TED. The tool's replies are *labelled* AI Agent; the commenter does not need to select a TED user.
