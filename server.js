@@ -23,6 +23,8 @@ const NEW_PAGE = require("./lib/ted/new-page");
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
 const TED_UNDERSTAND = require("./lib/ted/understand");
+const TED_DYNAMIC_DIFF = require("./lib/ted/dynamic-diff");
+const TED_VERIFICATION = require("./lib/ted/verification");
 const TED_FOLLOWUP = require("./lib/ted/followup");
 const TED_REPORT = require("./lib/ted/report");
 const TED_VISUAL = require("./lib/ted/visual");
@@ -14458,6 +14460,12 @@ async function verifyWork(workOrder, diff, ai, request, reviewer = reviewChanges
 
   for (const r of results) {
     if (!r.literal && !r.replaces) continue;
+    if (TED_DYNAMIC_DIFF.confirmsDynamicSwap(changes, r)) {
+      r.done = true;
+      r.how = "encoded Elementor setting";
+      r.evidence = `${r.replaces} → ${r.literal}`;
+      continue;
+    }
     // Short labels can occur in unrelated sections on the same page. The
     // request supplies their intended location, which a plain diff search loses.
     if (request && r.literal && r.literal.length < 30) { r.how = "location review"; continue; }
@@ -15295,10 +15303,9 @@ async function runEditJob(job) {
       // The work check's verdicts, onto the checklist items they came from.
       for (const r2 of (check && check.results) || []) {
         const it = tedItems[r2.n - 1];
-        if (!it || it.result) continue;
-        it.result = r2.done === true ? { status: "done", how: "diff", note: "" }
-          : r2.done === false ? { status: "not_done", note: r2.how === "no lines changed" ? "nothing was changed for this" : "not found in the change" }
-          : { status: "unsure", note: "made, but it could not be confirmed in the change" };
+        if (!it) continue;
+        it.verificationIndex = r2.n;
+        if (!it.result) it.result = TED_VERIFICATION.initialResult(r2);
       }
       for (const it of tedItems) {
         if (it.headVerificationTag && fs.existsSync(path.join(tmp, ...HEAD_VERIFICATION.SNIPPET_PATH.split("/")))) {
@@ -15327,7 +15334,7 @@ async function runEditJob(job) {
     saveJobs();
     if (!allSwapped) {
       jobStep(job, 3, "done", check
-        ? `${check.done} of ${check.total} confirmed${check.missed ? ` · ${check.missed} not done` : ""}${job.retried ? " (after a retry)" : ""}`
+        ? `${check.done} of ${check.total} confirmed in the diff${check.missed ? ` · ${check.missed} missing from the diff` : ""}${job.retried ? " (after a retry)" : ""}`
         : "Nothing checkable — skipped");
     }
 
@@ -15372,7 +15379,7 @@ async function runEditJob(job) {
     // shows, so the PR is readable without going back to the tool.
     const checkLine = check
       ? `\\n\\n**Checked against the request:** ${check.done}/${check.total} confirmed in the diff${job.retried ? " (after one retry)" : ""}.`
-        + check.results.map((r2) => `\\n- ${r2.done === true ? "[x]" : r2.done === false ? "[ ] NOT DONE —" : "[ ] unverified —"} ${String(r2.what).replace(/"/g, "'").slice(0, 120)}`).join("")
+        + check.results.map((r2) => `\\n- ${r2.done === true ? "[x]" : "[ ] awaiting live verification —"} ${String(r2.what).replace(/"/g, "'").slice(0, 120)}`).join("")
       : "";
     const prBody = `Automated edit for **${P.businessName}**.\\n\\n**Request:** ${P.prompt.replace(/"/g, "'").slice(0, 300)}\\n\\n**Plan:** ${(plan.summary || "").replace(/"/g, "'")}\\n\\nFiles: ${plan.files.map(f => `${f.op} ${f.path}`).join(", ")}${checkLine}`;
     r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "Edit ${P.businessName}: ${(plan.summary || "AI change").replace(/"/g, "'").slice(0, 60)}" --body "${prBody}"`, tmp);
@@ -15421,12 +15428,15 @@ async function runEditJob(job) {
       jobStep(job, 6, "running", "Checking each change on the live pages…");
       try { await tedVisualCheck(job); }
       catch (e) { console.warn(`edit job ${job.draftId}: page check failed —`, e.message); job.tedVisualError = String(e.message).slice(0, 160); }
+      TED_VERIFICATION.reconcile(check, job.tedChecklist.items);
       const liveMisses = liveVerificationMisses(job.tedChecklist.items);
       if (liveMisses.length) {
         job.liveVerificationFailed = liveMisses.map((it) => it.title);
         throw new Error(`${liveMisses.length} requested change(s) are still missing from the live page after WordPress reported deployment: ${job.liveVerificationFailed.join("; ")}`);
       }
     }
+    if (job.tedChecklist) TED_VERIFICATION.reconcile(check, job.tedChecklist.items);
+    if (job.tedChecklist && check) jobStep(job, 3, "done", `${check.done} of ${check.total} requested change(s) confirmed${job.deployUnconfirmed ? " (deployment unconfirmed)" : " after deployment"}`);
     jobStep(job, 6, "done", gitops ? `Done — deployed to the ${base} site` : "Done — change is live on merge/deploy");
     await postEditPrComment(job);
     job.status = "done";
@@ -15454,7 +15464,7 @@ async function runEditJob(job) {
     // waits for the deploy to land, and the job is finished by then.
     tedPostOutcome(job, { ok: true, detail: (job.editSummary || "Your requested update.").trim(), unconfirmed: notDone.map((r2) => r2.what).filter(Boolean) });
     notify(`✏️ Edit merged for *${job.businessName}*: ${job.editSummary || ""} · ${job.prUrl || ""}`
-      + (check ? `\n${check.done}/${check.total} item(s) confirmed in the diff${job.retried ? " (after one retry)" : ""}` : "")
+      + (check ? `\n${check.done}/${check.total} requested item(s) confirmed${job.retried ? " (after one retry)" : ""}` : "")
       + (notDone.length ? `\n⚠️ ${notDone.map((r2) => `${r2.done === false ? "not done" : "unverified"}: ${r2.what}`).join("; ")}` : "")
       + (skipped.length ? `\n⚠️ Not actioned (too vague to do without guessing): ${skipped.join("; ")}` : ""));
   } catch (e) {
@@ -15877,8 +15887,10 @@ function editReportHtml(job) {
   if (job.awaitingApproval && !job.approved) humanActions.push(`This site requires approval before merge.${job.prUrl ? ` Open the pull request (${job.prUrl})` : " Open the job"} and approve it to ship the change.`);
   if (unclear.length) humanActions.push(`${unclear.length} part${unclear.length > 1 ? "s" : ""} of the request ${unclear.length > 1 ? "were" : "was"} too vague to act on without guessing: ${unclear.join("; ")}. Reply with more detail if ${unclear.length > 1 ? "these still need" : "it still needs"} doing.`);
   const notDone = results.filter((r) => r.done === false);
-  if (notDone.length) humanActions.push(`${notDone.length} requested item(s) could not be confirmed in the diff, even after a retry: ${notDone.map((r) => r.what).join("; ")}. Verify manually on the live site once it has deployed.`);
-  if (!humanActions.length && job.status === "done") humanActions.push("None — everything requested was applied, checked against the diff, and merged.");
+  if (notDone.length) humanActions.push(`${notDone.length} requested item(s) could not be confirmed: ${notDone.map((r) => r.what).join("; ")}. Inspect the live page and the edit before marking them complete.`);
+  const unverified = results.filter((r) => r.done == null);
+  if (unverified.length) humanActions.push(`${unverified.length} requested item(s) remain unverified: ${unverified.map((r) => r.what).join("; ")}. Check the deployed page before marking them complete.`);
+  if (!humanActions.length && job.status === "done") humanActions.push("None — everything requested was applied, verified, and merged.");
 
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Edit report — ${e(job.businessName)}</title></head>
 <body style="margin:0;font-family:Inter,-apple-system,Segoe UI,sans-serif;background:#f4f5f8;color:#1c1d29">
