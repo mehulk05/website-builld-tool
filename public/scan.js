@@ -146,8 +146,8 @@ function running() {
 function failed() {
   return `<div class="card state">
     <div class="tile t-red">${I.alert}</div>
-    <h2>The last scan failed</h2>
-    <p>Started ${esc(SCAN.startedAt ? relTime(SCAN.startedAt) : "")} against ${esc(host(liveOf()) || "an unknown site")}. If the live site is wrong, change it and scan again.</p>
+    <h2>${/^Not started:/.test(SCAN.error || "") ? "The last scan did not start" : "The last scan failed"}</h2>
+    <p>${esc(SCAN.startedAt ? relTime(SCAN.startedAt) : "")}${liveOf() ? ` against ${esc(host(liveOf()))}` : ""}. If the live site is wrong or missing, set it and scan again.</p>
     <div class="err">${esc(SCAN.error || "unknown error")}</div>
     <div class="row-btns">
       <button class="btn2" data-act="change">Change live site</button>

@@ -9971,6 +9971,20 @@ async function runQueued(id, lane) {
     processJobQueue();
   }
 }
+/**
+ * One pass of the page-scan sweep: up to two clients with no finished scan and no attempt in a day.
+ * The live and beta sites come from TED (the client page's own source, HubSpot website included). A
+ * client whose scan cannot start is stored as a "Not started: <why>" row, which TED shows, and is
+ * tried again a day later.
+ */
+async function scanSweep() {
+  const done = await require("./lib/coverage/sweep").sweepOnce({
+    due: HISTORY_DB.clientsNeedingScan, clientInfo: tedGetClientInfo,
+    notStarted: HISTORY_DB.recordScanNotStarted, scan: startCoverageScan,
+  });
+  for (const r of done) console.log(`scan sweep: ${r.clientKey} — ${r.outcome}${r.reason ? ": " + r.reason : ""}`);
+}
+
 // ---- Page coverage scan, shared by the Scan button and the after-build hook ----
 // One at a time per client. A row stuck in "running" from a restart stops
 // blocking after 15 minutes; a scan takes one to three.
@@ -10182,6 +10196,8 @@ async function afterJobReminders(job) {
           .catch((e) => console.warn(`auto-scan after ${job.draftId}:`, e.message));
       } else {
         console.log(`auto-scan after ${job.draftId}: skipped — no live site in TED or on the job`);
+        await HISTORY_DB.recordScanNotStarted({ clientKey: key, betaUrl: beta || null, repo: job.repo || P.betaSiteRepo,
+          reason: `after ${job.type} ${job.draftId}: no live site in TED or on the job` }).catch(() => {});
       }
     }
   } catch (e) { console.warn(`reminders after ${job && job.draftId}:`, e.message); }
@@ -29657,7 +29673,12 @@ const server = http.createServer(async (req, res) => {
       if (!HISTORY_DB.enabled()) return json(res, 503, { error: "scans are stored in the history database, which is off: " + HISTORY_DB.whyDisabled() });
       const body = JSON.parse(await readBody(req) || "{}");
       const okUrl = (x) => /^https?:\/\/[^\s/]+\.[^\s]+/i.test(String(x || ""));
-      if (!okUrl(body.liveUrl)) return json(res, 400, { error: "the client's live site URL is required, e.g. https://example.com" });
+      if (!okUrl(body.liveUrl)) {
+        // Stored when the client is known, so its latest scan says why nothing ran.
+        if (okUrl(body.betaUrl)) await HISTORY_DB.recordScanNotStarted({ clientKey: HISTORY_DB.clientKey(body.betaUrl), betaUrl: body.betaUrl,
+          liveUrl: String(body.liveUrl || ""), reason: `the live site URL "${String(body.liveUrl || "").slice(0, 120)}" is not a URL` }).catch(() => {});
+        return json(res, 400, { error: "the client's live site URL is required, e.g. https://example.com" });
+      }
       if (body.betaUrl && !okUrl(body.betaUrl)) return json(res, 400, { error: "the beta site URL is not a URL" });
       const started = await startCoverageScan(body);
       if (started.running) return json(res, 409, { error: "a scan is already running for this client", scanId: started.running });
@@ -32853,6 +32874,17 @@ if (require.main === module) {
       console.log(`       ${GJ.isGitopsRoot(editLocal) ? "GitOps JSON site (resources/)" : "classic theme checkout"} · nothing is cloned, branched, pushed, merged or deployed`);
       if (!fs.existsSync(editLocal)) console.log("       ⚠ that path does not exist — edits will fail until it does");
     }
+  }
+  // Page-scan sweep: clients with a beta site and no finished scan get one, two per pass. Elevate
+  // (2026-10-14) was built before scans existed and never scanned; the after-build scan only covers
+  // new builds. SCAN_SWEEP_MINUTES=0 turns it off (local runs against the real database should).
+  const sweepMinutes = parseFloat(process.env.SCAN_SWEEP_MINUTES || "20");
+  if (sweepMinutes > 0 && HISTORY_DB.enabled()) {
+    setTimeout(() => {
+      scanSweep().catch((e) => console.warn("scan sweep failed:", e.message));
+      setInterval(() => { scanSweep().catch((e) => console.warn("scan sweep failed:", e.message)); }, sweepMinutes * 60000);
+    }, 5 * 60000);
+    console.log(`page-scan sweep every ${sweepMinutes} min (2 clients per pass)`);
   }
   // Scheduled re-audit (off unless REAUDIT_HOURS > 0, to avoid burning quota).
   const reauditHours = parseFloat(process.env.REAUDIT_HOURS || "0");
