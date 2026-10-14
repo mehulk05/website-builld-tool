@@ -21,6 +21,12 @@ assert.strictEqual(F.selectComment(comments, "3", mark).text, "Can we make the h
 assert.strictEqual(F.selectComment(comments, "2", mark), null);
 assert.throws(() => F.selectComment(comments, "missing", mark), /not returned/);
 assert.strictEqual(F.previousRun([newer, old], comments[2]).draftId, "edit-old");
+const failed = { ...old, draftId: "edit-failed", status: "error", createdAt: "2026-10-02T08:00:00Z",
+  error: "Live verification failed after PR merge" };
+assert.strictEqual(F.previousRun([old, failed], comments[2]).draftId, "edit-failed",
+  "a newer failed run with a checklist is valid context for a repair comment");
+assert.strictEqual(F.previousRun([{ ...failed, status: "cancelled" }], comments[2]), null);
+assert.match(F.priorContext({ description: "<p>Create the page</p>" }, failed, comments, comments[2]), /Live verification failed after PR merge/);
 const context = F.priorContext({ description: "<p>Create the page</p>" }, old, comments, comments[2]);
 assert.match(context, /Membership heading/);
 assert.match(context, /\/membership\//);

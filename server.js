@@ -7163,7 +7163,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     return { busy: true, jobId: busy.draftId };
   }
   const previous = TED_FOLLOWUP.previousRun(runs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))), comment);
-  if (!previous) throw tedSkip("no completed previous revision run before this comment");
+  if (!previous) throw tedSkip("no finished revision run with a checklist before this comment");
   const clientName = task.clientName && task.clientName !== "[]" ? task.clientName : parent.clientName;
   const site = await resolveClientSite(clientName, task.hubspotId || parent.hubspotId || "");
   let context = TED_FOLLOWUP.priorContext(task, previous, comments, comment);
