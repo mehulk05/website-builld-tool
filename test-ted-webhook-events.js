@@ -89,8 +89,9 @@ const post = async (body) => {
   await t("a comment with no author named is checked against TED", () => assert.strictEqual(S.tedWebhookSkip(commented("")), ""));
   await t("when the event carries the comment's words, an untagged one is turned away without reading TED", () => {
     const said = (text) => { const b = commented("Priya OS"); b.data.commentText = text; return b; };
-    assert.match(S.tedWebhookSkip(said("Dev team, can you make this bold?")), /does not tag @AI Agent/);
-    assert.strictEqual(S.tedWebhookSkip(said("@AI Agent make the heading bold")), "");
+    assert.match(S.tedWebhookSkip(said("Dev team, can you make this bold?")), /does not tag @TED Revision Agent/);
+    assert.match(S.tedWebhookSkip(said("@AI Agent make the heading bold")), /does not tag @TED Revision Agent/, "the old tag is turned away");
+    assert.strictEqual(S.tedWebhookSkip(said("@TED Revision Agent make the heading bold")), "");
   });
   await t("Assign to AI ticked later still starts the work", () => assert.strictEqual(S.tedWebhookSkip(updated(["aiAssigned"])), ""));
   // Production TED stores "Subtask updated" as SUBTASK_UPDATED (2 Oct); its
