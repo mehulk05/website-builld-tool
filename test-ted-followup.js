@@ -38,18 +38,18 @@ assert.throws(() => F.parseDecision('{"action":"question"}'), /empty/);
 const prompt = buildPrompt({ title: "Follow-up revision", text: comments[2].text, imageCount: 0, inventory: "/membership/", referenceContext: context });
 assert.match(prompt, /EARLIER TASK AND RUN \(reference only/);
 assert.match(prompt, /Can we make the heading bold/);
-assert.match(F.decisionPrompt(comments[2].text, context), /tags @AI Agent, so it is addressed to the tool/);
+assert.match(F.decisionPrompt(comments[2].text, context), /tags @TED Revision Agent, so it is addressed to the tool/);
 
-// Only a comment that tags @AI Agent is a follow-up (user, 15 Oct).
+// Only a comment that tags @TED Revision Agent is a follow-up (user, 15 Oct).
 assert.strictEqual(F.hasAgentTag("Can we make the heading bold?"), false, "untagged: people talking to each other");
-assert.strictEqual(F.hasAgentTag("@AI Agent can we make the heading bold?"), true);
-assert.strictEqual(F.hasAgentTag("Make the heading bold @ai agent"), true, "any case, anywhere");
-assert.strictEqual(F.hasAgentTag("@AI-Agent make it bold"), true);
-assert.strictEqual(F.hasAgentTag('<p><span class="mention">@Infra AI Agent</span>&nbsp;make it bold</p>'), true, "TED's @ picker account");
-assert.strictEqual(F.hasAgentTag("The AI Agent did this well"), false, "naming it is not tagging it");
-assert.strictEqual(F.hasAgentTag("email ai@agent.com"), false);
-assert.strictEqual(F.withoutAgentTag("<p>@AI Agent, make the heading bold</p>"), "<p>make the heading bold</p>");
-assert.strictEqual(F.withoutAgentTag("Make it bold @AI Agent"), "Make it bold ");
+assert.strictEqual(F.hasAgentTag("@AI Agent can we make the heading bold?"), false, "the old plain-text tag no longer starts a run");
+assert.strictEqual(F.hasAgentTag('<p><span class="mention">@Infra AI Agent</span>&nbsp;make it bold</p>'), false, "a person's account is not the agent");
+assert.strictEqual(F.hasAgentTag("Make the heading bold @ted revision agent"), true, "typed by hand, any case, anywhere");
+assert.strictEqual(F.hasAgentTag("email ted@revision.agent"), false);
+// The chip exactly as TED's V2 editor saves it (15 Oct), zero-width marks and all.
+const chip = '<p><span class="comment-mention" contenteditable="false" data-member-id="__revision_agent__" data-email="">\uFEFF<span contenteditable="false">@TED Revision Agent</span>\uFEFF</span>  make the heading bold</p>';
+assert.strictEqual(F.hasAgentTag(chip), true);
+assert.strictEqual(F.withoutAgentTag(chip).replace(/<[^>]+>/g, "").trim(), "make the heading bold");
 // @TED Revision Agent: TED's name for the beta-site revision tag, plain text or the editor's chip.
 assert.strictEqual(F.hasAgentTag("@ted revision agent make the FAQ title bold"), true);
 assert.strictEqual(F.hasAgentTag('<p><span class="comment-mention" data-member-id="__revision_agent__">@TED Revision Agent</span>&nbsp;change the hero</p>'), true);
