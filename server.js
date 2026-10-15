@@ -7862,6 +7862,10 @@ async function tedVisualCheck(job) {
     const verdict = await HEAD_VERIFICATION.verifyLiveGoogleTag(P.liveUrl, it.headVerificationTag);
     it.result = { ...verdict, how: "page source" };
   }
+  for (const it of items.filter((i) => i.headVerificationRemovedTag)) {
+    const verdict = await HEAD_VERIFICATION.verifyLiveGoogleTagRemoved(P.liveUrl, it.headVerificationRemovedTag);
+    it.result = { ...verdict, how: "page source" };
+  }
   // A new page: it answers at its address and shows its title and plan names.
   for (const it of items.filter((i) => i.newPageUrl)) {
     it.result = { ...(await NEW_PAGE.verifyLivePage(it.newPageUrl, it)), how: "page source" };
@@ -7879,7 +7883,7 @@ async function tedVisualCheck(job) {
       it.result.how = "page source + screen check";
     } catch (e) { it.result.note += ` (The screen check could not run: ${String(e.message).slice(0, 80)}.)`; }
   }
-  items = items.filter((i) => !i.headVerificationTag && !i.newPageUrl);
+  items = items.filter((i) => !i.headVerificationTag && !i.headVerificationRemovedTag && !i.newPageUrl);
   if (!items.length) return;
   if (browserCheckOn()) {
     try { items = await tedBrowserCheck(job, items); }
@@ -14809,6 +14813,7 @@ async function runEditJob(job) {
     const finishWithoutChange = async (why, { report = true } = {}) => {
       for (const i of [2, 3, 4, 5, 6]) jobStep(job, i, "done", "Skipped — " + why);
       job.status = "done";
+      job.noChange = true;
       job.editSummary = why;
       saveJobs();
       if (!localRepo) fs.rmSync(tmp, { recursive: true, force: true });
@@ -14865,6 +14870,7 @@ async function runEditJob(job) {
         // and an item whose text is nowhere is reported, not attempted.
         for (const it of tedItems) {
           if (!it.replaces || !it.files) continue;
+          if (gitops && HEAD_VERIFICATION.extractGoogleTag(P.prompt) && HEAD_VERIFICATION.isHeadVerificationItem(it)) continue;
           const here = source.filter((f) => it.files.includes(f.rel)).map((f) => f.content).join("\n");
           // Read the way a visitor reads it too: on Mercer (TED 86140) the words
           // sat between <span>s, behind "&amp;" and around a link, and four of
@@ -15316,7 +15322,7 @@ async function runEditJob(job) {
       // is reported rather than retried again: past one attempt this stops
       // converging and starts churning the same files.
       // An item the editor checked and left alone is answered, not missed.
-      const isChecked = (r) => !!(tedItems && tedItems[r.n - 1] && ((tedItems[r.n - 1].result && tedItems[r.n - 1].result.status === "checked") || tedItems[r.n - 1].headVerificationTag || tedItems[r.n - 1].newPageUrl));
+      const isChecked = (r) => !!(tedItems && tedItems[r.n - 1] && ((tedItems[r.n - 1].result && tedItems[r.n - 1].result.status === "checked") || tedItems[r.n - 1].headVerificationTag || tedItems[r.n - 1].headVerificationRemovedTag || tedItems[r.n - 1].newPageUrl));
       if (check && check.missed && check.results.some((r) => r.done === false && !isChecked(r))) {
         jobStep(job, 3, "running", `${check.missed} of ${check.total} item(s) not done — trying once more…`);
         const again = check.results.filter((r) => r.done === false && !isChecked(r));
@@ -15363,6 +15369,9 @@ async function runEditJob(job) {
           // The diff proves the snippet was written. The live source check below
           // decides whether WordPress actually printed it after deployment.
           it.result = { status: "unsure", note: "Head snippet written; waiting for the live page-source check" };
+        }
+        if (it.headVerificationRemovedTag) {
+          it.result = { status: "unsure", note: "Exact tag removed from managed snippets; waiting for the live page-source check" };
         }
         // Written and checked in code (lib/ted/new-page.js); the live check after
         // deploy says whether the page answers at its address.
@@ -15902,7 +15911,9 @@ function editReportHtml(job) {
   const steps = job.steps || [];
   const stepChip = { done: "#1f9d6b", running: "#2a68d8", error: "#c0392b", pending: "#8a8fa3" };
   const failedStep = steps.find((s) => s.status === "error");
-  const decision = job.status === "done"
+  const decision = job.noChange
+    ? { label: "No changes made", bg: "#fdf0e3", fg: "#a65a12", detail: job.editSummary || "No site files were changed." }
+    : job.status === "done"
     ? { label: "Completed", bg: "#e6f6ef", fg: "#1f7a55", detail: job.editSummary || "Change applied and merged." }
     : job.status === "cancelled"
       ? { label: "Cancelled", bg: "#f2f3f7", fg: "#6b6f82", detail: "Cancelled before it finished." }
@@ -15915,14 +15926,22 @@ function editReportHtml(job) {
   // work order could be built (still reports something, rather than nothing).
   const results = (check && check.results) || [];
   const resultFor = (what) => results.find((r) => r.what === what);
-  const requestedRows = wo && wo.changes && wo.changes.length
+  const checklistItems = ((job.tedChecklist && job.tedChecklist.items) || []).filter((item) => item.action === "do");
+  const checklistOutcome = (item) => {
+    const status = item.result && item.result.status;
+    return status === "done" || status === "already" || status === "checked" ? "done"
+      : status === "not_done" ? "not-done" : status === "unsure" ? "unverified" : "not-attempted";
+  };
+  const requestedRows = checklistItems.length
+    ? checklistItems.map((item) => ({ what: item.title, where: (item.pages || []).join(", "), outcome: checklistOutcome(item) }))
+    : wo && wo.changes && wo.changes.length
     ? wo.changes.map((c) => {
         const r = resultFor(c.what);
         const outcome = r ? (r.done === true ? "done" : r.done === false ? "not-done" : "unverified")
           : (job.status === "done" ? "unverified" : "not-attempted");
         return { what: c.what, where: c.where || "", outcome };
       })
-    : [{ what: P.prompt || "(no structured request captured)", where: "", outcome: job.status === "done" ? "done" : "not-attempted" }];
+    : [{ what: P.prompt || "(no structured request captured)", where: "", outcome: job.noChange ? "not-attempted" : job.status === "done" ? "done" : "not-attempted" }];
   const unclear = (wo && wo.unclear) || [];
   const outChip = {
     done: { bg: "#e6f6ef", fg: "#1f7a55", label: "Done" },
@@ -15934,13 +15953,14 @@ function editReportHtml(job) {
   // The single question this report exists to answer beyond a pass/fail pill:
   // is there anything left only a person can resolve, and what exactly is it.
   const humanActions = [];
+  if (job.noChange) humanActions.push("No file was changed or merged. " + (checklistItems.filter((item) => item.result && item.result.status === "not_done").map((item) => `${item.title}: ${item.result.note || "could not be completed"}`).join("; ") || job.editSummary || "Review the task outcome."));
   if (job.status === "error") humanActions.push(`The run failed: ${job.error || "see the failed check above"}.${job.prUrl ? ` Inspect the open branch/PR (${job.prUrl}) — it was pushed but never merged — then fix and re-push, or retry the run.` : " No pull request was opened; retry the run once the underlying issue is fixed."}`);
   if (job.awaitingApproval && !job.approved) humanActions.push(`This site requires approval before merge.${job.prUrl ? ` Open the pull request (${job.prUrl})` : " Open the job"} and approve it to ship the change.`);
   if (unclear.length) humanActions.push(`${unclear.length} part${unclear.length > 1 ? "s" : ""} of the request ${unclear.length > 1 ? "were" : "was"} too vague to act on without guessing: ${unclear.join("; ")}. Reply with more detail if ${unclear.length > 1 ? "these still need" : "it still needs"} doing.`);
-  const notDone = results.filter((r) => r.done === false);
-  if (notDone.length) humanActions.push(`${notDone.length} requested item(s) could not be confirmed: ${notDone.map((r) => r.what).join("; ")}. Inspect the live page and the edit before marking them complete.`);
-  const unverified = results.filter((r) => r.done == null);
-  if (unverified.length) humanActions.push(`${unverified.length} requested item(s) remain unverified: ${unverified.map((r) => r.what).join("; ")}. Check the deployed page before marking them complete.`);
+  const notDone = checklistItems.length ? checklistItems.filter((item) => checklistOutcome(item) === "not-done").map((item) => item.title) : results.filter((r) => r.done === false).map((r) => r.what);
+  if (notDone.length && !job.noChange) humanActions.push(`${notDone.length} requested item(s) could not be confirmed: ${notDone.join("; ")}. Inspect the live page and the edit before marking them complete.`);
+  const unverified = checklistItems.length ? checklistItems.filter((item) => checklistOutcome(item) === "unverified").map((item) => item.title) : results.filter((r) => r.done == null).map((r) => r.what);
+  if (unverified.length) humanActions.push(`${unverified.length} requested item(s) remain unverified: ${unverified.join("; ")}. Check the deployed page before marking them complete.`);
   if (!humanActions.length && job.status === "done") humanActions.push("None — everything requested was applied, verified, and merged.");
 
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Edit report — ${e(job.businessName)}</title></head>
@@ -16008,7 +16028,7 @@ function writeEditReport(job) {
   fs.writeFileSync(path.join(dir, job.draftId + ".json"), JSON.stringify({
     draftId: job.draftId, businessName: job.businessName, status: job.status, prompt: (job.payload || {}).prompt,
     workOrder: job.workOrder, editPlan: job.editPlan, editSummary: job.editSummary, textSwaps: job.textSwaps,
-    verification: job.verification, prUrl: job.prUrl, error: job.error, aiModel: job.aiModel, aiFallback: job.aiFallback, aiServedBy: job.aiServedBy,
+    verification: job.verification, noChange: job.noChange, tedChecklist: job.tedChecklist, prUrl: job.prUrl, error: job.error, aiModel: job.aiModel, aiFallback: job.aiFallback, aiServedBy: job.aiServedBy,
     startedAt: job.startedAt, finishedAt: job.finishedAt,
   }, null, 2));
   return "/reports/" + job.draftId + ".html";

@@ -74,6 +74,35 @@ try {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+const removalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "g99-head-removal-"));
+try {
+  const one = path.join(removalRoot, ...HEAD.SNIPPET_PATH.split("/"));
+  fs.mkdirSync(path.dirname(one), { recursive: true });
+  fs.writeFileSync(one, JSON.stringify({ type: "elementor_snippet", status: "publish", meta: { _elementor_code: tag } }, null, 4));
+  const mixed = path.join(removalRoot, "resources/cpt/wpcode/site-head/cpt.json");
+  fs.mkdirSync(path.dirname(mixed), { recursive: true });
+  fs.writeFileSync(mixed, JSON.stringify({ type: "wpcode", status: "publish", content: `<script>keep()</script>\n${tag}` }, null, 4));
+  const other = path.join(removalRoot, "resources/cpt/elementor_snippet/other/cpt.json");
+  fs.mkdirSync(path.dirname(other), { recursive: true });
+  fs.writeFileSync(other, JSON.stringify({ type: "elementor_snippet", status: "publish", meta: { _elementor_code: '<meta name="google-site-verification" content="OTHER_TOKEN_12345678901234567890" />' } }, null, 4));
+  const removal = HEAD.applyTedItems(removalRoot, `Remove ${tag} from Elementor Custom Code`, [
+    { n: 1, action: "do", title: "Remove Google verification meta tag", instruction: "Remove this exact tag from custom code" },
+  ]);
+  assert.deepEqual([...removal.handled], [1]);
+  assert.equal(removal.swaps.length, 1);
+  assert.equal(removal.swaps[0].files.length, 2);
+  assert.equal(JSON.parse(fs.readFileSync(one, "utf8")).status, "draft", "an otherwise empty snippet must stop rendering");
+  assert.equal(JSON.parse(fs.readFileSync(one, "utf8")).meta._elementor_code, "");
+  assert.equal(JSON.parse(fs.readFileSync(mixed, "utf8")).content.trim(), "<script>keep()</script>");
+  assert.equal(JSON.parse(fs.readFileSync(mixed, "utf8")).status, "publish");
+  assert.match(fs.readFileSync(other, "utf8"), /OTHER_TOKEN/);
+  assert.equal(HEAD.applyTedItems(removalRoot, `Remove ${tag}`, [
+    { n: 1, action: "do", title: "Remove Google verification meta tag" },
+  ]).swaps.length, 0, "a second removal cannot recreate the snippet");
+} finally {
+  fs.rmSync(removalRoot, { recursive: true, force: true });
+}
+
 assert.equal(HEAD.verifyHeadTag(`<!doctype html><html><head>${tag}</head><body></body></html>`, tag).ok, true);
 assert.equal(HEAD.verifyHeadTag(`<!doctype html><html><head></head><body>${tag}</body></html>`, tag).ok, false);
 assert.equal(HEAD.verifyHeadTag(`<!doctype html><html><head>${tag}${tag}</head><body></body></html>`, tag).ok, false);
@@ -88,5 +117,9 @@ assert.equal(HEAD.verifyHeadTag(`<!doctype html><html><head>${tag}${tag}</head><
   assert.equal(missing.status, "not_done", "an inner page missing the site-wide tag must fail");
   const offline = await HEAD.verifyLiveGoogleTag("https://example.test/", tag, async () => { throw new Error("offline"); });
   assert.equal(offline.status, "unsure", "a network error cannot be reported as done");
+  const removed = await HEAD.verifyLiveGoogleTagRemoved("https://example.test/", tag, async () => response(html("")));
+  assert.equal(removed.status, "done");
+  const stillThere = await HEAD.verifyLiveGoogleTagRemoved("https://example.test/", tag, async () => response(html(tag)));
+  assert.equal(stillThere.status, "not_done");
   console.log("head verification tests passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
