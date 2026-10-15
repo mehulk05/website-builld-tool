@@ -86,6 +86,11 @@ const post = async (body) => {
   await t("the tool's own comment (AI Agent) is answered without reading TED", () => assert.match(S.tedWebhookSkip(commented("AI Agent")), /the tool itself posted/));
   await t("a person's untagged follow-up comment is checked", () => assert.strictEqual(S.tedWebhookSkip(commented("Priya OS")), ""));
   await t("a comment with no author named is checked against TED", () => assert.strictEqual(S.tedWebhookSkip(commented("")), ""));
+  await t("when the event carries the comment's words, an untagged one is turned away without reading TED", () => {
+    const said = (text) => { const b = commented("Priya OS"); b.data.commentText = text; return b; };
+    assert.match(S.tedWebhookSkip(said("Dev team, can you make this bold?")), /does not tag @AI Agent/);
+    assert.strictEqual(S.tedWebhookSkip(said("@AI Agent make the heading bold")), "");
+  });
   await t("Assign to AI ticked later still starts the work", () => assert.strictEqual(S.tedWebhookSkip(updated(["aiAssigned"])), ""));
   // Production TED stores "Subtask updated" as SUBTASK_UPDATED (2 Oct); its
   // fields may sit under `trigger` like SUBTASK_CREATED's, or under `data`.

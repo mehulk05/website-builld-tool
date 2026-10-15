@@ -7180,6 +7180,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   const comments = await tedTaskComments(taskId);
   const comment = TED_FOLLOWUP.selectComment(comments, commentId, TED_AUTOMATION_MARK);
   if (!comment) throw tedSkip("the comment was posted by the tool");
+  if (!TED_FOLLOWUP.hasAgentTag(comment.text || comment.html)) throw tedSkip("the comment does not tag @AI Agent");
   if (comments.some((c) => c.text.includes(TED_AUTOMATION_MARK)
     && new RegExp(`follow-up comment #${commentId}:`, "i").test(c.text))) {
     return { dedupe: true, commentId };
@@ -7194,7 +7195,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   }
   const busy = runs.find((j) => j.status === "queued" || j.status === "running");
   if (busy) {
-    if (!dryRun) await tedPostHtml(taskId, `<p>Follow-up comment #${commentId}: Still working on the previous request. Please add this change again after the result is posted.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-busy:${taskId}:${commentId}`);
+    if (!dryRun) await tedPostHtml(taskId, `<p>Follow-up comment #${commentId}: Still working on the previous request. Please ask again with @AI Agent after the result is posted.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-busy:${taskId}:${commentId}`);
     return { busy: true, jobId: busy.draftId };
   }
   const previous = TED_FOLLOWUP.previousRun(runs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))), comment);
@@ -7203,7 +7204,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   const site = await resolveClientSite(clientName, task.hubspotId || parent.hubspotId || "");
   let context = TED_FOLLOWUP.priorContext(task, previous, comments, comment);
   context += `\nPREVIOUS PR DIFF (reference only; paths and Elementor IDs help locate elements):\n${await tedPreviousPrDiff(previous, site.githubRepo)}`;
-  const request = await tedRequestFrom(taskId, { title: "", description: comment.html }, [], { includeTaskMedia: false });
+  const request = await tedRequestFrom(taskId, { title: "", description: TED_FOLLOWUP.withoutAgentTag(comment.html) }, [], { includeTaskMedia: false });
   const latestClarification = comments.filter((c) => String(c.createdAt) < String(comment.createdAt)
     && String(c.createdAt) > String(previous.finishedAt || previous.createdAt)
     && c.text.includes("Clarification for follow-up comment #") && c.text.includes(TED_AUTOMATION_MARK))
@@ -7216,7 +7217,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     ? `Earlier unresolved follow-up: ${unresolved.text}\nNew clarification: ${request.instruction}` : request.instruction;
   if (decision.action === "ignore") return { ignored: true, reason: "comment has no actionable website revision" };
   if (decision.action === "question") {
-    if (!dryRun) await tedPostHtml(taskId, `<p>Clarification for follow-up comment #${commentId}: ${String(decision.question).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))}</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-question:${taskId}:${commentId}`);
+    if (!dryRun) await tedPostHtml(taskId, `<p>Clarification for follow-up comment #${commentId}: ${String(decision.question).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))} Reply here with @AI Agent and your answer.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-question:${taskId}:${commentId}`);
     return { question: decision.question };
   }
   const target = await resolveEditTarget(site);
@@ -7253,6 +7254,8 @@ function tedWebhookSkip(body) {
     if (/^ai[ _-]?agent$/i.test(String(d.commentAuthor || "").trim())) return "a comment the tool itself posted";
     const clientId = d.clientId || (b.client && b.client.clientId);
     if (clientId && String(clientId) !== TED_FOLLOWUP_TEST_CLIENT_ID) return "follow-up comments are enabled only for the Beauty Co test client";
+    const said = [d.commentText, d.commentBody, d.text, d.content].find((v) => typeof v === "string" && v.trim());
+    if (said && !TED_FOLLOWUP.hasAgentTag(said)) return "the comment does not tag @AI Agent";
   }
   // An edit to a subtask arrives as TASK_UPDATED (Mehul's sample, fields under
   // `data`) or as SUBTASK_UPDATED — the name production TED stores for the

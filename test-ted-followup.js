@@ -38,5 +38,16 @@ assert.throws(() => F.parseDecision('{"action":"question"}'), /empty/);
 const prompt = buildPrompt({ title: "Follow-up revision", text: comments[2].text, imageCount: 0, inventory: "/membership/", referenceContext: context });
 assert.match(prompt, /EARLIER TASK AND RUN \(reference only/);
 assert.match(prompt, /Can we make the heading bold/);
-assert.match(F.decisionPrompt(comments[2].text, context), /No @AI Agent tag is required/);
+assert.match(F.decisionPrompt(comments[2].text, context), /tags @AI Agent, so it is addressed to the tool/);
+
+// Only a comment that tags @AI Agent is a follow-up (user, 15 Oct).
+assert.strictEqual(F.hasAgentTag("Can we make the heading bold?"), false, "untagged: people talking to each other");
+assert.strictEqual(F.hasAgentTag("@AI Agent can we make the heading bold?"), true);
+assert.strictEqual(F.hasAgentTag("Make the heading bold @ai agent"), true, "any case, anywhere");
+assert.strictEqual(F.hasAgentTag("@AI-Agent make it bold"), true);
+assert.strictEqual(F.hasAgentTag('<p><span class="mention">@Infra AI Agent</span>&nbsp;make it bold</p>'), true, "TED's @ picker account");
+assert.strictEqual(F.hasAgentTag("The AI Agent did this well"), false, "naming it is not tagging it");
+assert.strictEqual(F.hasAgentTag("email ai@agent.com"), false);
+assert.strictEqual(F.withoutAgentTag("<p>@AI Agent, make the heading bold</p>"), "<p>make the heading bold</p>");
+assert.strictEqual(F.withoutAgentTag("Make it bold @AI Agent"), "Make it bold ");
 console.log("TED follow-up tests passed");
