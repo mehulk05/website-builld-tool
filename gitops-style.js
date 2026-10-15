@@ -145,6 +145,14 @@ function renderStyle(doc, file, menuItems) {
 
 function sameJson(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
 
+// The element's own words ("Basic - $99 per month"), so the TED reply can say
+// which headings or buttons changed. Empty for elements without words.
+function wordsOf(settings) {
+  const s = settings || {};
+  const raw = [s.title, s.text, s.button_text, s.editor].find((v) => typeof v === "string" && v.trim()) || "";
+  return raw.replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim().slice(0, 60);
+}
+
 /** Folds an edited view back into the document. Returns { updated, changedIds, styled }. */
 function applyStyle(doc, content, file) {
   const byId = new Map();
@@ -162,6 +170,8 @@ function applyStyle(doc, content, file) {
     try { want = JSON.parse(raw.trim() || "{}"); } catch (e) { throw new Error(`${file}: the style of ${id} is not valid JSON (${e.message})`); }
     if (!want || typeof want !== "object" || Array.isArray(want)) throw new Error(`${file}: the style of ${id} must be a JSON object`);
     const s = el.settings || (el.settings = {});
+    const words = wordsOf(s);
+    const rec = (r) => styled.push(words ? { ...r, text: words } : r);
     for (const [k, v] of Object.entries(want)) {
       // The view contains existing settings too. A legacy key that was never
       // edited must not block an unrelated change elsewhere on the page.
@@ -169,11 +179,11 @@ function applyStyle(doc, content, file) {
       if (!/^[a-z0-9_]+$/i.test(k)) throw new Error(`${file}: "${k}" on ${id} is not an Elementor setting name`);
       if (isNotStyleKey(k)) throw new Error(`${file}: "${k}" on ${id} is not a style setting — words, links, pictures and custom CSS are changed elsewhere`);
       if (v === null) {
-        if (k in s) { styled.push({ id, key: k, from: s[k], to: null }); delete s[k]; changedIds.add(id); }
+        if (k in s) { rec({ id, key: k, from: s[k], to: null }); delete s[k]; changedIds.add(id); }
         continue;
       }
       if (!isStyleValue(v)) throw new Error(`${file}: the value of "${k}" on ${id} is not a style value`);
-      styled.push({ id, key: k, from: s[k] === undefined ? null : s[k], to: v });
+      rec({ id, key: k, from: s[k] === undefined ? null : s[k], to: v });
       s[k] = v;
       // The key set on the element itself wins over the site global it used.
       if (s.__globals__ && s.__globals__[k]) delete s.__globals__[k];

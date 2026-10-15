@@ -234,6 +234,24 @@ t("a done style change says the setting, from and to", () => {
     styled: [{ id: "deba7b8", key: "menu_typography_typography", from: "custom", to: "custom" }, { id: "deba7b8", key: "menu_typography_font_size", from: { unit: "px", size: 11.5 }, to: { unit: "px", size: 14 } }] }] }, { jobId: "edit-2" });
   assert.match(html, /font size 11\.5px → 14px/);
 });
+t("a style change records the element's own words; a menu has none", () => {
+  const dir = site();
+  const r = G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "c8078e9", (s) => ({ ...s, typography_font_weight: "700" })));
+  assert.deepStrictEqual(r.styled, [{ id: "c8078e9", key: "typography_font_weight", from: null, to: "700", text: "Aesthetic Smile Studio" }]);
+  const m = G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "deba7b8", (s) => ({ ...s, menu_typography_font_size: { unit: "px", size: 14, sizes: [] } })));
+  assert.ok(!("text" in m.styled[0]), "no words on a nav menu");
+});
+t("the same style change on three headings is said once, in plain words, with each heading (Beauty Co follow-up, 15 Oct)", () => {
+  const bold = (id, text) => ({ id, key: "typography_font_weight", from: null, to: "700", text });
+  const html = R.outcomeComment({ items: [{ n: 1, title: "Bold the three plan names", kind: "style", action: "do", pages: ["/membership-plans-2/"], result: { status: "done", how: "diff" },
+    styled: [bold("ab792c2", "Basic - $99 per month"), bold("ec69efd", "Advanced - $179 per month"), bold("dfda2db", "Pro - $299 per month")] }] }, { jobId: "edit-3" });
+  assert.match(html, /now bold \(was the site's default\): &quot;Basic - \$99 per month&quot;, &quot;Advanced - \$179 per month&quot;, &quot;Pro - \$299 per month&quot;/);
+  assert.ok(!/not set/.test(html) && !/→ 700/.test(html), "no 'not set → 700'");
+  const back = R.outcomeComment({ items: [{ n: 1, title: "Normal weight", kind: "style", action: "do", pages: ["/"], result: { status: "done", how: "diff" },
+    styled: [{ id: "a", key: "typography_font_weight", from: "700", to: "400" }, { id: "b", key: "title_color", from: "#fff", to: null }] }] }, { jobId: "edit-4" });
+  assert.match(back, /font weight bold → normal/);
+  assert.match(back, /title color back to the site's default \(was #fff\)/);
+});
 
 console.log("\n5. the browser check of a menu move");
 
