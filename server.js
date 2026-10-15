@@ -7154,9 +7154,9 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
 }
 
 const TED_FOLLOWUP_STARTING = new Set();
-// Temporary rollout: follow-up comments are enabled only for Beauty Co in TED.
+// Rollout: tagged comments run only for these TED client ids (comma list, "*" = every client).
 // The client ID is verified from TED's task records below, not trusted from the webhook.
-const TED_FOLLOWUP_TEST_CLIENT_ID = "2264";
+const TED_FOLLOWUP_CLIENT_IDS = TED_FOLLOWUP.clientList(process.env.TED_FOLLOWUP_CLIENT_IDS || "2264");
 async function tedPreviousPrDiff(run, repo) {
   const match = String(run.prUrl || "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
   if (!match || match[1].toLowerCase() !== String(repo || "").toLowerCase()) return "";
@@ -7178,8 +7178,8 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   if (!task.parentId || (TED_REQUIRE_AI_ASSIGNED && task.aiAssigned !== true)) throw tedSkip("not an AI-assigned revision subtask");
   const parent = await tedFetchJson(`/api/tasks/${task.parentId}`);
   if ((parent.automation || {}).templateKey !== TED_PARENT_KEY || isEmailSubtask(task.title)) throw tedSkip("not a manual revision-cycle subtask");
-  if (!TED_FOLLOWUP.isTestClient(task, parent, TED_FOLLOWUP_TEST_CLIENT_ID)) {
-    throw tedSkip(`follow-up comments are enabled only for TED client ${TED_FOLLOWUP_TEST_CLIENT_ID}`);
+  if (!TED_FOLLOWUP.clientAllowed(task, parent, TED_FOLLOWUP_CLIENT_IDS)) {
+    throw tedSkip(`follow-up comments are enabled only for TED clients ${TED_FOLLOWUP_CLIENT_IDS.join(", ")}`);
   }
   const comments = await tedTaskComments(taskId);
   const comment = TED_FOLLOWUP.selectComment(comments, commentId, TED_AUTOMATION_MARK);
@@ -7203,14 +7203,14 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     return { busy: true, jobId: busy.draftId };
   }
   const previous = TED_FOLLOWUP.previousRun(runs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))), comment);
-  if (!previous) throw tedSkip("no finished revision run with a checklist before this comment");
+  // No earlier run: a "@TED Revision Agent" comment is a first request of its own, read without run context.
   const clientName = task.clientName && task.clientName !== "[]" ? task.clientName : parent.clientName;
   const site = await resolveClientSite(clientName, task.hubspotId || parent.hubspotId || "");
   let context = TED_FOLLOWUP.priorContext(task, previous, comments, comment);
-  context += `\nPREVIOUS PR DIFF (reference only; paths and Elementor IDs help locate elements):\n${await tedPreviousPrDiff(previous, site.githubRepo)}`;
+  if (previous) context += `\nPREVIOUS PR DIFF (reference only; paths and Elementor IDs help locate elements):\n${await tedPreviousPrDiff(previous, site.githubRepo)}`;
   const request = await tedRequestFrom(taskId, { title: "", description: TED_FOLLOWUP.withoutAgentTag(comment.html) }, [], { includeTaskMedia: false });
   const latestClarification = comments.filter((c) => String(c.createdAt) < String(comment.createdAt)
-    && String(c.createdAt) > String(previous.finishedAt || previous.createdAt)
+    && String(c.createdAt) > String(previous ? previous.finishedAt || previous.createdAt : "")
     && c.text.includes("Clarification for follow-up comment #") && c.text.includes(TED_AUTOMATION_MARK))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
   const clarifiedId = latestClarification && (latestClarification.text.match(/Clarification for follow-up comment #(\d+)/) || [])[1];
@@ -7253,11 +7253,11 @@ function tedWebhookSkip(body) {
   const evt = String(b.event || b.eventType || b.type || "").toUpperCase();
   const d = b.data && typeof b.data === "object" ? b.data : {};
   // Human comments are checked against the task and the previous run below.
-  // TED's own AI Agent author can be skipped without a network request.
+  // TED's own AI Agent / TED Revision Agent authors can be skipped without a network request.
   if (evt === "TASK_COMMENT_ADDED") {
-    if (/^ai[ _-]?agent$/i.test(String(d.commentAuthor || "").trim())) return "a comment the tool itself posted";
+    if (/^(?:ai[ _-]?agent|ted revision agent)$/i.test(String(d.commentAuthor || "").trim())) return "a comment the tool itself posted (or TED's Revision Agent)";
     const clientId = d.clientId || (b.client && b.client.clientId);
-    if (clientId && String(clientId) !== TED_FOLLOWUP_TEST_CLIENT_ID) return "follow-up comments are enabled only for the Beauty Co test client";
+    if (clientId && !TED_FOLLOWUP_CLIENT_IDS.includes("*") && !TED_FOLLOWUP_CLIENT_IDS.includes(String(clientId))) return "follow-up comments are not enabled for this TED client";
     const said = [d.commentText, d.commentBody, d.text, d.content].find((v) => typeof v === "string" && v.trim());
     if (said && !TED_FOLLOWUP.hasAgentTag(said)) return "the comment does not tag @AI Agent";
   }

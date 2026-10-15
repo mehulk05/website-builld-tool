@@ -84,6 +84,7 @@ const post = async (body) => {
     data: { id: "88350", parentTaskId: "62711", templateKey: "beta_site.revision_cycle", commentId: "6692", commentAuthor: author, clientId: "2264" },
     client: { clientId: "2264" }, target: null, targetTemplateKey: "" });
   await t("the tool's own comment (AI Agent) is answered without reading TED", () => assert.match(S.tedWebhookSkip(commented("AI Agent")), /the tool itself posted/));
+  await t("TED's Revision Agent replies are answered without reading TED", () => assert.match(S.tedWebhookSkip(commented("TED Revision Agent")), /the tool itself posted/));
   await t("a person's untagged follow-up comment is checked", () => assert.strictEqual(S.tedWebhookSkip(commented("Priya OS")), ""));
   await t("a comment with no author named is checked against TED", () => assert.strictEqual(S.tedWebhookSkip(commented("")), ""));
   await t("when the event carries the comment's words, an untagged one is turned away without reading TED", () => {
@@ -116,7 +117,7 @@ const post = async (body) => {
   });
   await t("only Beauty Co human follow-up comments are looked at", () => {
     assert.strictEqual(S.tedWebhookSkip(beautyComment), "");
-    assert.match(S.tedWebhookSkip(commentAdded), /only for the Beauty Co test client/);
+    assert.match(S.tedWebhookSkip(commentAdded), /not enabled for this TED client/);
     assert.strictEqual(S.tedWebhookSkip(created), "");
   });
 
