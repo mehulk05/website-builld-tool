@@ -89,7 +89,10 @@ function activeRow(j) {
   const st = jobState(j);
   const pct = jobProgress(j);
   const L = LOOK[j.category] || LOOK.other;
-  const step = j.status === "paused" ? "Paused: waiting for the GitHub repo and beta site URL in TED — nothing built" : jobStepLabel(j);
+  // A queued run says why it waits (same repo, a job that must run alone, memory, the cap) —
+  // set by the scheduler (lib/job-scheduler.js); "Queued" alone read as stuck on 15 Oct 2026.
+  const step = j.status === "paused" ? "Paused: waiting for the GitHub repo and beta site URL in TED — nothing built"
+    : j.status === "queued" && j.waitReason ? j.waitReason[0].toUpperCase() + j.waitReason.slice(1) : jobStepLabel(j);
   return `<a class="arow" href="/job?id=${encodeURIComponent(j.draftId)}">
     <span class="tile ${L.tile}" style="width:44px;height:44px">${svg(L.icon, 20)}</span>
     <div class="main"><div class="nm">${esc(title(j))}</div><div class="sub">${esc(j.businessName || "")} · ${esc(L.label)} · ${esc(step || "")}</div></div>
