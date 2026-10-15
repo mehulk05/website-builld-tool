@@ -50,4 +50,17 @@ assert.strictEqual(F.hasAgentTag("The AI Agent did this well"), false, "naming i
 assert.strictEqual(F.hasAgentTag("email ai@agent.com"), false);
 assert.strictEqual(F.withoutAgentTag("<p>@AI Agent, make the heading bold</p>"), "<p>make the heading bold</p>");
 assert.strictEqual(F.withoutAgentTag("Make it bold @AI Agent"), "Make it bold ");
+// @TED Revision Agent: TED's name for the beta-site revision tag, plain text or the editor's chip.
+assert.strictEqual(F.hasAgentTag("@ted revision agent make the FAQ title bold"), true);
+assert.strictEqual(F.hasAgentTag('<p><span class="comment-mention" data-member-id="__revision_agent__">@TED Revision Agent</span>&nbsp;change the hero</p>'), true);
+assert.strictEqual(F.hasAgentTag("@TED Content Agent rewrite About"), false);
+assert.strictEqual(F.hasAgentTag("TED Revision Agent replied"), false, "naming it is not tagging it");
+assert.strictEqual(F.withoutAgentTag("<p>@TED Revision Agent: make it bold</p>"), "<p>make it bold</p>");
+// Client rollout list from TED_FOLLOWUP_CLIENT_IDS.
+assert.deepStrictEqual(F.clientList(" 2264, 1534 ,"), ["2264", "1534"]);
+assert.strictEqual(F.clientAllowed({ clientId: "1534" }, { clientId: "1534" }, ["2264", "1534"]), true);
+assert.strictEqual(F.clientAllowed({ clientId: "999" }, { clientId: "999" }, ["2264", "1534"]), false);
+assert.strictEqual(F.clientAllowed({ clientId: "999" }, { clientId: "999" }, ["*"]), true);
+// A first tagged request (no earlier run) still gets the description as context.
+assert.match(F.priorContext({ description: "<p>Fix the header</p>" }, null, comments, comments[2]), /Fix the header/);
 console.log("TED follow-up tests passed");

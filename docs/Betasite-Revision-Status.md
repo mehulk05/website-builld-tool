@@ -57,4 +57,5 @@ A small tweak after a run ("@AI Agent can we make the heading bold?") is asked a
 
 Notes:
 - AI Agent is not a TED user: type `@AI Agent` as text. Picking TED's "Infra AI Agent" from the @ list also counts (it notifies that account's owner). The tool's replies are *labelled* AI Agent.
+- `@TED Revision Agent` (TED's @ list, 15 Oct) is the same trigger. Without an earlier run on the sub-task, the tagged comment is run as a first request (description as context). Clients: env `TED_FOLLOWUP_CLIENT_IDS` (comma list, `*` = all; default `2264`). TED itself replies when the tag is on a task that is not a revision sub-task or not assigned to AI.
 - TED's "comment added" message carries a comment ID; the tool reads its text from TED.
