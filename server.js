@@ -311,6 +311,10 @@ async function prMergeSha(prUrl) {
   return String(r.stdout || "").trim();
 }
 
+// Temp folders were named "<prefix>-" + Date.now(), unique while one job ran at a time. Since
+// 15 Oct 2026 the queue starts several jobs in the same tick (lib/job-scheduler.js), and two runs
+// in the same millisecond would clone into one folder; a few random bytes keep each run its own.
+const uniqueStamp = () => Date.now() + "-" + crypto.randomBytes(3).toString("hex");
 // Run a shell command. `gh` reads GH_TOKEN from the environment; when the App is in use its
 // installation token is injected here so every gh call is authenticated as the App.
 function sh(cmd, cwd) {
@@ -9885,14 +9889,21 @@ function enqueueJob(payload) {
 // its own onboarding snapshot (readOnboarding), and any other engine still takes
 // the shared GEN/site in turn (lockSharedSite, in runJob). Job types other than
 // "build" (edit, restore, seo, ...) were written for single concurrency and
-// still get the build lane to themselves.
+// used to get the build lane to themselves. 15 Oct 2026 the team saw one QA check
+// running and everything else queued behind it; docs/parallel-jobs.md audits each
+// type's shared state, and lib/job-scheduler.js now lets the safe ones (pre-release,
+// perform-pr, onboarding-qa, edit, content-plan, seo, restore, restyle-ship) share
+// the lane with builds, up to MAX_PARALLEL_JOBS (default 3) and only while the
+// memory they need fits JOB_MEMORY_BUDGET_MB — the task's 3 GB cannot be raised.
+// The rest still run alone.
 //
 // "side" runs services jobs, which write into exports/<parent>/site and carry
 // their own answers, so the next client's build never waits behind them.
 //
 // Across both lanes: never two jobs on the same repo at once — two PRs on one
 // branch base would conflict.
-const MAX_PARALLEL_BUILDS = Math.max(1, Number(process.env.MAX_PARALLEL_BUILDS) || 2);
+const SCHED = require("./lib/job-scheduler");
+const MAX_PARALLEL_BUILDS = SCHED.settings().maxBuilds;
 // Restyle and page builds work in their own temp folder and only store a preview, so
 // they must not hold the build lane for the twenty-odd minutes they take. Shipping
 // one (restyle-ship) pushes, so it stays in the build lane.
@@ -9911,25 +9922,30 @@ const clientOfJob = (job) => {
   const P = job.payload || {};
   return String(P.tedClientId || P.hubspotCompanyId || "");
 };
-function canStart(job, lane) {
-  if (!job) return true;   // a dangling queue entry — let the runner clear it
-  const here = [...RUNNING_JOBS.values()].filter((r) => r.lane === lane);
-  if (lane === "side") { if (here.length) return false; }
-  else {
-    if (here.length >= MAX_PARALLEL_BUILDS) return false;
-    const plain = (j) => j && j.type === "build";
-    if (here.length && (!plain(job) || here.some((r) => !plain(r.job)))) return false;
-  }
-  // A services job also waits for its own parent build to finish pushing.
-  if (job.type === "services") {
-    const parent = JOBS.get(String((job.payload || {}).parentDraftId || ""));
-    if (parent && ["running", "queued"].includes(parent.status)) return false;
-  }
-  const repo = repoOf(job);
-  if (repo && [...RUNNING_JOBS.values()].some((r) => repoOf(r.job) === repo)) return false;
-  const client = clientOfJob(job);
-  if (client && [...RUNNING_JOBS.values()].some((r) => clientOfJob(r.job) === client)) return false;
-  return true;
+// Every repo a job may touch. Before 15 Oct 2026 only builds and services ever ran beside
+// another job, so job.repo was enough; edit, pre-release, QA and the rest carry theirs in the
+// payload (githubRepo) or only as a TED site (siteId), so all of those count now.
+const repoKeysOf = (job) => {
+  if (!job) return [];
+  const P = job.payload || {};
+  const keys = [repoOf(job), P.githubRepo, P.betaSiteRepo, P.repo, P.wave && P.wave.repo];
+  if (job.type === "restyle-ship" && P.restyleJobId) { const src = JOBS.get(String(P.restyleJobId)); if (src) keys.push(src.repo); }
+  const out = keys.map((x) => String(x || "").toLowerCase()).filter(Boolean);
+  if (P.siteId) out.push("site:" + String(P.siteId).toLowerCase());
+  return [...new Set(out)];
+};
+const tedClientOfJob = (job) => String(TED_CLIENT.tedClientIdOf(job) || "");
+// A services job also waits for its own parent build to finish pushing.
+const parentBusy = (job) => {
+  if (!job || job.type !== "services") return false;
+  const parent = JOBS.get(String((job.payload || {}).parentDraftId || ""));
+  return Boolean(parent && ["running", "queued"].includes(parent.status));
+};
+function schedulerCtx() {
+  // The container's cgroup when readable (child processes included); this process's rss otherwise.
+  const used = SCHED.readUsedMb();
+  return { s: SCHED.settings(), usedMb: used == null ? Math.round(process.memoryUsage().rss / 1048576) : used,
+    repoKeys: repoKeysOf, clientOf: clientOfJob, tedClientOf: tedClientOfJob, parentBusy };
 }
 // A simple FIFO mutex over GEN/site for the engines that still assemble there.
 let SHARED_SITE_TAIL = Promise.resolve();
@@ -9942,20 +9958,41 @@ function lockSharedSite() {
   return turn;
 }
 function processJobQueue() { fillLane("build"); fillLane("side"); }
+let MEMORY_RECHECK = null;
 function fillLane(lane) {
-  for (;;) {
-    const k = JOB_QUEUE.findIndex((qid) => { const j = JOBS.get(qid); return laneOf(j) === lane && canStart(j, lane); });
-    if (k < 0) return;
-    const [id] = JOB_QUEUE.splice(k, 1);
-    runQueued(id, lane);   // not awaited: the lane keeps filling up to its limit
+  // A dangling queue entry (its job is gone) goes to the runner, which clears it, as before.
+  for (let k; lane === "build" && (k = JOB_QUEUE.findIndex((qid) => !JOBS.get(qid))) >= 0;) runQueued(JOB_QUEUE.splice(k, 1)[0], lane);
+  const { start, waits } = SCHED.plan(JOB_QUEUE.map((qid) => JOBS.get(qid)), lane, [...RUNNING_JOBS.values()], schedulerCtx(), laneOf);
+  // Why each job still waits, for the queue screens (public/jobs.js, job.js): a queued row
+  // with no reason read as "stuck" on 15 Oct 2026.
+  for (const [j, why] of waits) j.waitReason = why;
+  for (const j of start) {
+    delete j.waitReason;
+    const k = JOB_QUEUE.findIndex((qid) => JOBS.get(qid) === j);
+    if (k < 0) continue;
+    runQueued(JOB_QUEUE.splice(k, 1)[0], lane);   // not awaited: the lane keeps filling up to its limit
   }
+  // Memory frees up without any job finishing (a browser closes, a clone is deleted), so a job
+  // held back by the memory guard is looked at again on a timer, not only at the next job's end.
+  if (!MEMORY_RECHECK && [...waits.values()].some((w) => /^waiting for memory/.test(w))) {
+    MEMORY_RECHECK = setTimeout(() => { MEMORY_RECHECK = null; processJobQueue(); }, 15000);
+    if (MEMORY_RECHECK.unref) MEMORY_RECHECK.unref();
+  }
+}
+// Created only with WBT_TEST_JOBS=1 (never set in prod): a job that just waits, so the scheduler can be
+// shown running several jobs at once with no clone, push or TED call (POST /api/test/sleep-job).
+const TEST_JOBS = process.env.WBT_TEST_JOBS === "1";
+async function runTestSleepJob(job) {
+  job.status = "running"; job.startedAt = new Date().toISOString(); saveJobs();
+  await sleep(Math.min(10 * 60e3, Number((job.payload || {}).ms) || 20000));
+  job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs();
 }
 async function runQueued(id, lane) {
   const job = JOBS.get(id);
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) {
     console.error("job runner crashed:", e);
@@ -13629,7 +13666,7 @@ async function postPrComment(job) {
     ...cats.map(line),
     ``, `Draft ${job.draftId} · pipeline ran automatically from the onboarding webhook.`,
   ].join("\n");
-  const tmpFile = path.join(os.tmpdir(), `prc-${Date.now()}.md`);
+  const tmpFile = path.join(os.tmpdir(), `prc-${uniqueStamp()}.md`);
   fs.writeFileSync(tmpFile, body);
   const r = await sh(`gh pr comment ${prNum} --repo ${job.repo || WP_REPO} --body-file "${tmpFile}"`);
   fs.rmSync(tmpFile, { force: true });
@@ -14693,7 +14730,7 @@ async function runEditJob(job) {
   // ever involved. Same idea as REVIEW_LOCAL_REPO, which only ever covered the
   // content-review batches, not a typed request.
   const localRepo = (process.env.EDIT_LOCAL_REPO || "").trim();
-  const tmp = localRepo || path.join(os.tmpdir(), "g99edit-" + Date.now());
+  const tmp = localRepo || path.join(os.tmpdir(), "g99edit-" + uniqueStamp());
   let base = "main";                     // the deploy branch, resolved at clone time
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
@@ -15657,7 +15694,7 @@ async function runRestoreJob(job) {
   const P = job.payload;                 // {siteId, themeSlug, themePath, muPath, githubRepo, businessName, sha, versionLabel}
   const repo = P.githubRepo || WP_REPO;
   await refuseTeamRepo(job, repo);
-  const tmp = path.join(os.tmpdir(), "g99restore-" + Date.now());
+  const tmp = path.join(os.tmpdir(), "g99restore-" + uniqueStamp());
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
   try {
@@ -15892,7 +15929,7 @@ async function postEditPrComment(job) {
   const prNum = ((job.prUrl || "").match(/\/pull\/(\d+)/) || [])[1];
   if (!prNum) return;
   const body = [`## 🤖 Automated edit — ${job.businessName}`, "", `**Change:** ${job.editSummary || ""}`, "", `Files: ${(job.editPlan || []).map(f => `\`${f.op} ${f.path}\``).join(", ")}`, "", `Requested via the edit tool.`].join("\n");
-  const tmpFile = path.join(os.tmpdir(), `epc-${Date.now()}.md`);
+  const tmpFile = path.join(os.tmpdir(), `epc-${uniqueStamp()}.md`);
   fs.writeFileSync(tmpFile, body);
   const r = await sh(`gh pr comment ${prNum} --repo ${job.payload.githubRepo || WP_REPO} --body-file "${tmpFile}"`);
   fs.rmSync(tmpFile, { force: true });
@@ -17707,7 +17744,7 @@ async function runEnrichJob(job) {
   const A = P.answers || {};
   let composed = P.composed || {};   // may be overridden by the theme's real brand below
   const city = deriveCity(A.location);
-  const tmp = path.join(os.tmpdir(), "g99enrich-" + Date.now());
+  const tmp = path.join(os.tmpdir(), "g99enrich-" + uniqueStamp());
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
   try {
@@ -18915,7 +18952,7 @@ async function runSeoJob(job) {
   const P = job.payload;
   const repo = P.githubRepo || WP_REPO;
   await refuseTeamRepo(job, repo);
-  const tmp = path.join(os.tmpdir(), "g99seo-" + Date.now());
+  const tmp = path.join(os.tmpdir(), "g99seo-" + uniqueStamp());
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await run(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
   const ai = { aiModel: "gemini" };
@@ -19128,7 +19165,7 @@ async function runSeoJob(job) {
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
     // The body is a full report with tables — far past what survives being
     // quoted into a shell argument, so it goes via a file.
-    const bodyFile = path.join(os.tmpdir(), `seo-pr-${Date.now()}.md`);
+    const bodyFile = path.join(os.tmpdir(), `seo-pr-${uniqueStamp()}.md`);
     fs.writeFileSync(bodyFile, seoPrBody(job, entries, renames, audit, check, stripped, origin));
     r = await runRetry(`gh pr create --repo ${repo} --base main --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
     fs.rmSync(bodyFile, { force: true });
@@ -19618,7 +19655,7 @@ async function runPreReleaseJob(job) {
   COST_SINK = job.cost;
   const P = job.payload, repo = P.githubRepo || WP_REPO;
   await refuseTeamRepo(job, repo);
-  const tmp = path.join(os.tmpdir(), "g99pr-" + Date.now());
+  const tmp = path.join(os.tmpdir(), "g99pr-" + uniqueStamp());
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => {
     let r;
@@ -19780,7 +19817,7 @@ async function runPreReleaseJob(job) {
     if (r.code) throw new Error("commit failed: " + String(r.stderr || r.stdout).slice(-180));
     r = await runRetry(`git push -u origin "${branch}"`, tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
-    const bodyFile = path.join(os.tmpdir(), `pre-release-pr-${Date.now()}.md`);
+    const bodyFile = path.join(os.tmpdir(), `pre-release-pr-${uniqueStamp()}.md`);
     fs.writeFileSync(bodyFile, mobilePrBody(job, audited, job.editPlan));
     r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
     fs.rmSync(bodyFile, { force: true });
@@ -26999,7 +27036,7 @@ async function runOnboardingQaJob(job) {
   COST_SINK = job.cost;
   const P = job.payload;
   const taskId = String(P.tedTaskId || "");
-  const tmp = path.join(os.tmpdir(), "g99qa-" + Date.now());
+  const tmp = path.join(os.tmpdir(), "g99qa-" + uniqueStamp());
   const only = new Set((P.only || []).map(String));
   const items = ONBOARDING_QA_CHECKLIST.filter((i) => !only.size || only.has(i.key));
   const say = (html, key) => (P.dryRun || !taskId ? Promise.resolve(false) : tedSayAsAi(taskId, qaAsciiHtml(html), `onboarding-qa:${taskId}:${key}:${job.draftId}`, { rawHtml: true }).catch(() => false));
@@ -27165,7 +27202,7 @@ async function runPreReleaseVideosJob(job) {
   job.startedAt = new Date().toISOString();
   const P = job.payload;
   const sub = String(P.tedSubtaskId || "");
-  const tmp = path.join(os.tmpdir(), "g99vid-" + Date.now());
+  const tmp = path.join(os.tmpdir(), "g99vid-" + uniqueStamp());
   const outDir = path.join(GEN, "pre-release-videos", job.draftId);
   // Never under a person's name: AI Agent, or nothing.
   const say = (html, key) => (P.dryRun || !sub ? Promise.resolve(false) : tedAiComment(sub, qaAsciiHtml(html), `pre-release-videos:${sub}:${key}:${job.draftId}`, { rawHtml: true }).then((r) => r.ok).catch(() => false));
@@ -27620,7 +27657,7 @@ async function runPerformPrJob(job) {
   const wantsLabel = (label) => wants(CHECK_KEY_BY_LABEL.get(label) || "");
   job.scopedTo = [...scope.keys];
   if (scope.keys.size) console.log("pre-release: scoped run - only " + [...scope.keys].join(", "));
-  const tmp = path.join(os.tmpdir(), "g99ppr-" + Date.now());
+  const tmp = path.join(os.tmpdir(), "g99ppr-" + uniqueStamp());
   const ai = { aiModel: "gemini" };
   const run = async (cmd, cwd) => sh(cmd, cwd);
   const runRetry = async (cmd, cwd, n = 3) => {
@@ -28218,7 +28255,7 @@ async function runPerformPrJob(job) {
     job.branch = branch;
     // Report first so the PR body can link to it; rewritten again after verification.
     job.reportUrl = writePerformPrReport(job);
-    const bodyFile = path.join(os.tmpdir(), `perform-pr-${Date.now()}.md`);
+    const bodyFile = path.join(os.tmpdir(), `perform-pr-${uniqueStamp()}.md`);
     fs.writeFileSync(bodyFile, performPrPrBody(job, absUrl(job.reportUrl)));
     r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
     fs.rmSync(bodyFile, { force: true });
@@ -29509,6 +29546,16 @@ const server = http.createServer(async (req, res) => {
     // the page size. A running build must appear on page one whatever the pager
     // says — it is the row the person is actually watching, and losing it to an
     // offset would be a worse bug than a slow page.
+    if (p === "/api/test/sleep-job" && req.method === "POST" && TEST_JOBS) {
+      const b = JSON.parse(await readBody(req) || "{}");
+      const id = String(b.id || "test-sleep-" + uniqueStamp());
+      const job = { type: "test-sleep", draftId: id, businessName: b.name || id, status: "queued", currentStep: 0,
+        steps: [{ label: "Sleep", status: "pending", detail: "" }], repo: b.repo || "",
+        payload: { testRun: true, ms: b.ms, memMb: b.memMb, exclusive: !!b.exclusive, githubRepo: b.repo || "", tedClientId: b.tedClientId },
+        cost: { gemini: 0, stitch: 0 }, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
+      JOBS.set(id, job); JOB_QUEUE.push(id); saveJobs(); processJobQueue();
+      return json(res, 200, { id, status: job.status, waitReason: job.waitReason || null });
+    }
     if (p === "/api/jobs") {
       const per = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
       const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
@@ -32455,7 +32502,7 @@ const server = http.createServer(async (req, res) => {
         };
         const stampG = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
         let branchG = `g99/gitops-${slug}-${stampG}-${Date.now().toString(36).slice(-4)}`;
-        const tmpG = path.join(os.tmpdir(), "g99gitops-" + Date.now());
+        const tmpG = path.join(os.tmpdir(), "g99gitops-" + uniqueStamp());
         const stepsG = [];
         const runG = async (cmd, cwd) => { const r = await sh(cmd, cwd); stepsG.push({ cmd, code: r.code, err: (r.stderr || "").slice(-300) }); return r; };
         try {
@@ -32757,7 +32804,7 @@ const server = http.createServer(async (req, res) => {
       const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");   // YYYYMMDDHHMMSS
       const uniq = Date.now().toString(36).slice(-4);                              // avoid same-second collisions
       let branch = (body.branch || `g99/beta-theme-${slug}-${stamp}-${uniq}`).replace(/[^a-zA-Z0-9._\/\-]/g, "");
-      const tmp = path.join(os.tmpdir(), "g99repo-" + Date.now());
+      const tmp = path.join(os.tmpdir(), "g99repo-" + uniqueStamp());
       const rel = `web/app/themes/g99-${slug}`;
       const steps = [];
       const run = async (cmd, cwd) => { const r = await sh(cmd, cwd); steps.push({ cmd, code: r.code, err: (r.stderr || "").slice(-300) }); return r; };
