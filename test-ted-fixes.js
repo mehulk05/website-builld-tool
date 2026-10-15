@@ -205,7 +205,7 @@ t("the same words inside a sentence do not count; the page's own heading does", 
     "partner.gogroth.com": { state: "none" },
   };
   const ask = async (u) => ({ host: new URL(u).host, ...sites[new URL(u).host] });
-  const conn = (url, repo, text, branch = "beta") => S.checkSiteConnection(url, repo, branch, { ask, requestText: text });
+  const conn = (url, repo, text, branch = "beta") => S.checkSiteConnection(url, repo, branch, { ask, requestText: text, sameRepo: async () => false });
   await at("TED's beta site with no plugin stops the run (Revenge MD)", async () => {
     const r = await conn("https://migraterevengemd.gogroth.com", "G99agency/revengemd.com");
     assert.strictEqual(r.ok, false); assert.match(r.why, /no G99 GitOps plugin/);
@@ -223,6 +223,19 @@ t("the same words inside a sentence do not count; the page's own heading does", 
     assert.strictEqual((await conn("https://revengemd.gogroth.com", "G99agency/revengemd.com", "copy the layout of https://partner.gogroth.com/")).ok, true);
     const r = await conn("https://slow.gogroth.com", "G99agency/slow.com");
     assert.strictEqual(r.ok, true); assert.strictEqual(r.unknown, true);
+  });
+  await at("a renamed repository is the same repository: no stop (Elevate, TED 2326)", async () => {
+    const ask2 = async (u) => ({ host: new URL(u).host, state: "connected", repo: "G99agency/elevatefunctionalmed.com", branch: "beta" });
+    const asked = [];
+    const same = async (a, b) => { asked.push([a, b]); return true; };
+    const r = await S.checkSiteConnection("https://elevatefunctionalmedicine.gogroth.com", "G99agency/elevatefunctionalmedicine", "beta", { ask: ask2, sameRepo: same });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.renamedTo, "G99agency/elevatefunctionalmed.com");
+    assert.deepStrictEqual(asked, [["G99agency/elevatefunctionalmed.com", "G99agency/elevatefunctionalmedicine"]]);
+    const other = await S.checkSiteConnection("https://elevatefunctionalmedicine.gogroth.com", "G99agency/someoneelse.com", "beta", { ask: ask2, sameRepo: async () => false });
+    assert.strictEqual(other.ok, false); assert.match(other.why, /deploys from G99agency\/elevatefunctionalmed\.com/);
+    const unknown = await S.checkSiteConnection("https://elevatefunctionalmedicine.gogroth.com", "G99agency/elevatefunctionalmedicine", "beta", { ask: ask2, sameRepo: async () => null });
+    assert.strictEqual(unknown.ok, false); assert.match(unknown.why, /GitHub could not be asked/);
   });
   await at("a site on another branch stops the run", async () => {
     const r = await conn("https://revengemd.gogroth.com", "G99agency/revengemd.com", "", "main");

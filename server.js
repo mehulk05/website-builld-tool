@@ -219,14 +219,49 @@ async function siteConnectionOf(url, tries = 2) {
     return { host, state: "unknown" };
   } catch (_) { return { host, state: "unknown" }; }
 }
+/**
+ * Are two "owner/name" strings the same GitHub repository? A renamed repository keeps answering to its
+ * old name, and GitHub's API resolves both names to one id. Elevate (TED 2326, 2026-10-14): TED held
+ * G99agency/elevatefunctionalmedicine, the site's plugin reported G99agency/elevatefunctionalmed.com, the
+ * two are one repository, and five edits were stopped as "deploys from another repo".
+ * @returns {Promise<boolean|null>} null when GitHub could not be asked
+ */
+async function sameGithubRepo(a, b) {
+  try {
+    const t = await ghToken("read");
+    const H = { Accept: "application/vnd.github+json", "User-Agent": "G99BuildTool", ...(t ? { Authorization: `Bearer ${t}` } : {}) };
+    const id = async (r) => {
+      const res = await fetch(`https://api.github.com/repos/${r}`, { headers: H, redirect: "follow", signal: AbortSignal.timeout(15000) });
+      if (!res.ok) throw new Error(`GitHub ${res.status} for ${r}`);
+      return (await res.json()).id;
+    };
+    const [x, y] = await Promise.all([id(a), id(b)]);
+    return x != null && x === y;
+  } catch (e) {
+    console.warn(`site check: could not ask GitHub whether ${a} and ${b} are one repository: ${e.message}`);
+    return null;
+  }
+}
+
 async function checkSiteConnection(liveUrl, repo, branch, opts = {}) {
   if (String(process.env.SITE_CONNECTION_CHECK || "").toLowerCase() === "off") return { ok: true, skipped: true };
   const ask = opts.ask || siteConnectionOf;
+  const sameRepo = opts.sameRepo || sameGithubRepo;
   const site = await ask(liveUrl);
   const host = site.host;
   const want = String(repo || "").toLowerCase();
   if (site.state === "none") return { ok: false, site, why: `${host} (TED's beta site) has no G99 GitOps plugin, so it is not the site connected to ${repo}. Connect the right site, or correct the beta site URL in TED, then run again.` };
-  if (site.state === "connected" && site.repo.toLowerCase() !== want) return { ok: false, site, why: `${host} (TED's beta site) deploys from ${site.repo}, not ${repo}. Correct the beta site URL in TED, or connect the site to ${repo}, then run again.` };
+  if (site.state === "connected" && site.repo.toLowerCase() !== want) {
+    // A different name can be the same repository under its new name: ask GitHub before stopping.
+    const same = await sameRepo(site.repo, repo);
+    if (same) {
+      console.log(`site check: ${host} reports ${site.repo}, TED holds ${repo} — the same GitHub repository (renamed); going ahead`);
+      return { ok: true, site, renamedTo: site.repo };
+    }
+    return { ok: false, site, why: `${host} (TED's beta site) deploys from ${site.repo}, not ${repo}.`
+      + (same === null ? " GitHub could not be asked whether these are one renamed repository; if they are, run again later." : "")
+      + ` Correct the beta site URL in TED, or connect the site to ${repo}, then run again.` };
+  }
   if (site.state === "connected" && branch && site.branch && site.branch !== branch) return { ok: false, site, why: `${host} deploys the ${site.branch} branch of ${repo}, but changes go to ${branch}. Connect it to ${branch}, then run again.` };
   // Another address in the request that looks like the same site.
   const stem = (h) => String(h).split(".")[0].replace(/\d+$/, "").replace(/^(migrate|old|new|test|staging)/, "");
