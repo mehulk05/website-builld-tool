@@ -90,6 +90,8 @@ home page must not change.)
 
 For an exact copy (`Mode: replica`), follow Mode above instead: the body is the mockup's,
 word for word, and only the header and footer carry the site's menu and footer content.
+Where the mockup's own script builds part of the body (a quiz, tabs), write that part as HTML
+in the state the page shows on load: see "Everything a visitor sees is in the HTML" below.
 
 Otherwise take `site/home.html` and rebuild its look in the mockup's design. Rules:
 
@@ -110,6 +112,14 @@ Otherwise take `site/home.html` and rebuild its look in the mockup's design. Rul
   so a full-width footer ends up cropped on both sides. Rename them in the markup and the CSS
   alike (`g99-site-footer` …) — also in an exact copy: a class name is not visible, the page
   still looks exactly like the mockup. A program checks for them.
+- **Everything a visitor sees is in the HTML, not built by a script.** On WordPress the
+  page's `<script>` tags are removed, so anything a script creates (quiz or "choose your
+  situation" chips and their answer panel, tabs, sliders, lists filled from a JS array,
+  counters) ships as an empty box. Write those parts out as plain HTML, in the state the
+  page shows when it opens: every chip or tab label, and the panel that is open on load,
+  with its words and links. Keep any script only for behaviour on top (it may be lost).
+  For an exact copy this is still word for word: the program compares against the mockup
+  as a browser shows it on load, after its scripts ran.
 - The header and the footer you write here are copied onto every other page, so make
   them complete.
 
