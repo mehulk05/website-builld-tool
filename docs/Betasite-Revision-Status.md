@@ -37,7 +37,7 @@ Shared in the repo so everyone working on beta-site revisions can keep it curren
 | Undo | Undo link in the TED reply; merges cleanly even if the page was edited again since | ✅ #30 |
 | Replies as "AI Agent" | Every tool comment in TED is posted as the AI Agent, never under a person's name | ✅ #76 |
 
-## Follow-up comments (live for Beauty Co; tested 15 Oct)
+## Follow-up comments (live for every client from 16 Oct; tested 15 Oct)
 
 ### Follow-up comments on the same revision sub-task
 
@@ -46,16 +46,16 @@ A small tweak after a run ("@TED Revision Agent can we make the heading bold?") 
 | Part | How it works | Source of the data |
 |---|---|---|
 | Trigger | A new comment that tags `@TED Revision Agent` (pick it under AGENTS in TED's @ list, or type it). The AI then decides: a website change runs, a thank-you or chat is ignored, an unclear target gets one question. Untagged comments and the tool's own comments are ignored | "comment added" webhook |
-| Scope | Only AI-assigned sub-tasks under a beta-site revision-cycle task for TED client 2264 (Beauty Co). Other clients keep their existing sub-task behavior; their comments do not start follow-up jobs | Verified TED client ID on task and parent, plus parent / Assign-to-AI checks |
+| Scope | AI-assigned sub-tasks under a beta-site revision-cycle task, for **every client** (user, 16 Oct). `TED_FOLLOWUP_CLIENT_IDS` (comma list of TED client ids) can narrow it if ever needed | Verified TED client ID on task and parent when narrowed, plus parent / Assign-to-AI checks |
 | What it acts on | The new comment's revision request only; the original request is never redone | The comment |
 | Context it reads | Original description; what the last run did (items, results, pages, new-page link, PR); other people's comments since | Sub-task description, the job record in the tool's database (kept across deploys), TED comments |
 | Finding "the heading" | Given the pages and element ids the last run changed, so "the heading / that button" points at them | The last run's PR diff in the client repo |
 | Unclear target | Asks in the thread which one, and to reply with `@TED Revision Agent` and the answer; makes no change | — |
 | Run | Same pipeline: PR → beta deploy → live check → reply in the thread, with its own Undo (undoes only the follow-up) | — |
 | While busy | A follow-up request during a running job gets "still working on the previous request - ask again with @TED Revision Agent after the result is posted"; no second run | — |
-| Tests + E2E | Passed on Beauty Co sub-task 88350, 15 Oct (before the tag rule): "make the plan names bold" ran (PR #348); "Thanks" was ignored; "change the button colour" got a question; Undo reversed only the follow-up (PR #349). Slow run (28 min) was a GitHub deploy job queued 22 min for a build machine | TED client 2264, revision task 62711, sub-task 88350 |
+| Tests + E2E | Passed on Beauty Co sub-task 88350, 15 Oct (before the tag rule): "make the plan names bold" ran (PR #348); "Thanks" was ignored; "change the button colour" got a question; Undo reversed only the follow-up (PR #349). Slow run (28 min) was a GitHub deploy job queued 22 min for a build machine Real tag, 15 Oct (live build 206): "@TED Revision Agent please make the Membership Plans heading bold" picked from TED's @ list -> picked up in 4 s, done in under 4 min (PR #350), heading 400 -> 700, reply in plain words | TED client 2264, revision task 62711, sub-task 88350 |
 
 Notes:
 - Tag with TED's own agent mention: type @ and pick **TED Revision Agent** under AGENTS. The old plain-text `@AI Agent` tag no longer starts anything (user, 15 Oct). The tool's replies are still *labelled* AI Agent.
-- Without an earlier run on the sub-task, the tagged comment is run as a first request (description as context). Clients: env `TED_FOLLOWUP_CLIENT_IDS` (comma list, `*` = all; default `2264`). TED itself replies when the tag is on a task that is not a revision sub-task or not assigned to AI.
+- Without an earlier run on the sub-task, the tagged comment is run as a first request (description as context). Clients: **every client** (user, 16 Oct); env `TED_FOLLOWUP_CLIENT_IDS` (comma list) can narrow it. TED itself replies when the tag is on a task that is not a revision sub-task or not assigned to AI.
 - TED's "comment added" message carries a comment ID; the tool reads its text from TED.

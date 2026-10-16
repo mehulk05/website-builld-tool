@@ -10,6 +10,9 @@
 
 process.env.TED_API_TOKEN = "";
 process.env.REVIEW_SECRET = process.env.REVIEW_SECRET || "test-review-secret";
+// The in-process checks below narrow follow-ups to Beauty Co to test the list;
+// the booted server runs with the default (every client).
+process.env.TED_FOLLOWUP_CLIENT_IDS = "2264";
 
 const assert = require("assert");
 const { spawn } = require("child_process");
@@ -54,6 +57,7 @@ function boot() {
       TED_BASE: "http://127.0.0.1:59432",   // unreachable: a 502 means the event reached TED lookup
       REAUDIT_HOURS: "0", ADMIN_PASSWORD: "", NOCODB_TOKEN: "",
       WEBHOOK_SECRET: "", TED_SUBTASK_WEBHOOK_SECRET: "s3cret", PRE_RELEASE_WEBHOOK_SECRET: "",
+      TED_FOLLOWUP_CLIENT_IDS: "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -116,7 +120,7 @@ const post = async (body) => {
     const b = updated([]); delete b.data.changedFields;
     assert.strictEqual(S.tedWebhookSkip(b), "");
   });
-  await t("only Beauty Co human follow-up comments are looked at", () => {
+  await t("with TED_FOLLOWUP_CLIENT_IDS=2264, only Beauty Co human follow-up comments are looked at", () => {
     assert.strictEqual(S.tedWebhookSkip(beautyComment), "");
     assert.match(S.tedWebhookSkip(commentAdded), /not enabled for this TED client/);
     assert.strictEqual(S.tedWebhookSkip(created), "");
@@ -149,10 +153,9 @@ const post = async (body) => {
       const r = await post(beautyComment);
       assert.strictEqual(r.status, 502, JSON.stringify(r.body));
     });
-    await t("another client's comment is ignored before TED lookup", async () => {
+    await t("by default every client's comment goes to TED lookup (user, 16 Oct)", async () => {
       const r = await post(commentAdded);
-      assert.strictEqual(r.status, 200, JSON.stringify(r.body));
-      assert.strictEqual(r.body.ignored, true);
+      assert.strictEqual(r.status, 502, JSON.stringify(r.body));
     });
     await t("a new subtask goes on to TED", async () => assert.strictEqual((await post(created)).status, 502));
     await t("the boot log mentions no poll", () => assert.ok(!/subtask poll/i.test(srv.log()), srv.log().slice(-400)));
