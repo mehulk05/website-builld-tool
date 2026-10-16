@@ -18,13 +18,16 @@ let seq = 0, loadingMore = false, openMenu = null, timer = null;
 
 const CATS = [
   ["all", "All", "sites"], ["beta", "Beta site", "build"], ["service-pages", "Service pages", "pages"],
-  ["content", "Content", "edit"], ["revision", "Revisions", "refresh"], ["attention", "Needs you", "warn"],
+  ["content", "Content", "edit"], ["revision", "Revisions", "refresh"],
+  ["pre-release", "Pre-release", "check"], ["onboarding-qa", "Onboarding QA", "eye"], ["attention", "Needs you", "warn"],
 ];
 const LOOK = {
   beta: { label: "Beta site", icon: "build", bg: "#eef0ff", fg: "#4338ca", tile: "t-indigo" },
   "service-pages": { label: "Service pages", icon: "pages", bg: "#f5f3ff", fg: "#6d28d9", tile: "t-violet" },
   content: { label: "Content", icon: "edit", bg: "#ecfdf3", fg: "#15803d", tile: "t-green" },
   revision: { label: "Revision", icon: "refresh", bg: "#fff7ed", fg: "#c2410c", tile: "t-orange" },
+  "pre-release": { label: "Pre-release", icon: "check", bg: "#e8f4fd", fg: "#0369a1", tile: "t-indigo" },
+  "onboarding-qa": { label: "Onboarding QA", icon: "eye", bg: "#e6f6f3", fg: "#0f766e", tile: "t-green" },
   other: { label: "Other", icon: "dots", bg: "#f4f4f5", fg: "#52525b", tile: "t-grey" },
 };
 const SOURCES = [["all", "Any source"], ["ted", "TED"], ["email", "Email"], ["studio", "Edit with AI"], ["review", "Content review"], ["undo", "Undo"]];
@@ -71,7 +74,7 @@ function kpisHTML(f) {
 
 function typesHTML(f) {
   const sev = (p) => (p > 20 ? "#b91c1c" : p >= 10 ? "#d97706" : "#a1a1aa");
-  const boxes = ["beta", "service-pages", "content", "revision"].map((id) => {
+  const boxes = ["beta", "service-pages", "content", "revision", "pre-release", "onboarding-qa"].map((id) => {
     const c = f.categories[id] || { runs: 0, failed: 0, week: 0, weekFailed: 0 };
     const L = LOOK[id];
     const pct = c.runs ? Math.round((c.failed / c.runs) * 100) : 0;
