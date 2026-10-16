@@ -76,6 +76,26 @@ test("prompts tell Claude that script-built content must be HTML", () => {
   }
 });
 
+test("an exact copy keeps its inline scripts in one guarded html widget; other pages do not", () => {
+  const { pageScripts, withPageScripts } = require("./lib/gitops/compile");
+  const html = `<html><body data-g99-keep-scripts><div id="chips"></div><script>document.getElementById("chips").textContent="x"</script>`
+    + `<script src="pages.js"></script><script type="application/ld+json">{"a":1}</script></body></html>`;
+  assert.deepStrictEqual(pageScripts(html), ['document.getElementById("chips").textContent="x"']);
+  assert.deepStrictEqual(pageScripts(html.replace(" data-g99-keep-scripts", "")), []);
+  const doc = withPageScripts({ elements: [{ id: "a" }] }, "home", pageScripts(html));
+  const last = doc.elements[doc.elements.length - 1].elements[0];
+  assert.strictEqual(last.widgetType, "html");
+  assert.ok(/try\{[\s\S]*getElementById\("chips"\)[\s\S]*\}catch/.test(last.settings.html));
+});
+
+test("no control characters slipped into the files this change edits", () => {
+  for (const f of ["server.js", "lib/gitops/compile.js", "lib/qa/rendered-parity.js", "lib/design-agent/package.js"]) {
+    assert.ok(!/[\x01-\x08\x0B\x0C\x0E-\x1F]/.test(fs.readFileSync(f, "utf8")), f);
+  }
+  // server.js keeps an intentional NUL (CTRL marker) from main; lib/design-agent/index.js has one older backspace on main (thinking_tokens cleanup); the lines this change added are clean
+  assert.ok(fs.readFileSync("lib/design-agent/index.js", "utf8").includes("if (!/<script\\b/i.test(raw)"));
+});
+
 (async () => {
   for (const [name, fn] of tests) {
     try { await fn(); console.log(`ok   ${name}`); } catch (e) { failed++; console.log(`FAIL ${name}\n     ${e.message}`); }

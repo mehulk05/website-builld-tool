@@ -10616,9 +10616,13 @@ async function runRestyleShip(job) {
     fs.mkdirSync(siteDir, { recursive: true });
     const pages = [];
     for (const pg of src.restyle.pages.filter((x) => x.ok && (!P.slugs || P.slugs.includes(x.slug)))) {
-      const html = await HISTORY_DB.readPage(key, src.restyle.version, pg.slug);
+      let html = await HISTORY_DB.readPage(key, src.restyle.version, pg.slug);
       if (!html) continue;
       const file = pg.slug === "home" ? "index.html" : `${pg.slug}.html`;
+      // An exact copy of the client's approved design keeps its own scripts (quiz, tabs) on WordPress:
+      // lib/gitops/compile.js carries them in an html widget when <body> says so.
+      const keep = (src.payload.copies || []).some((c) => String(c.slug) === pg.slug) || String(src.payload.replicaOf || "") === pg.slug;
+      if (keep && /<script\b/i.test(html)) html = String(html).replace(/<body\b/i, "<body data-g99-keep-scripts");
       fs.writeFileSync(path.join(siteDir, file), html);
       const title = ((String(html).match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || pg.slug).split(/[|–-]/)[0].trim();
       pages.push({ file, slug: pg.slug, title });
