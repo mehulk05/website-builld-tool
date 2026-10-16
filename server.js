@@ -6585,9 +6585,16 @@ async function liveSiteGate(job) {
 async function kocGate(job) {
   const P = job.payload || {};
   if (testRunFlag(job) || !TED_API_TOKEN || !P.tedClientId || P.skipKocGate) return null;
-  let k;
-  try { k = await tedFetchJson(`/api/onboarding-flow/koc/${encodeURIComponent(P.tedClientId)}`); }
-  catch (e) { console.warn(`build ${job.draftId}: KOC call not checked (${e.message}) — building anyway`); return null; }
+  // TED decides when this client's beta site may be built ("Start beta site creation"): a check that fails is
+  // retried, then the build waits for the step (TED resumes it; its daily sweep retries a lost resume). Only a
+  // TED without the route (404, an older TED) builds without asking, as before.
+  let k = null, err = null;
+  for (let attempt = 0; attempt < 3 && !k; attempt++) {
+    try { k = await tedFetchJson(`/api/onboarding-flow/koc/${encodeURIComponent(P.tedClientId)}`); err = null; }
+    catch (e) { err = e; if (/^HTTP 404\b/.test(String(e.message))) break; await new Promise((r) => setTimeout(r, 2000 * (attempt + 1))); }
+  }
+  if (err && /^HTTP 404\b/.test(String(err.message))) { console.warn(`build ${job.draftId}: TED has no KOC check (${err.message}) — building`); return null; }
+  if (err) { console.warn(`build ${job.draftId}: KOC & strategy not checked (${err.message}) — waiting for the step`); return { ok: false }; }
   if (!k || k.hasKoc === false) return null;
   if (!k.done) return { ok: false };
   P.kocNotes = require("./lib/ted/koc").kocNotesText(k.notes);
