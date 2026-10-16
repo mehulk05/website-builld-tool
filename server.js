@@ -6591,7 +6591,10 @@ async function kocGate(job) {
   if (!k || k.hasKoc === false) return null;
   if (!k.done) return { ok: false };
   P.kocNotes = require("./lib/ted/koc").kocNotesText(k.notes);
-  console.log(`build ${job.draftId}: KOC call done${P.kocNotes ? " — " + (k.notes || []).length + " note(s) for the build" : " without notes"}`);
+  // The files of the KOC & strategy step (KOC call files, Content + SEO strategy) and what was skipped.
+  P.kocInputs = { files: Array.isArray(k.files) ? k.files : [], skipped: Array.isArray(k.skipped) ? k.skipped : [] };
+  console.log(`build ${job.draftId}: KOC & strategy started${P.kocNotes ? ", " + (k.notes || []).length + " note(s)" : ", no notes"}, `
+    + `${P.kocInputs.files.length} file(s)${P.kocInputs.skipped.length ? ", skipped: " + P.kocInputs.skipped.map((s) => s.input).join(", ") : ""}`);
   return { ok: true };
 }
 
@@ -13189,6 +13192,8 @@ async function runJob(job) {
           work: fwd(path.join(GEN, "exports", job.draftId, "oneshot")), facts: A, node: fwd(process.execPath),
           // The client's own words from the KOC call (kocGate) — a guideline file the agent reads.
           kocNotes: (job.payload || {}).kocNotes || "",
+          // The KOC & strategy step's files and skips (kocGate): guideline files + originals the agent reads.
+          kocInputs: (job.payload || {}).kocInputs || null,
           // Every service of the client, built now or later: the menu, the footer and the services page link
           // them all from this first build, so a later services run adds pages without touching the rest.
           allServices: selectServices(A, Infinity).all,
@@ -13300,7 +13305,8 @@ async function runJob(job) {
         // What the one-shot agent was actually given, so "Content sources" tells the truth (it once said
         // "Guidelines on" while the agent got none — NUVO, 2026-10-09).
         if (job.contentSources && ag.oneshotGiven) job.contentSources = { ...job.contentSources, oneshotGiven: ag.oneshotGiven,
-          facts: [...(job.contentSources.facts || []), oneshotGivenFact(ag.oneshotGiven)] };
+          facts: [...(job.contentSources.facts || []), oneshotGivenFact(ag.oneshotGiven),
+            ...(ag.oneshotGiven.kocInputs ? [kocInputsFact(ag.oneshotGiven.kocInputs)] : [])] };
         job.pages = Object.fromEntries(ag.pushPages.map((p) => [p.slug, { status: "done", bytes: (() => { try { return fs.statSync(path.join(siteDir, p.file)).size; } catch { return 0; } })(), error: "" }]));
         const sum = `${ag.pushPages.length} pages built in ${(ag.oneshotMinutes || 0).toFixed(1)} min (one-shot · ${job.oneshotDocs.length} native Elementor${ag.faults.length ? " · " + ag.faults.length + " warning(s)" : " · all checks pass"})`;
         jobStep(job, 2, "done", sum);
@@ -17307,6 +17313,16 @@ function newServicesJob(payload) {
  */
 // layoutBrand: the client had no usable site, so the layout reference also supplied colours/fonts.
 /** One "Content sources" row: the files the one-shot agent was handed (lib/oneshot/run.js writeContentInputs). */
+/** The job page's "KOC & strategy" source: each file the build was given, how it was read, and what was skipped. */
+function kocInputsFact(k) {
+  const KI = require("./lib/ted/koc-inputs");
+  const label = { koc: "KOC call", content: "Content strategy", seo: "SEO strategy" };
+  const files = (k.report || []).map((r) => `${label[r.kind] || r.kind}: ${r.name}${r.size ? " (" + KI.sizeText(r.size) + ")" : ""}`
+    + ` - ${r.text ? "text read" : "no text"}${r.original ? ", original given to the agent" : ""}${r.note ? ", " + r.note : ""}${r.addedAfterStart ? ", added after the start" : ""}`);
+  const skipped = (k.skipped || []).map((s) => `${s.label || s.input}${s.reason ? ' ("' + s.reason + '")' : ""}`);
+  return { source: "KOC & strategy (TED)", keys: (k.report || []).map((r) => r.original || r.name),
+    detail: (files.length ? files.join("; ") + "." : "No KOC or strategy files.") + (skipped.length ? " Skipped: " + skipped.join(", ") + "." : "") };
+}
 function oneshotGivenFact(g) {
   const gl = g.guidelines || [], ap = g.approved || [];
   return { source: "One-shot agent's files", keys: [...gl.map((x) => x.file), ...ap.map((x) => "approved/" + x.file)],
