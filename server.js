@@ -10483,14 +10483,14 @@ async function tedDesignCallback(ted, job, outcome) {
 // Queue the push of a finished restyle. Shared by the Studio's Ship button and TED's Approve, so
 // both carry the TED request along (a restyle TED asked for reports its ship back to TED, whoever
 // clicked) and a second click while one is in flight reuses it instead of pushing twice.
-function queueRestyleShip(src, { slugs } = {}) {
+function queueRestyleShip(src, { slugs, overwriteRevised = false } = {}) {
   const inFlight = [...JOBS.values()].find((j) => j.type === "restyle-ship" && j.payload
     && j.payload.restyleJobId === src.draftId && (j.status === "queued" || j.status === "running"));
   if (inFlight) return inFlight;
   const ted = (src.payload && src.payload.ted) || undefined;
   const job = { type: "restyle-ship", draftId: `restyle-ship-${Date.now()}`, businessName: src.businessName,
     status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
-    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted, slugs: Array.isArray(slugs) && slugs.length ? slugs.map(String) : undefined },
+    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted, slugs: Array.isArray(slugs) && slugs.length ? slugs.map(String) : undefined, overwriteRevised: overwriteRevised || undefined },
     error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
   // The restyle's own page shows this ship (shipOf), so "done" there never reads as "live".
   src.shipJobId = job.draftId;
@@ -10561,10 +10561,16 @@ function exactCopiesLostWords(siteDir, list) {
     const have = new Map();
     for (const w of DA.wordsOf(strings.join(" "))) have.set(w, (have.get(w) || 0) + 1);
     const missing = [];
-    for (const w of DA.wordsOf(DA.bodyOf(fs.readFileSync(path.join(siteDir, pg.file), "utf8")))) {
+    const html = fs.readFileSync(path.join(siteDir, pg.file), "utf8");
+    for (const w of DA.wordsOf(DA.bodyOf(html))) {
       if (have.get(w)) have.set(w, have.get(w) - 1); else missing.push(w);
     }
-    if (missing.length) { delete stored[pg.slug]; lost.push({ slug: pg.slug, missing }); }
+    if (!missing.length) continue;
+    // Only the source sections that hold the lost words go back as html; the rest stays native. A few menu
+    // words used to cost the whole page (Embodied, restyle-ship-1792419666223: home, about, sex-therapy).
+    const kept = require("./lib/gitops/elementor-agent/sectionFallback").keepLostSections({ doc: s.doc, html, wordsOf: DA.wordsOf, bodyOf: DA.bodyOf });
+    if (kept.doc) { stored[pg.slug] = { ...s, doc: kept.doc }; lost.push({ slug: pg.slug, missing, sections: kept.replaced }); }
+    else { delete stored[pg.slug]; lost.push({ slug: pg.slug, missing, wholePage: true }); }
   }
   if (lost.length) fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(stored));
   return lost;
@@ -10654,10 +10660,16 @@ async function runRestyleShip(job) {
     // document lost words ships as html widgets instead (still the copy, exactly).
     const exact = new Set([...((src.payload.copies || []).map((c) => String(c.slug))), ...(src.payload.replicaOf ? [String(src.payload.replicaOf)] : [])]);
     const lost = exactCopiesLostWords(siteDir, pages.filter((pg) => exact.has(pg.slug)));
-    if (lost.length) console.warn(`[restyle-ship ${job.draftId}] kept as html widgets, words lost in conversion: ${lost.map((l) => `${l.slug} (${l.missing.slice(0, 6).join(" ")})`).join("; ")}`);
+    if (lost.length) {
+      const line = lost.map((l) => l.wholePage
+        ? `${l.slug}: whole page as html widgets (the lost words could not be placed: ${l.missing.slice(0, 6).join(" ")})`
+        : `${l.slug}: native, ${l.sections.length} section(s) kept as html (${l.missing.slice(0, 6).join(" ")})`).join("; ");
+      console.warn(`[restyle-ship ${job.draftId}] exact copies, words lost in conversion — ${line}`);
+      job.agentWarnings = [...(job.agentWarnings || []), `Exact copies: ${line}`];
+    }
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const push = await localApi("/api/push-wordpress", {
-      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", pages, pagesOnly: true,
+      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true,
     }, 15 * 60 * 1000);
     const kept = keptRevisedNote(job, push);
     if (push.noChanges) { jobStep(job, STEP, "done", kept || "No changes"); }
@@ -10741,7 +10753,7 @@ async function restyleShipReadable(job, step, src, siteDir, pages) {
       fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(stored));
       jobStep(job, step, "running", `Unreadable as native widgets — shipping ${slugs.join(", ")} as html widgets…`);
       const push = await localApi("/api/push-wordpress", {
-        format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "",
+        format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: (job.payload || {}).overwriteRevised === true,
         pages: pages.filter((pg) => slugs.includes(pg.slug)), pagesOnly: true,
       }, 15 * 60 * 1000);
       if (push.noChanges) return;
@@ -30396,7 +30408,7 @@ const server = http.createServer(async (req, res) => {
       const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
       if (!src || !["restyle", "build-pages"].includes(src.type) || !src.restyle) return json(res, 404, { error: "no finished restyle or page build with that id" });
       // `pages`: ship only these of the restyle's pages (e.g. one page to check a fix); default every page.
-      const job = queueRestyleShip(src, { slugs: body.pages });
+      const job = queueRestyleShip(src, { slugs: body.pages, overwriteRevised: body.overwriteRevised === true });
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
     }
     // @TED Design Agent, Approve: TED says "request N is approved". Like ted-design below, the
