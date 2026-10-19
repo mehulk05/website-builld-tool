@@ -192,6 +192,19 @@ async function ghCloneUrl(repo) {
   return t ? `https://x-access-token:${t}@github.com/${repo}.git` : `https://github.com/${repo}.git`;
 }
 
+/**
+ * Point site.json's front page at the home page when no front page was ever set ("/" still shows the
+ * blog). Never replaces a front page that is already set. Mutates `site`.
+ * @returns {boolean} true when it changed site.json
+ */
+function setUnsetFrontPage(site, homeGitId) {
+  if (!site || !homeGitId) return false;
+  if (String(site.show_on_front || "posts") === "page" && site.front_page_git_id) return false;
+  site.show_on_front = "page";
+  site.front_page_git_id = homeGitId;
+  return true;
+}
+
 // Is TED's beta site the WordPress site this repository deploys? Asked of the
 // site itself: g99-control answers deployment-status with the repo and branch
 // it reconciles. Three clients in one week ran against the wrong site (Oct
@@ -10644,7 +10657,7 @@ async function runRestyleShip(job) {
     if (lost.length) console.warn(`[restyle-ship ${job.draftId}] kept as html widgets, words lost in conversion: ${lost.map((l) => `${l.slug} (${l.missing.slice(0, 6).join(" ")})`).join("; ")}`);
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const push = await localApi("/api/push-wordpress", {
-      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, pages, pagesOnly: true,
+      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", pages, pagesOnly: true,
     }, 15 * 60 * 1000);
     const kept = keptRevisedNote(job, push);
     if (push.noChanges) { jobStep(job, STEP, "done", kept || "No changes"); }
@@ -10728,7 +10741,7 @@ async function restyleShipReadable(job, step, src, siteDir, pages) {
       fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(stored));
       jobStep(job, step, "running", `Unreadable as native widgets — shipping ${slugs.join(", ")} as html widgets…`);
       const push = await localApi("/api/push-wordpress", {
-        format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir,
+        format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "",
         pages: pages.filter((pg) => slugs.includes(pg.slug)), pagesOnly: true,
       }, 15 * 60 * 1000);
       if (push.noChanges) return;
@@ -32834,6 +32847,20 @@ const server = http.createServer(async (req, res) => {
             } catch (e) { console.warn("[gitops] front-page wiring skipped:", e.message); }
             fs.writeFileSync(sj, JSON.stringify(site, null, 4));
           } catch (e) { console.warn("[gitops] site.json patch skipped:", e.message); }
+          // A pages-only push (restyle ship, theme migration) leaves site settings alone, except one: a site
+          // whose front page was never set still shows the blog at "/" while our home page sits at /home/
+          // (Embodied, 2026-10-19: show_on_front "posts", front_page_git_id null). Set it only then, never
+          // over a front page someone already chose.
+          if (pagesOnly) try {
+            const sj = path.join(tmpG, "resources", "site.json");
+            const site = JSON.parse(fs.readFileSync(sj, "utf8"));
+            const homeRes = files.get("resources/pages/home/resource.json");
+            const homeGitId = homeRes ? JSON.parse(homeRes).git_id : null;
+            if (setUnsetFrontPage(site, homeGitId)) {
+              fs.writeFileSync(sj, JSON.stringify(site, null, 4));
+              console.log(`[gitops] ${repo}: front page was not set — pointed it at the home page (${homeGitId})`);
+            }
+          } catch (e) { console.warn("[gitops] front-page wiring (pages-only) skipped:", e.message); }
           // The control plugin rejects every deploy whose site.json names a theme WordPress
           // does not have ("active theme 'twentytwentyfive' is not installed" — Sweetgrass and
           // Contour, 2026-09-29/10-01: the one-time import wrote the default theme, the site runs
@@ -32861,6 +32888,13 @@ const server = http.createServer(async (req, res) => {
             motion = ensureMotionChannel(tmpG);
             console.log(`[gitops] motion channel: ${motion.ready ? "ready" : "unavailable"}${motion.patched ? " — self-healed this repo's g99-control" : ""}${motion.notes.length ? " · " + motion.notes.join(" · ") : ""}`);
           } catch (e) { console.warn("[gitops] motion channel check failed:", e.message); }
+          // Every push, pages-only included (restyle ships are pages-only): a mockup page carries its own
+          // stylesheet, and Hello's reset.css must not paint its buttons pink (Embodied, 2026-10-19).
+          let themeReset = { patched: false };
+          try {
+            themeReset = require("./lib/gitops/themeResetChannel").ensureMockupThemeReset(tmpG);
+            if (themeReset.patched) console.log(`[gitops] ${repo}: ${themeReset.notes.join(" · ")}`);
+          } catch (e) { console.warn("[gitops] theme reset check failed:", e.message); }
           const zipRel = pagesOnly ? "" : writeSiteZip(tmpG);
           await runG(`git checkout -b "${branchG}"`, tmpG);
           // Stage everything we may have touched under resources/: pages,
@@ -32875,7 +32909,7 @@ const server = http.createServer(async (req, res) => {
           await runG(`git rm -q --ignore-unmatch "dist/${zipBaseName}-site.zip"`, tmpG);
           // When the motion channel was self-healed, stage the plugin change too so
           // it rides in the same PR (MuPluginUpdater promotes it on the next deploy).
-          if (motion.patched) await runG(`git add "${PLUGIN_REL}"`, tmpG);
+          if (motion.patched || themeReset.patched) await runG(`git add "${PLUGIN_REL}"`, tmpG);
           // If a re-run produced byte-identical resources, there is genuinely
           // nothing to commit — that is NOT a failure, the repo already holds this
           // exact site. Detect it up front (staged diff empty) and return a clean
@@ -32886,7 +32920,7 @@ const server = http.createServer(async (req, res) => {
             console.log(`[gitops] ${repo}: no changes — repo already matches generated output`);
             return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true, baseBranch: baseG, skippedRevised, skippedApproved });
           }
-          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${aG.business_name} generated pages (${pages.filter((x) => !skippedSlugs.has(x)).join(", ")})${zipRel ? " + site archive" : ""}${skippedRevised.length ? " - kept revised: " + skippedRevised.map((x) => x.slug).join(", ") : ""}${skippedApproved.length ? " - kept approved: " + skippedApproved.map((x) => x.slug).join(", ") : ""}"`, tmpG);
+          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${body.businessName || aG.business_name} generated pages (${pages.filter((x) => !skippedSlugs.has(x)).join(", ")})${zipRel ? " + site archive" : ""}${skippedRevised.length ? " - kept revised: " + skippedRevised.map((x) => x.slug).join(", ") : ""}${skippedApproved.length ? " - kept approved: " + skippedApproved.map((x) => x.slug).join(", ") : ""}"`, tmpG);
           if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-200));
           r = await runG(`git push -u origin "${branchG}"`, tmpG);
           if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
@@ -33417,7 +33451,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,
