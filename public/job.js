@@ -675,6 +675,7 @@ const jobBeta = (j) => j.liveUrl || (j.payload && (j.payload.liveUrl || j.payloa
 // disagrees is the whole diagnosis — that is how the "R / Unpacking..." bug was
 // found, and the job page could not show it.
 function artifactCard(j) {
+  if (j.type === "restyle") return restyleArtifactCard(j);
   if (j.type !== "enhancement") return "";
   const key = String(j.liveUrl || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
   const links = [];
@@ -702,6 +703,45 @@ function artifactCard(j) {
       <span class="al-t">${esc(l.title)}</span><span class="al-s">${esc(l.sub)}</span></a>`).join("")}</div></div>`;
 }
 
+
+/**
+ * The same card for a redesign (restyle): the preview it saved, the design it was made from, the beta.
+ * Restyles never had it — the card was enhancement-only — so a TED client-approval zip run showed no
+ * preview link at all (Embodied, restyle-1792416896494, 2026-10-19), although the preview was stored.
+ */
+function restyleArtifactCard(j) {
+  const P = j.payload || {};
+  const r = j.restyle || {};
+  const key = String(P.clientKey || P.betaUrl || j.liveUrl || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+  const beta = P.betaUrl || j.liveUrl || "";
+  const links = [];
+  if (key && r.version) {
+    const changed = (r.pages || []).filter((x) => x.ok && !x.unchanged && !x.brandGuide).length;
+    links.push({
+      href: "/preview/" + encodeURIComponent(key) + "/v" + r.version + "/",
+      title: "Assembled preview — V" + r.version,
+      sub: `What this redesign made${changed ? ` · ${changed} page${changed === 1 ? "" : "s"} restyled` : ""} — not on the beta site until it is shipped`,
+      primary: true,
+    });
+  } else if (j.status === "queued" || j.status === "running") {
+    links.push({ href: "", title: "Assembled preview", sub: "Saved at the last step (Save the preview) — the link appears here then" });
+  }
+  const ted = P.ted || {};
+  if (ted.taskId) {
+    links.push({
+      href: "https://ted.growth99.com/dashboard/tasks/" + encodeURIComponent(ted.taskId),
+      title: P.designPackage ? "The approved design (zip) in TED" : "The design request in TED",
+      sub: `TED design request #${ted.requestId || "?"}${P.mode ? ` · ${P.mode === "replica" ? "exact copy" : P.mode}` : ""}`,
+      external: true,
+    });
+  }
+  if (beta) links.push({ href: beta, title: "The live beta site", sub: j.ship && j.ship.status === "done" ? "Shipped — what a visitor sees now" : "Still the old design until this is shipped", external: true });
+  if (!links.length) return "";
+  return `<div class="card pad"><div class="card-h"><h2>What this run produced</h2></div>
+    <div class="artlinks">${links.map((l) => l.href
+      ? `<a class="artlink${l.primary ? " primary" : ""}" href="${esc(l.href)}" target="_blank" rel="noopener"><span class="al-t">${esc(l.title)}</span><span class="al-s">${esc(l.sub)}</span></a>`
+      : `<div class="artlink"><span class="al-t">${esc(l.title)}</span><span class="al-s">${esc(l.sub)}</span></div>`).join("")}</div></div>`;
+}
 
 /**
  * Where this run's assembled site can actually be looked at.
