@@ -907,12 +907,14 @@ function sitePreviewCard(j) {
 function restyleShipBanner(j) {
   const s = j.ship;
   const link = s && s.id ? ` · <a href="/job?id=${encodeURIComponent(s.id)}">ship job</a>` : "";
-  if (!s) return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Preview ready — not on the beta site yet</div><div class="bd">Ship it to put it on the beta site.</div></div></div>`;
+  // The banner said "Ship it" with nothing to press: shipping only worked from TED or the API (Embodied, 2026-10-19).
+  const shipBtn = (label) => `<button type="button" class="btn primary" id="restyleship">${label}</button>`;
+  if (!s) return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Preview ready — not on the beta site yet</div><div class="bd">Ship it to put it on the beta site.</div></div>${shipBtn("Ship to the beta site")}</div>`;
   if (s.status === "queued" || s.status === "running") {
     return `<div class="banner"><span class="spin"></span><div style="flex:1"><div class="bt">Shipping to the beta site — not live yet</div><div class="bd">${esc(s.detail || "Waiting to start…")}${link}</div></div></div>`;
   }
   if (s.status === "done") return successBanner(j).replace("All done — the site is live", "Shipped — live on the beta site").replace("</div></div></div>", `${link}</div></div></div>`);
-  if (s.status === "error") return `<div class="banner bad">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">The ship to the beta site failed — the beta site still has the old design</div><div class="bd brieftext">${esc(s.error || "")}${link}</div></div></div>`;
+  if (s.status === "error") return `<div class="banner bad">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">The ship to the beta site failed — the beta site still has the old design</div><div class="bd brieftext">${esc(s.error || "")}${link}</div></div>${shipBtn("Ship again")}</div>`;
   return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Ship status unknown</div><div class="bd">${link.replace(" · ", "")}</div></div></div>`;
 }
 
@@ -1883,6 +1885,18 @@ document.addEventListener("click", async (e) => {
     const r = await postJSON("/api/blog-migrate/push", { jobId: ID });
     location.href = r.jobUrl;
   } catch (err) { b.disabled = false; b.textContent = "Push to the beta site"; toast(err.message || "could not start the push", true); }
+});
+
+// Restyle preview → Ship: the same as TED's Approve, from this page (/api/restyle/ship).
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("#restyleship");
+  if (!b || b.disabled) return;
+  const label = b.textContent;
+  b.disabled = true; b.textContent = "Starting the ship…";
+  try {
+    const r = await postJSON("/api/restyle/ship", { jobId: ID });
+    location.href = r.jobUrl;
+  } catch (err) { b.disabled = false; b.textContent = label; toast(err.message || "could not start the ship", true); }
 });
 
 // Product dry run → Push: the same, for /api/product-migrate/push.
