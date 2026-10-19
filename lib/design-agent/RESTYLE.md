@@ -39,6 +39,14 @@ in `BATCH.md` so they look like they belong to the same site as the new home pag
 - **The look comes from the new design**: use `DESIGN.md` and `out/home.html` for colours,
   fonts, spacing and components. Match each section of the page to the closest section
   pattern in the design. Do not keep any colour, font or component style from the old page.
+- **Everything a visitor sees is in the HTML, not built by a script.** On WordPress the
+  page's `<script>` tags are removed, so anything a script creates (quiz or "choose your
+  situation" chips and their answer panel, tabs, sliders, lists filled from a JS array,
+  counters) ships as an empty box. Write those parts out as plain HTML, in the state the
+  page shows when it opens: every chip or tab label, and the panel that is open on load,
+  with its words and links. Keep any script only for behaviour on top (it may be lost).
+  For an exact copy this is still word for word: the program compares against the mockup
+  as a browser shows it on load, after its scripts ran.
 - Header and footer: copied from `out/home.html`, not re-invented.
 - One self-contained HTML document per page, like `out/home.html`.
 - No class names the WordPress theme styles itself (`site-header`, `site-footer`, `site-main`,

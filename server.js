@@ -5652,7 +5652,18 @@ const tedNorm = (s) => String(s || "").toLowerCase().replace(/\(.*?\)/g, "").rep
  * to tell "switched off" (404) from "no text" (422). It still refuses TED's web
  * app, which answers 200 for a route the token may not use.
  */
-async function tedFetchRaw(path) {
+/**
+ * The files of a design approved as a zip in TED (request.package.files), downloaded once into
+ * GEN/design-packages/ted-<request>/ with their paths kept. The restyle reads the pages from there and
+ * the ship reads their images; after a restart the ship downloads them again from the request.
+ */
+async function designPackageDir(requestId, files) {
+  const dir = path.join(GEN, "design-packages", `ted-${requestId}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  return require("./lib/design-agent/package").download(files, dir, (url) => tedFetchRaw(url, { allowHtml: true }));
+}
+
+async function tedFetchRaw(path, { allowHtml = false } = {}) {
   const headers = {};
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
@@ -5660,7 +5671,8 @@ async function tedFetchRaw(path) {
   const timer = setTimeout(() => ctl.abort(), 60000);
   try {
     const r = await fetch(`${TED_BASE}${path}`, { headers, signal: ctl.signal });
-    if (/html/i.test(r.headers.get("content-type") || "")) throw new Error("got the TED web app, not the API (route missing or not permitted)");
+    // A design package's pages are HTML files: only there is text/html the file itself, not the web app.
+    if (!allowHtml && /html/i.test(r.headers.get("content-type") || "")) throw new Error("got the TED web app, not the API (route missing or not permitted)");
     return { status: r.status, body: Buffer.from(await r.arrayBuffer()) };
   } finally { clearTimeout(timer); }
 }
@@ -10388,6 +10400,8 @@ function designAgent() {
     jobStep: (job, i, status, detail) => { jobStep(job, i, status, detail); tedDesignStepCallback(job); },
     saveJobs,
     unpack: (buf, dir) => ARTIFACT_UNPACK.unpack(buf, dir),
+    // A mockup as a browser shows it after its scripts ran (exact copies of script-built parts).
+    renderedHtml: (url) => require("./lib/browser/inspector").renderedHtml(url, { block: false }),
     fetchText: async (url) => {
       try {
         const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 20000);
@@ -10455,14 +10469,14 @@ async function tedDesignCallback(ted, job, outcome) {
 // Queue the push of a finished restyle. Shared by the Studio's Ship button and TED's Approve, so
 // both carry the TED request along (a restyle TED asked for reports its ship back to TED, whoever
 // clicked) and a second click while one is in flight reuses it instead of pushing twice.
-function queueRestyleShip(src) {
+function queueRestyleShip(src, { slugs } = {}) {
   const inFlight = [...JOBS.values()].find((j) => j.type === "restyle-ship" && j.payload
     && j.payload.restyleJobId === src.draftId && (j.status === "queued" || j.status === "running"));
   if (inFlight) return inFlight;
   const ted = (src.payload && src.payload.ted) || undefined;
   const job = { type: "restyle-ship", draftId: `restyle-ship-${Date.now()}`, businessName: src.businessName,
     status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
-    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted },
+    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted, slugs: Array.isArray(slugs) && slugs.length ? slugs.map(String) : undefined },
     error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
   // The restyle's own page shows this ship (shipOf), so "done" there never reads as "live".
   src.shipJobId = job.draftId;
@@ -10542,6 +10556,48 @@ function exactCopiesLostWords(siteDir, list) {
   return lost;
 }
 
+/**
+ * The zip's css, js and images next to the shipped pages, then each image a WebP in assets/_media with
+ * the manifest push-wordpress ingests. Videos are not uploaded (said in the line returned).
+ * @returns {Promise<string|null>} what was done, for the ship step; null when the design was no zip
+ */
+async function restyleShipPackageMedia(job, src, siteDir, pages) {
+  const SP = src.payload || {};
+  if (!SP.designPackage) return null;
+  let dir = SP.mockupDir && fs.existsSync(SP.mockupDir) ? SP.mockupDir : null;
+  try {
+    if (!dir && SP.ted && SP.ted.requestId) {
+      const work = await tedFetchJson(`/api/design-agent/requests/${SP.ted.requestId}/work`);
+      if (work.package && Array.isArray(work.package.files) && work.package.files.length) {
+        dir = (await designPackageDir(SP.ted.requestId, work.package.files)).dir;
+      }
+    }
+    if (!dir) return null;
+    const PKG = require("./lib/design-agent/package");
+    for (const rel of PKG.assetsOf(dir)) {
+      const to = path.join(siteDir, rel);
+      if (fs.existsSync(to)) continue;
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(path.join(dir, rel), to);
+    }
+    const res = await ARTIFACT_MEDIA.localiseArtifactImages(siteDir, pages, { businessName: job.businessName || "" });
+    const mdir = path.join(siteDir, "assets", "_media");
+    fs.mkdirSync(mdir, { recursive: true });
+    for (const m of res.media) fs.writeFileSync(path.join(mdir, m.file), m.buf);
+    fs.writeFileSync(path.join(siteDir, "assets", "_media.json"), JSON.stringify({
+      monthPath: res.monthPath, media: res.media.map((m) => ({ ref: m.ref, file: m.file, alt: m.alt })) }, null, 2));
+    const videos = SP.packageVideos || [];
+    const line = `${res.media.length} image(s) from the approved design → WebP, ${res.rewritten} ref(s) repointed`
+      + (res.skipped.length ? `; skipped: ${res.skipped.slice(0, 4).join(", ")}` : "")
+      + (videos.length ? `; ${videos.length} video(s) not uploaded (they stay in TED Docs): ${videos.join(", ")}` : "");
+    if (videos.length || res.skipped.length) job.agentWarnings = [...(job.agentWarnings || []), line];
+    return line;
+  } catch (e) {
+    job.agentWarnings = [...(job.agentWarnings || []), `The approved design's images were not uploaded: ${String(e.message || e).slice(0, 200)}`];
+    return null;
+  }
+}
+
 async function runRestyleShip(job) {
   const P = job.payload;
   const STEP = 0;
@@ -10559,15 +10615,23 @@ async function runRestyleShip(job) {
     const siteDir = path.join(GEN, "exports", job.draftId, "site");
     fs.mkdirSync(siteDir, { recursive: true });
     const pages = [];
-    for (const pg of src.restyle.pages.filter((x) => x.ok)) {
-      const html = await HISTORY_DB.readPage(key, src.restyle.version, pg.slug);
+    for (const pg of src.restyle.pages.filter((x) => x.ok && (!P.slugs || P.slugs.includes(x.slug)))) {
+      let html = await HISTORY_DB.readPage(key, src.restyle.version, pg.slug);
       if (!html) continue;
       const file = pg.slug === "home" ? "index.html" : `${pg.slug}.html`;
+      // An exact copy of the client's approved design keeps its own scripts (quiz, tabs) on WordPress:
+      // lib/gitops/compile.js carries them in an html widget when <body> says so.
+      const keep = (src.payload.copies || []).some((c) => String(c.slug) === pg.slug) || String(src.payload.replicaOf || "") === pg.slug;
+      if (keep && /<script\b/i.test(html)) html = String(html).replace(/<body\b/i, "<body data-g99-keep-scripts");
       fs.writeFileSync(path.join(siteDir, file), html);
       const title = ((String(html).match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || pg.slug).split(/[|–-]/)[0].trim();
       pages.push({ file, slug: pg.slug, title });
     }
     if (!pages.length) throw new Error("no restyled page could be read back");
+    // A design approved as a zip: its images go to WordPress with the pages (WebP, the main build's
+    // media path), so "assets/hero.jpg" in a copied page is not a broken link on the beta.
+    const shipMedia = await restyleShipPackageMedia(job, src, siteDir, pages);
+    if (shipMedia) jobStep(job, STEP, "running", shipMedia);
     // Native Elementor widgets, as the main build ships (convertSiteToElementor): the Claude agent
     // converts each page; a page it cannot convert keeps its html-widget version.
     try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
@@ -10592,6 +10656,8 @@ async function runRestyleShip(job) {
     }
     try { await restyleShipReadable(job, STEP, src, siteDir, pages); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Readability check failed: ${String(e.message || e).slice(0, 200)}`]; }
+    try { await restyleShipParity(job, STEP, src, pages); }
+    catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Preview-vs-live check failed: ${String(e.message || e).slice(0, 200)}`]; }
     job.status = "done";
     if (P.restyleJobId) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
   } catch (e) {
@@ -10611,6 +10677,28 @@ async function runRestyleShip(job) {
     }
   } catch (e) { console.warn(`[restyle-ship ${job.draftId}] could not record the pages' design: ${e.message}`); }
   if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
+}
+
+/**
+ * Does each shipped page SHOW what its preview showed (lib/qa/rendered-parity.js)? Both are read in a
+ * browser after their scripts ran; a section the live page lost or shows far less of — content a page
+ * script built, which the push drops — is a warning on the ship. Never fails the ship.
+ */
+async function restyleShipParity(job, step, src, pages) {
+  if (!src.liveUrl || !src.restyle || !src.restyle.version) return;
+  if (!require("./lib/browser/inspector").available()) return;
+  const RP = require("./lib/qa/rendered-parity");
+  const key = src.payload.clientKey;
+  jobStep(job, step, "running", `Comparing ${pages.length} page(s) with the preview…`);
+  const base = `http://localhost:${PORT}/preview/${encodeURIComponent(key)}/v${src.restyle.version}/`;
+  const results = await RP.checkPages(pages.filter((pg) => !pg.slug.startsWith("brand-guide")).map((pg) => ({
+    slug: pg.slug, previewUrl: base + (pg.slug === "home" ? "" : `${pg.slug}/`),
+    liveUrl: src.liveUrl.replace(/\/$/, "") + (pg.slug === "home" ? "/" : `/${pg.slug}/`),
+  })));
+  job.parity = results;
+  const lines = RP.describe(results);
+  if (lines.length) job.agentWarnings = [...(job.agentWarnings || []), ...lines];
+  jobStep(job, step, "done", lines.length ? `Live differs from the preview: ${lines.join(" · ")}` : `Live matches the preview: ${results.filter((r) => !r.unchecked).length}/${results.length}`);
 }
 
 /**
@@ -30293,7 +30381,8 @@ const server = http.createServer(async (req, res) => {
       const body = JSON.parse(await readBody(req) || "{}");
       const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
       if (!src || !["restyle", "build-pages"].includes(src.type) || !src.restyle) return json(res, 404, { error: "no finished restyle or page build with that id" });
-      const job = queueRestyleShip(src);
+      // `pages`: ship only these of the restyle's pages (e.g. one page to check a fix); default every page.
+      const job = queueRestyleShip(src, { slugs: body.pages });
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
     }
     // @TED Design Agent, Approve: TED says "request N is approved". Like ted-design below, the
@@ -30397,17 +30486,20 @@ const server = http.createServer(async (req, res) => {
       if (dupe) return json(res, 202, { ok: true, jobId: dupe.draftId, dedupe: true });
       try {
         const work = await tedFetchJson(`/api/design-agent/requests/${requestId}/work`);
+        // A design approved as a zip (TED saved it in Docs): its files are downloaded here, never inlined.
+        const pkg = work.package && Array.isArray(work.package.files) && work.package.files.length
+          ? await designPackageDir(requestId, work.package.files) : null;
         const zip = (work.attachments || []).find((a) => /\.zip$/i.test(a.filename || "") || /zip/i.test(a.contentType || ""));
         // TED's onboarding-flow Regenerate may send one HTML page or a Figma export (image / PDF) instead.
         const file = zip ? null : (work.attachments || []).find((a) => /\.(html?|png|jpe?g|webp|pdf|md)$/i.test(a.filename || ""));
         // Several exact copies (TED Regenerate): every design file goes, each copied page names its own.
         const copies = !zip && Array.isArray(work.copies) ? work.copies.filter((c) => c && c.slug && c.filename) : [];
-        const designFiles = copies.length ? (work.attachments || []).filter((a) => /\.(html?|png|jpe?g|webp|pdf|md)$/i.test(a.filename || "")) : [];
+        const designFiles = copies.length && !pkg ? (work.attachments || []).filter((a) => /\.(html?|png|jpe?g|webp|pdf|md)$/i.test(a.filename || "")) : [];
         const mode = work.mode === "replica" || work.mode === "brand" ? work.mode : null;
         const pagesWanted = Array.isArray(work.pages) ? work.pages.map(String).filter(Boolean) : null;
-        if (mode && !(zip || file)) return json(res, 409, { error: `request ${requestId} is a ${mode} regenerate without a design file` });
+        if (mode && !(zip || file || pkg)) return json(res, 409, { error: `request ${requestId} is a ${mode} regenerate without a design file` });
         // A prompt alone is enough ("make it red"); a zip is the usual case.
-        if (!zip && !file && !String(work.instruction || "").trim()) return json(res, 409, { error: `request ${requestId} has neither a zip nor a prompt` });
+        if (!zip && !file && !pkg && !String(work.instruction || "").trim()) return json(res, 409, { error: `request ${requestId} has neither a zip nor a prompt` });
         if (new URL(work.callbackUrl).origin !== new URL(TED_BASE).origin) return json(res, 409, { error: "callback is not on TED" });
         const site = await tedClientSite(work.clientId, work.clientName);
         const betaUrl = site.liveUrl || "";
@@ -30417,6 +30509,9 @@ const server = http.createServer(async (req, res) => {
           clientKey: HISTORY_DB.clientKey(betaUrl), betaUrl, repo: site.githubRepo || "",
           businessName: work.clientName || site.businessName, source: "ted",
           mockupZipBase64: zip ? zip.base64 : "", instruction: work.instruction || "", requestedBy: work.requestedBy || "TED",
+          mockupDir: pkg ? pkg.dir : undefined, designPackage: pkg ? true : undefined, packageVideos: pkg && pkg.videos.length ? pkg.videos : undefined,
+          newPages: Array.isArray(work.newPages) && work.newPages.length
+            ? work.newPages.filter((n) => n && n.slug).map((n) => ({ slug: String(n.slug), title: String(n.title || n.slug) })) : undefined,
           mockupFile: file && !designFiles.length ? { name: file.filename, base64: file.base64 } : undefined,
           mockupFiles: designFiles.length ? designFiles.map((a) => ({ name: a.filename, base64: a.base64 })) : undefined,
           copies: copies.length ? copies.map((c) => ({ slug: String(c.slug), file: String(c.filename) })) : undefined,
