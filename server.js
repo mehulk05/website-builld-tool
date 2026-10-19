@@ -7177,9 +7177,10 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
 }
 
 const TED_FOLLOWUP_STARTING = new Set();
-// Rollout: tagged comments run only for these TED client ids (comma list, "*" = every client).
-// The client ID is verified from TED's task records below, not trusted from the webhook.
-const TED_FOLLOWUP_CLIENT_IDS = TED_FOLLOWUP.clientList(process.env.TED_FOLLOWUP_CLIENT_IDS || "2264");
+// Which TED clients tagged comments run for: every client (user, 16 Oct), unless
+// TED_FOLLOWUP_CLIENT_IDS narrows it (comma list of client ids; "*" = every client).
+// A narrowed client ID is verified from TED's task records below, not trusted from the webhook.
+const TED_FOLLOWUP_CLIENT_IDS = TED_FOLLOWUP.clientList(process.env.TED_FOLLOWUP_CLIENT_IDS || "*");
 async function tedPreviousPrDiff(run, repo) {
   const match = String(run.prUrl || "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
   if (!match || match[1].toLowerCase() !== String(repo || "").toLowerCase()) return "";
@@ -27363,7 +27364,7 @@ async function runPreReleaseVideosJob(job) {
       if (!r.ok) v.error = `not attached: ${r.error}`;
     }
     const mb = (b) => `${(b / 1048576).toFixed(1)} MB`;
-    const line = (v) => `<li><strong>${esc(v.label)}</strong> - <a href="${esc(v.url)}">${esc(v.url)}</a> - ${v.attached ? `${esc(v.file)} (${mb(v.bytes)}${v.reached === false ? ", stopped before the bottom - the page is very long" : ""})`
+    const line = (v) => `<li><strong>${esc(decodeTitle(v.label))}</strong> - <a href="${esc(v.url)}">${esc(v.url)}</a> - ${v.attached ? `${esc(v.file)} (${mb(v.bytes)}${v.reached === false ? ", stopped before the bottom - the page is very long" : ""})`
       : v.tooLarge ? `recorded, but ${mb(v.bytes)} is over TED's limit - not attached` : esc(v.error || "not recorded")}</li>`;
     const attached = job.videos.filter((v) => v.attached).length;
     await say(`<p><strong>Phone-view videos: ${attached} of ${job.videos.length} page(s) attached to this task</strong></p><p>${esc(PHONE_VIDEO.PHONE.name)}-sized screen, ${PHONE_VIDEO.PHONE.width} x ${PHONE_VIDEO.PHONE.height}, each page from the top to the bottom. Find them in this task's files.</p><ul>${job.videos.map(line).join("")}</ul><p>To record again, move this task out of Completed and back to Completed. Run ${esc(job.draftId)}. [automated: Growth99 Studio]</p>`, "done");
