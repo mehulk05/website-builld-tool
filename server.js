@@ -11300,6 +11300,13 @@ function contentAgent() {
     queueJob: (job) => { JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue(); return job; },
     enqueueEditJob,
     findJob: (pred) => [...JOBS.values()].find(pred),
+    // TED discarded the request: stop its run the way the Stop button does, Claude call included.
+    stopJobs: (pred) => [...JOBS.values()].filter(pred).map((j) => {
+      if (j.status === "queued") { const k = JOB_QUEUE.indexOf(j.draftId); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; j.finishedAt = new Date().toISOString(); }
+      else if (j.status === "running") { j.cancelRequested = true; CLAUDE.killTagged(j.draftId); }
+      saveJobs();
+      return j.draftId;
+    }),
     claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
     GJ, literalPresent, TEXTUAL,
     // Approved (locked) pages: refuse before any work starts, and say how to proceed.
