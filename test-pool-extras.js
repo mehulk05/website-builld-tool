@@ -9,9 +9,16 @@ const test = async (name, fn) => { await fn(); passed++; console.log("ok -", nam
 (async () => {
   await test("the pool still counts pre-release and Onboarding QA runs under Revisions", () => {
     const s = summarizeTypeStats([{ type: "perform-pr", n: 2, failed: 1 }, { type: "onboarding-qa", n: 1, failed: 0 }, { type: "edit", n: 3, failed: 0 }], categoryOf);
-    assert.deepStrictEqual(s.map((x) => x.id), ["beta", "service-pages", "content", "revision"]);
+    assert.deepStrictEqual(s.map((x) => x.id), ["beta", "service-pages", "content", "revision", "redesign"]);
     assert.strictEqual(s.find((x) => x.id === "revision").runs, 6);
     assert.strictEqual(lastJobView({ lastType: "perform-pr", lastStatus: "done" }, categoryOf).label, "Revisions");
+  });
+  await test("a redesign and its ship count under Redesign, not Revisions (Embodied, 2026-10-19)", () => {
+    const s = summarizeTypeStats([{ type: "restyle", n: 4, failed: 1 }, { type: "restyle-ship", n: 3, failed: 0 }, { type: "edit", n: 2, failed: 0 }], categoryOf);
+    const by = Object.fromEntries(s.map((x) => [x.id, x]));
+    assert.strictEqual(by.redesign.runs, 7); assert.strictEqual(by.redesign.failed, 1);
+    assert.strictEqual(by.revision.runs, 2);
+    assert.strictEqual(lastJobView({ lastType: "restyle", lastStatus: "running" }, categoryOf).label, "Redesign");
   });
   await test("stats group types into the four categories, content edits count as content", () => {
     const s = summarizeTypeStats([
@@ -23,11 +30,12 @@ const test = async (name, fn) => { await fn(); passed++; console.log("ok -", nam
       { type: "mystery", n: 9, failed: 9 },
     ], categoryOf);
     const by = Object.fromEntries(s.map((x) => [x.id, x]));
-    assert.deepStrictEqual(s.map((x) => x.id), ["beta", "service-pages", "content", "revision"]);
+    assert.deepStrictEqual(s.map((x) => x.id), ["beta", "service-pages", "content", "revision", "redesign"]);
     assert.strictEqual(by.beta.runs, 10); assert.strictEqual(by.beta.failedPct, 10);
     assert.strictEqual(by["service-pages"].runs, 4); assert.strictEqual(by["service-pages"].failedPct, 25);
     assert.strictEqual(by.content.runs, 6);
     assert.strictEqual(by.revision.runs, 5); assert.strictEqual(by.revision.failed, 2);
+    assert.strictEqual(by.redesign.runs, 0);
   });
 
   await test("a category with no runs reads 0%, not NaN", () => {
