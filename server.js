@@ -10913,7 +10913,8 @@ async function runRestyleShip(job) {
     // live (Embodied, restyle-ship-1792435364425: Claude's limit hit mid-run, all seven pages went out as
     // html and the beta lost its header/footer templates). Stop before anything is pushed.
     const agentDown = Object.entries(job.elementorAgent || {})
-      .filter(([, r]) => r && r.fallback && /claude exited|timed? ?out|usage limit|rate.?limit|overloaded|ENOENT|spawn|no valid out\/elementor\.json/i.test(r.fallback));
+      // "claude → no response in 1800s" (Embodied, 2026-10-20) is the CLI hanging, not a page the gate refused.
+      .filter(([, r]) => r && r.fallback && /claude exited|no response in \d+s|timed? ?out|usage limit|rate.?limit|overloaded|ENOENT|spawn|no valid out\/elementor\.json/i.test(r.fallback));
     if (agentDown.length) {
       throw new Error(`the Elementor agent did not run for ${agentDown.map(([s]) => s).join(", ")} (${String(agentDown[0][1].fallback).slice(0, 80)}) — nothing was pushed; ship again when Claude is available`);
     }
