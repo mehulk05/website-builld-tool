@@ -173,6 +173,39 @@ t("an upload identical to a library file reuses it; unused saved-section templat
   fs.rmSync(site, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true });
 });
 
+t("a video at …mp4#t=0.5 still gets its library id; the push sets its poster and real aspect ratio; a reused file takes the alt; the manifest stays whole", () => {
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), "g99-v-")), repo = fs.mkdtempSync(path.join(os.tmpdir(), "g99-vr-"));
+  fs.mkdirSync(path.join(site, "assets", "_media"), { recursive: true });
+  fs.mkdirSync(path.join(repo, "resources", "media"), { recursive: true });
+  fs.mkdirSync(path.join(repo, "resources", "templates", "default-kit"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "resources", "templates", "default-kit", "resource.json"), JSON.stringify({ elementor_template_type: "kit", is_active_kit: true }));
+  fs.writeFileSync(path.join(repo, "resources", "site.json"), JSON.stringify({ blogname: "Embodied Relationships Counseling Center" }));
+  // an earlier run's copy of the same photo, no alt
+  fs.writeFileSync(path.join(repo, "resources", "media", "photo-old.webp"), "photo bytes");
+  fs.writeFileSync(path.join(repo, "resources", "media", "photo-old.json"), JSON.stringify({ ref: "photo-old", file: "photo-old.webp", alt: "" }));
+  fs.writeFileSync(path.join(site, "assets", "_media", "photo-new.webp"), "photo bytes");
+  const manifest = { monthPath: "2026/10", media: [
+    { ref: "vid", file: "vid.mp4", src: "assets/v.mp4", poster: "vid-poster", width: 1080, height: 1080 },
+    { ref: "vid-poster", file: "vid-poster.webp", src: "assets/v.mp4#poster" },
+    { ref: "photo-new", file: "photo-new.webp", alt: "Care for the heart", src: "https://old.example/cdn/photo" }] };
+  fs.writeFileSync(path.join(site, "assets", "_media.json"), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(site, "assets", SS.MARK), JSON.stringify({ pages: [], businessName: "Embodied" }));
+  const doc = { elements: [
+    { id: "v1", elType: "widget", widgetType: "video", elements: [], settings: { video_type: "hosted", aspect_ratio: "169", hosted_url: { url: "{{SITE_URL}}/wp-content/uploads/2026/10/vid.mp4#t=0.5", id: "" } } },
+    { id: "i1", elType: "widget", widgetType: "image", elements: [], settings: { image: { url: "https://old.example/cdn/photo", id: "" } } }] };
+  const files = new Map([["resources/pages/home/elementor.json", JSON.stringify(doc)], ["resources/pages/home/resource.json", JSON.stringify({ slug: "home", page_template: "default" })]]);
+  SS.applySiteStandard(files, site, { repoDir: repo, topLevelChunks: require("./lib/gitops/compile").topLevelChunks });
+  const out = JSON.parse(files.get("resources/pages/home/elementor.json"));
+  const v = out.elements[0].settings, img = out.elements[1].settings.image;
+  assert.strictEqual(v.hosted_url.id, "media:vid");
+  assert.strictEqual(v.poster.id, "media:vid-poster");
+  assert.strictEqual(v.aspect_ratio, "11");
+  assert.strictEqual(img.id, "media:photo-old", "the identical earlier file is reused");
+  assert.strictEqual(JSON.parse(files.get("resources/media/photo-old.json")).alt, "Care for the heart");
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(site, "assets", "_media.json"), "utf8")).media.length, 3, "manifest untouched");
+  fs.rmSync(site, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true });
+});
+
 (async () => {
   for (const [name, fn] of tests) {
     try { await fn(); console.log(`  ok   ${name}`); pass++; }

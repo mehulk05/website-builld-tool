@@ -8958,10 +8958,14 @@ function writeArtifactMedia(rootDir, siteDir = path.join(GEN, "site")) {
 
   const mediaDir = path.join(rootDir, "resources", "media");
   fs.mkdirSync(mediaDir, { recursive: true });
+  // An upload byte-for-byte identical to a file the repo already has under another name is not written again:
+  // the pages point at that file instead (lib/gitops/elementorPolish.mediaAliases, applied by siteStandard).
+  // The manifest is not changed, so a second push of the same folder decides the same way.
+  const dup = require("./lib/gitops/elementorPolish").mediaAliases(man, siteDir, rootDir);
   let count = 0;
   for (const it of items) {
     const src = path.join(siteDir, "assets", "_media", it.file);
-    if (!fs.existsSync(src)) continue;
+    if (!fs.existsSync(src) || dup.has(it.ref)) continue;
     fs.writeFileSync(path.join(mediaDir, it.file), fs.readFileSync(src));
     fs.writeFileSync(path.join(mediaDir, it.ref + ".json"), ARTIFACT_MEDIA.sidecar(it));
     count++;
@@ -8969,7 +8973,7 @@ function writeArtifactMedia(rootDir, siteDir = path.join(GEN, "site")) {
   // Each image needs ONE structured reference or WordPress never ingests it —
   // measured, not assumed: twenty-nine pairs sat in a repo and four were in the
   // library, and those four were the referenced ones.
-  const placed = placeMediaAnchors(rootDir, items, man.monthPath);
+  const placed = placeMediaAnchors(rootDir, items.filter((it) => !dup.has(it.ref)), man.monthPath);
   console.log(`gitops: ${count} artifact image(s) into resources/media · anchors in ${placed}`);
   return { count, placed };
 }
@@ -10630,7 +10634,8 @@ async function restyleShipPackageMedia(job, src, siteDir, pages, { designDir = n
     fs.mkdirSync(mdir, { recursive: true });
     for (const m of all) fs.writeFileSync(path.join(mdir, m.file), m.buf);
     fs.writeFileSync(path.join(siteDir, "assets", "_media.json"), JSON.stringify({
-      monthPath: res.monthPath, media: all.map((m) => ({ ref: m.ref, file: m.file, alt: m.alt, ...(m.src ? { src: m.src } : {}), ...(m.poster ? { poster: m.poster } : {}) })) }, null, 2));
+      monthPath: res.monthPath, media: all.map((m) => ({ ref: m.ref, file: m.file, alt: m.alt, ...(m.src ? { src: m.src } : {}), ...(m.poster ? { poster: m.poster } : {}),
+        ...(m.width && m.height ? { width: m.width, height: m.height } : {}) })) }, null, 2));
     const line = `${res.media.length} image(s) from the approved design → WebP, ${res.rewritten} ref(s) repointed`
       + (vids.media.length ? `; ${vids.media.length} video(s) into the Media Library: ${vids.media.map((m) => m.file).join(", ")}` : "")
       + (remote.media.length ? `; ${remote.media.length} image(s) hotlinked from other sites into the Media Library` : "")
@@ -10682,7 +10687,7 @@ async function restyleShipVideos(job, SP, dir, siteDir, pages, monthPath, taken)
     // Compressed for the web and given a poster frame (audit #14: 37 MB and 26 MB files played as-is).
     const small = compressVideo(abs);
     if (small.note) skipped.push(`${rel}: ${small.note}`);
-    const v = { ref, file: ref + (small.buf ? ".mp4" : ext), alt: "", buf: small.buf || fs.readFileSync(abs), src: rel };
+    const v = { ref, file: ref + (small.buf ? ".mp4" : ext), alt: "", buf: small.buf || fs.readFileSync(abs), src: rel, ...videoSize(abs) };
     if (small.poster && ARTIFACT_MEDIA.CONVERTIBLE) {
       try {
         const pref = ARTIFACT_MEDIA.refName(path.basename(rel, ext).replace(/[-_]+/g, " ") + " poster", rel, job.businessName || "", "", taken);
@@ -10742,6 +10747,15 @@ async function restyleShipRemoteImages(job, siteDir, pages, betaUrl, taken) {
     } catch (e) { skipped.push(`${url.slice(0, 60)}… (${String(e.message).slice(0, 40)})`); }
   }
   return { media, skipped };
+}
+
+/** A video's frame size (ffprobe), so its Video widget gets the right aspect ratio; {} without ffprobe. */
+function videoSize(abs) {
+  try {
+    const out = require("child_process").execFileSync(process.env.FFPROBE_PATH || "ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", abs], { timeout: 30000 }).toString().trim();
+    const [width, height] = out.split(",").map(Number);
+    return width && height ? { width, height } : {};
+  } catch (e) { return {}; }
 }
 
 /**
