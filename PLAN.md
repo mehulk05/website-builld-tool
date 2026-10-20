@@ -1,4 +1,32 @@
-# Build Tool revamp — plan and state
+# Plan: Embodied build audit fixes  (started 2026-10-19)
+
+Goal: a restyle ship produces the team's standard Elementor site (as on chooseoptimizewellness) — native widgets, Theme Builder header/footer, Site Kit globals, WP menus, Media Library media, real form and links — verified on Embodied's beta site with the audit's own checks. Audit #32 skipped.
+
+Key finding: the g99-control GitOps plugin already imports Theme Builder templates + conditions + Site Kit (`resources/elementor-kit.zip`), media as attachments (`resources/media/*.json`, `media:<ref>` refs), menus (`resources/menus.json`), CPTs (`resources/cpt/`), Rank Math settings. So most work is build-tool generation, not plugin work.
+
+| # | Task | Files / area | Status | Notes |
+|---|------|--------------|--------|-------|
+| 1a | TED: GET /api/clients/{id}/g99-form | ted backend: ClientController.java, new ProductServiceFormLookup.java (uses productServiceJdbcTemplate) | 🔄 in progress | #25. deal → onboarding_drafts.business_id → questionnaire (tenant_id=business, is_contact_form, not deleted; exactly 1 per tenant, checked 2,217). Returns {businessId, formId, embedHtml}. Embodied: 10919 / 22626 — code + 6 unit tests pass (ClientG99FormServiceTest); real-DB check pending |
+| 1b | Build tool: fake form → Growth99 iframe | server.js (runRestyleShip, TED call), lib/gitops/elementor-agent/RULES.md, lint.js | ✅ done | Swap `<form>` for form-tracking.js + iframe (bid/fid base64); lint rejects `<form>` without action; no form found → warn, don't ship fake — restylePrep.replaceFakeForms; test-site-standard 15/15 |
+| 2 | Media → Media Library attachments | server.js (restyleShipPackageMedia ~10600), lib/gitops/compile.js | ✅ done | #27 #28 #26: write resources/media/<ref>.json, widgets use `media:<ref>` ids → srcset; drop `/_blob/` refs — attachMediaIds: 12/12 images on Embodied home get media ids; /_blob/ img removed |
+| 3 | Videos from TED zip into Media Library | server.js (restyleShipPackageMedia, "videos not uploaded"), RULES.md | ✅ done | #14: upload mp4 from the TED design zip as attachments; Video widget, not `<video>` — package.fetchVideos + restyleShipVideos (90 MB cap); RULES video widget |
+| 4 | Site Kit: brand colors + fonts | new lib/gitops/kitBuilder.js, server.js | ✅ done | #15 #16: kit settings from the design's CSS vars; no @import; button styles — buildKit → active kit elementor.json; Embodied: teal/ember/ink, 17 custom colours, 33 presets |
+| 5 | Widgets reference globals, no page CSS | RULES.md, lint.js, autofix.js | ✅ done | #17 #18: `__globals__` on typography/color; lint caps page custom_css; no CSS in html widgets — linkGlobals: 220 colours/102 typography on home; @import stripped; no CSS copy on Pro |
+| 6 | Header/Footer Theme Builder templates | kitBuilder.js (elementor-kit.zip templates + conditions), elementor-agent/index.js | ✅ done | #1 #2: agent converts header/footer once, Entire Site condition; sticky header (#11); dynamic logo/title/year (#12) — CHROME.md (restyle only) + saveChrome + finishChrome (sticky, Site Logo, dynamic year) |
+| 7 | Pages on Default template, not Canvas | lib/gitops/compile.js / push-wordpress page meta | ✅ done | #3: only after #6 (else pages lose header) — Default template + hide_title on pages moved to the templates |
+| 8 | WordPress menus from the design nav | server.js → resources/menus.json, RULES.md | ✅ done | #20 #9 #23: Main + Footer menu; Nav Menu widget; no `href="#"` — menuFromHeader → menus.json via applyChrome; link map + index.html#x fix |
+| 9 | Mobile menu popup | kitBuilder.js (popup template) | ✅ done | #6: Nav Menu popup opened from header icon — popup g99-mobile-menu (wp_post_id 990901, mapped by the plugin) + header menu icon |
+| 10 | Native Tabs/Accordion/Carousel, no page scripts | RULES.md, lint.js, sectionFallback.js | ✅ done | #8 #10 #19: the "choose what feels closest" tabs; script-built content kept; remaining JS → Custom Code — RULES: read scripts, nested tabs/accordion; lint title/panel count; build-check warnings |
+| 11 | Saved sections via Template widget | kitBuilder.js, elementor-agent/index.js | ✅ done | #7: CTA, page-title banner reused across pages — savedSections → container templates + Template widget (template_id mapped) |
+| 12 | Blog: single, archive, search, 404 | kitBuilder.js templates | ✅ done | #4: styled from the kit; Blogs page with Posts widget — single/archive/search/404 templates + Blog page (only when missing) |
+| 13 | Service pages + Contact page, fix links | server.js (services flow), resources/cpt, lib/gitops/dead-links.js | 🔄 in progress | #21 #22 #24: CPT entries per service; dead-link gate blocks ship links to 404 — contact/couples copy check fixed (entities, sticky bar); dead links reported; CPT blocked on WP Portfolio (row 15) |
+| 14 | Markup/SEO basics | RULES.md, lint.js, resources/site.json | ✅ done | #30 #31: one title, one H1; blogname, site icon, logo. Rank Math meta (#34) after infra #15 — <title>/<meta> out of html widgets; one-H1 warning; blogname + custom_logo |
+| 15 | INFRA: standard plugin stack + clean defaults | site provisioning (infra) | ⏳ pending | #35 #33 #36: Rank Math, Smart Custom 404, Permalink Manager, SVG Support, Enable Media Replace, Mega Menu Pro, WP Portfolio; remove Hello world/themes; g99-control 1.10.3 rollout (pink menu) |
+| 16 | Re-ship Embodied, re-run audit checks | local wbt-sections → embodied beta | ⏳ pending | Verify each row on live site + Elementor data; screenshot |
+
+## Archive
+
+### Build Tool revamp — plan and state
 
 Branch `feat/history-client-key` · worktree `E:\work\g99 other projects\bt-history-key`
 Audit that started this: https://claude.ai/artifact/APJs2CHLbJwARJY35mAeCc
