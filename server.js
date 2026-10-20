@@ -8966,6 +8966,9 @@ function writeArtifactMedia(rootDir, siteDir = path.join(GEN, "site")) {
   for (const it of items) {
     const src = path.join(siteDir, "assets", "_media", it.file);
     if (!fs.existsSync(src) || dup.has(it.ref)) continue;
+    // A video the repo already has under this name stays as it is: WordPress's copy is that file, and the control
+    // plugin crashes replacing a video attachment (wp_read_video_metadata). The name changes when the source does.
+    if (/\.(mp4|webm|mov|m4v)$/i.test(it.file) && fs.existsSync(path.join(mediaDir, it.file))) continue;
     fs.writeFileSync(path.join(mediaDir, it.file), fs.readFileSync(src));
     fs.writeFileSync(path.join(mediaDir, it.ref + ".json"), ARTIFACT_MEDIA.sidecar(it));
     count++;
@@ -10683,15 +10686,21 @@ async function restyleShipVideos(job, SP, dir, siteDir, pages, monthPath, taken)
     const abs = path.join(dir, rel);
     if (!fs.existsSync(abs)) { if (!skipped.some((s) => s.startsWith(rel))) skipped.push(`${rel} (not in the design)`); continue; }
     const ext = path.extname(rel).toLowerCase();
-    const ref = ARTIFACT_MEDIA.refName(path.basename(rel, ext).replace(/[-_]+/g, " "), rel, job.businessName || "", "", taken);
+    // The name carries a fingerprint of the SOURCE video: ffmpeg's output differs by a few bytes run to run,
+    // and replacing a video WordPress already has crashes the control plugin ("Call to undefined function
+    // wp_read_video_metadata()", Embodied PR 14, 2026-10-20). Same source → same name → the push keeps the
+    // upload it has (writeArtifactMedia); a changed source → a new name → a fresh attachment.
+    const srcSum = require("crypto").createHash("sha1").update(fs.readFileSync(abs)).digest("hex").slice(0, 6);
+    const ref = ARTIFACT_MEDIA.refName(path.basename(rel, ext).replace(/[-_]+/g, " ") + " " + srcSum, rel, job.businessName || "", "", taken);
     // Compressed for the web and given a poster frame (audit #14: 37 MB and 26 MB files played as-is).
     const small = compressVideo(abs);
     if (small.note) skipped.push(`${rel}: ${small.note}`);
     const v = { ref, file: ref + (small.buf ? ".mp4" : ext), alt: "", buf: small.buf || fs.readFileSync(abs), src: rel, ...videoSize(abs) };
     if (small.poster && ARTIFACT_MEDIA.CONVERTIBLE) {
       try {
-        const pref = ARTIFACT_MEDIA.refName(path.basename(rel, ext).replace(/[-_]+/g, " ") + " poster", rel, job.businessName || "", "", taken);
-        media.push({ ref: pref, file: pref + ".webp", alt: "", buf: await require("sharp")(small.poster).webp({ quality: 80 }).toBuffer(), src: rel + "#poster" });
+        const pref = ARTIFACT_MEDIA.refName(path.basename(rel, ext).replace(/[-_]+/g, " ") + " " + srcSum + " poster", rel, job.businessName || "", "", taken);
+        media.push({ ref: pref, file: pref + ".webp", alt: videoHeading(siteDir, pages, rel) || `${path.basename(rel, ext).replace(/[-_]+/g, " ")} video`,
+          buf: await require("sharp")(small.poster).webp({ quality: 80 }).toBuffer(), src: rel + "#poster" });
         v.poster = pref;
       } catch (e) { skipped.push(`${rel}: poster not made (${String(e.message).slice(0, 40)})`); }
     }
@@ -10747,6 +10756,26 @@ async function restyleShipRemoteImages(job, siteDir, pages, betaUrl, taken) {
     } catch (e) { skipped.push(`${url.slice(0, 60)}… (${String(e.message).slice(0, 40)})`); }
   }
   return { media, skipped };
+}
+
+/** The heading nearest a page's <video> of this file: the poster image's alt text (audit #29). */
+function videoHeading(siteDir, pages, rel) {
+  const cheerio = require("cheerio");
+  for (const pg of pages) {
+    let h = ""; try { h = fs.readFileSync(path.join(siteDir, pg.file), "utf8"); } catch (e) { continue; }
+    if (!h.includes(path.basename(rel))) continue;
+    const $ = cheerio.load(h);
+    const v = $("video").filter((i, el) => $.html(el).includes(path.basename(rel))).first();
+    if (!v.length) continue;
+    const label = String(v.attr("aria-label") || v.attr("title") || "").trim();
+    if (label) return label.slice(0, 120);
+    for (let p = v.parent(); p.length; p = p.parent()) {
+      const t = p.find("h1, h2, h3, h4, figcaption").first().text().replace(/\s+/g, " ").trim();
+      if (t) return t.slice(0, 120);
+      if (p.is("section, main, body")) break;
+    }
+  }
+  return "";
 }
 
 /** A video's frame size (ffprobe), so its Video widget gets the right aspect ratio; {} without ffprobe. */
@@ -10834,9 +10863,17 @@ async function runRestyleShip(job) {
     if (standard) {
       const LU = require("./lib/gitops/liveUrls"), RP = require("./lib/gitops/restylePrep");
       let form = null;
+      // A lookup that FAILED (TED or its database did not answer) stops the ship: the design's fake form would
+      // be removed with nothing in its place, and the site would ship with no lead form at all (Embodied PR 14,
+      // 2026-10-20). A client that has no Growth99 form is different: the job says so and ships.
       try { form = await tedG99Form(src.payload.tedClientId); }
-      catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Growth99 form not looked up: ${String(e.message || e).slice(0, 160)}`]; }
+      catch (e) { throw new Error(`the client's Growth99 form could not be looked up (${String(e.message || e).slice(0, 120)}) — nothing was pushed; ship again when TED answers`); }
       if (form && !form.formId) job.agentWarnings = [...(job.agentWarnings || []), `No Growth99 form for this client: ${form.reason || "none found"}`];
+      // No answer at all (no TED client on the job): a page with a design form would lose it. Stop rather than guess.
+      if (!form) {
+        const withForm = pages.filter((pg) => RP.hasFakeForm(fs.readFileSync(path.join(siteDir, pg.file), "utf8"))).map((pg) => pg.slug);
+        if (withForm.length) throw new Error(`${withForm.join(", ")} ha${withForm.length > 1 ? "ve" : "s"} a design form, but this ship has no TED client to look up the Growth99 form — nothing was pushed`);
+      }
       // The live site: its menu becomes the header's, and a page that replaces a live page takes its URL.
       try {
         const info = src.payload.tedClientId ? await tedGetClientInfo(src.payload.tedClientId) : null;
