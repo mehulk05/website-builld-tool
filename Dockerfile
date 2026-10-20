@@ -30,6 +30,11 @@ RUN set -eux; \
     chmod +x /usr/local/bin/gh; \
     gh --version
 
+# ffmpeg: a restyle ship compresses the approved design's videos and cuts their poster frames before they
+# go to the client's Media Library (Embodied build audit #14: 37 MB and 26 MB files played as-is). Without
+# it the original files ship and the job says so (server.js compressVideo).
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/* && ffmpeg -version | head -1
+
 # The Claude Code CLI. Growth99 pays for a Claude Max plan whose model usage is
 # included, and the CLI reading a 'claude setup-token' credential is Anthropic's
 # documented way to spend it without a browser. Gemini keys are metered; this is

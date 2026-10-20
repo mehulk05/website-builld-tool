@@ -1,4 +1,32 @@
-# Plan: Embodied build audit fixes  (started 2026-10-19)
+# Plan: Embodied audit — close the build-tool gaps  (started 2026-10-20)
+
+Goal: every build-tool issue in the Embodied audit passes an automated acceptance test on the live beta (one check per issue, from the audit's "Correct build" line); infra items (#33, #34, #35, #36) and #32 left out by decision.
+
+Method: tester first (acceptance test that fails today), then developer (fix + unit test on Embodied's real pages), then tester again (rerun redesign + ship locally, acceptance test on the live site). Nothing is "done" until its acceptance check passes live.
+
+| # | Task | Files / area | Status | Notes |
+|---|------|--------------|--------|-------|
+| 0 | Acceptance test: one check per audit issue | test-audit-acceptance.js (from scratchpad audit_evidence.js) | ⏳ pending | Pass/fail per issue, infra marked skip. Expected today: 13 fail |
+| 1 | Menu = live site's menu, real URLs, no "#" | lib/gitops/restylePrep.js (menuFromLive), server.js (runRestyleShip), lib/oneshot/chrome.js | ⏳ pending | Labels, order, URLs from the live site's header; missing pages listed "still to build". Check: 0 "#" in header/popup |
+| 2 | Page slugs = live-site URLs | server.js (restyle ship page list), lib/gitops/compile.js (resource slug), restylePrep.linkMap | ⏳ pending | /services → /our-services, master class → /embodied-intimacy-master-class, etc. Same git_id, so pages update in place. Fixes #24 (title from the live page) |
+| 3 | Saved sections: CTA-type blocks as templates | lib/gitops/siteStandard.js (savedSections) | ⏳ pending | #7. Same design + near-same wording (≥70% words) → one template, one wording (home's); larger differences stay on the page |
+| 4 | Page-title banner as a dynamic template | siteStandard.js | ⏳ pending | #7/#12. Template with post title / featured image dynamic tags, placed by Template widget where pages share the banner design |
+| 5 | Logo, Site Logo widget, favicon | siteStandard.finishChrome, server.js (media from zip logo.png) | ⏳ pending | #12, #31. Upload the zip's logo, set custom_logo + site_icon, Site Logo widget in the header |
+| 6 | Compress videos before upload | server.js (restyleShipVideos, ffmpeg) | ⏳ pending | #14. H.264 ~1.5 Mbps + poster frame; replace older copies |
+| 7 | Inline styles out of Text Editor widgets | lib/gitops/elementor-agent/autofix.js | ⏳ pending | #13. Move style= to widget settings or drop what the kit covers. Check: 0 inline styles (Brand Guide samples excepted) |
+| 8 | Remaining colours and fonts on globals | siteStandard.buildKit / linkGlobals | ⏳ pending | #17. Kit colour for every colour used ≥2 times incl. rgba; fonts linked by family |
+| 9 | Shared CSS to the kit, page CSS minimal | siteStandard.js | ⏳ pending | #18. Rules repeated on 2+ pages → kit Custom CSS; page keeps only its own |
+| 10 | Media: alt text + no duplicate uploads | lib/artifact/media.js, server.js | ⏳ pending | #29. Alt from context/filename; skip a file already in resources/media (checksum) |
+| 11 | Rerun redesign + ship locally, acceptance test live | local build tool (wbt-audit) | ⏳ pending | Show the live job; failures go back to the matching row |
+| 12 | Update the re-audit document from the test | scratchpad/embodied-reaudit.html | ⏳ pending | Same link: https://claude.ai/artifact/QmmrFTBf7YNTfncEU9SqE9 |
+
+Out of scope (infra / decided): #32 Brand Guide public · #33 default content · #34 SEO output (needs Rank Math) · #35 plugins · #36 launch settings · #21 service pages as CPT (needs WP Portfolio; the 4 pages themselves need the services build).
+
+## Archive
+
+### Embodied build audit fixes (2026-10-19 → 10-20): rows 1–16, ships PR 8–12
+
+#### Plan: Embodied build audit fixes  (started 2026-10-19)
 
 Goal: a restyle ship produces the team's standard Elementor site (as on chooseoptimizewellness) — native widgets, Theme Builder header/footer, Site Kit globals, WP menus, Media Library media, real form and links — verified on Embodied's beta site with the audit's own checks. Audit #32 skipped.
 
@@ -23,8 +51,6 @@ Key finding: the g99-control GitOps plugin already imports Theme Builder templat
 | 14 | Markup/SEO basics | RULES.md, lint.js, resources/site.json | ✅ done | #30 #31: one title, one H1; blogname, site icon, logo. Rank Math meta (#34) after infra #15 — <title>/<meta> out of html widgets; one-H1 warning; blogname + custom_logo |
 | 15 | INFRA: standard plugin stack + clean defaults | site provisioning (infra) | ⏳ pending | #35 #33 #36: Rank Math, Smart Custom 404, Permalink Manager, SVG Support, Enable Media Replace, Mega Menu Pro, WP Portfolio; remove Hello world/themes; g99-control 1.10.3 rollout (pink menu) |
 | 16 | Re-ship Embodied, re-run audit checks | local wbt-sections → embodied beta | ⏳ pending | Verify each row on live site + Elementor data; screenshot |
-
-## Archive
 
 ### Build Tool revamp — plan and state
 
