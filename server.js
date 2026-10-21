@@ -437,6 +437,8 @@ let CURRENT_JOB = null;
 // handler). CURRENT_JOB stays as the fallback for anything started outside one.
 const { AsyncLocalStorage } = require("async_hooks");
 const JOB_CTX = new AsyncLocalStorage();
+// Claude CLI processes are tagged with the job that runs them, so Stop can end them at once.
+CLAUDE.setTagSource(() => (JOB_CTX.getStore() || {}).draftId || null);
 CLAUDE.onCall((rec) => {
   const job = JOB_CTX.getStore() || CURRENT_JOB;
   if (!job) return;
@@ -10059,6 +10061,11 @@ async function runQueued(id, lane) {
     }
   }
   finally {
+    // Stopped by the user: a run whose Claude call was ended fails with "claude exited …";
+    // what happened is a stop, so it says so.
+    if (job && job.cancelRequested && job.status === "error") {
+      job.status = "cancelled"; job.error = "cancelled by user"; saveJobs();
+    }
     RUNNING_JOBS.delete(id);
     JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
     if (CURRENT_JOB === job) CURRENT_JOB = null;
@@ -11570,6 +11577,13 @@ function contentAgent() {
     queueJob: (job) => { JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue(); return job; },
     enqueueEditJob,
     findJob: (pred) => [...JOBS.values()].find(pred),
+    // TED discarded the request: stop its run the way the Stop button does, Claude call included.
+    stopJobs: (pred) => [...JOBS.values()].filter(pred).map((j) => {
+      if (j.status === "queued") { const k = JOB_QUEUE.indexOf(j.draftId); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; j.finishedAt = new Date().toISOString(); }
+      else if (j.status === "running") { j.cancelRequested = true; CLAUDE.killTagged(j.draftId); }
+      saveJobs();
+      return j.draftId;
+    }),
     claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
     GJ, literalPresent, TEXTUAL,
     // Approved (locked) pages: refuse before any work starts, and say how to proceed.
@@ -15679,6 +15693,14 @@ async function runEditJob(job) {
           // On a checklist run one item's failure is that item's answer, not
           // the whole run's. Anything else fails the run as it always did.
           const it = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+          // A Content Agent edit whose page already reads as asked is an answer, not a failure
+          // (TED, 2026-10-15: "Could not finish this request: … nothing changed"). Noted here;
+          // if nothing else changed either, the run ends as "nothing needed changing" below.
+          if (!it && P.source === "ted-content" && /nothing changed/i.test(String(e.message))) {
+            (job.unchangedFiles = job.unchangedFiles || []).push(f.path.split("::")[0]);
+            console.log(`edit job ${job.draftId}: ${f.path} already reads as asked — nothing to change`);
+            continue;
+          }
           if (!it) throw e;
           // The edit came back identical: the wording may have been there already.
           const here = /nothing changed/i.test(String(e.message)) && it.files
@@ -15871,6 +15893,11 @@ async function runEditJob(job) {
     if (BEFORE_SNAPSHOTS.has(job.draftId)) {
       jobStep(job, 4, "running", "Reading the pages as they are now…");
       await Promise.race([BEFORE_SNAPSHOTS.get(job.draftId), sleep(4 * 60 * 1000)]);
+    }
+    if (job.unchangedFiles && !localRepo && !((await run("git status --porcelain", tmp)).stdout || "").trim()) {
+      jobStep(job, 3, "done", "Nothing changed");
+      await finishWithoutChange("The page already reads as asked - nothing needed changing");
+      return;
     }
     jobStep(job, 4, "running", "Pushing + opening PR…");
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
@@ -30201,7 +30228,12 @@ const server = http.createServer(async (req, res) => {
         return json(res, 404, { error: rec ? `this run has already ${rec.status === "done" ? "finished" : "stopped"}` : "job not found" });
       }
       if (j.status === "queued") { const k = JOB_QUEUE.indexOf(id); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; }
-      else if (j.status === "running") { j.cancelRequested = true; }
+      else if (j.status === "running") {
+        j.cancelRequested = true;
+        // End its Claude call now; the run then stops instead of finishing the step first.
+        const killed = CLAUDE.killTagged(j.draftId);
+        if (killed) console.log(`[${j.draftId}] stop: ended ${killed} Claude process(es)`);
+      }
       else if (j.status === "paused") {
         // A paused build nobody will resume: close it, and clear the alert TED shows for it.
         j.status = "cancelled"; j.finishedAt = new Date().toISOString();
