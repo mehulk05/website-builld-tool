@@ -10690,7 +10690,8 @@ async function restyleShipVideos(job, SP, dir, siteDir, pages, monthPath, taken)
     // and replacing a video WordPress already has crashes the control plugin ("Call to undefined function
     // wp_read_video_metadata()", Embodied PR 14, 2026-10-20). Same source → same name → the push keeps the
     // upload it has (writeArtifactMedia); a changed source → a new name → a fresh attachment.
-    const srcSum = require("crypto").createHash("sha1").update(fs.readFileSync(abs)).digest("hex").slice(0, 6);
+    // VIDEO_ENCODING is in the fingerprint too: a new encoding has to reach WordPress as a new file.
+    const srcSum = require("crypto").createHash("sha1").update(fs.readFileSync(abs)).update(VIDEO_ENCODING).digest("hex").slice(0, 6);
     const ref = ARTIFACT_MEDIA.refName(path.basename(rel, ext).replace(/[-_]+/g, " ") + " " + srcSum, rel, job.businessName || "", "", taken);
     // Compressed for the web and given a poster frame (audit #14: 37 MB and 26 MB files played as-is).
     const small = compressVideo(abs);
@@ -10788,18 +10789,20 @@ function videoSize(abs) {
 }
 
 /**
- * A video made fit for the web with ffmpeg: H.264 at most 1280 px wide, ~2.5 Mbps, AAC audio, fast start,
+ * A video made fit for the web with ffmpeg: H.264 with neither side over 960 px, ~0.9 Mbps, AAC 64k, fast start,
  * kept only when smaller; plus a poster frame at 0.5 s. Without ffmpeg the original ships and the job says so.
+ * v2 (2026-10-21): v1 (1280 px wide, 2.5 Mbps) left Embodied's square training videos at 16.5 and 12.7 MB (#14).
  * @returns {{buf:Buffer|null, poster:Buffer|null, note:string}}
  */
+const VIDEO_ENCODING = "v2-960-crf28-900k";
 function compressVideo(abs) {
   const { spawnSync } = require("child_process");
   const bin = process.env.FFMPEG_PATH || "ffmpeg";
   if (spawnSync(bin, ["-version"], { stdio: "ignore" }).status !== 0) return { buf: null, poster: null, note: "not compressed (ffmpeg is not installed on this server)" };
   const tmp = path.join(os.tmpdir(), `g99vid-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   try {
-    const r = spawnSync(bin, ["-y", "-loglevel", "error", "-i", abs, "-vf", "scale='min(1280,iw)':-2", "-c:v", "libx264", "-preset", "medium", "-crf", "26",
-      "-maxrate", "2500k", "-bufsize", "5000k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", tmp + ".mp4"], { timeout: 15 * 60 * 1000 });
+    const r = spawnSync(bin, ["-y", "-loglevel", "error", "-i", abs, "-vf", "scale='min(960,iw)':'min(960,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+      "-c:v", "libx264", "-preset", "slow", "-crf", "28", "-maxrate", "900k", "-bufsize", "1800k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", tmp + ".mp4"], { timeout: 15 * 60 * 1000 });
     spawnSync(bin, ["-y", "-loglevel", "error", "-ss", "0.5", "-i", abs, "-frames:v", "1", "-vf", "scale='min(1600,iw)':-2", tmp + ".jpg"], { timeout: 60000 });
     const poster = fs.existsSync(tmp + ".jpg") ? fs.readFileSync(tmp + ".jpg") : null;
     if (r.status !== 0 || !fs.existsSync(tmp + ".mp4")) return { buf: null, poster, note: "not compressed (ffmpeg failed)" };
