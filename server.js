@@ -11659,9 +11659,14 @@ function contentAgent() {
       const pr = job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
       if (!pr || !P.githubRepo) return null;
       try {
+        // The page and what changed, so the confirmation names the right page instead of "the home
+        // page" (the token's path defaulted to "/"; QA audit 2026-10-21).
+        const plan = (P.contentAgent || {}).plan || {};
+        const pages = [...new Set((plan.changes || []).map((c) => c.page).filter(Boolean))];
         return `${G99_TOOL_PUBLIC_URL}/undo?t=` + mintUndoToken({
           repo: P.githubRepo, pr, taskId: (P.contentAgent || {}).taskId, siteId: P.siteId, themeSlug: P.themeSlug,
           reviewer: P.requestedBy, siteKind: P.kind, themePath: P.themePath, muPath: P.muPath, jobId: job.draftId,
+          path: pages[0] || "/", summary: plan.summary || undefined,
         });
       } catch (e) { console.warn("content-agent: undo link not minted:", e.message); return null; }
     },
