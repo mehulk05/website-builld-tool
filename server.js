@@ -30576,6 +30576,9 @@ const server = http.createServer(async (req, res) => {
           mode: mode || undefined, pages: pagesWanted && pagesWanted.length ? pagesWanted : undefined,
           replicaOf: mode === "replica" && work.replicaOf ? String(work.replicaOf) : undefined,
           ted: { requestId, taskId: work.taskId, callbackUrl: work.callbackUrl },
+          // TED's client id from the start: without it the running redesign was filed under "Filed
+          // elsewhere" and not counted as building (Embodied, restyle-1792416896494, 2026-10-19).
+          tedClientId: Number(work.clientId) > 0 ? Number(work.clientId) : undefined,
         });
         JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
         // Only the job id: TED has already told the person it got the request, and a second

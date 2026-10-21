@@ -26,6 +26,7 @@ const CATEGORIES = [
   { id: "service-pages", label: "Service pages", what: "one page per treatment", types: ["services", "enrich"] },
   { id: "content", label: "Content", what: "copy written, revised or migrated", types: ["content-plan", "feedback", "blog-migrate", "product-migrate"] },
   { id: "revision", label: "Revisions", what: "edits, restores and designer work", types: ["edit", "restore", "enhancement", "perform-pr", "pre-release", "seo", "mockup-capture", "wireframe-audit"] },
+  { id: "redesign", label: "Redesign", what: "a new design from a mockup, and its ship", types: ["restyle", "restyle-ship"] },
   { id: "other", label: "Other", what: "runs with no category yet", types: [] },
 ];
 
@@ -118,6 +119,7 @@ const GROUP_STYLE = {
   "service-pages": { name: "Services", desc: "One page per treatment", dot: "#0F766E" },
   content: { name: "Content", desc: "Copy written or revised", dot: "#C2410C" },
   revision: { name: "Revision", desc: "Edits, restores and designer work", dot: "#57534E" },
+  redesign: { name: "Redesign", desc: "A new design from a mockup, and its ship to the beta", dot: "#BE185D" },
   other: { name: "Other", desc: "Runs with no category yet", dot: "#A8A29E" },
   uploads: { name: "Designer uploads", desc: "Zips a designer handed back", dot: "#7C3AED" },
   elsewhere: { name: "Filed elsewhere", desc: "Ran under this client's name, against another target", dot: "#A8A29E" },
@@ -153,14 +155,17 @@ const STATUS_FILTERS = [
 const PAGE = 8;          // rows per category tab before "Load more"
 const PREVIEW_ROWS = 3;  // rows per group on "All jobs"
 
-const S = { tab: "all", view: "runs", status: "any", q: "", limit: {} };
+const S = { tab: "all", view: "runs", status: "any", q: "", limit: {}, sort: "recent" };
+// Sections newest first by default: the group whose latest run was created most recently is on top.
+const SORTS = [{ id: "recent", label: "Newest first" }, { id: "type", label: "By type" }];
+const runTime = (x) => Date.parse((x && (x.createdAt || x.receivedAt || x.startedAt)) || "") || 0;
 const svg = window.G99.svg;
 // Light pastel monograms, as on the Clients list.
 const MONO = [["#eef0ff", "#4338ca"], ["#e6f6f3", "#0f766e"], ["#f3efff", "#6d28d9"], ["#fff3e8", "#c2410c"], ["#fdeef5", "#be185d"], ["#e8f4fd", "#0369a1"]];
 const monoOf = (name) => { let h = 0; for (const c of String(name || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0; return MONO[h % MONO.length]; };
 const TYPE_LOOK = {
   beta: { icon: "build", tile: "t-indigo" }, "service-pages": { icon: "pages", tile: "t-violet" },
-  content: { icon: "edit", tile: "t-green" }, revision: { icon: "refresh", tile: "t-orange" },
+  content: { icon: "edit", tile: "t-green" }, revision: { icon: "refresh", tile: "t-orange" }, redesign: { icon: "spark", tile: "t-violet" },
   other: { icon: "dots", tile: "t-grey" }, uploads: { icon: "upload", tile: "t-violet" }, elsewhere: { icon: "ext", tile: "t-grey" },
 };
 // Search over what a row shows: its title, the run id, the type.
@@ -401,6 +406,11 @@ function groups() {
   const arts = DATA.arts || [];
   if (arts.length) { const items = markReplaced(arts); out.push({ id: "uploads", kind: "art", items, total: items.length, count: items.length }); }
   if (SV.elseTotal) { const g = SV.groups.elsewhere; out.push({ id: "elsewhere", kind: "stray", items: g ? g.items : [], total: g ? g.total : SV.elseTotal, count: SV.elseTotal }); }
+  if (S.sort === "recent") {
+    // Each group arrives newest first, so its first item is its latest run.
+    const latest = (g) => Math.max(0, ...g.items.slice(0, 3).map(runTime));
+    out.sort((a, b) => latest(b) - latest(a));
+  }
   return out;
 }
 
@@ -701,6 +711,12 @@ function render(client, arts, alerts) {
             ${STATUS_FILTERS.map((f) => `<button type="button" data-status="${f.id}" aria-pressed="${f.id === S.status}">${esc(f.label)}</button>`).join("")}
           </div>
         </div>
+        <div class="c-menu">
+          <button type="button" class="c-btn c-sm c-dash" data-menu="sort" aria-expanded="false" id="c-sortbtn">${svg("sort", 14)}Sort: ${esc(SORTS.find((x) => x.id === S.sort).label)}</button>
+          <div class="c-menu-list" data-menu-list="sort" hidden>
+            ${SORTS.map((x) => `<button type="button" data-sort="${x.id}" aria-pressed="${x.id === S.sort}">${esc(x.label)}</button>`).join("")}
+          </div>
+        </div>
       </div>
       <div id="c-list">${listHTML()}</div>
     </section>
@@ -751,6 +767,15 @@ function wirePage() {
     const view = e.target.closest("[data-view]");
     const more = e.target.closest("[data-more]");
     const status = e.target.closest("[data-status]");
+    const sort = e.target.closest("[data-sort]");
+    if (sort) {
+      S.sort = sort.dataset.sort; closeMenus();
+      const sb = $("c-sortbtn");
+      if (sb) sb.innerHTML = svg("sort", 14) + "Sort: " + esc(SORTS.find((x) => x.id === S.sort).label);
+      for (const b of document.querySelectorAll("[data-sort]")) b.setAttribute("aria-pressed", String(b.dataset.sort === S.sort));
+      redrawJobs();
+      return;
+    }
     if (tab) { S.tab = tab.dataset.tab; S.view = "runs"; refetchRuns(); }
     else if (open) { S.tab = open.dataset.open; S.view = "runs"; refetchRuns(); $("c-tabs").scrollIntoView({ block: "nearest" }); }
     else if (more) {
