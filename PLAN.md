@@ -1,4 +1,28 @@
-# Plan: Embodied audit — close the build-tool gaps  (started 2026-10-20)
+# Plan: Embodied fix verification — close what is left  (started 2026-10-21)
+
+Goal: every non-infra item in "Embodied Fix Verification" (21 Oct) passes on the live beta after one redesign + ship run; infra items (plugins, redirects apply, launch) stay as they are.
+
+Method: acceptance check first for each item (fails today), then fix + unit test, then one full local run on Embodied and the acceptance test live.
+
+| # | Task | Files / area | Status | Notes |
+|---|------|--------------|--------|-------|
+| 1 | SEO from the right client (#37) | server.js (ship answers), lib/gitops/compile.js (seoDoc) | ⏳ pending | Ship falls back to onboarding.json (NUVO); default text says "medical aesthetics" |
+| 2 | Placeholder pages for menu URLs (#22) | lib/gitops/restylePrep.js, compile.js | ⏳ pending | Each missing live-menu URL gets a page: banner, coming soon, CTA |
+| 3 | Menu items as page items (#20) | restylePrep menu, plugin menus.json format | ⏳ pending | Check plugin support first; footer services as their own menu |
+| 4 | Saved CTA band + page-title banner (#7, #12) | lib/gitops/siteStandard.js (savedSections) | ⏳ pending | Template widget on every page; title via Post Title dynamic tag; delete template 240 |
+| 5 | Media clean-up + alt text (#29, #14) | lib/artifact/media.js, plugin | ⏳ pending | Delete unused attachments if plugin allows; else list for infra |
+| 6 | Videos smaller (#14) | lib/artifact/media.js (ffmpeg) | ⏳ pending | Target ~6–8 MB each |
+| 7 | Site Kit presets named by role (#15) | lib/gitops/siteStandard.js (buildKit) | ⏳ pending | ~30 unique presets, named colours |
+| 8 | Readable classes, kit CSS on globals (#13) | lib/gitops/elementorPolish.js, siteStandard.js | ⏳ pending | Widget controls where possible |
+| 9 | Ticker as a native widget (#8) | lib/gitops/elementorPolish.js | ⏳ pending | Icon List marquee |
+| 10 | Brand Guide private, drafts/Hello world gone (#32, #33) | restyle ship page list, plugin | ⏳ pending | Content-level only; theme/comment settings = infra |
+| 11 | Redirects list for renamed URLs (#38) | restylePrep | ⏳ pending | Applied by plugin = infra |
+| 12 | Acceptance checks for all of the above | lib/qa/audit-acceptance.js | ⏳ pending | |
+| 13 | Full Embodied run + live acceptance | local run | ⏳ pending | |
+
+## Archive
+
+### Plan: Embodied audit — close the build-tool gaps  (started 2026-10-20) — finished 2026-10-20
 
 Goal: every build-tool issue in the Embodied audit passes an automated acceptance test on the live beta (one check per issue, from the audit's "Correct build" line); infra items (#33, #34, #35, #36) and #32 left out by decision.
 
@@ -22,7 +46,6 @@ Method: tester first (acceptance test that fails today), then developer (fix + u
 
 Out of scope (infra / decided): #32 Brand Guide public · #33 default content · #34 SEO output (needs Rank Math) · #35 plugins · #36 launch settings · #21 service pages as CPT (needs WP Portfolio; the 4 pages themselves need the services build).
 
-## Archive
 
 ### Embodied build audit fixes (2026-10-19 → 10-20): rows 1–16, ships PR 8–12
 
