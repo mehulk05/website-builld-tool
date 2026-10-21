@@ -11631,7 +11631,7 @@ function contentAgent() {
         // TED shows what the site says. Not deployed yet, or unreadable: apply the changes to the
         // stored text as before, so a slow deploy never drops a change from review.
         // SEO title / meta description are not page text, so they cannot show it either way.
-        const visible = changes.filter((c) => String(c.after || "").trim() && !/(seo|meta)/i.test(String(c.section || "")));
+        const visible = changes.filter((c) => String(c.after || "").trim() && !/\b(seo|meta)\b/i.test(String(c.section || "")));
         // The whole page, footer included (the agent edits footers too), tags and entities read as text.
         const pageWords = onSite && onSite.html ? String(onSite.html).replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ") : "";
         const deployed = !!pageWords && visible.length > 0 && visible.every((c) => literalPresent(c.after, pageWords));
