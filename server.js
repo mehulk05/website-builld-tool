@@ -10822,6 +10822,18 @@ async function tedG99Form(tedClientId) {
   return r.json();
 }
 
+/** Each shipped page's SEO from the live page it replaces (home from the live home page), keyed by its
+ *  slug and its WordPress slug. A page with no live counterpart is left out: compile names it from the page. */
+function restyleSeo(pages, live, renames) {
+  const out = {};
+  if (!live) return out;
+  for (const pg of pages) {
+    const own = pg.slug === "home" ? live.homeSeo : ((live.pages || []).find((lp) => renames[pg.slug] && lp.path === renames[pg.slug].path) || {}).seo;
+    if (own && (own.title || own.description)) { out[pg.slug] = own; if (pg.wpSlug) out[pg.wpSlug] = own; }
+  }
+  return out;
+}
+
 async function runRestyleShip(job) {
   const P = job.payload;
   const STEP = 0;
@@ -10940,8 +10952,10 @@ async function runRestyleShip(job) {
       if (!chrome) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
     }
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
+    const seo = restyleSeo(pages, live, renames);
+    if (Object.keys(seo).length) jobStep(job, STEP, "running", `SEO from the live site: ${Object.keys(seo).filter((k) => pages.some((pg) => pg.slug === k)).join(", ")}`);
     const push = await localApi("/api/push-wordpress", {
-      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true,
+      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo,
     }, 15 * 60 * 1000);
     const kept = keptRevisedNote(job, push);
     if (push.siteStandard) {
@@ -32886,7 +32900,12 @@ const server = http.createServer(async (req, res) => {
       // The caller's answers when it sent them. onboarding.json is whichever client
       // submitted LAST — with a services push running beside the next build, that
       // is a different client, and its name would end up in this push's branch.
-      const a = body.answers && typeof body.answers === "object" && body.answers.business_name ? body.answers : onb.answers;
+      let a = body.answers && typeof body.answers === "object" && body.answers.business_name ? body.answers : onb.answers;
+      // A caller that names its client but sends no answers (a restyle ship) gets that name and nothing else:
+      // onboarding.json's answers belong to whoever onboarded last (NUVO's title, location and "medical
+      // aesthetics" landed in every Embodied page's SEO, 2026-10-21).
+      const sameClient = (x, y) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "") === String(y || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (body.businessName && !sameClient(a && a.business_name, body.businessName)) a = { business_name: String(body.businessName).replace(/s+[-–|]s+.*$/, "") };
       // A restyle ship sends no answers but names its client: Embodied's pushes went out on
       // g99/gitops-nuvo-aesthetics-clinic-* branches (2026-10-19/20), named after the last onboarding.
       const slug = (body.businessName || a.business_name || "client").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
@@ -32995,7 +33014,8 @@ const server = http.createServer(async (req, res) => {
           // and the page is unchanged since) ship as native widgets; the rest as html widgets.
           const agentDocs = readAgentDocs(siteDirG, pageListG);
           if (Object.keys(agentDocs).length) console.log(`[gitops] native Elementor widgets for: ${Object.keys(agentDocs).join(", ")}`);
-          const { files, pages } = compileGitops(siteDirG, aG, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline, agentDocs, pages: pageListG, pagesOnly, elementorPro: target.elementorPro });
+          const { files, pages } = compileGitops(siteDirG, aG, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline, agentDocs, pages: pageListG, pagesOnly, elementorPro: target.elementorPro,
+            seo: body.seo && typeof body.seo === "object" ? body.seo : undefined });
           // A restyle ship that asked for the team's standard build (lib/gitops/siteStandard.js) replaces
           // the header/footer templates with its new design's, even on a pages-only push.
           const SS = require("./lib/gitops/siteStandard");
