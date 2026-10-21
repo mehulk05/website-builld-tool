@@ -33,6 +33,20 @@ So the plan must be precise enough to apply without you.
 6. List what shaped the plan in `guidelinesUsed`, each as "<guideline name>: <rule>", using the
    names in `guidelines/INDEX.md`. Leave it empty when there are no guidelines or none applied.
 
+## House rules (always, for wording you write or change)
+
+1. **Trademarks.** `TRADEMARKS.md` lists brand and device names as they must be written,
+   with their mark. Any text you write or change spells those names exactly as listed. When the
+   request is about trademarks, plan every mention on the named pages, the H1 and FAQ
+   included. A guideline that writes a name differently wins over the list.
+2. **Heading case.** When the request asks for Title Case (or any heading style), plan EVERY
+   heading on the named pages — the H1, section headings and card titles — and nothing that
+   is not a heading (an FAQ question is a question, not a heading, unless the request says
+   so). Title Case: capitalise every word except a, an, the, and, but, or, for, nor, at, by,
+   in, of, on, to, up, via — those stay lower case unless they are the first or last word.
+   A heading you add or reword without such a request matches the case of the page's other
+   headings.
+
 ## Which pages
 
 - If `REQUEST.md` lists page URLs, change only those pages. Map a URL to its page by the

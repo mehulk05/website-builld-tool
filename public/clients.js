@@ -23,6 +23,7 @@ const CAT = {
   "service-pages": { label: "Service pages", icon: "pages", color: "#7c3aed", tile: "t-violet" },
   content: { label: "Content", icon: "edit", color: "#15803d", tile: "t-green" },
   revision: { label: "Revisions", icon: "refresh", color: "#c2410c", tile: "t-orange" },
+  redesign: { label: "Redesign", icon: "spark", color: "#be185d", tile: "t-violet" },
 };
 // Light pastel monograms: soft background, darker ink of the same hue.
 const MONO = [["#eef0ff", "#4338ca"], ["#e6f6f3", "#0f766e"], ["#f3efff", "#6d28d9"], ["#fff3e8", "#c2410c"], ["#fdeef5", "#be185d"], ["#e8f4fd", "#0369a1"]];

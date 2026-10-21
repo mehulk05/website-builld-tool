@@ -675,6 +675,7 @@ const jobBeta = (j) => j.liveUrl || (j.payload && (j.payload.liveUrl || j.payloa
 // disagrees is the whole diagnosis — that is how the "R / Unpacking..." bug was
 // found, and the job page could not show it.
 function artifactCard(j) {
+  if (j.type === "restyle") return restyleArtifactCard(j);
   if (j.type !== "enhancement") return "";
   const key = String(j.liveUrl || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
   const links = [];
@@ -702,6 +703,45 @@ function artifactCard(j) {
       <span class="al-t">${esc(l.title)}</span><span class="al-s">${esc(l.sub)}</span></a>`).join("")}</div></div>`;
 }
 
+
+/**
+ * The same card for a redesign (restyle): the preview it saved, the design it was made from, the beta.
+ * Restyles never had it — the card was enhancement-only — so a TED client-approval zip run showed no
+ * preview link at all (Embodied, restyle-1792416896494, 2026-10-19), although the preview was stored.
+ */
+function restyleArtifactCard(j) {
+  const P = j.payload || {};
+  const r = j.restyle || {};
+  const key = String(P.clientKey || P.betaUrl || j.liveUrl || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+  const beta = P.betaUrl || j.liveUrl || "";
+  const links = [];
+  if (key && r.version) {
+    const changed = (r.pages || []).filter((x) => x.ok && !x.unchanged && !x.brandGuide).length;
+    links.push({
+      href: "/preview/" + encodeURIComponent(key) + "/v" + r.version + "/",
+      title: "Assembled preview — V" + r.version,
+      sub: `What this redesign made${changed ? ` · ${changed} page${changed === 1 ? "" : "s"} restyled` : ""} — not on the beta site until it is shipped`,
+      primary: true,
+    });
+  } else if (j.status === "queued" || j.status === "running") {
+    links.push({ href: "", title: "Assembled preview", sub: "Saved at the last step (Save the preview) — the link appears here then" });
+  }
+  const ted = P.ted || {};
+  if (ted.taskId) {
+    links.push({
+      href: "https://ted.growth99.com/dashboard/tasks/" + encodeURIComponent(ted.taskId),
+      title: P.designPackage ? "The approved design (zip) in TED" : "The design request in TED",
+      sub: `TED design request #${ted.requestId || "?"}${P.mode ? ` · ${P.mode === "replica" ? "exact copy" : P.mode}` : ""}`,
+      external: true,
+    });
+  }
+  if (beta) links.push({ href: beta, title: "The live beta site", sub: j.ship && j.ship.status === "done" ? "Shipped — what a visitor sees now" : "Still the old design until this is shipped", external: true });
+  if (!links.length) return "";
+  return `<div class="card pad"><div class="card-h"><h2>What this run produced</h2></div>
+    <div class="artlinks">${links.map((l) => l.href
+      ? `<a class="artlink${l.primary ? " primary" : ""}" href="${esc(l.href)}" target="_blank" rel="noopener"><span class="al-t">${esc(l.title)}</span><span class="al-s">${esc(l.sub)}</span></a>`
+      : `<div class="artlink"><span class="al-t">${esc(l.title)}</span><span class="al-s">${esc(l.sub)}</span></div>`).join("")}</div></div>`;
+}
 
 /**
  * Where this run's assembled site can actually be looked at.
@@ -867,12 +907,14 @@ function sitePreviewCard(j) {
 function restyleShipBanner(j) {
   const s = j.ship;
   const link = s && s.id ? ` · <a href="/job?id=${encodeURIComponent(s.id)}">ship job</a>` : "";
-  if (!s) return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Preview ready — not on the beta site yet</div><div class="bd">Ship it to put it on the beta site.</div></div></div>`;
+  // The banner said "Ship it" with nothing to press: shipping only worked from TED or the API (Embodied, 2026-10-19).
+  const shipBtn = (label) => `<button type="button" class="btn primary" id="restyleship">${label}</button>`;
+  if (!s) return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Preview ready — not on the beta site yet</div><div class="bd">Ship it to put it on the beta site.</div></div>${shipBtn("Ship to the beta site")}</div>`;
   if (s.status === "queued" || s.status === "running") {
     return `<div class="banner"><span class="spin"></span><div style="flex:1"><div class="bt">Shipping to the beta site — not live yet</div><div class="bd">${esc(s.detail || "Waiting to start…")}${link}</div></div></div>`;
   }
   if (s.status === "done") return successBanner(j).replace("All done — the site is live", "Shipped — live on the beta site").replace("</div></div></div>", `${link}</div></div></div>`);
-  if (s.status === "error") return `<div class="banner bad">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">The ship to the beta site failed — the beta site still has the old design</div><div class="bd brieftext">${esc(s.error || "")}${link}</div></div></div>`;
+  if (s.status === "error") return `<div class="banner bad">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">The ship to the beta site failed — the beta site still has the old design</div><div class="bd brieftext">${esc(s.error || "")}${link}</div></div>${shipBtn("Ship again")}</div>`;
   return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Ship status unknown</div><div class="bd">${link.replace(" · ", "")}</div></div></div>`;
 }
 
@@ -1843,6 +1885,18 @@ document.addEventListener("click", async (e) => {
     const r = await postJSON("/api/blog-migrate/push", { jobId: ID });
     location.href = r.jobUrl;
   } catch (err) { b.disabled = false; b.textContent = "Push to the beta site"; toast(err.message || "could not start the push", true); }
+});
+
+// Restyle preview → Ship: the same as TED's Approve, from this page (/api/restyle/ship).
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("#restyleship");
+  if (!b || b.disabled) return;
+  const label = b.textContent;
+  b.disabled = true; b.textContent = "Starting the ship…";
+  try {
+    const r = await postJSON("/api/restyle/ship", { jobId: ID });
+    location.href = r.jobUrl;
+  } catch (err) { b.disabled = false; b.textContent = label; toast(err.message || "could not start the ship", true); }
 });
 
 // Product dry run → Push: the same, for /api/product-migrate/push.
