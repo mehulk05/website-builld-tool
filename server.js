@@ -5759,7 +5759,8 @@ async function liveTextCheck(base, pagePath) {
     if (!t) return false;
     return t.split(" ").length < 4 ? inOnePart(t) : !missingOnLive([{ kind: "BODY", text }], all).length;
   };
-  return (text) => shows(text);
+  // The page itself rides along: after an edit it is what the registry records (onApplied).
+  return Object.assign((text) => shows(text), { html });
 }
 // The whole client list. Cached: it is large and changes far more slowly than
 // requests arrive.
@@ -11626,6 +11627,16 @@ function contentAgent() {
       const batch = source + ":" + Date.now();
       for (const [slug, changes] of bySlug) {
         const onSite = await liveTextCheck(P.liveUrl, changes[0].page || `/${slug}/`);
+        // The beta site already shows every new text (deployed): record the page as it is there, so
+        // TED shows what the site says. Not deployed yet, or unreadable: apply the changes to the
+        // stored text as before, so a slow deploy never drops a change from review.
+        // SEO title / meta description are not page text, so they cannot show it either way.
+        const visible = changes.filter((c) => String(c.after || "").trim() && !/(seo|meta)/i.test(String(c.section || "")));
+        // The whole page, footer included (the agent edits footers too), tags and entities read as text.
+        const pageWords = onSite && onSite.html ? String(onSite.html).replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ") : "";
+        const deployed = !!pageWords && visible.length > 0 && visible.every((c) => literalPresent(c.after, pageWords));
+        const live = deployed ? await HISTORY_DB.registry.recordLive({ clientKey: key, slug, html: onSite.html, source, batch }).catch(() => null) : null;
+        if (live) { console.log(`content-agent: ${slug} ${live.kind}${live.version ? " -> v" + live.version : ""} (recorded from the beta site)`); continue; }
         const r = await HISTORY_DB.registry.applyChanges({ clientKey: key, slug, changes, source, batch, onSite });
         console.log(`content-agent: ${slug} ${r.kind}${r.version ? " -> v" + r.version : ""}`
           + (r.added ? `; ${r.added} change(s) the registry did not hold were added as new text` : "")

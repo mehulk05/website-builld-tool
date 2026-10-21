@@ -155,6 +155,25 @@ const page = (h1, paras, extra = "") => `<!doctype html><html><head><title>${h1}
     assert.strictEqual(vers.rows[0].source, "agent:agent-job", "the build that made v1 is on record");
     assert.deepStrictEqual(vers.rows[vers.rows.length - 1], { version: (await R.pageRow(id)).current_version, source: "content_agent:#9" });
   });
+  await t("after an edit the page is recorded as the beta site shows it, not as the old draft plus the change (Elevate /aesthetics)", async () => {
+    // The registry holds a draft the site never showed ("in Zionsville" inside sentences); the edit
+    // changed the site's own "Zionsville, Indiana". Replaying the swap on the draft kept Zionsville.
+    await gen("editorial", { aesthetics: page("Aesthetics in Zionsville", ["Aesthetics in Zionsville at Elevate treats your skin.", "Meet the care team in Zionsville."]) });
+    const id = await pageId("aesthetics");
+    const v = (await R.pageRow(id)).current_version;
+    const live = page("Advanced Aesthetics", ["Aesthetics that start from the inside.", "Carmel, Indiana"]);
+    const row = await R.recordLive({ clientKey: key, slug: "aesthetics", html: live, source: "content_agent:#65", batch: "t-live" });
+    await R.flush("t-live");
+    assert.strictEqual(row.kind, "changed");
+    assert.strictEqual((await R.pageRow(id)).current_version, v + 1);
+    const text = (await R.currentSections(id)).map((s) => s.text).join(" | ");
+    assert.ok(!/zionsville/i.test(text), text);
+    assert.ok(/Advanced Aesthetics/.test(text) && /Carmel, Indiana/.test(text), text);
+    const vers = await q("SELECT source FROM content_page_versions WHERE page_id = $1 ORDER BY version DESC LIMIT 1", [id]);
+    assert.strictEqual(vers.rows[0].source, "content_agent:#65");
+    assert.strictEqual(await R.recordLive({ clientKey: key, slug: "no-such-page", html: live, source: "x" }), null, "an unknown page is left alone");
+    await q("DELETE FROM content_pages WHERE id = $1", [id]);   // the reconcile checks below know their own pages only
+  });
   await t("an empty after removes the text; a plan that changes nothing adds no version", async () => {
     const id = await pageId("lasers");
     const v = (await R.pageRow(id)).current_version;
