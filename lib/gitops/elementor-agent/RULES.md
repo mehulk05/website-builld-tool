@@ -35,7 +35,13 @@ Write exactly one file: `out/elementor.json`
   (apply `text-transform` via typography settings, never by retyping).
   Inline accents like `<em>` / `<br>` / `<span>` may stay inside a heading
   `title` or text-editor `editor` HTML.
-- Ignore `<script>`. Keep every link's real `href`.
+- **Read every `<script>` for the content it builds.** A design often fills an empty element from
+  data in its script: tab chips and their answer panels, a quiz, a slider's slides (Embodied home: the
+  "Choose what feels closest" chips are an array of twelve `{chip, tag, title, body}` in the script and
+  the HTML holds an empty `<div id="chips">`). That text belongs on the page as native widgets — all of
+  it, every item, not only the one the script shows first. The script itself does not ship.
+- Keep every link's real `href`. Never write `"#"` as a link: point it at a real page or section, or
+  leave the element unlinked (a menu parent with no page of its own is plain text).
 
 ## Structure
 
@@ -69,9 +75,32 @@ Write exactly one file: `out/elementor.json`
 | star rating + quote + name | `testimonial` or container with `heading`/`text-editor` |
 | thin rule / accent line | `divider` |
 | social links | `social-icons` |
-| forms, maps/iframes, animated tickers/marquees, anything with no native equivalent | `html` (last resort) |
+| tab chips + panels (`role="tab"`, a selector that swaps a panel) | `nested-tabs` (see Interactive widgets) |
+| FAQ, `<details>`, any open/close list | `nested-accordion` (see Interactive widgets) |
+| `<video>` | `video` with `video_type: "hosted"` and `hosted_url: {"url": "<the src>", "id": ""}` |
+| `<div class="g99-form-embed">` (the client's Growth99 form) | `html` with that div **exactly as it is** (script + iframe) |
+| maps/iframes, animated tickers/marquees, anything with no native equivalent | `html` (last resort) |
 
 Target: **≥ 85% of widgets native**. Use `html` only where no widget fits.
+
+## Interactive widgets
+
+Tabs and accordions are **nested** widgets: each tab/item's content is a child container of the
+widget, and `settings` lists the titles in the same order as `elements`.
+
+```json
+{ "id": "w000200", "elType": "widget", "widgetType": "nested-tabs",
+  "settings": { "tabs": [ {"_id": "t01", "tab_title": "We keep having the same fight"},
+                          {"_id": "t02", "tab_title": "Our desire doesn't match"} ],
+                "tabs_direction": "block-start", "tabs_justify_horizontal": "start" },
+  "elements": [
+    { "id": "c000201", "elType": "container", "isInner": true, "settings": {"_title": "We keep having the same fight"}, "elements": [ /* heading, text-editor, button … */ ] },
+    { "id": "c000202", "elType": "container", "isInner": true, "settings": {"_title": "Our desire doesn't match"}, "elements": [ /* … */ ] } ] }
+```
+
+`nested-accordion` is the same shape with `"items": [{"_id", "item_title"}]` instead of `tabs`. Style
+the titles with `title_typography_*` / `title_color` / `title_active_color` (tabs: `tabs_title_*`),
+the same values the source uses. The number of titles and of child containers must match.
 
 ## Images
 
@@ -89,9 +118,11 @@ Target: **≥ 85% of widgets native**. Use `html` only where no widget fits.
 
 ## Fonts and typography
 
-Put a Google Fonts `@import` for every font family the page uses at the top of
-`document_settings.custom_css`, and set `typography_typography: "custom"` +
-`typography_font_family` on the widgets that use it.
+Set `typography_typography: "custom"` + `typography_font_family` on the widgets that use a font.
+Elementor loads those fonts itself; **do not write a font `@import`** in `custom_css` (it blocks
+rendering and loads the fonts a second time). The build links your colours and typography to the
+site's global kit afterwards, so use the source's exact values consistently: the same heading style
+everywhere it repeats.
 
 **Set typography explicitly on every heading and button** — font family,
 weight, size, `typography_text_transform` (use `"none"` when the source does
@@ -133,7 +164,14 @@ never emit a backslash escape anywhere in the file.
 | backslash escapes (`"\2192"`) | WordPress strips the backslash; the digits print | literal characters (`"→"`) |
 | grid without `grid_rows_grid` | Elementor defaults to 2 rows; a one-row grid gets an empty row as tall as the first | set rows to the real count per breakpoint, or use a flex row |
 
+## Headings
+
+One `h1` per page (the page's main headline). Section titles are `h2`, card titles `h3`: use
+`header_size` for the level and typography for the look, never a `div`/`span` heading for a title.
+
 ## Header and footer: Theme Builder with Elementor Pro, inside the page without it
+
+
 
 - Check the site first: Elementor Pro is on when `elementor-pro/v1` is in its `/wp-json/` namespaces.
 - **With Pro**: the site-wide header, footer and single-post layout are Theme Builder templates
@@ -175,6 +213,8 @@ Re-read `out/elementor.json` and check, fixing anything that fails:
 7. Every icon-list has `space_between`; every testimonial sets `testimonial_image`.
 8. Native widget share ≥ 85%; each `html` widget is justified.
 9. Every heading and button sets `typography_text_transform` and `typography_font_family`.
+9a. Every item a page script builds (tabs, panels, quiz answers) is on the page as native widgets.
+9c. One `h1`; no link is `"#"`; no font `@import` in `custom_css`.
 10. The file contains no backslash characters except JSON's own `\"` and `\n` quoting.
 11. The file is valid JSON and ids are unique.
 12. If the source sets a body/html background, `document_settings` carries it (see Page background).

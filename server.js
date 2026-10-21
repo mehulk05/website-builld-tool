@@ -8958,10 +8958,17 @@ function writeArtifactMedia(rootDir, siteDir = path.join(GEN, "site")) {
 
   const mediaDir = path.join(rootDir, "resources", "media");
   fs.mkdirSync(mediaDir, { recursive: true });
+  // An upload byte-for-byte identical to a file the repo already has under another name is not written again:
+  // the pages point at that file instead (lib/gitops/elementorPolish.mediaAliases, applied by siteStandard).
+  // The manifest is not changed, so a second push of the same folder decides the same way.
+  const dup = require("./lib/gitops/elementorPolish").mediaAliases(man, siteDir, rootDir);
   let count = 0;
   for (const it of items) {
     const src = path.join(siteDir, "assets", "_media", it.file);
-    if (!fs.existsSync(src)) continue;
+    if (!fs.existsSync(src) || dup.has(it.ref)) continue;
+    // A video the repo already has under this name stays as it is: WordPress's copy is that file, and the control
+    // plugin crashes replacing a video attachment (wp_read_video_metadata). The name changes when the source does.
+    if (/\.(mp4|webm|mov|m4v)$/i.test(it.file) && fs.existsSync(path.join(mediaDir, it.file))) continue;
     fs.writeFileSync(path.join(mediaDir, it.file), fs.readFileSync(src));
     fs.writeFileSync(path.join(mediaDir, it.ref + ".json"), ARTIFACT_MEDIA.sidecar(it));
     count++;
@@ -8969,7 +8976,7 @@ function writeArtifactMedia(rootDir, siteDir = path.join(GEN, "site")) {
   // Each image needs ONE structured reference or WordPress never ingests it —
   // measured, not assumed: twenty-nine pairs sat in a repo and four were in the
   // library, and those four were the referenced ones.
-  const placed = placeMediaAnchors(rootDir, items, man.monthPath);
+  const placed = placeMediaAnchors(rootDir, items.filter((it) => !dup.has(it.ref)), man.monthPath);
   console.log(`gitops: ${count} artifact image(s) into resources/media · anchors in ${placed}`);
   return { count, placed };
 }
@@ -9074,13 +9081,17 @@ if (HISTORY_DB.enabled()) {
     // stayed "running" in postgres forever and nobody was told (two Spa Luxe service jobs sat there
     // two days). Wait out the rolling deploy's overlap first: the old task is still alive for a
     // minute or two and its rows are not ours to close.
-    setTimeout(() => healInterruptedRuns().catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)),
+    // LOCAL_SAFE=1: a local run against the real database must not close the server's running jobs or
+    // resume its paused builds — those rows belong to the deployed task.
+    const localSafe = process.env.LOCAL_SAFE === "1";
+    if (localSafe) console.log("LOCAL_SAFE: not closing interrupted runs, not reloading paused builds");
+    if (!localSafe) setTimeout(() => healInterruptedRuns().catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)),
       INTERRUPTED_RUN_GRACE_MS).unref();
     // Once more later: a slow rolling deploy can leave the old task's rows "running" past the first pass.
-    setTimeout(() => healInterruptedRuns().catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)),
+    if (!localSafe) setTimeout(() => healInterruptedRuns().catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)),
       3 * INTERRUPTED_RUN_GRACE_MS).unref();
     // Builds paused for a missing repo / beta URL wait across deploys (see pauseBuild).
-    loadPausedBuilds().catch((e) => console.warn("job runs: could not reload paused builds:", e.message));
+    if (!localSafe) loadPausedBuilds().catch((e) => console.warn("job runs: could not reload paused builds:", e.message));
     // Older runs learn their TED client, so the Clients screen can group them (TED_CLIENT_BACKFILL=off).
     if ((process.env.TED_CLIENT_BACKFILL || "on").toLowerCase() !== "off") {
       setTimeout(() => backfillTedClientIds().catch((e) => console.warn("job runs: TED client backfill failed:", e.message)), 45000).unref();
@@ -10581,17 +10592,25 @@ function exactCopiesLostWords(siteDir, list) {
  * the manifest push-wordpress ingests. Videos are not uploaded (said in the line returned).
  * @returns {Promise<string|null>} what was done, for the ship step; null when the design was no zip
  */
-async function restyleShipPackageMedia(job, src, siteDir, pages) {
+/** The approved design's folder on this server: the restyle's own, else downloaded again from TED. */
+async function restyleDesignDir(src) {
   const SP = src.payload || {};
   if (!SP.designPackage) return null;
-  let dir = SP.mockupDir && fs.existsSync(SP.mockupDir) ? SP.mockupDir : null;
+  if (SP.mockupDir && fs.existsSync(SP.mockupDir)) return SP.mockupDir;
+  const requestId = (SP.ted && SP.ted.requestId) || SP.tedRequestId;
+  if (!requestId) return null;
   try {
-    if (!dir && SP.ted && SP.ted.requestId) {
-      const work = await tedFetchJson(`/api/design-agent/requests/${SP.ted.requestId}/work`);
-      if (work.package && Array.isArray(work.package.files) && work.package.files.length) {
-        dir = (await designPackageDir(SP.ted.requestId, work.package.files)).dir;
-      }
-    }
+    const work = await tedFetchJson(`/api/design-agent/requests/${requestId}/work`);
+    if (work.package && Array.isArray(work.package.files) && work.package.files.length) return (await designPackageDir(requestId, work.package.files)).dir;
+  } catch (e) { console.warn(`[restyle-ship] design folder for request ${requestId} not read: ${e.message}`); }
+  return null;
+}
+
+async function restyleShipPackageMedia(job, src, siteDir, pages, { designDir = null, logo = null } = {}) {
+  const SP = src.payload || {};
+  if (!SP.designPackage) return null;
+  const dir = designDir || await restyleDesignDir(src);
+  try {
     if (!dir) return null;
     const PKG = require("./lib/design-agent/package");
     for (const rel of PKG.assetsOf(dir)) {
@@ -10601,21 +10620,206 @@ async function restyleShipPackageMedia(job, src, siteDir, pages) {
       fs.copyFileSync(path.join(dir, rel), to);
     }
     const res = await ARTIFACT_MEDIA.localiseArtifactImages(siteDir, pages, { businessName: job.businessName || "" });
+    const taken = new Set(res.media.map((m) => m.ref));
+    const vids = await restyleShipVideos(job, SP, dir, siteDir, pages, res.monthPath, taken);
+    const remote = await restyleShipRemoteImages(job, siteDir, pages, src.liveUrl, taken);
+    // The site icon, cut from the design's logo (its symbol): audit #31.
+    const icons = [];
+    if (logo && logo.src && fs.existsSync(path.join(siteDir, logo.src))) {
+      try {
+        const ic = await require("./lib/artifact/siteIcon").siteIconFromLogo(fs.readFileSync(path.join(siteDir, logo.src)));
+        if (ic) icons.push({ ref: ARTIFACT_MEDIA.refName("site icon", "icon.png", job.businessName || "", "", taken), file: "", alt: `${String(job.businessName || "").replace(/\s+[-–|]\s+.*$/, "")} icon`, buf: ic.buf, src: logo.src + "#icon" });
+      } catch (e) { console.warn(`[restyle-ship ${job.draftId}] site icon not made: ${e.message}`); }
+      for (const i of icons) i.file = i.ref + ".png";
+    }
+    const all = [...res.media, ...vids.media, ...remote.media, ...icons];
     const mdir = path.join(siteDir, "assets", "_media");
     fs.mkdirSync(mdir, { recursive: true });
-    for (const m of res.media) fs.writeFileSync(path.join(mdir, m.file), m.buf);
+    for (const m of all) fs.writeFileSync(path.join(mdir, m.file), m.buf);
     fs.writeFileSync(path.join(siteDir, "assets", "_media.json"), JSON.stringify({
-      monthPath: res.monthPath, media: res.media.map((m) => ({ ref: m.ref, file: m.file, alt: m.alt })) }, null, 2));
-    const videos = SP.packageVideos || [];
+      monthPath: res.monthPath, media: all.map((m) => ({ ref: m.ref, file: m.file, alt: m.alt, ...(m.src ? { src: m.src } : {}), ...(m.poster ? { poster: m.poster } : {}),
+        ...(m.width && m.height ? { width: m.width, height: m.height } : {}) })) }, null, 2));
     const line = `${res.media.length} image(s) from the approved design → WebP, ${res.rewritten} ref(s) repointed`
+      + (vids.media.length ? `; ${vids.media.length} video(s) into the Media Library: ${vids.media.map((m) => m.file).join(", ")}` : "")
+      + (remote.media.length ? `; ${remote.media.length} image(s) hotlinked from other sites into the Media Library` : "")
+      + (remote.skipped.length ? `; remote image(s) not copied: ${remote.skipped.slice(0, 3).join(", ")}` : "")
       + (res.skipped.length ? `; skipped: ${res.skipped.slice(0, 4).join(", ")}` : "")
-      + (videos.length ? `; ${videos.length} video(s) not uploaded (they stay in TED Docs): ${videos.join(", ")}` : "");
-    if (videos.length || res.skipped.length) job.agentWarnings = [...(job.agentWarnings || []), line];
+      + (vids.skipped.length ? `; video(s) not uploaded: ${vids.skipped.join(", ")}` : "");
+    if (vids.skipped.length || res.skipped.length) job.agentWarnings = [...(job.agentWarnings || []), line];
     return line;
   } catch (e) {
     job.agentWarnings = [...(job.agentWarnings || []), `The approved design's images were not uploaded: ${String(e.message || e).slice(0, 200)}`];
     return null;
   }
+}
+
+/**
+ * The approved design's videos the pages play, into the Media Library with the images (Embodied build
+ * audit #14). The design folder usually has none (the package download skips videos): they are read from
+ * TED's package list. Each page's src is pointed at the upload, so the Video widget and the html both work.
+ * @returns {Promise<{media: Array<{ref,file,alt,buf}>, skipped: string[]}>}
+ */
+async function restyleShipVideos(job, SP, dir, siteDir, pages, monthPath, taken) {
+  const PKG = require("./lib/design-agent/package");
+  const used = new Set();
+  for (const pg of pages) {
+    let h = ""; try { h = fs.readFileSync(path.join(siteDir, pg.file), "utf8"); } catch (e) { continue; }
+    // "assets/training-video-1.mp4#t=0.5": a media fragment (the poster frame) after the file name.
+    for (const m of h.matchAll(/\b(?:src|data-src)\s*=\s*["']([^"'?#]+\.(?:mp4|webm|m4v|mov))(?:[?#][^"']*)?["']/gi)) {
+      if (!/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(m[1])) used.add(m[1].replace(/^\.\//, "").replace(/^\//, ""));
+    }
+  }
+  const media = [], skipped = [];
+  if (!used.size) return { media, skipped };
+  const missing = [...used].filter((rel) => !fs.existsSync(path.join(dir, rel)));
+  // A rerun has no TED request (nothing is posted back) but keeps its id to read the design (tedRequestId).
+  const requestId = (SP.ted && SP.ted.requestId) || SP.tedRequestId;
+  if (missing.length && requestId) {
+    try {
+      const work = await tedFetchJson(`/api/design-agent/requests/${requestId}/work`);
+      const got = await PKG.fetchVideos((work.package || {}).files || [], dir, (url) => tedFetchRaw(url, { allowHtml: true }), missing);
+      skipped.push(...got.skipped);
+    } catch (e) { skipped.push(`could not read them from TED (${String(e.message).slice(0, 80)})`); }
+  }
+  const map = new Map();
+  for (const rel of used) {
+    const abs = path.join(dir, rel);
+    if (!fs.existsSync(abs)) { if (!skipped.some((s) => s.startsWith(rel))) skipped.push(`${rel} (not in the design)`); continue; }
+    const ext = path.extname(rel).toLowerCase();
+    // The name carries a fingerprint of the SOURCE video: ffmpeg's output differs by a few bytes run to run,
+    // and replacing a video WordPress already has crashes the control plugin ("Call to undefined function
+    // wp_read_video_metadata()", Embodied PR 14, 2026-10-20). Same source → same name → the push keeps the
+    // upload it has (writeArtifactMedia); a changed source → a new name → a fresh attachment.
+    const srcSum = require("crypto").createHash("sha1").update(fs.readFileSync(abs)).digest("hex").slice(0, 6);
+    const ref = ARTIFACT_MEDIA.refName(path.basename(rel, ext).replace(/[-_]+/g, " ") + " " + srcSum, rel, job.businessName || "", "", taken);
+    // Compressed for the web and given a poster frame (audit #14: 37 MB and 26 MB files played as-is).
+    const small = compressVideo(abs);
+    if (small.note) skipped.push(`${rel}: ${small.note}`);
+    const v = { ref, file: ref + (small.buf ? ".mp4" : ext), alt: "", buf: small.buf || fs.readFileSync(abs), src: rel, ...videoSize(abs) };
+    if (small.poster && ARTIFACT_MEDIA.CONVERTIBLE) {
+      try {
+        const pref = ARTIFACT_MEDIA.refName(path.basename(rel, ext).replace(/[-_]+/g, " ") + " " + srcSum + " poster", rel, job.businessName || "", "", taken);
+        media.push({ ref: pref, file: pref + ".webp", alt: videoHeading(siteDir, pages, rel) || `${path.basename(rel, ext).replace(/[-_]+/g, " ")} video`,
+          buf: await require("sharp")(small.poster).webp({ quality: 80 }).toBuffer(), src: rel + "#poster" });
+        v.poster = pref;
+      } catch (e) { skipped.push(`${rel}: poster not made (${String(e.message).slice(0, 40)})`); }
+    }
+    media.push(v);
+    map.set(rel, `{{SITE_URL}}/wp-content/uploads/${monthPath}/${v.file}`);
+  }
+  for (const pg of pages) {
+    const f = path.join(siteDir, pg.file);
+    let h = ""; try { h = fs.readFileSync(f, "utf8"); } catch (e) { continue; }
+    const out = h.replace(/\b(src|data-src)\s*=\s*(["'])([^"'?#]+)([?#][^"']*)?\2/gi, (m, attr, q, src, frag) => {
+      const rel = src.replace(/^\.\//, "").replace(/^\//, "");
+      return map.has(rel) ? `${attr}=${q}${map.get(rel)}${frag || ""}${q}` : m;
+    });
+    if (out !== h) fs.writeFileSync(f, out);
+  }
+  return { media, skipped };
+}
+
+/**
+ * Images a page hotlinks from another site (the old site's Constant Contact CDN on Embodied's services
+ * page, build audit #28), copied into the Media Library as WebP. The page keeps the URL (the conversion
+ * hashes it); the push points each widget at the upload by that URL (siteStandard.attachMediaIds).
+ * The beta site's own uploads and Growth99's widgets are left alone.
+ * @returns {Promise<{media: Array<{ref,file,alt,buf,src}>, skipped: string[]}>}
+ */
+async function restyleShipRemoteImages(job, siteDir, pages, betaUrl, taken) {
+  const media = [], skipped = [];
+  let sharp = null; try { sharp = require("sharp"); } catch (e) { return { media, skipped: ["sharp unavailable"] }; }
+  let beta = ""; try { beta = new URL(betaUrl).host; } catch (e) { /* none */ }
+  const wanted = new Map();   // url -> alt
+  for (const pg of pages) {
+    let h = ""; try { h = fs.readFileSync(path.join(siteDir, pg.file), "utf8"); } catch (e) { continue; }
+    for (const m of h.matchAll(/<img\b[^>]*>/gi)) {
+      const raw = (m[0].match(/\bsrc\s*=\s*["']([^"']+)["']/i) || [])[1] || "";
+      if (!/^https?:\/\//i.test(raw)) continue;
+      const url = raw.replace(/&amp;/g, "&");
+      let host = ""; try { host = new URL(url).host; } catch (e) { continue; }
+      if (host === beta || /(^|\.)growth99\.com$/i.test(host)) continue;
+      const alt = (m[0].match(/\balt\s*=\s*["']([^"']*)["']/i) || [])[1] || "";
+      if (!wanted.has(url) || (!wanted.get(url) && alt)) wanted.set(url, alt);
+    }
+  }
+  for (const [url, alt] of wanted) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(20000), headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
+      if (!r.ok) { skipped.push(`${url.slice(0, 60)}… (HTTP ${r.status})`); continue; }
+      const raw = Buffer.from(await r.arrayBuffer());
+      if (raw.length > 20 * 1024 * 1024) { skipped.push(`${url.slice(0, 60)}… (over 20 MB)`); continue; }
+      let buf = await sharp(raw).rotate().resize({ width: 2400, withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
+      if (buf.length > ARTIFACT_MEDIA.MAX_BYTES) buf = await sharp(raw).rotate().resize({ width: 1800, withoutEnlargement: true }).webp({ quality: 70 }).toBuffer();
+      const ref = ARTIFACT_MEDIA.refName(alt, "photo.jpg", job.businessName || "", "", taken);
+      media.push({ ref, file: ref + ".webp", alt, buf, src: url });
+    } catch (e) { skipped.push(`${url.slice(0, 60)}… (${String(e.message).slice(0, 40)})`); }
+  }
+  return { media, skipped };
+}
+
+/** The heading nearest a page's <video> of this file: the poster image's alt text (audit #29). */
+function videoHeading(siteDir, pages, rel) {
+  const cheerio = require("cheerio");
+  for (const pg of pages) {
+    let h = ""; try { h = fs.readFileSync(path.join(siteDir, pg.file), "utf8"); } catch (e) { continue; }
+    if (!h.includes(path.basename(rel))) continue;
+    const $ = cheerio.load(h);
+    const v = $("video").filter((i, el) => $.html(el).includes(path.basename(rel))).first();
+    if (!v.length) continue;
+    const label = String(v.attr("aria-label") || v.attr("title") || "").trim();
+    if (label) return label.slice(0, 120);
+    for (let p = v.parent(); p.length; p = p.parent()) {
+      const t = p.find("h1, h2, h3, h4, figcaption").first().text().replace(/\s+/g, " ").trim();
+      if (t) return t.slice(0, 120);
+      if (p.is("section, main, body")) break;
+    }
+  }
+  return "";
+}
+
+/** A video's frame size (ffprobe), so its Video widget gets the right aspect ratio; {} without ffprobe. */
+function videoSize(abs) {
+  try {
+    const out = require("child_process").execFileSync(process.env.FFPROBE_PATH || "ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", abs], { timeout: 30000 }).toString().trim();
+    const [width, height] = out.split(",").map(Number);
+    return width && height ? { width, height } : {};
+  } catch (e) { return {}; }
+}
+
+/**
+ * A video made fit for the web with ffmpeg: H.264 at most 1280 px wide, ~2.5 Mbps, AAC audio, fast start,
+ * kept only when smaller; plus a poster frame at 0.5 s. Without ffmpeg the original ships and the job says so.
+ * @returns {{buf:Buffer|null, poster:Buffer|null, note:string}}
+ */
+function compressVideo(abs) {
+  const { spawnSync } = require("child_process");
+  const bin = process.env.FFMPEG_PATH || "ffmpeg";
+  if (spawnSync(bin, ["-version"], { stdio: "ignore" }).status !== 0) return { buf: null, poster: null, note: "not compressed (ffmpeg is not installed on this server)" };
+  const tmp = path.join(os.tmpdir(), `g99vid-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  try {
+    const r = spawnSync(bin, ["-y", "-loglevel", "error", "-i", abs, "-vf", "scale='min(1280,iw)':-2", "-c:v", "libx264", "-preset", "medium", "-crf", "26",
+      "-maxrate", "2500k", "-bufsize", "5000k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", tmp + ".mp4"], { timeout: 15 * 60 * 1000 });
+    spawnSync(bin, ["-y", "-loglevel", "error", "-ss", "0.5", "-i", abs, "-frames:v", "1", "-vf", "scale='min(1600,iw)':-2", tmp + ".jpg"], { timeout: 60000 });
+    const poster = fs.existsSync(tmp + ".jpg") ? fs.readFileSync(tmp + ".jpg") : null;
+    if (r.status !== 0 || !fs.existsSync(tmp + ".mp4")) return { buf: null, poster, note: "not compressed (ffmpeg failed)" };
+    const out = fs.readFileSync(tmp + ".mp4"), before = fs.statSync(abs).size;
+    return out.length < before ? { buf: out, poster, note: "" } : { buf: null, poster, note: "" };
+  } finally { for (const e of [".mp4", ".jpg"]) fs.rmSync(tmp + e, { force: true }); }
+}
+
+/** The client's Growth99 form (TED reads product-service): {businessId, formId, embedHtml, …}, or null. */
+async function tedG99Form(tedClientId) {
+  if (!tedClientId || !TED_API_TOKEN) return null;
+  // G99_FORM_TED_BASE: a TED with the endpoint (local runs before it is deployed); else TED_BASE.
+  const base = (process.env.G99_FORM_TED_BASE || TED_BASE).replace(/\/$/, "");
+  const headers = { accept: "application/json" };
+  if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN; else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
+  if (process.env.G99_FORM_TED_TOKEN) headers["Authorization"] = "Bearer " + process.env.G99_FORM_TED_TOKEN;
+  const r = await fetch(`${base}/api/clients/${encodeURIComponent(tedClientId)}/g99-form`, { headers, signal: AbortSignal.timeout(20000) });
+  if (/html/i.test(r.headers.get("content-type") || "")) throw new Error("TED has no /g99-form endpoint yet");
+  if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`);
+  return r.json();
 }
 
 async function runRestyleShip(job) {
@@ -10648,14 +10852,72 @@ async function runRestyleShip(job) {
       pages.push({ file, slug: pg.slug, title });
     }
     if (!pages.length) throw new Error("no restyled page could be read back");
+    // The team's standard build (lib/gitops/restylePrep.js, liveUrls.js, siteStandard.js; Embodied build
+    // audit 2026-10-19/20): the client's live site gives the menu and the URLs; the real Growth99 form, the
+    // design's logo, the bottom bar and the links are settled in the HTML — all before the conversion, which
+    // hashes this HTML — and before the media step, which uploads what the pages then use.
+    // Off with RESTYLE_SITE_STANDARD=off.
+    const standard = (process.env.RESTYLE_SITE_STANDARD || "on").toLowerCase() !== "off" && !P.wave;
+    const designDir = await restyleDesignDir(src);
+    let prep = null, live = null, renames = {}, logo = null;
+    if (standard) {
+      const LU = require("./lib/gitops/liveUrls"), RP = require("./lib/gitops/restylePrep");
+      let form = null;
+      // A lookup that FAILED (TED or its database did not answer) stops the ship: the design's fake form would
+      // be removed with nothing in its place, and the site would ship with no lead form at all (Embodied PR 14,
+      // 2026-10-20). A client that has no Growth99 form is different: the job says so and ships.
+      try { form = await tedG99Form(src.payload.tedClientId); }
+      catch (e) { throw new Error(`the client's Growth99 form could not be looked up (${String(e.message || e).slice(0, 120)}) — nothing was pushed; ship again when TED answers`); }
+      if (form && !form.formId) job.agentWarnings = [...(job.agentWarnings || []), `No Growth99 form for this client: ${form.reason || "none found"}`];
+      // No answer at all (no TED client on the job): a page with a design form would lose it. Stop rather than guess.
+      if (!form) {
+        const withForm = pages.filter((pg) => RP.hasFakeForm(fs.readFileSync(path.join(siteDir, pg.file), "utf8"))).map((pg) => pg.slug);
+        if (withForm.length) throw new Error(`${withForm.join(", ")} ha${withForm.length > 1 ? "ve" : "s"} a design form, but this ship has no TED client to look up the Growth99 form — nothing was pushed`);
+      }
+      // The live site: its menu becomes the header's, and a page that replaces a live page takes its URL.
+      try {
+        const info = src.payload.tedClientId ? await tedGetClientInfo(src.payload.tedClientId) : null;
+        const liveSite = info && String(info.liveSiteUrl || "").trim();
+        if (liveSite) {
+          live = await LU.readLiveSite(liveSite);
+          const m = LU.mapPagesToLive(pages.map((pg) => ({ ...pg, html: fs.readFileSync(path.join(siteDir, pg.file), "utf8") })), live);
+          renames = m.map;
+          for (const pg of pages) if (renames[pg.slug]) pg.wpSlug = renames[pg.slug].slug;
+          if (m.notes.length) jobStep(job, STEP, "running", `Live site ${live.origin}: ${m.notes.join(" · ")}`);
+        } else job.agentWarnings = [...(job.agentWarnings || []), "No live site in TED for this client: the menu comes from the redesigned header and page URLs stay as they are."];
+      } catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Live site not read (${String(e.message || e).slice(0, 120)}): the menu comes from the redesigned header and page URLs stay as they are.`]; live = null; }
+      logo = designDir ? RP.designLogo(designDir) : null;
+      prep = RP.prepareRestylePages(siteDir, pages, { copies: src.payload.copies || [], form, renames, logo,
+        businessName: String(job.businessName || "").replace(/\s+[-–|]\s+.*$/, ""), liveLinks: (live && live.links) || [] });
+      if (prep.notes.length) jobStep(job, STEP, "running", `Prepared: ${prep.notes.join(" · ")}`);
+      job.siteStandard = { prepared: prep.notes, form: form ? { businessId: form.businessId, formId: form.formId, newsletterFormId: form.newsletterFormId } : null,
+        liveSite: live ? live.origin : null, urls: Object.fromEntries(Object.entries(renames).map(([k, v]) => [k, v.path])) };
+    }
     // A design approved as a zip: its images go to WordPress with the pages (WebP, the main build's
     // media path), so "assets/hero.jpg" in a copied page is not a broken link on the beta.
-    const shipMedia = await restyleShipPackageMedia(job, src, siteDir, pages);
+    const shipMedia = await restyleShipPackageMedia(job, src, siteDir, pages, { designDir, logo });
     if (shipMedia) jobStep(job, STEP, "running", shipMedia);
+    if (standard) {
+      const menu = live && live.menu && live.menu.length ? require("./lib/gitops/liveUrls").betaMenu(live) : prep.menu;
+      fs.writeFileSync(path.join(siteDir, "assets", require("./lib/gitops/siteStandard").MARK), JSON.stringify({
+        pages, businessName: job.businessName || "", menu, menuFrom: live && live.menu && live.menu.length ? live.origin : "the redesigned header",
+        renames, stickyBar: prep.stickyBar, logo, form: job.siteStandard.form }, null, 2));
+      prep.menu = menu;
+    }
     // Native Elementor widgets, as the main build ships (convertSiteToElementor): the Claude agent
     // converts each page; a page it cannot convert keeps its html-widget version.
-    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
+    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP, chrome: standard }); }
     catch (e) { console.warn(`[restyle-ship ${job.draftId}] Elementor conversion skipped: ${e.message}`); }
+    // The agent could not run (Claude's usage limit, a crash, a timeout): a page that "fell back" for that
+    // reason is not a page the gate refused, and shipping its html widgets replaces native pages already
+    // live (Embodied, restyle-ship-1792435364425: Claude's limit hit mid-run, all seven pages went out as
+    // html and the beta lost its header/footer templates). Stop before anything is pushed.
+    const agentDown = Object.entries(job.elementorAgent || {})
+      // "claude → no response in 1800s" (Embodied, 2026-10-20) is the CLI hanging, not a page the gate refused.
+      .filter(([, r]) => r && r.fallback && /claude exited|no response in \d+s|timed? ?out|usage limit|rate.?limit|overloaded|ENOENT|spawn|no valid out\/elementor\.json/i.test(r.fallback));
+    if (agentDown.length) {
+      throw new Error(`the Elementor agent did not run for ${agentDown.map(([s]) => s).join(", ")} (${String(agentDown[0][1].fallback).slice(0, 80)}) — nothing was pushed; ship again when Claude is available`);
+    }
     // An exact copy must keep every word of its mockup through the conversion: a page whose native
     // document lost words ships as html widgets instead (still the copy, exactly).
     const exact = new Set([...((src.payload.copies || []).map((c) => String(c.slug))), ...(src.payload.replicaOf ? [String(src.payload.replicaOf)] : [])]);
@@ -10667,11 +10929,26 @@ async function runRestyleShip(job) {
       console.warn(`[restyle-ship ${job.draftId}] exact copies, words lost in conversion — ${line}`);
       job.agentWarnings = [...(job.agentWarnings || []), `Exact copies: ${line}`];
     }
+    // The converted home page's header and footer become the site's Theme Builder templates, its menu a
+    // WordPress menu (lib/oneshot/chrome.js, applied by the push on a Pro site).
+    if (standard) {
+      let stored = {};
+      try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { /* none converted */ }
+      const home = stored.home && stored.home.doc;
+      const chrome = home && require("./lib/oneshot/chrome").saveChrome(siteDir, home, prep ? prep.menu : []);
+      job.siteStandard = { ...(job.siteStandard || {}), chrome: chrome ? `header/footer from home, menu ${chrome.menu.length} item(s)` : "not marked: pages keep their own header/footer" };
+      if (!chrome) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
+    }
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const push = await localApi("/api/push-wordpress", {
       format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true,
     }, 15 * 60 * 1000);
     const kept = keptRevisedNote(job, push);
+    if (push.siteStandard) {
+      job.siteStandard = { ...(job.siteStandard || {}), shipped: push.siteStandard.notes };
+      if (push.siteStandard.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...push.siteStandard.warnings.map((w) => `Build check: ${w}`)];
+    }
+    if (Array.isArray(push.deadLinks) && push.deadLinks.length) job.agentWarnings = [...(job.agentWarnings || []), `Links to pages the site does not have yet: ${push.deadLinks.join(", ")}`];
     if (push.noChanges) { jobStep(job, STEP, "done", kept || "No changes"); }
     else {
       job.prUrl = push.prUrl; job.repo = src.repo; job.liveUrl = src.liveUrl;
@@ -10719,7 +10996,7 @@ async function restyleShipParity(job, step, src, pages) {
   const base = `http://localhost:${PORT}/preview/${encodeURIComponent(key)}/v${src.restyle.version}/`;
   const results = await RP.checkPages(pages.filter((pg) => !pg.slug.startsWith("brand-guide")).map((pg) => ({
     slug: pg.slug, previewUrl: base + (pg.slug === "home" ? "" : `${pg.slug}/`),
-    liveUrl: src.liveUrl.replace(/\/$/, "") + (pg.slug === "home" ? "/" : `/${pg.slug}/`),
+    liveUrl: src.liveUrl.replace(/\/$/, "") + (pg.slug === "home" ? "/" : `/${pg.wpSlug || pg.slug}/`),
   })));
   job.parity = results;
   const lines = RP.describe(results);
@@ -10744,7 +11021,7 @@ async function restyleShipReadable(job, step, src, siteDir, pages) {
   let stored = {};
   try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { /* none: every page shipped as html */ }
   const out = await RD.shipUntilReadable({
-    pages: pages.map((pg) => ({ slug: pg.slug, url: mobilePageUrl(src.liveUrl, pg.slug) })),
+    pages: pages.map((pg) => ({ slug: pg.slug, url: mobilePageUrl(src.liveUrl, pg.wpSlug || pg.slug) })),
     check: (list) => RD.checkPages(list),
     isNative: (slug) => !!(stored[slug] && stored[slug].doc),
     log: (m) => console.warn(`[restyle-ship ${job.draftId}] ${m}`),
@@ -12637,6 +12914,7 @@ async function convertSiteToElementor(job, o = {}) {
   const results = await convertPages(pages, {
     limit,
     siteDir,
+    chrome: !!o.chrome,
     call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
     log: (m) => console.log(`[elementor-agent ${job.draftId}] ${m}`),
     onPage: (slug, r) => {
@@ -30403,6 +30681,27 @@ const server = http.createServer(async (req, res) => {
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
     }
     // Ship a restyle someone has looked at. Never automatic.
+    // Run a finished restyle again from its own inputs (the same zip, copies and pages) — to test a fix
+    // without TED: the new restyle has no TED request, so nothing is posted back to TED and its ship is
+    // started here (/api/restyle/ship). keepTed: true keeps the request (TED then hears about it).
+    if (p === "/api/restyle/rerun" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
+      if (!src || src.type !== "restyle" || !src.payload) return json(res, 404, { error: "no restyle with that id" });
+      const P0 = { ...src.payload };
+      if (P0.mockupDir && !fs.existsSync(P0.mockupDir)) {
+        // The design folder lives on the server that ran it; read it from TED again here.
+        if (!(P0.ted && P0.ted.requestId)) return json(res, 409, { error: `the design folder ${P0.mockupDir} is not on this server and the restyle has no TED request to read it from` });
+        const work = await tedFetchJson(`/api/design-agent/requests/${P0.ted.requestId}/work`);
+        const pkg = await designPackageDir(P0.ted.requestId, (work.package || {}).files || []);
+        P0.mockupDir = pkg.dir;
+      }
+      const ted = P0.ted;
+      if (body.keepTed !== true) delete P0.ted;
+      const job = designAgent().newRestyleJob({ ...P0, requestedBy: "rerun of " + src.draftId, rerunOf: src.draftId, tedRequestId: ted && ted.requestId });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), ted: body.keepTed === true });
+    }
     if (p === "/api/restyle/ship" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
       const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
@@ -32591,7 +32890,9 @@ const server = http.createServer(async (req, res) => {
       // submitted LAST — with a services push running beside the next build, that
       // is a different client, and its name would end up in this push's branch.
       const a = body.answers && typeof body.answers === "object" && body.answers.business_name ? body.answers : onb.answers;
-      const slug = (a.business_name || "client").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
+      // A restyle ship sends no answers but names its client: Embodied's pushes went out on
+      // g99/gitops-nuvo-aesthetics-clinic-* branches (2026-10-19/20), named after the last onboarding.
+      const slug = (body.businessName || a.business_name || "client").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
       if (!body.skipRebind) await ensureFreshSite(body.theme); // rebind /site/ from newest generation — never ship stale (dashboard binds itself and passes skipRebind)
 
       // ---- GitOps output format (mcptest2 template repos) ----------------------
@@ -32697,13 +32998,22 @@ const server = http.createServer(async (req, res) => {
           // and the page is unchanged since) ship as native widgets; the rest as html widgets.
           const agentDocs = readAgentDocs(siteDirG, pageListG);
           if (Object.keys(agentDocs).length) console.log(`[gitops] native Elementor widgets for: ${Object.keys(agentDocs).join(", ")}`);
-          const { files, pages } = compileGitops(siteDirG, aG, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline, agentDocs, pages: pageListG, pagesOnly });
+          const { files, pages } = compileGitops(siteDirG, aG, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline, agentDocs, pages: pageListG, pagesOnly, elementorPro: target.elementorPro });
+          // A restyle ship that asked for the team's standard build (lib/gitops/siteStandard.js) replaces
+          // the header/footer templates with its new design's, even on a pages-only push.
+          const SS = require("./lib/gitops/siteStandard");
+          const standardG = target.elementorPro && fs.existsSync(path.join(siteDirG, "assets", SS.MARK));
           // One-shot site chrome: header/footer as Theme Builder templates + the menu as a WordPress menu for
           // Pro's Nav Menu widget (lib/oneshot/chrome.js). Needs Pro; without it the pages keep their own.
           const chromeG = require("./lib/oneshot/chrome").loadChrome(siteDirG);
-          const templatesInRepoG = fs.existsSync(path.join(tmpG, "resources", "templates", "g99-header", "resource.json"));
+          const templatesInRepoG = !standardG && fs.existsSync(path.join(tmpG, "resources", "templates", "g99-header", "resource.json"));
           if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly, templatesInRepo: templatesInRepoG }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
+          let siteStandardG = null;
+          if (standardG) {
+            try { siteStandardG = SS.applySiteStandard(files, siteDirG, { repoDir: tmpG, topLevelChunks: require("./lib/gitops/compile").topLevelChunks, log: (m) => console.log("[gitops] " + m) }); }
+            catch (e) { console.warn("[gitops] site standard skipped:", e.message); siteStandardG = { notes: [], warnings: [`site standard skipped: ${e.message}`] }; }
+          } else if (fs.existsSync(path.join(siteDirG, "assets", SS.MARK))) console.warn("[gitops] site standard skipped: Elementor Pro not detected on the site");
           // Links to pages the site does not have yet are REPORTED, never removed: every page of the existing site and every onboarding service is built and stays linked (lib/site-plan.js). Pruned on a copy only.
           const repoSlugsG = (() => { try { return fs.readdirSync(path.join(tmpG, "resources", "pages")); } catch { return []; } })();
           const pushedSlugsG = [...files.keys()].map((k) => (k.match(/^resources\/pages\/([^/]+)\/resource\.json$/) || [])[1]).filter(Boolean);
@@ -32958,7 +33268,7 @@ const server = http.createServer(async (req, res) => {
           const prUrlG = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
-          return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size,
+          return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size, siteStandard: siteStandardG, deadLinks: deadG.removed,
             siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
