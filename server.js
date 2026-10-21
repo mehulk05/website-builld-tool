@@ -32905,7 +32905,7 @@ const server = http.createServer(async (req, res) => {
       // onboarding.json's answers belong to whoever onboarded last (NUVO's title, location and "medical
       // aesthetics" landed in every Embodied page's SEO, 2026-10-21).
       const sameClient = (x, y) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "") === String(y || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (body.businessName && !sameClient(a && a.business_name, body.businessName)) a = { business_name: String(body.businessName).replace(/s+[-–|]s+.*$/, "") };
+      if (body.businessName && !sameClient(a && a.business_name, body.businessName)) a = { business_name: String(body.businessName).replace(/\s+[-–|]\s+.*$/, "") };
       // A restyle ship sends no answers but names its client: Embodied's pushes went out on
       // g99/gitops-nuvo-aesthetics-clinic-* branches (2026-10-19/20), named after the last onboarding.
       const slug = (body.businessName || a.business_name || "client").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
