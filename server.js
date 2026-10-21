@@ -11584,6 +11584,16 @@ function contentAgent() {
       saveJobs();
       return j.draftId;
     }),
+    // The onboarding answers of the client's latest finished build (as /api/services-remaining reads them),
+    // for the tone and the client's own description in the Content Agent's request.
+    clientVoice: async (betaSiteUrl) => {
+      const key = HISTORY_DB.clientKey(betaSiteUrl || "");
+      if (!key) return null;
+      const runs = (await HISTORY_DB.listJobRuns({ clientKey: key, limit: 200 }).catch(() => []))
+        .filter((j) => j.type === "build" && j.status === "done" && j.payload && j.payload.answers);
+      runs.sort((x, y) => String(y.finishedAt || y.createdAt || "").localeCompare(String(x.finishedAt || x.createdAt || "")));
+      return runs[0] ? runs[0].payload.answers : null;
+    },
     claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
     GJ, literalPresent, TEXTUAL,
     // Approved (locked) pages: refuse before any work starts, and say how to proceed.
@@ -14942,7 +14952,16 @@ const ALREADY_NOTE = (it) => `already on ${(it.pages || []).slice(0, 3).join(", 
 const allAlready = (items) => { const d = (items || []).filter((i) => i.action === "do"); return d.length > 0 && d.every((i) => i.result && i.result.status === "already"); };
 
 function literalPresent(literal, haystack) {
-  const norm = (s) => String(s).toLowerCase().replace(/\s+/g, " ").trim();
+  // Decode entities on both sides: a literal written "Before &amp; After" or "hasn&#8217;t" never
+  // matched the page's "&" / "’", and sections that were on the page were reported as not made
+  // (Elevate, request #56, 2026-10-21).
+  const ENT = { amp: "&", nbsp: " ", rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"', ndash: "-", mdash: "-", quot: '"', apos: "'", lt: "<", gt: ">", hellip: "..." };
+  const decode = (s) => String(s)
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(+d))
+    .replace(/&([a-z]+);/gi, (m, n) => ENT[n.toLowerCase()] ?? m)
+    .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/ /g, " ");
+  const norm = (s) => decode(decode(s)).toLowerCase().replace(/\s+/g, " ").trim();
   const hay = norm(haystack), lit = norm(literal);
   if (!lit) return false;
   if (hay.includes(lit)) return true;
@@ -29021,7 +29040,11 @@ const server = http.createServer(async (req, res) => {
     // /api/undo is exempt for the same reason /api/webhook/* is: its signed token
     // IS the credential, and the person clicking it came from a TED comment and
     // has no admin key. Without this the undo link 401s for everyone it is for.
-    if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo"
+    // TED's "Build missing service pages" calls /api/services-remaining with the same webhook secret it
+    // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
+    const tedServiceCall = p === "/api/services-remaining" && !!process.env.WEBHOOK_SECRET
+      && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
+    if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo" && !tedServiceCall
       && (req.headers["x-admin-key"] || "") !== ADMIN) {
       return json(res, 401, { error: "unauthorized" }); // /api/webhook/* carries its own secret check
     }
