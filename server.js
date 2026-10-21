@@ -8912,6 +8912,7 @@ const HISTORY_PREVIEW = require("./lib/history/preview");
 const REVISIONS = require("./lib/history/revisions");
 // Writer-model vs Claude site copy, per section (PLAN.md, Writer content plan).
 const CONTENT_PACK = require("./lib/content/pack");
+const LIVE_SYNC = require("./lib/content/live-sync");
 // The designer round trip. Kept in three files because they are three
 // different kinds of risk: upload reads untrusted bytes, unpack writes them to
 // disk, validate decides whether they may reach a client's repository.
@@ -11630,17 +11631,26 @@ function contentAgent() {
         // The beta site already shows every new text (deployed): record the page as it is there, so
         // TED shows what the site says. Not deployed yet, or unreadable: apply the changes to the
         // stored text as before, so a slow deploy never drops a change from review.
-        // SEO title / meta description are not page text, so they cannot show it either way.
-        const visible = changes.filter((c) => String(c.after || "").trim() && !/\b(seo|meta)\b/i.test(String(c.section || "")));
-        // The whole page, footer included (the agent edits footers too), tags and entities read as text.
-        const pageWords = onSite && onSite.html ? String(onSite.html).replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ") : "";
-        const deployed = !!pageWords && visible.length > 0 && visible.every((c) => literalPresent(c.after, pageWords));
+        const deployed = LIVE_SYNC.isDeployed(changes, onSite && onSite.html, literalPresent);
         const live = deployed ? await HISTORY_DB.registry.recordLive({ clientKey: key, slug, html: onSite.html, source, batch }).catch(() => null) : null;
         if (live) { console.log(`content-agent: ${slug} ${live.kind}${live.version ? " -> v" + live.version : ""} (recorded from the beta site)`); continue; }
         const r = await HISTORY_DB.registry.applyChanges({ clientKey: key, slug, changes, source, batch, onSite });
         console.log(`content-agent: ${slug} ${r.kind}${r.version ? " -> v" + r.version : ""}`
           + (r.added ? `; ${r.added} change(s) the registry did not hold were added as new text` : "")
           + (r.unplaced.length ? `; ${r.unplaced.length} removal(s) of text the registry never held, review the page on the beta site` : ""));
+        // The site had not redeployed yet: look again in the background and record the page from the
+        // site once it shows the change, so nobody has to press "Sync pages".
+        const later = source + ":live:" + slug;
+        LIVE_SYNC.retryUntilLive({
+          changes, literalPresent,
+          readHtml: async () => { const c = await liveTextCheck(P.liveUrl, changes[0].page || `/${slug}/`); return c && c.html; },
+          record: (html) => HISTORY_DB.registry.recordLive({ clientKey: key, slug, html, source, batch: later }),
+          log: (m) => console.log(`content-agent: ${slug} ${m}`),
+        }).then(async (row) => {
+          if (!row) { console.log(`content-agent: ${slug} never showed the change on the beta site; TED keeps the version from the plan`); return; }
+          await HISTORY_DB.registry.flush(later).catch(() => {});
+          console.log(`content-agent: ${slug} ${row.kind}${row.version ? " -> v" + row.version : ""} (recorded from the beta site after it redeployed)`);
+        }).catch((e) => console.warn(`content-agent: ${slug} live re-check failed: ${e.message}`));
       }
       await HISTORY_DB.registry.flush(batch);
     },
