@@ -115,7 +115,9 @@ t("inline styles become kit classes, kit colours as variables", () => {
   const r = POL.inlineStyles([d], (h) => (h === "#CA722A" ? "accent" : null), SS.hexOf);
   assert.strictEqual(r.replaced, 2);
   assert.ok(!/style=/.test(d.elements[0].settings.editor));
-  assert.ok(/<b class="g99s-[0-9a-f]{6}">/.test(d.elements[0].settings.editor) && /<a class="x g99s-[0-9a-f]{6}">/.test(d.elements[0].settings.editor));
+  // Readable names (#13 of the 21 Oct verification: hashed g99s-81fed9 meant nothing to an editor).
+  assert.ok(/<b class="g99-text-accent-bold">/.test(d.elements[0].settings.editor), d.elements[0].settings.editor);
+  assert.ok(/<a class="x g99-text-[a-z0-9-]+">/.test(d.elements[0].settings.editor));
   assert.ok(/color:var\(--e-global-color-accent\);font-weight:600/.test(r.css) && /color:#123456/.test(r.css));
 });
 
@@ -127,7 +129,7 @@ t("page CSS: one element's rule → its own Custom CSS; a rule two elements shar
   assert.strictEqual(a.doc.document_settings.custom_css, "");
   assert.strictEqual(tpl.doc.document_settings.custom_css, "");
   const w1 = a.doc.elements[0].elements[0].settings, c1 = a.doc.elements[0].settings;
-  assert.ok(/^g99c-/.test(w1._css_classes) && w1._css_classes === a.doc.elements[0].elements[1].settings._css_classes);
+  assert.ok(/^g99-[a-z][a-z0-9-]*$/.test(w1._css_classes) && !/[0-9a-f]{6}/.test(w1._css_classes) && w1._css_classes === a.doc.elements[0].elements[1].settings._css_classes, w1._css_classes);
   assert.ok(new RegExp(`\\.${w1._css_classes} p::before\\{content:'';width:22px\\}`).test(r.kitCss));
   assert.strictEqual(c1.custom_css, "@media (max-width:767px){selector{padding:0}}");
   assert.strictEqual(tpl.doc.elements[0].settings.custom_css, "selector{top:0}");

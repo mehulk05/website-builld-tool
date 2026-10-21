@@ -10699,7 +10699,8 @@ async function restyleShipVideos(job, SP, dir, siteDir, pages, monthPath, taken)
     // and replacing a video WordPress already has crashes the control plugin ("Call to undefined function
     // wp_read_video_metadata()", Embodied PR 14, 2026-10-20). Same source → same name → the push keeps the
     // upload it has (writeArtifactMedia); a changed source → a new name → a fresh attachment.
-    const srcSum = require("crypto").createHash("sha1").update(fs.readFileSync(abs)).digest("hex").slice(0, 6);
+    // VIDEO_ENCODING is in the fingerprint too: a new encoding has to reach WordPress as a new file.
+    const srcSum = require("crypto").createHash("sha1").update(fs.readFileSync(abs)).update(VIDEO_ENCODING).digest("hex").slice(0, 6);
     const ref = ARTIFACT_MEDIA.refName(path.basename(rel, ext).replace(/[-_]+/g, " ") + " " + srcSum, rel, job.businessName || "", "", taken);
     // Compressed for the web and given a poster frame (audit #14: 37 MB and 26 MB files played as-is).
     const small = compressVideo(abs);
@@ -10797,18 +10798,20 @@ function videoSize(abs) {
 }
 
 /**
- * A video made fit for the web with ffmpeg: H.264 at most 1280 px wide, ~2.5 Mbps, AAC audio, fast start,
+ * A video made fit for the web with ffmpeg: H.264 with neither side over 960 px, ~0.9 Mbps, AAC 64k, fast start,
  * kept only when smaller; plus a poster frame at 0.5 s. Without ffmpeg the original ships and the job says so.
+ * v2 (2026-10-21): v1 (1280 px wide, 2.5 Mbps) left Embodied's square training videos at 16.5 and 12.7 MB (#14).
  * @returns {{buf:Buffer|null, poster:Buffer|null, note:string}}
  */
+const VIDEO_ENCODING = "v2-960-crf28-900k";
 function compressVideo(abs) {
   const { spawnSync } = require("child_process");
   const bin = process.env.FFMPEG_PATH || "ffmpeg";
   if (spawnSync(bin, ["-version"], { stdio: "ignore" }).status !== 0) return { buf: null, poster: null, note: "not compressed (ffmpeg is not installed on this server)" };
   const tmp = path.join(os.tmpdir(), `g99vid-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   try {
-    const r = spawnSync(bin, ["-y", "-loglevel", "error", "-i", abs, "-vf", "scale='min(1280,iw)':-2", "-c:v", "libx264", "-preset", "medium", "-crf", "26",
-      "-maxrate", "2500k", "-bufsize", "5000k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", tmp + ".mp4"], { timeout: 15 * 60 * 1000 });
+    const r = spawnSync(bin, ["-y", "-loglevel", "error", "-i", abs, "-vf", "scale='min(960,iw)':'min(960,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+      "-c:v", "libx264", "-preset", "slow", "-crf", "28", "-maxrate", "900k", "-bufsize", "1800k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", tmp + ".mp4"], { timeout: 15 * 60 * 1000 });
     spawnSync(bin, ["-y", "-loglevel", "error", "-ss", "0.5", "-i", abs, "-frames:v", "1", "-vf", "scale='min(1600,iw)':-2", tmp + ".jpg"], { timeout: 60000 });
     const poster = fs.existsSync(tmp + ".jpg") ? fs.readFileSync(tmp + ".jpg") : null;
     if (r.status !== 0 || !fs.existsSync(tmp + ".mp4")) return { buf: null, poster, note: "not compressed (ffmpeg failed)" };
@@ -10829,6 +10832,18 @@ async function tedG99Form(tedClientId) {
   if (/html/i.test(r.headers.get("content-type") || "")) throw new Error("TED has no /g99-form endpoint yet");
   if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`);
   return r.json();
+}
+
+/** Each shipped page's SEO from the live page it replaces (home from the live home page), keyed by its
+ *  slug and its WordPress slug. A page with no live counterpart is left out: compile names it from the page. */
+function restyleSeo(pages, live, renames) {
+  const out = {};
+  if (!live) return out;
+  for (const pg of pages) {
+    const own = pg.slug === "home" ? live.homeSeo : ((live.pages || []).find((lp) => renames[pg.slug] && lp.path === renames[pg.slug].path) || {}).seo;
+    if (own && (own.title || own.description)) { out[pg.slug] = own; if (pg.wpSlug) out[pg.wpSlug] = own; }
+  }
+  return out;
 }
 
 async function runRestyleShip(job) {
@@ -10949,8 +10964,10 @@ async function runRestyleShip(job) {
       if (!chrome) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
     }
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
+    const seo = restyleSeo(pages, live, renames);
+    if (Object.keys(seo).length) jobStep(job, STEP, "running", `SEO from the live site: ${Object.keys(seo).filter((k) => pages.some((pg) => pg.slug === k)).join(", ")}`);
     const push = await localApi("/api/push-wordpress", {
-      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true,
+      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo,
     }, 15 * 60 * 1000);
     const kept = keptRevisedNote(job, push);
     if (push.siteStandard) {
@@ -33008,7 +33025,12 @@ const server = http.createServer(async (req, res) => {
       // The caller's answers when it sent them. onboarding.json is whichever client
       // submitted LAST — with a services push running beside the next build, that
       // is a different client, and its name would end up in this push's branch.
-      const a = body.answers && typeof body.answers === "object" && body.answers.business_name ? body.answers : onb.answers;
+      let a = body.answers && typeof body.answers === "object" && body.answers.business_name ? body.answers : onb.answers;
+      // A caller that names its client but sends no answers (a restyle ship) gets that name and nothing else:
+      // onboarding.json's answers belong to whoever onboarded last (NUVO's title, location and "medical
+      // aesthetics" landed in every Embodied page's SEO, 2026-10-21).
+      const sameClient = (x, y) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "") === String(y || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (body.businessName && !sameClient(a && a.business_name, body.businessName)) a = { business_name: String(body.businessName).replace(/\s+[-–|]\s+.*$/, "") };
       // A restyle ship sends no answers but names its client: Embodied's pushes went out on
       // g99/gitops-nuvo-aesthetics-clinic-* branches (2026-10-19/20), named after the last onboarding.
       const slug = (body.businessName || a.business_name || "client").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
@@ -33117,7 +33139,8 @@ const server = http.createServer(async (req, res) => {
           // and the page is unchanged since) ship as native widgets; the rest as html widgets.
           const agentDocs = readAgentDocs(siteDirG, pageListG);
           if (Object.keys(agentDocs).length) console.log(`[gitops] native Elementor widgets for: ${Object.keys(agentDocs).join(", ")}`);
-          const { files, pages } = compileGitops(siteDirG, aG, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline, agentDocs, pages: pageListG, pagesOnly, elementorPro: target.elementorPro });
+          const { files, pages } = compileGitops(siteDirG, aG, existingGitId, { pageTemplate: target.pageTemplate, cssInline: useInline, agentDocs, pages: pageListG, pagesOnly, elementorPro: target.elementorPro,
+            seo: body.seo && typeof body.seo === "object" ? body.seo : undefined });
           // A restyle ship that asked for the team's standard build (lib/gitops/siteStandard.js) replaces
           // the header/footer templates with its new design's, even on a pages-only push.
           const SS = require("./lib/gitops/siteStandard");
