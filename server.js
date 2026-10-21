@@ -11584,6 +11584,16 @@ function contentAgent() {
       saveJobs();
       return j.draftId;
     }),
+    // The onboarding answers of the client's latest finished build (as /api/services-remaining reads them),
+    // for the tone and the client's own description in the Content Agent's request.
+    clientVoice: async (betaSiteUrl) => {
+      const key = HISTORY_DB.clientKey(betaSiteUrl || "");
+      if (!key) return null;
+      const runs = (await HISTORY_DB.listJobRuns({ clientKey: key, limit: 200 }).catch(() => []))
+        .filter((j) => j.type === "build" && j.status === "done" && j.payload && j.payload.answers);
+      runs.sort((x, y) => String(y.finishedAt || y.createdAt || "").localeCompare(String(x.finishedAt || x.createdAt || "")));
+      return runs[0] ? runs[0].payload.answers : null;
+    },
     claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
     GJ, literalPresent, TEXTUAL,
     // Approved (locked) pages: refuse before any work starts, and say how to proceed.
@@ -13737,7 +13747,10 @@ async function runJob(job) {
           : null;
         if ((servicesLeft === null || servicesLeft > 0) && (Array.isArray(A.services_offered) ? A.services_offered.length : A.services_offered)) {
           const svcJob = enqueueServicesJob({ parentDraftId: job.draftId, businessName: job.businessName, answers: A, referenceUrl,
-            ...(job.oneshotPushPages ? { allRemaining: true } : {}),
+            // Every service the client listed, in batches that each push (MAX_NEW_SERVICE_PAGES at a
+            // time). The older page step used to queue ONE run of 6, so its builds stopped at 11 pages:
+            // White Orchid 19 services, Skinsculpt 16, Contour 15, Elevate 12 - all 11 pages (2026-10-21).
+            allRemaining: true,
             // Same copy mode as the core pages (lib/content/pack.js). The service pack
             // reuses the core build's scraped site text, read from the parent job.
             contentSource: (job.contentMode && job.contentMode.mode) || (job.payload || {}).contentSource || undefined,
@@ -14939,7 +14952,16 @@ const ALREADY_NOTE = (it) => `already on ${(it.pages || []).slice(0, 3).join(", 
 const allAlready = (items) => { const d = (items || []).filter((i) => i.action === "do"); return d.length > 0 && d.every((i) => i.result && i.result.status === "already"); };
 
 function literalPresent(literal, haystack) {
-  const norm = (s) => String(s).toLowerCase().replace(/\s+/g, " ").trim();
+  // Decode entities on both sides: a literal written "Before &amp; After" or "hasn&#8217;t" never
+  // matched the page's "&" / "’", and sections that were on the page were reported as not made
+  // (Elevate, request #56, 2026-10-21).
+  const ENT = { amp: "&", nbsp: " ", rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"', ndash: "-", mdash: "-", quot: '"', apos: "'", lt: "<", gt: ">", hellip: "..." };
+  const decode = (s) => String(s)
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(+d))
+    .replace(/&([a-z]+);/gi, (m, n) => ENT[n.toLowerCase()] ?? m)
+    .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/ /g, " ");
+  const norm = (s) => decode(decode(s)).toLowerCase().replace(/\s+/g, " ").trim();
   const hay = norm(haystack), lit = norm(literal);
   if (!lit) return false;
   if (hay.includes(lit)) return true;
@@ -16623,16 +16645,38 @@ function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
   cleanServiceList(A.revenue_services).forEach(push);
   cleanServiceList(A.growth_services).forEach(push);
   cleanServiceList(A.services_offered).forEach(push);
+  // An entry that is not a service name is reported, never built: White Orchid's onboarding
+  // (2026-10-21) has a whole pasted brochure as one "service" — thousands of characters of bullets.
+  const rejected = ordered.filter((n) => !plausibleServiceName(n));
   const used = new Set(BASE_SLUGS); const all = [];
-  for (const name of ordered) {
+  for (const name of ordered.filter(plausibleServiceName)) {
     const base = slugify(name); if (!base) continue;
     let s = base, n = 2; while (used.has(s)) s = base + "-" + (n++);
     used.add(s); all.push({ name, slug: s });
   }
   const only = Array.isArray(opts.only) && opts.only.length ? new Set(opts.only.map(String)) : null;
-  const wanted = all.filter((x) => (only ? only.has(x.slug) : !(opts.has && opts.has(x.slug))));
+  const built = (x) => !!(opts.has && opts.has(x.slug));
+  const wanted = all.filter((x) => (only ? only.has(x.slug) && !(opts.onlyNew && built(x)) : !built(x)));
   const services = wanted.slice(0, cap);
-  return { services, total: ordered.length, remaining: wanted.length, truncated: wanted.length > cap, all };
+  return { services, total: ordered.length - rejected.length, remaining: wanted.length, truncated: wanted.length > cap, all, rejected };
+}
+/** A service name, not a sentence, a list or a pasted brochure. */
+function plausibleServiceName(name) {
+  const n = String(name || "");
+  return n.length > 0 && n.length <= 80 && !/[\n\r•|]/.test(n) && n.split(/\s+/).length <= 10;
+}
+
+/**
+ * The answers with the client's service list as it is now. Revenue and growth services keep
+ * their place at the front only while they are still on the list; anything the client removed
+ * is gone everywhere.
+ */
+function withServiceList(answers, services) {
+  const key = (n) => String(n || "").toLowerCase().replace(/\s*\(.*$/, "").replace(/\s+/g, " ").trim();
+  const keep = new Set(services.map(key));
+  const still = (v) => cleanServiceList(v).filter((n) => keep.has(key(n)));
+  const A = answers || {};
+  return { ...A, services_offered: services.slice(), revenue_services: still(A.revenue_services), growth_services: still(A.growth_services) };
 }
 // Kept as a name the callers already use; the parsing lives in one place now.
 function deriveCity(location) {
@@ -17832,7 +17876,7 @@ async function runServicesJob(job) {
     // In batches (default 6): each batch pushes before the next starts, so a restart loses one batch, not all.
     const perRun = P.allRemaining ? Math.max(1, Number(process.env.SERVICES_MAX_PER_RUN) || MAX_NEW_SERVICE_PAGES) : MAX_NEW_SERVICE_PAGES;
     const { services, total, truncated, remaining } = selectServices(A, perRun,
-      { has: (slug) => fs.existsSync(path.join(siteDir, `${slug}.html`)), only: P.only });
+      { has: (slug) => fs.existsSync(path.join(siteDir, `${slug}.html`)), only: P.only, onlyNew: !!(P.allRemaining && P.only) });
     if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); jobStep(job, 5, "skipped", "no service pages to push"); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
     if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
     jobStep(job, 0, "done", `${services.length} service page(s)`
@@ -28996,7 +29040,11 @@ const server = http.createServer(async (req, res) => {
     // /api/undo is exempt for the same reason /api/webhook/* is: its signed token
     // IS the credential, and the person clicking it came from a TED comment and
     // has no admin key. Without this the undo link 401s for everyone it is for.
-    if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo"
+    // TED's "Build missing service pages" calls /api/services-remaining with the same webhook secret it
+    // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
+    const tedServiceCall = p === "/api/services-remaining" && !!process.env.WEBHOOK_SECRET
+      && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
+    if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo" && !tedServiceCall
       && (req.headers["x-admin-key"] || "") !== ADMIN) {
       return json(res, 401, { error: "unauthorized" }); // /api/webhook/* carries its own secret check
     }
@@ -32263,6 +32311,10 @@ const server = http.createServer(async (req, res) => {
     // POST: build the next ones (up to ${MAX_NEW_SERVICE_PAGES}) on top of the latest finished build.
     if (p === "/api/services-remaining") {
       const body0 = req.method === "POST" ? JSON.parse(await readBody(req) || "{}") : {};
+      // TED sends the client's services as they are NOW in onboarding (body0.services): the list the
+      // client confirmed in their review, which can differ from the one the first build saw.
+      // body0.preview: only list what is missing. body0.all: build every missing one, in batches.
+      const fresh = Array.isArray(body0.services) ? body0.services.map((x) => String(x || "").trim()).filter(Boolean) : null;
       const key = HISTORY_DB.clientKey(body0.client || u.searchParams.get("client") || "");
       if (!key) return json(res, 400, { error: "client (the beta site URL) is required" });
       const builds = (await HISTORY_DB.listJobRuns({ clientKey: key, limit: 200 }).catch(() => []))
@@ -32271,15 +32323,27 @@ const server = http.createServer(async (req, res) => {
       const parent = builds[0];
       if (!parent) return json(res, 404, { error: "no finished build with onboarding answers for " + key });
       const onSite = new Set((await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug));
-      const sel = selectServices(parent.payload.answers, MAX_NEW_SERVICE_PAGES, { has: (slug) => onSite.has(slug) });
+      const answers = fresh ? withServiceList(parent.payload.answers, fresh) : parent.payload.answers;
+      const sel = selectServices(answers, MAX_NEW_SERVICE_PAGES, { has: (slug) => onSite.has(slug) });
       const left = sel.all.filter((x) => !onSite.has(x.slug));
-      if (req.method !== "POST") {
+      // A missing service that reads like a page the site already has (the first build used older
+      // names: "Botox & Neuromodulators" built, "Botox & Dysport" listed now) is flagged, not chosen,
+      // so a second page about the same thing is never built without a person saying so.
+      const SP = require("./lib/site-plan");
+      const builtSlugs = [...onSite].filter((sl) => !BASE_SLUGS.has(sl));
+      const remaining = left.map((x) => {
+        const like = builtSlugs.find((sl) => SP.sameThing(x.name, sl.replace(/-/g, " ")));
+        return like ? { ...x, probablyBuiltAs: like } : x;
+      });
+      if (req.method !== "POST" || body0.preview) {
         return json(res, 200, { client: key, parentDraftId: parent.draftId, total: sel.total, built: sel.all.length - left.length,
-          remaining: left, nextRun: sel.services });
+          remaining, nextRun: sel.services, rejected: sel.rejected, fromCurrentList: !!fresh });
       }
       if (!left.length) return json(res, 409, { error: "every service already has a page" });
       const asked = Array.isArray(body0.only) && body0.only.length ? new Set(body0.only.map(String)) : null;
-      const pick = asked ? left.filter((x) => asked.has(x.slug)).slice(0, MAX_NEW_SERVICE_PAGES) : sel.services;
+      const all = body0.all === true;
+      // A chosen list with all:true is built whole, in batches; without it, one batch as before.
+      const pick = asked ? left.filter((x) => asked.has(x.slug)).slice(0, all ? left.length : MAX_NEW_SERVICE_PAGES) : sel.services;
       if (!pick.length) return json(res, 400, { error: "none of those services is still missing" });
       const running = [...JOBS.values()].find((j) => j.type === "services" && (j.status === "queued" || j.status === "running")
         && j.payload && j.payload.parentDraftId === parent.draftId);
@@ -32287,10 +32351,12 @@ const server = http.createServer(async (req, res) => {
       const job = enqueueServicesJob({
         parentDraftId: parent.draftId, businessName: parent.businessName, businessId: parent.businessId || null,
         betaSiteRepo: parent.repo || null, betaSiteUrl: parent.liveUrl || null, tedClientId: TED_CLIENT.tedClientIdOf(parent) || undefined,
-        answers: parent.payload.answers, referenceUrl: parent.payload.referenceWebsite || "",
-        only: pick.map((x) => x.slug),
+        answers, referenceUrl: parent.payload.referenceWebsite || "",
+        ...(all ? { allRemaining: true } : {}), ...(asked || !all ? { only: pick.map((x) => x.slug) } : {}),
       });
-      return json(res, 202, { jobId: job.draftId, building: pick.map((x) => x.name), jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
+      const building = all && !asked ? left : pick;
+      return json(res, 202, { jobId: job.draftId, building: building.map((x) => x.name),
+        batches: Math.max(1, Math.ceil(building.length / MAX_NEW_SERVICE_PAGES)), jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
     }
     if (p === "/api/services-run" && req.method === "POST") {
       const body0 = JSON.parse(await readBody(req) || "{}");
