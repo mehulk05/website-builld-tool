@@ -11634,10 +11634,23 @@ function contentAgent() {
       return locked;
     },
     // The approved plan is what changed: apply its before → after to the pages' reviewed text.
-    onApplied: async ({ job, plan }) => {
+    onApplied: async ({ job, plan, tell }) => {
       const P = job.payload || {};
+      // A header/footer template change names no page ("Site footer (all pages)"): it shows on every page, so it is
+      // checked on the home page (tedtest request 79, 2026-10-22: the footer was live but reported missing).
+      plan = { ...plan, changes: (plan.changes || []).map((c) => (/^(\/|https?:)/i.test(String(c.page || "")) ? c : { ...c, page: "/" })) };
+      // Live check: once the beta site shows the new text, say so on the request in TED (text check, no screenshots).
+      const liveNote = (slug, changes, ok, later) => { if (!tell) return;
+        const n = changes.length;
+        tell({ type: "progress", step: "live-" + slug, stepStatus: ok ? "done" : (later ? "running" : "failed"),
+          label: ok ? `Live check: /${slug}/ shows ${n} of ${n} change(s) on the beta site ✓`
+            : later ? `Live check: /${slug}/ not updated yet, checking again` : `Live check: /${slug}/ still does not show the change on the beta site` }); };
       const key = HISTORY_DB.clientKey(P.liveUrl || "");
-      if (!key || !HISTORY_DB.enabled()) return;
+      if (!key || !HISTORY_DB.enabled()) {
+        for (const c of plan.changes || []) { const slug = slugOfPath(c.page); if (!slug) continue;
+          const onSite = await liveTextCheck(P.liveUrl, c.page); liveNote(slug, [c], LIVE_SYNC.isDeployed([c], onSite && onSite.html, literalPresent), false); }
+        return;
+      }
       const source = "content_agent:#" + ((P.contentAgent || {}).requestId || "");
       const bySlug = new Map();
       for (const c of plan.changes || []) {
@@ -11652,6 +11665,7 @@ function contentAgent() {
         // stored text as before, so a slow deploy never drops a change from review.
         const deployed = LIVE_SYNC.isDeployed(changes, onSite && onSite.html, literalPresent);
         const live = deployed ? await HISTORY_DB.registry.recordLive({ clientKey: key, slug, html: onSite.html, source, batch }).catch(() => null) : null;
+        liveNote(slug, changes, deployed, !deployed);
         if (live) { console.log(`content-agent: ${slug} ${live.kind}${live.version ? " -> v" + live.version : ""} (recorded from the beta site)`); continue; }
         const r = await HISTORY_DB.registry.applyChanges({ clientKey: key, slug, changes, source, batch, onSite });
         console.log(`content-agent: ${slug} ${r.kind}${r.version ? " -> v" + r.version : ""}`
@@ -11666,6 +11680,7 @@ function contentAgent() {
           record: (html) => HISTORY_DB.registry.recordLive({ clientKey: key, slug, html, source, batch: later }),
           log: (m) => console.log(`content-agent: ${slug} ${m}`),
         }).then(async (row) => {
+          liveNote(slug, changes, !!row, false);
           if (!row) { console.log(`content-agent: ${slug} never showed the change on the beta site; TED keeps the version from the plan`); return; }
           await HISTORY_DB.registry.flush(later).catch(() => {});
           console.log(`content-agent: ${slug} ${row.kind}${row.version ? " -> v" + row.version : ""} (recorded from the beta site after it redeployed)`);
@@ -14472,7 +14487,8 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
     // One word is inherently ambiguous — "focused" is a word, not a place. It may
     // only be changed where it occurs exactly once.
     const oneWord = !/\s/.test(c.replaces.trim());
-    const ceiling = O.maxHits ? (oneWord ? 1 : O.maxHits) : Infinity;
+    // An approved site-wide change ("everywhere") is meant for every copy: no ceiling (tedtest request 75, 2026-10-22).
+    const ceiling = O.maxHits && !(c.everywhere && !oneWord) ? (oneWord ? 1 : O.maxHits) : Infinity;
 
     let searchGroups = groups;
     if (O.scope) {
@@ -14743,6 +14759,25 @@ function outlineText(outline) {
     ...outline.map((o) => `- ${o.rel}: ${o.items.join(" | ")}`)].join("\n");
 }
 
+/** The first balanced {...} in a model reply (strings and escapes respected), or null. */
+function firstJsonObject(text) {
+  const t = String(text || "");
+  for (let start = t.indexOf("{"); start >= 0; start = t.indexOf("{", start + 1)) {
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < t.length; i++) {
+      const ch = t[i];
+      if (inStr) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}" && --depth === 0) {
+        const cand = t.slice(start, i + 1);
+        try { JSON.parse(cand); return cand; } catch (e) { break; }
+      }
+    }
+  }
+  return null;
+}
+
 async function editPlan(manifest, req, ai) {
   const p = [
     req.gitops
@@ -14759,7 +14794,9 @@ async function editPlan(manifest, req, ai) {
     `\nReturn ONLY minified JSON: {"summary":"one line of what you'll change","files":[{"path":"web/app/…","op":"create|modify|delete","instruction":"precise instruction for THIS file"}]}`,
   ].filter(Boolean).join("\n");
   const raw = await aiCall([{ text: p }, ...(req.images || [])], { ...(ai || {}), temperature: 0.2, maxOutputTokens: 3000, timeoutMs: 60000, json: true });
-  const plan = JSON.parse((stripFence(raw).match(/\{[\s\S]*\}/) || ["{}"])[0]);
+  // The first complete object: a reply with the plan and then a second {...} (an example, a note) broke the
+  // greedy match (tedtest request 75, 2026-10-22: "Unexpected non-whitespace character after JSON").
+  const plan = JSON.parse(firstJsonObject(stripFence(raw)) || "{}");
   // Kimi copied the byte count from the file list into the path
   // ("resources/menus.json::doc (3000)"), which then matched no file.
   for (const f of plan.files || []) if (f && typeof f.path === "string") f.path = f.path.replace(/\s*\(\d+\)\s*$/, "").trim();
@@ -15292,7 +15329,9 @@ async function runEditJob(job) {
       // expanded here into virtual text files so everything downstream — the
       // planner, the evidence search, the text swaps, the writer, the verifier —
       // keeps working without knowing the difference.
-      if (gitops) return withTedExtra(GJ.expandResources(tmp, { prompt: P.prompt }));
+      // A Content Agent edit reads as much as its planner did (3 MB): with the default 500 KB a site-wide change
+      // left 84 views unread on tedtest, and their swaps were never made (request 75, 2026-10-22: home, the footer).
+      if (gitops) return withTedExtra(GJ.expandResources(tmp, { prompt: P.prompt, ...(P.contentAgent ? { maxBytes: 3000000 } : {}) }));
       const manifest = [], source = [];
       const readSource = (rel, abs) => {
         if (!TEXTUAL.test(rel)) return;
