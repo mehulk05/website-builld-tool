@@ -28,5 +28,32 @@ the content of the matching page on the client's live site.
 - One self-contained HTML document per page, like the home page: `<!doctype html>`, a
   `<title>` of the form "<Page title> | <Business name>", a meta description, the styles.
 
+## New pages (a `BATCH.md` line that says "NEW page")
+
+Some pages are not on the live site at all: the content team asked for them. For those:
+
+- `live/<slug>.md` holds their brief (notes and the text of files they attached). Facts in the
+  brief can go on the page; add nothing beyond the brief and the client facts on the beta pages.
+  No prices unless the brief gives them.
+- **"mockup: FOLLOW LAYOUT"**: `mockup/<slug>.html` is a design mockup. Use its sections, their
+  order and its images (absolute URLs only), but everything visual — colours, fonts, buttons,
+  spacing, header and footer — comes from the beta site, so the page matches the rest of it.
+  Words come from the brief first, then from the mockup's own text.
+- **"mockup: COPY EXACTLY"**: rebuild `mockup/<slug>.html` as it is — its colours, fonts, spacing
+  and images — as the page body. Only replace its own header/footer (if any) with the beta site's
+  `<header>` and `<footer>`, so visitors can move around the site. Scope its CSS to the body so
+  it does not restyle the site header and footer. Keep its text unless the brief changes it.
+- **"no mockup"**: design from `DESIGN.md` and the beta pages, like any other page; pick the
+  section patterns that suit the brief.
+
+## The menu (only when `MENU.md` exists)
+
+`MENU.md` lists new pages to add to the site menu: `slug | title | section`. Write
+`out/_header.html`: the home page's `<header>…</header>` exactly as it is, with one link per
+page added — `service`: under the Services menu item (and its dropdown); `treatment`: under
+Treatments (or the closest treatments item); `core`: its own top-level item, before Contact.
+Write the link the way the menu's other links are written (if they read `pico-laser.html`, write `<slug>.html`). Keep every existing link and all markup otherwise unchanged; if the header
+has a mobile menu too, add the link there as well. Use the same `<header>` in the new page.
+
 Write each file as soon as it is finished, only into `out/`. If a page has no usable
 content in `live/`, skip it and continue.

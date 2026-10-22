@@ -40,6 +40,8 @@ const TED_CLIENT = require("./lib/ted-client-id");
 const GP = require("./gitops-prerelease");
 // City/state out of the onboarding form's free-text "location" answer.
 const LOCATION = require("./lib/sitegen/location");
+/** A page address the build tool accepts from a caller: lowercase letters, digits, dashes (it becomes a file name). */
+const SAFE_SLUG = /^[a-z0-9][a-z0-9-]{0,79}$/;
 
 const DIR = __dirname;
 
@@ -17920,6 +17922,9 @@ async function runServicesJob(job) {
     const perRun = P.allRemaining ? Math.max(1, Number(process.env.SERVICES_MAX_PER_RUN) || MAX_NEW_SERVICE_PAGES) : MAX_NEW_SERVICE_PAGES;
     const { services, total, truncated, remaining } = selectServices(A, perRun,
       { has: (slug) => fs.existsSync(path.join(siteDir, `${slug}.html`)), only: P.only, onlyNew: !!(P.allRemaining && P.only) });
+    // TED's build dialog can give a page another address than the service name's: build it there.
+    // A custom address names a file under the site folder: only a plain slug (no "/", "..", "\\") is taken.
+    for (const sv of services) { const to = String((P.slugAs || {})[sv.slug] || ""); if (SAFE_SLUG.test(to)) sv.slug = to; }
     if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); jobStep(job, 5, "skipped", "no service pages to push"); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
     if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
     jobStep(job, 0, "done", `${services.length} service page(s)`
@@ -17946,7 +17951,8 @@ async function runServicesJob(job) {
         const fwd = (x) => String(x).split(path.sep).join("/");
         jobStep(job, 1, "running", `One-shot: writing ${services.length} service page(s) in the site's own layout…`);
         const r = await require("./lib/oneshot/run").addServicePages({
-          work: fwd(kitDir), siteDir, services, existing: kitParent.oneshotPushPages, facts: A, node: fwd(process.execPath),
+          work: fwd(kitDir), siteDir, existing: kitParent.oneshotPushPages, facts: A, node: fwd(process.execPath),
+          services: services.map((s) => ({ ...s, notes: String((P.pageNotes || {})[s.slug] || "").slice(0, 2000) })),
           // Today's approvals (they change between runs); the build's guideline files stay in its folder.
           approvedPages: await HISTORY_DB.registry.approvedContent(HISTORY_DB.clientKey(P.betaSiteUrl || kitParent.liveUrl || "")).catch(() => undefined),
           call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
@@ -17984,6 +17990,8 @@ async function runServicesJob(job) {
       services: services.map((s) => s.name),
       about: A.business_description || "",
       existingChrome: chrome,
+      // What the content team typed (and attached) when building a page from TED, per page slug.
+      pageNotes: Object.fromEntries(services.map((sv) => [sv.slug, String((P.pageNotes || {})[sv.slug] || "").slice(0, 2000)]).filter(([, n]) => n.trim())),
     };
     jobStep(job, 1, "running", "Agent: writing service pages…");
     mirrorToParent(job, "running", `Writing ${services.length} service page(s)…`);
@@ -18171,7 +18179,11 @@ async function runServicesJob(job) {
     // written is not a reason to fail a build that succeeded.
     try {
       const parentJob = JOBS.get(String(P.parentDraftId));
-      const genId = parentJob && parentJob._histGenId;
+      // After a restart the parent build is no longer in memory: its generation is in the history db. Without
+      // this, a page built later (TED's "Build this page") was built but never recorded, so TED kept showing
+      // it as not built (Skinsculpt /pico-laser/, 2026-10-22).
+      const stored0 = parentJob && parentJob._histGenId ? null : await HISTORY_DB.findGenerationByJob(String(P.parentDraftId)).catch(() => null);
+      const genId = (parentJob && parentJob._histGenId) || (stored0 && stored0.gen_id);
       if (!genId) {
         console.warn(`[services ${job.draftId}] no parent generation id — pages built but not previewable`);
       } else {
@@ -18188,8 +18200,8 @@ async function runServicesJob(job) {
           await HISTORY_DB.savePage(genId, slug, html);
           stored++;
         }
-        console.log(`[services ${job.draftId}] stored ${stored} page(s) against V${parentJob._histVersion}`);
-        jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — ${stored} page(s) stored on V${parentJob._histVersion}`);
+        console.log(`[services ${job.draftId}] stored ${stored} page(s) against V${(parentJob && parentJob._histVersion) || (stored0 && stored0.version) || "?"}`);
+        jobStep(job, 4, "done", `Assembled into exports/${P.parentDraftId}/site — ${stored} page(s) stored on V${(parentJob && parentJob._histVersion) || (stored0 && stored0.version) || "?"}`);
       }
     } catch (e) {
       console.warn(`[services ${job.draftId}] could not store pages for preview (non-fatal):`, e.message);
@@ -29085,7 +29097,8 @@ const server = http.createServer(async (req, res) => {
     // has no admin key. Without this the undo link 401s for everyone it is for.
     // TED's "Build missing service pages" calls /api/services-remaining with the same webhook secret it
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
-    const tedServiceCall = p === "/api/services-remaining" && !!process.env.WEBHOOK_SECRET
+    // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status.
+    const tedServiceCall = ["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check"].includes(p) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
     if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo" && !tedServiceCall
       && (req.headers["x-admin-key"] || "") !== ADMIN) {
@@ -30746,7 +30759,8 @@ const server = http.createServer(async (req, res) => {
       const want = (res0.rows || []).filter((r) => r.kind === "page" && r.status === "missing" && r.path !== "/" && (!picked || picked.has(r.path)))
         .sort((a, b) => rank(a) - rank(b))
         .slice(0, Math.max(1, Math.min(12, Number(body.count) || 6)))
-        .map((r) => ({ slug: slugOf(r.path), title: r.title, category: r.category, liveUrl: res0.liveOrigin + r.path }));
+        .map((r) => ({ slug: (body.slugAs && SAFE_SLUG.test(String(body.slugAs[r.path] || "")) && String(body.slugAs[r.path])) || slugOf(r.path), title: r.title, category: r.category, liveUrl: res0.liveOrigin + r.path,
+          ...(body.notes ? { notes: String(body.notes).slice(0, 12000) } : {}) }));
       if (!want.length) return json(res, 409, { error: "nothing is missing — every page is on the beta site" });
       const job = designAgent().newBuildJob({ clientKey: key, betaUrl: scan.beta_url, repo: scan.repo || "",
         businessName: body.business || key, pages: want, requestedBy: req.headers["x-user-email"] || "" });
@@ -32352,6 +32366,97 @@ const server = http.createServer(async (req, res) => {
     // draftId and it reuses that build's exports/ snapshot, no core rebuild.
     // Plan A3. GET: the services a client's onboarding names that its beta site does not have yet.
     // POST: build the next ones (up to ${MAX_NEW_SERVICE_PAGES}) on top of the latest finished build.
+    // TED's "Build this page" on a page that is not on the beta site yet (Pages & approval):
+    //   onboarding — a service the client listed: built by the services job, with the content team's notes;
+    //   live       — a page of the client's live site the beta lacks (coverage scan): built by build-pages/next.
+    // Never over a page the beta already has: the scan can be older than the last push.
+    if (p === "/api/ted/build-page" && req.method === "POST") {
+      const b = JSON.parse(await readBody(req) || "{}");
+      const key = HISTORY_DB.clientKey(b.client || "");
+      if (!key) return json(res, 400, { error: "client (the beta site URL) is required" });
+      const slugOfPath = (pth) => String(pth || "").replace(/\/+$/, "").split("/").pop().toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+      // A brand-new page (not on the live site, not in onboarding): written from the notes and files, optionally
+      // from an HTML mockup ("layout": its sections in the beta site's style; "exact": the mockup as it is),
+      // and added to the menu of its section (core / service / treatment; "other" stays out of the menu).
+      if (b.source === "new") {
+        const slugN = String(b.address || "").trim().toLowerCase().replace(/^\/+|\/+$/g, "");
+        if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(slugN)) {
+          return json(res, 400, { error: "An address can only use lowercase letters, numbers and dashes (for example /bridal-skin-prep/).", invalid: true });
+        }
+        const title = String(b.title || "").trim().slice(0, 120);
+        if (!title) return json(res, 400, { error: "The page needs a name" });
+        const section = ["core", "service", "treatment", "other"].includes(b.section) ? b.section : "other";
+        const mockup = String(b.mockupHtml || "");
+        const mode = mockup ? (b.mockupMode === "exact" ? "exact" : "layout") : "";
+        const notesN = String(b.notes || "").slice(0, 12000);
+        if (!notesN.trim() && !mockup) return json(res, 400, { error: "Add notes or a file: there is nothing to write the page from" });
+        const taken = new Set((await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug));
+        if (taken.has(slugN)) return json(res, 409, { error: `A page already exists at /${slugN}/ on the beta site.`, taken: true, slug: slugN });
+        const scan = await HISTORY_DB.latestScan(key).catch(() => null);
+        const page = { slug: slugN, title, category: { core: "Core", service: "Service hubs", treatment: "Treatments", other: "Other" }[section],
+          isNew: true, section, brief: notesN, ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
+        const job = designAgent().newBuildJob({ clientKey: key, betaUrl: (scan && scan.beta_url) || b.client, repo: (scan && scan.repo) || "",
+          businessName: b.business || key, pages: [page], requestedBy: req.headers["x-user-email"] || "" });
+        // The steps as the person reads them in TED: this page has no live page, and may join the menu.
+        const labels = ["Read the beta site's pages", "Read your notes and files", "Get the beta site's design",
+          mode === "exact" ? "Copy the mockup into the page (Claude)" : mode ? "Write the page in the mockup's layout (Claude)" : "Write the page (Claude)",
+          section === "other" ? "Check the page" : "Check the page and add it to the menu", "Save the preview"];
+        job.steps.forEach((st, i) => { if (labels[i]) st.label = labels[i]; });
+        JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+        return json(res, 202, { ok: true, jobId: job.draftId, slug: slugN, path: `/${slugN}/` });
+      }
+      const own = b.source === "live" ? slugOfPath(b.path) : String(b.slug || "").trim();
+      if (!own) return json(res, 400, { error: "which page? (slug for an onboarding service, path for a live-site page)" });
+      // The address the person chose in the dialog, or the page's own.
+      const chosen = String(b.address || "").trim().toLowerCase().replace(/^\/+|\/+$/g, "");
+      if (chosen && !/^[a-z0-9][a-z0-9-]{0,79}$/.test(chosen)) {
+        return json(res, 400, { error: "An address can only use lowercase letters, numbers and dashes (for example /pico-laser/).", invalid: true });
+      }
+      const slug = chosen || own;
+      const onBeta = new Set((await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug));
+      if (onBeta.has(slug)) return json(res, 409, { error: `A page already exists at /${slug}/ on the beta site.`, taken: true, slug });
+      const notes = String(b.notes || "").slice(0, 12000);
+      try {
+        const r = b.source === "live"
+          ? await localApi("/api/build-pages/next", { client: b.client, paths: [String(b.path)], count: 1, business: b.business || "",
+            ...(slug !== own ? { slugAs: { [String(b.path)]: slug } } : {}), ...(notes ? { notes } : {}) }, 60000)
+          : await localApi("/api/services-remaining", { client: b.client, services: Array.isArray(b.services) ? b.services : undefined,
+            only: [own], ...(slug !== own ? { slugAs: { [own]: slug } } : {}), ...(notes ? { pageNotes: { [own]: notes } } : {}) }, 60000);
+        return json(res, 202, { ...r, slug, path: `/${slug}/` });
+      } catch (e) {
+        return json(res, 409, { error: e.message, slug });
+      }
+    }
+    // TED's dialog checks an address before the person builds: free, taken on the beta, or reads like a page it has.
+    if (p === "/api/ted/build-page/check") {
+      const key = HISTORY_DB.clientKey(u.searchParams.get("client") || "");
+      const slug = String(u.searchParams.get("slug") || "").trim().toLowerCase().replace(/^\/+|\/+$/g, "");
+      if (!key) return json(res, 400, { error: "client is required" });
+      if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(slug)) {
+        return json(res, 200, { slug, valid: false, taken: false, similar: null, message: "Use lowercase letters, numbers and dashes only." });
+      }
+      const built = (await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug);
+      const taken = built.includes(slug);
+      const SP = require("./lib/site-plan");
+      const similar = taken ? null : built.filter((sl) => !BASE_SLUGS.has(sl)).find((sl) => SP.sameThing(slug.replace(/-/g, " "), sl.replace(/-/g, " "))) || null;
+      return json(res, 200, { slug, valid: true, taken, similar });
+    }
+    // Where a build TED started stands: the job's steps and its outcome (webhook secret, like the call above).
+    if (p === "/api/ted/build-page/status") {
+      const id = u.searchParams.get("id") || "";
+      const live = JOBS.get(id);
+      const rec = live || (await HISTORY_DB.readJobRun(id).catch(() => null));
+      if (!rec) return json(res, 404, { error: "no such job" });
+      const steps = (rec.steps || []).map((s) => ({ label: s.label, status: s.status }));
+      // How long this kind of job took lately (finished runs), for "about N minutes".
+      const took = [...JOBS.values()].filter((j) => j.type === rec.type && j.status === "done" && j.startedAt && j.finishedAt)
+        .map((j) => (new Date(j.finishedAt) - new Date(j.startedAt)) / 1000).filter((x) => x > 30 && x < 7200).slice(-10);
+      const etaSeconds = took.length ? Math.round(took.reduce((a, x) => a + x, 0) / took.length) : (rec.type === "services" ? 420 : 900);
+      return json(res, 200, { id, status: rec.status, currentStep: rec.currentStep ?? null, steps, error: rec.error || null,
+        startedAt: rec.startedAt || null, finishedAt: rec.finishedAt || null, etaSeconds,
+        pages: (rec.newPageSlugs || []).map((x) => (typeof x === "string" ? x : x.slug)) });
+    }
     if (p === "/api/services-remaining") {
       const body0 = req.method === "POST" ? JSON.parse(await readBody(req) || "{}") : {};
       // TED sends the client's services as they are NOW in onboarding (body0.services): the list the
@@ -32396,6 +32501,10 @@ const server = http.createServer(async (req, res) => {
         betaSiteRepo: parent.repo || null, betaSiteUrl: parent.liveUrl || null, tedClientId: TED_CLIENT.tedClientIdOf(parent) || undefined,
         answers, referenceUrl: parent.payload.referenceWebsite || "",
         ...(all ? { allRemaining: true } : {}), ...(asked || !all ? { only: pick.map((x) => x.slug) } : {}),
+        // TED's build dialog: the content team's notes for a page, by slug (the page writer reads them).
+        ...(body0.pageNotes && typeof body0.pageNotes === "object" ? { pageNotes: body0.pageNotes } : {}),
+        ...(body0.slugAs && typeof body0.slugAs === "object"
+          ? { slugAs: Object.fromEntries(Object.entries(body0.slugAs).filter(([, v]) => SAFE_SLUG.test(String(v)))) } : {}),
       });
       const building = all && !asked ? left : pick;
       return json(res, 202, { jobId: job.draftId, building: building.map((x) => x.name),
