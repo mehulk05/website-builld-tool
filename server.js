@@ -32373,6 +32373,36 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client (the beta site URL) is required" });
       const slugOfPath = (pth) => String(pth || "").replace(/\/+$/, "").split("/").pop().toLowerCase()
         .replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+      // A brand-new page (not on the live site, not in onboarding): written from the notes and files, optionally
+      // from an HTML mockup ("layout": its sections in the beta site's style; "exact": the mockup as it is),
+      // and added to the menu of its section (core / service / treatment; "other" stays out of the menu).
+      if (b.source === "new") {
+        const slugN = String(b.address || "").trim().toLowerCase().replace(/^\/+|\/+$/g, "");
+        if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(slugN)) {
+          return json(res, 400, { error: "An address can only use lowercase letters, numbers and dashes (for example /bridal-skin-prep/).", invalid: true });
+        }
+        const title = String(b.title || "").trim().slice(0, 120);
+        if (!title) return json(res, 400, { error: "The page needs a name" });
+        const section = ["core", "service", "treatment", "other"].includes(b.section) ? b.section : "other";
+        const mockup = String(b.mockupHtml || "");
+        const mode = mockup ? (b.mockupMode === "exact" ? "exact" : "layout") : "";
+        const notesN = String(b.notes || "").slice(0, 12000);
+        if (!notesN.trim() && !mockup) return json(res, 400, { error: "Add notes or a file: there is nothing to write the page from" });
+        const taken = new Set((await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug));
+        if (taken.has(slugN)) return json(res, 409, { error: `A page already exists at /${slugN}/ on the beta site.`, taken: true, slug: slugN });
+        const scan = await HISTORY_DB.latestScan(key).catch(() => null);
+        const page = { slug: slugN, title, category: { core: "Core", service: "Service hubs", treatment: "Treatments", other: "Other" }[section],
+          isNew: true, section, brief: notesN, ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
+        const job = designAgent().newBuildJob({ clientKey: key, betaUrl: (scan && scan.beta_url) || b.client, repo: (scan && scan.repo) || "",
+          businessName: b.business || key, pages: [page], requestedBy: req.headers["x-user-email"] || "" });
+        // The steps as the person reads them in TED: this page has no live page, and may join the menu.
+        const labels = ["Read the beta site's pages", "Read your notes and files", "Get the beta site's design",
+          mode === "exact" ? "Copy the mockup into the page (Claude)" : mode ? "Write the page in the mockup's layout (Claude)" : "Write the page (Claude)",
+          section === "other" ? "Check the page" : "Check the page and add it to the menu", "Save the preview"];
+        job.steps.forEach((st, i) => { if (labels[i]) st.label = labels[i]; });
+        JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+        return json(res, 202, { ok: true, jobId: job.draftId, slug: slugN, path: `/${slugN}/` });
+      }
       const own = b.source === "live" ? slugOfPath(b.path) : String(b.slug || "").trim();
       if (!own) return json(res, 400, { error: "which page? (slug for an onboarding service, path for a live-site page)" });
       // The address the person chose in the dialog, or the page's own.
