@@ -128,8 +128,10 @@ function shapeOf(node, into = new Set()) {
   return into;
 }
 const shapeKey = (el) => [...shapeOf(el)].sort().join(",");
-function mismatchedSiblings(before, after, file) {
+// declared.added: elements a step said it adds on purpose (a new page section) are not "the odd card".
+function mismatchedSiblings(before, after, file, declared) {
   const known = new Set(ids(before));
+  const okNew = (declared && declared.added) || new Set();
   let found = null;
   const visit = (list) => {
     if (found || !Array.isArray(list)) return;
@@ -139,7 +141,7 @@ function mismatchedSiblings(before, after, file) {
       if (shapes.size === 1) {
         const [dominant, n] = [...shapes][0];
         if (n >= 2) for (const c of list) {
-          if (c && c.id && !known.has(String(c.id)) && shapeKey(c) !== dominant) {
+          if (c && c.id && !known.has(String(c.id)) && !okNew.has(String(c.id)) && shapeKey(c) !== dominant) {
             found = `new element '${c.id}' in ${file} is built differently from the ${n} elements beside it, so it would not match them on the page`;
             return;
           }
@@ -160,7 +162,7 @@ function validateElementor(file, before, after, declared) {
   problems.push(...newlyBrokenBackgrounds(before, after, file));
   if (before && typeof before === "object") {
     problems.push(...regeneratedIds(before, after, file, declared), ...unevenGrids(before, after, file),
-      ...emptiedContainers(before, after, file), ...mismatchedSiblings(before, after, file), ...urlsIntoText(before, after, file));
+      ...emptiedContainers(before, after, file), ...mismatchedSiblings(before, after, file, declared), ...urlsIntoText(before, after, file));
   }
   return problems;
 }

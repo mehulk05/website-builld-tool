@@ -15573,9 +15573,41 @@ async function runEditJob(job) {
       np.handled.forEach((n) => headHandled.add(n));
       if (np.swaps.length) ({ manifest, source } = scanTheme());
     }
+    // Declared before the new-section step below, which adds to gateDeclared.
+    const gateOwners = new Map(), gateDeclared = new Map();
+    // A new section the Content Agent planned is placed here, in code, after its anchor section; only
+    // its HTML is written by a model. The page editor is not asked to add it (it can hand the page back
+    // unchanged). The section is made native Elementor after the gate (convertNewSections).
+    if (gitops && P.contentAgent && workOrder) {
+      const NS = require("./lib/ted/content-agent/new-section");
+      for (const [i, c] of workOrder.changes.entries()) {
+        if (!c.newSection) continue;
+        jobStep(job, 2, "running", `Writing the new section "${String(c.newSection.heading).slice(0, 60)}"…`);
+        const placed = await NS.placePlannedSection(tmp, c.newSection,
+          (prompt) => aiCall([{ text: prompt }], { aiModel: job.aiModel || TED_EDIT_MODEL, ownAgentFallback: true }),
+          (m) => console.log(`edit job ${job.draftId}: ${m}`), { siteUrl: P.betaSiteUrl || P.liveUrl || "" }).catch((e) => { console.warn(`edit job ${job.draftId}: new section not placed: ${e.message}`); return null; });
+        if (placed) {
+          // Native now (not after the gate), and declared: the commit gate refuses an element it was not told about.
+          const real = placed.rel;
+          const idsIn = () => { const out = new Set(); try { (function w(o) { for (const e of o || []) { if (e && e.id) out.add(String(e.id)); w(e && e.elements); } })(JSON.parse(fs.readFileSync(path.join(tmp, real), "utf8")).elements); } catch (e) { /* unreadable: none */ } return out; };
+          const shown = await run(`git show "HEAD:${real}"`, tmp);
+          const headIds = new Set(); try { (function w(o) { for (const e of o || []) { if (e && e.id) headIds.add(String(e.id)); w(e && e.elements); } })(JSON.parse(shown.stdout).elements); } catch (e) { /* new file */ }
+          const EA = require("./lib/gitops/elementor-agent");
+          const ns = await NS.convertNewSections({ root: tmp, convert: true,
+            convertPage: (x) => EA.convertPage({ ...x,
+              call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, { ...opts, tag: job.draftId }); bumpUsage("claude"); return t; },
+              log: (m) => console.log(`[edit ${job.draftId}] ${m}`) }),
+            log: (m) => console.log(`[edit ${job.draftId}] ${m}`) });
+          if (ns.sections.length) job.newSections = (job.newSections || []).concat(ns.sections);
+          const d = gateDeclared.get(real) || gateDeclared.set(real, { removed: new Set(), added: new Set() }).get(real);
+          for (const id of idsIn()) if (!headIds.has(id)) d.added.add(id);
+        }
+        if (placed) { swaps.push({ n: i + 1, what: c.what, replaces: "(new section)", literal: c.newSection.heading, files: [{ rel: placed.rel + "::doc", count: 1 }] }); headHandled.add(i + 1); }
+      }
+      if (swaps.some((s) => s.files && s.files.some((f) => /::doc$/.test(f.rel || "")))) ({ manifest, source } = scanTheme());
+    }
     // Which checklist items wrote which files, and which ids a structural
     // command meant to remove or add — both read by the commit gate below.
-    const gateOwners = new Map(), gateDeclared = new Map();
     for (const s of swaps) {
       const it = tedItems && tedItems[s.n - 1];
       if (!it) continue;
@@ -15825,9 +15857,25 @@ async function runEditJob(job) {
     // it found; one it changed in part keeps the note for the outcome.
     if (tedItems) for (const it of tedItems) if (it.checked && !it.wrote && !it.result) it.result = { status: "checked", note: it.checked.join(" ") };
     await runGate();
-    jobStep(job, 2, "done", plan.files.length
+    // A new section the Content Agent planned arrives as an html block: make it native Elementor here,
+    // in the page's design (lib/ted/content-agent/new-section.js). Any other job only loses the flag.
+    if (gitops) {
+      const wantsSection = !!(P.contentAgent && P.workOrder && (P.workOrder.changes || []).some((c) => /ONE NEW SECTION/.test(String(c.what || ""))));
+      if (wantsSection) jobStep(job, 2, "running", "Making the new section native Elementor…");
+      const EA = require("./lib/gitops/elementor-agent");
+      const ns = await require("./lib/ted/content-agent/new-section").convertNewSections({
+        root: tmp, convert: wantsSection,
+        convertPage: (x) => EA.convertPage({ ...x,
+          call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, { ...opts, tag: job.draftId }); bumpUsage("claude"); return t; },
+          log: (m) => console.log(`[edit ${job.draftId}] ${m}`) }),
+        log: (m) => console.log(`[edit ${job.draftId}] ${m}`),
+      });
+      if (ns.sections.length) job.newSections = ns.sections;
+    }
+    jobStep(job, 2, "done", (plan.files.length
       ? `${plan.files.length} file(s) written`
-      : `${swaps.length} exact swap(s) applied — no model rewrite needed`);
+      : `${swaps.length} exact swap(s) applied — no model rewrite needed`)
+      + (job.newSections ? ` · new section: ${job.newSections.map((s) => s.native ? `native (${s.widgets || "?"} widgets)` : "kept as an html block").join(", ")}` : ""));
 
     // 4 — check the work against the work order, while nothing has left this
     //     machine yet. Staging first is what puts newly created files into the
@@ -29098,7 +29146,7 @@ const server = http.createServer(async (req, res) => {
     // TED's "Build missing service pages" calls /api/services-remaining with the same webhook secret it
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
     // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status.
-    const tedServiceCall = ["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check"].includes(p) && !!process.env.WEBHOOK_SECRET
+    const tedServiceCall = ["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/queue"].includes(p) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
     if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo" && !tedServiceCall
       && (req.headers["x-admin-key"] || "") !== ADMIN) {
@@ -32427,6 +32475,34 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return json(res, 409, { error: e.message, slug });
       }
+    }
+    // Where one job stands: running (its step), or queued — its place in its lane, every job ahead of it (type,
+    // client, status, step) and why it waits. TED shows this on the request card so "queued" never reads as stuck.
+    if (p === "/api/ted/queue") {
+      const id = u.searchParams.get("id") || "";
+      const job = JOBS.get(id);
+      const row = (j) => {
+        const steps = j.steps || [];
+        const cur = steps.findIndex((x) => x.status === "running");
+        const done = steps.filter((x) => x.status === "done" || x.status === "skipped").length;
+        return { id: j.draftId, type: categoryLabel(j.type), client: j.businessName || (j.payload && j.payload.businessName) || "",
+          status: j.status, step: cur >= 0 ? cur + 1 : done, steps: steps.length, stepLabel: cur >= 0 ? steps[cur].label : null,
+          startedAt: j.startedAt || null, waitReason: j.waitReason || null };
+      };
+      if (!job) {
+        const rec = await HISTORY_DB.readJobRun(id).catch(() => null);
+        return json(res, 200, { id, status: rec ? rec.status : "unknown", position: 0, ahead: [], running: [] });
+      }
+      const lane = laneOf(job);
+      const queued = JOB_QUEUE.map((q) => JOBS.get(q)).filter((j) => j && laneOf(j) === lane);
+      const at = queued.indexOf(job);
+      const running = [...JOBS.values()].filter((j) => j && j.status === "running" && laneOf(j) === lane && j !== job);
+      return json(res, 200, {
+        id, status: job.status, lane, me: row(job),
+        position: at >= 0 ? at + 1 : 0,
+        ahead: at > 0 ? queued.slice(0, at).map(row) : [],
+        running: running.map(row),
+      });
     }
     // TED's dialog checks an address before the person builds: free, taken on the beta, or reads like a page it has.
     if (p === "/api/ted/build-page/check") {

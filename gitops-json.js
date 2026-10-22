@@ -220,7 +220,8 @@ function newId() {
 // already uses, so an added section is indistinguishable from a generated one.
 function newHtmlBlock(html) {
   return {
-    id: newId(), elType: "container", isInner: false, settings: {},
+    // _g99_new_section: lib/ted/content-agent/new-section.js converts it to native widgets (or drops the flag).
+    id: newId(), elType: "container", isInner: false, settings: { _g99_new_section: "1" },
     elements: [{ id: newId(), elType: "widget", widgetType: "html", settings: { html }, elements: [] }],
   };
 }
