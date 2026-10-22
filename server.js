@@ -40,6 +40,8 @@ const TED_CLIENT = require("./lib/ted-client-id");
 const GP = require("./gitops-prerelease");
 // City/state out of the onboarding form's free-text "location" answer.
 const LOCATION = require("./lib/sitegen/location");
+/** A page address the build tool accepts from a caller: lowercase letters, digits, dashes (it becomes a file name). */
+const SAFE_SLUG = /^[a-z0-9][a-z0-9-]{0,79}$/;
 
 const DIR = __dirname;
 
@@ -17921,7 +17923,8 @@ async function runServicesJob(job) {
     const { services, total, truncated, remaining } = selectServices(A, perRun,
       { has: (slug) => fs.existsSync(path.join(siteDir, `${slug}.html`)), only: P.only, onlyNew: !!(P.allRemaining && P.only) });
     // TED's build dialog can give a page another address than the service name's: build it there.
-    for (const sv of services) { const to = (P.slugAs || {})[sv.slug]; if (to) sv.slug = String(to); }
+    // A custom address names a file under the site folder: only a plain slug (no "/", "..", "\\") is taken.
+    for (const sv of services) { const to = String((P.slugAs || {})[sv.slug] || ""); if (SAFE_SLUG.test(to)) sv.slug = to; }
     if (!services.length) { jobStep(job, 0, "done", "No services to build"); [1, 2, 3, 4].forEach((i) => jobStep(job, i, "done", "—")); jobStep(job, 5, "skipped", "no service pages to push"); job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
     if (truncated) console.warn(`[services ${job.draftId}] capped at ${MAX_NEW_SERVICE_PAGES} of ${total} real service(s) — dropped: ${A.services_offered && Array.isArray(A.services_offered) ? A.services_offered.slice(MAX_NEW_SERVICE_PAGES).join(", ") : "(see services_offered)"}`);
     jobStep(job, 0, "done", `${services.length} service page(s)`
@@ -30756,7 +30759,7 @@ const server = http.createServer(async (req, res) => {
       const want = (res0.rows || []).filter((r) => r.kind === "page" && r.status === "missing" && r.path !== "/" && (!picked || picked.has(r.path)))
         .sort((a, b) => rank(a) - rank(b))
         .slice(0, Math.max(1, Math.min(12, Number(body.count) || 6)))
-        .map((r) => ({ slug: (body.slugAs && body.slugAs[r.path]) || slugOf(r.path), title: r.title, category: r.category, liveUrl: res0.liveOrigin + r.path,
+        .map((r) => ({ slug: (body.slugAs && SAFE_SLUG.test(String(body.slugAs[r.path] || "")) && String(body.slugAs[r.path])) || slugOf(r.path), title: r.title, category: r.category, liveUrl: res0.liveOrigin + r.path,
           ...(body.notes ? { notes: String(body.notes).slice(0, 12000) } : {}) }));
       if (!want.length) return json(res, 409, { error: "nothing is missing — every page is on the beta site" });
       const job = designAgent().newBuildJob({ clientKey: key, betaUrl: scan.beta_url, repo: scan.repo || "",
@@ -32500,7 +32503,8 @@ const server = http.createServer(async (req, res) => {
         ...(all ? { allRemaining: true } : {}), ...(asked || !all ? { only: pick.map((x) => x.slug) } : {}),
         // TED's build dialog: the content team's notes for a page, by slug (the page writer reads them).
         ...(body0.pageNotes && typeof body0.pageNotes === "object" ? { pageNotes: body0.pageNotes } : {}),
-        ...(body0.slugAs && typeof body0.slugAs === "object" ? { slugAs: body0.slugAs } : {}),
+        ...(body0.slugAs && typeof body0.slugAs === "object"
+          ? { slugAs: Object.fromEntries(Object.entries(body0.slugAs).filter(([, v]) => SAFE_SLUG.test(String(v)))) } : {}),
       });
       const building = all && !asked ? left : pick;
       return json(res, 202, { jobId: job.draftId, building: building.map((x) => x.name),
