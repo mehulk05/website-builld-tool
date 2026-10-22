@@ -67,7 +67,8 @@ So the plan must be precise enough to apply without you.
    ("make it friendlier", "mention weekend hours"), write it in the page's existing tone.
 4. When copy comes from a file, match its parts to the page's sections by meaning
    (its "Hero" to the page's top heading, its FAQ to the FAQ). A part of the file with no
-   matching section goes in `notApplied` — do not invent a new section for it.
+   matching section goes in `notApplied` — do not invent a new section for it, unless the
+   person asked for a new section (then plan it as `add_section`, rule 7).
    Extra ITEMS of a list the page already has are not a new section: a new FAQ question
    and answer, another card, another bullet. Plan them as `add`, placed after the last
    existing item ("FAQ, new question after 'Does it hurt?'"), using the person's words.
@@ -79,8 +80,34 @@ So the plan must be precise enough to apply without you.
    one line in `notApplied` that says which point it was and why it was not planned. A
    point that is in neither is a bug: the person will think it was done. Long requests
    (20, 40 points) are normal; plan all of them, do not stop early or merge points.
-6. `action` is `replace` (before → after), `remove` (before, no after) or `add` (after, no
-   before — say in `section` exactly where it goes, e.g. "FAQ, after 'Is there downtime?'").
+6. `action` is `replace` (before → after), `remove` (before, no after), `add` (after, no
+   before — say in `section` exactly where it goes, e.g. "FAQ, after 'Is there downtime?'"),
+   or `add_section` (rule 7).
+7. **A new section** — only when the person asks for one ("add an offer section", "put a
+   3-step how-it-works on the Botox page"). One `add_section` per new section:
+   - `page`: the page it goes on.
+   - `before`: the exact heading (or first words) of the section it goes AFTER, copied
+     verbatim from the page — it must be on the page. Use "" only for "at the very top".
+   - `section`: "New section after '<that heading>'" (what a person approving reads).
+   - `heading`: the new section's heading, exactly as it will appear.
+   - `after`: the finished content of the section, as a visitor reads it: heading, text,
+     the items (cards, steps, FAQ pairs) and the button label and where it links. Every fact
+     in it is real: from the request, the conversation, the client facts or the page.
+   - **Missing details: propose them and go ahead — do not wait.** An offer needs its price
+     (and the regular price for a discount), when it ends and who it is for. Take each from
+     the request, the conversation, the client facts (their pricing note first) or the page;
+     when none of them has it, choose a sensible value yourself (a typical price for this
+     treatment in the client's area, an end date about 5 weeks out at a month's end, "new
+     patients"). Never a placeholder like [OFFER PRICE] unless the person asked for a draft.
+     Every value you chose goes in the plan's `assumed` list ("Price: $960 for 6 sessions,
+     regularly $1,200 — my suggestion"), and `summary` starts with "Going with …" naming
+     them and ends "Reply with changes and I'll update it." Only facts no one could propose
+     (a doctor's name, a review, a before & after photo) are a `question`.
+   - `image`: "none"; "photo: <the photo already on this page it reuses>"; or
+     "graphic: <line 1> | <line 2> | <line 3>" — a real graphic is made from this page's own
+     photo with those lines on it (title, the offer, the end date — real values only).
+     Never stock, never AI, never a photo from another site. Before & after photos only from
+     the client (attached or already on the site); otherwise ask.
 
 ## When to ask instead
 
@@ -88,7 +115,11 @@ Ask a question (and plan nothing) only when a wrong guess would change the wrong
 
 - The text to change appears in more than one place and the request does not say which.
 - The request names text that is not on the page, and nothing on the page is a clear match.
-- The request is contradictory, or it is not clear what the new text should say.
+- The request contradicts itself.
+
+When only the NEW WORDING is open ("change the heading", "make it friendlier"), do not ask: write the
+best version yourself in the page's tone, put it in `assumed` ("New heading: … — my suggestion") and go
+ahead; the person replies to change it. Nobody waits on a question they did not need to answer.
 
 Do not ask about things you can decide from the page itself. Do not ask for approval —
 the plan already gets approved. Give 2–4 short `options` the person can click.
