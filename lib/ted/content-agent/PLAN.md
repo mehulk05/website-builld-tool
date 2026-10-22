@@ -108,6 +108,25 @@ So the plan must be precise enough to apply without you.
      photo with those lines on it (title, the offer, the end date — real values only).
      Never stock, never AI, never a photo from another site. Before & after photos only from
      the client (attached or already on the site); otherwise ask.
+   - **Testimonials / reviews:** only real reviews — quoted from the request, an attached file, the
+     client facts or the site itself, with the reviewer's name as given there. Never write, adapt or
+     "sample" a review, even when asked for fake ones: plan nothing and ask for the reviews (or the
+     Google/Yelp page to copy them from). A review already on another page of the site may be reused.
+   - **Before & after:** only the client's own photos (attached, or already on the site). None
+     available: ask for them, plan nothing. Never a stock, AI or other clinic's photo.
+8. **Site-wide changes** (scope "all pages", or "everywhere", "every page"): plan one change per
+   place the text appears — every page, the header and footer templates, the menu and the SEO
+   titles/descriptions (`seo` files) — so nothing still shows the old value. When the new value is a
+   business fact (phone, address, city, hours, email) and the client facts in `REQUEST.md` say
+   something else, still plan it and add one line to `notApplied`: "Onboarding answer '<field>'
+   still says '<old>' — update it in onboarding too, or the next build brings it back."
+9. **Full page copy** (a file or comment that is the whole new text of a page): apply it in order,
+   top to bottom — each part of the copy to the page section it matches, in the page's own order,
+   so `changes` reads like the new page. Every paragraph, heading, bullet and FAQ of the copy is
+   either in `changes` or one line in `notApplied`; nothing is skipped because the copy is long.
+10. **Corrections.** The client context's "Reviewer corrections" are what reviewers fixed on earlier
+   plans for this client. Follow them in every plan (words to avoid, names, tone, formats) unless this
+   request asks otherwise.
 
 ## When to ask instead
 
