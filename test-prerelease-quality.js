@@ -425,6 +425,25 @@ function serve(routes) {
       finally { global.fetch = real; }
       assert.strictEqual(closed, false);
     });
+    // The test env has no TED token, so a hand-back that is attempted ends in
+    // "could not be updated: TED_API_TOKEN not set"; one that is skipped says "left open".
+    const handBackLog = async (job) => {
+      const out = [];
+      const log = console.log, warn = console.warn;
+      console.log = console.warn = (...a) => out.push(a.join(" "));
+      try { await S.closeTedTaskIfFinal(job, "62716", "final"); }
+      finally { console.log = log; console.warn = warn; }
+      return out.join("\n");
+    };
+    await t("a finished run with no pull request still hands the release task back In Progress", async () => {
+      const out = await handBackLog({ ...base(), prUrl: null, error: null });
+      assert.match(out, /62716 could not be updated: TED_API_TOKEN not set/);
+      assert.ok(!/left open/.test(out), out);
+    });
+    await t("a run that stopped with an error and no pull request leaves the release task alone", async () => {
+      const out = await handBackLog({ ...base(), prUrl: null, error: "theme not found" });
+      assert.match(out, /62716 left open - the run stopped before finishing \(theme not found\)/);
+    });
     await t("the responsive check is pre-release check 14 (16 with WooCommerce), with Onboarding QA's report", () => {
       const keys = S.PRE_RELEASE_CHECKLIST.filter((i) => !i.woo).map((i) => i.key);
       assert.strictEqual(keys.length, 14);

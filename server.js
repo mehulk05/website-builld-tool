@@ -28246,9 +28246,11 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   // Say what the run is about to do to the ticket, in the comment that does it.
   // Nobody should have to infer a status change from the sidebar.
   if (phase === "final" && !dry && !scoped && !job.deployRejected) {
+    const handBack = `This task is now ${PRE_RELEASE_HANDBACK_STATUS}: mark it Completed once the checks above are worked through.`;
     lines.push("", job.prUrl
-      ? "The fixes are published to the beta site, so this task is now marked Completed."
-      : "Nothing was published, so this task stays open.");
+      ? `The fixes are published to the beta site. ${handBack}`
+      : !job.error ? handBack
+      : "The run stopped before finishing, so this task stays as it is.");
   }
   // The release task closes when the RELEASE is done. A run asked for one check
   // has not established that, whatever that check found, so it reports and
@@ -28307,8 +28309,11 @@ async function closeTedTaskIfFinal(job, taskId, phase) {
     console.log(`TED task ${taskId} left open - merged, but the site refused the release (${job.deployRejected})`);
     return;
   }
-  if (!job.prUrl) {
-    console.log(`TED task ${taskId} left open - no pull request was opened (${job.error || "unknown"})`);
+  // No pull request is the normal end of a run now that every check only
+  // reports (PREMA MedSpa, 15 Oct: all 14 sub-tasks In Progress, the release task
+  // still Not Started). Only a run that stopped with an error leaves it alone.
+  if (!job.prUrl && job.error) {
+    console.log(`TED task ${taskId} left open - the run stopped before finishing (${job.error})`);
     return;
   }
   const subs = Object.values(job.checklistSubtasks || {}).filter(Boolean);
