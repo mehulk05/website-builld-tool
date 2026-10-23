@@ -60,6 +60,15 @@ const PAGES = {
   // The same picture with words on it, on two pages: the AI looks at it once.
   "/face-a/": page(`<section data-id="f1" style="background-image:url('${PLAIN("#d9b38c")}');height:300px"><h2 data-id="fh1" style="color:#000">Look at this face</h2></section>`),
   "/face-b/": page(`<section data-id="f1" style="background-image:url('${PLAIN("#d9b38c")}');height:300px"><h2 data-id="fh1" style="color:#000">Look at this face</h2></section>`),
+  // The false alarms of the first prodteam run (2026-10-22), each as it is built there.
+  "/false-alarms/": page(`
+    <div style="display:flex;gap:30px;padding:20px">
+      <div style="width:90px;overflow:hidden;border:1px solid #d0a990;padding:10px 0"><div data-id="fa1" data-widget_type="call-to-action.default"><a href="#" style="display:inline-block;width:160px;padding:14px 0;border-radius:30px;background:#d0a990;color:#fff;text-align:center;white-space:nowrap;font-weight:700">SHOP NOW TODAY</a></div></div>
+    </div>
+    <a href="tel:1" aria-label="Call Now Button" id="callnowbutton" style="display:inline-block;width:160px;height:40px;background:#d0a990 url('${PLAIN("#d0a990", 20, 20)}') center no-repeat"><span data-id="fa2" style="color:#d0a990">Call Now Button</span></a>
+    <div data-id="fa3" data-widget_type="woocommerce-product-add-to-cart.default"><button type="submit" class="single_add_to_cart_button button alt disabled wc-variation-selection-needed" style="padding:10px 16px;border:0;background:#e7d3c7;color:#f1e6de">Add to cart</button></div>
+    <div data-id="fa5" data-widget_type="text-editor.default"><p style="color:#ffffff;background:#ffffff">White words on white that nobody labelled</p></div>
+    <div style="position:relative;width:400px;height:300px"><img data-id="fi1" class="wp-post-image" alt="product" src="${PLAIN("#3a7", 400, 300)}" width="400" height="300"><img class="zoomImg" alt="" src="${PLAIN("#3a7", 800, 600)}" style="position:absolute;top:0;left:0;width:400px;height:300px;opacity:0"></div>`),
 };
 let server, BASE;
 const pg = (p) => ({ url: BASE + p, label: p.replace(/\//g, "") || "home", kind: "page" });
@@ -145,6 +154,18 @@ t("small text: under 12 px on computers and tablets, 13 px reading text to verif
 });
 t("a floating box over the text is not taken for its background", () => {
   assert.ok(!find(RES, (f) => f.el.id === "fx1").length, JSON.stringify(find(RES, (f) => f.el.id === "fx1")));
+});
+t("prodteam's false alarms (2026-10-22): a button cut off by its card, a hidden label, a disabled button, an invisible zoom layer", () => {
+  const of = (id) => find(RES, (f) => f.el.id === id);
+  // Measured on the part of the button that shows: white on tan, 2.2:1, a plain colour pair - not "1:1 over a pattern".
+  const cut = of("fa1");
+  assert.ok(cut.length && cut.every((f) => f.type === "contrast" && f.sub === "plain" && f.level === 2 && f.ratio > 2 && f.ratio < 2.4), JSON.stringify(cut.map((f) => [f.sub, f.level, f.ratio, f.bgHex])));
+  assert.deepStrictEqual(of("fa2"), [], "a label hidden on purpose in its own button's colour");
+  assert.deepStrictEqual(of("fa3"), [], "a disabled button (WCAG exempts it)");
+  assert.deepStrictEqual(of("fi1"), [], "an invisible zoom layer does not cover the picture");
+  assert.deepStrictEqual(find(RES, (f) => f.type === "picture" && f.pages.some((p) => p.url.includes("false-alarms"))).map((f) => [f.sub, f.el.text]), [], "nor is it a faded picture");
+  // Text in its own background's colour with no label on it is still invisible text.
+  assert.ok(of("fa5").some((f) => f.type === "contrast" && f.level === 1), JSON.stringify(of("fa5")));
 });
 t("text on a background video is left for a person to check", () => {
   const v = find(RES, (f) => f.type === "video");
