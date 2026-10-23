@@ -27787,6 +27787,8 @@ async function runOnboardingQaJob(job) {
 // release.pre_dev sends the edit (tested 2026-10-13 on Beauty Co Test 85727).
 const PHONE_VIDEO = require("./lib/qa/phone-video");
 const PRE_RELEASE_VIDEO_TITLE = /^\s*pre-release:\s*responsive\b/i;
+// The main pre-release task ("Complete website pre-release development").
+const PRE_RELEASE_PARENT_TITLE = /\bpre-?release\s+development\b/i;
 const PRE_RELEASE_VIDEO_STEPS = ["Read the sub-task and the client", "Read the site's pages", "Record the phone videos", "Attach them to the sub-task"];
 // The move to Completed this run answers, from TED's own history of the task.
 async function tedLastCompleted(taskId) {
@@ -27796,13 +27798,53 @@ async function tedLastCompleted(taskId) {
     .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))[0] || null;
 }
 const videoMark = (changeId) => `[videos for status change ${changeId}]`;
+// Why a TED event to the video webhook is not worth a TED call ("" = it may be):
+// a task that is neither the Responsive sub-task nor the main pre-release task, a
+// change that is not the status, or a move to anything but Completed.
+function videoWebhookSkip(body) {
+  const b = body && typeof body === "object" ? body : {};
+  const evTitle = [b.data, b.trigger, b.task, b.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle || o.subtaskTitle : "").find(Boolean);
+  if (evTitle && !PRE_RELEASE_VIDEO_TITLE.test(String(evTitle)) && !PRE_RELEASE_PARENT_TITLE.test(String(evTitle))) return `"${String(evTitle).slice(0, 80)}" is not the Responsive sub-task`;
+  const ev = qaEventFacts(b);
+  if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return `only ${ev.changed.join(", ") || "nothing"} changed`;
+  if (ev.status && !/^completed$/i.test(ev.status)) return `moved to ${ev.status}, not Completed`;
+  return "";
+}
+
+// What the TED webhooks were answered, newest first, so "why didn't it run?" has
+// an answer: an ignored event is a 200 like an accepted one, and TED keeps only
+// the last status (Bright Eyes 91708, 2026-10-23: "200 OK", no videos, no reason
+// anywhere). In memory, 50 per webhook; read at GET /api/admin/webhook-log.
+const WEBHOOK_LOG = new Map();
+function noteWebhook(hook, body, code, out) {
+  const b = body && typeof body === "object" ? body : {};
+  const o = out && typeof out === "object" ? out : {};
+  const list = WEBHOOK_LOG.get(hook) || [];
+  list.unshift({ at: new Date().toISOString(), event: String(b.event || b.eventType || b.type || ""), taskId: String(o.taskId || ""), code,
+    outcome: o.accepted ? "accepted" : o.ignored ? "ignored" : code >= 400 ? "error" : "ok",
+    reason: String(o.reason || o.error || o.message || "").slice(0, 300), jobId: String(o.jobId || "") });
+  WEBHOOK_LOG.set(hook, list.slice(0, 50));
+}
 async function startPreReleaseVideosFromTed(taskId, opts = {}) {
   const fail = (m) => { const e = new Error(m); e.ignore = true; throw e; };
   const busy = [...JOBS.values()].find((j) => j.type === "pre-release-videos" && j.payload && String(j.payload.tedSubtaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
   if (busy) return { dedupe: true, jobId: busy.draftId };
   const task = await tedFetchJson(`/api/tasks/${taskId}`);
   if (!task || !task.id) fail(`task ${taskId} could not be read`);
-  if (!task.parentId) fail("not a sub-task");
+  if (!task.parentId) {
+    // The main pre-release task. TED completes it by itself the moment its last
+    // sub-task is completed, and that event can arrive in place of the sub-task's
+    // own: Bright Eyes 60041, 2026-10-23 - Responsive 91708 was completed last, the
+    // webhook answered "not a sub-task", no videos. So a Completed main task records
+    // its Responsive sub-task's videos, under that sub-task's own rules (Completed,
+    // once per move to Completed, one run at a time).
+    const main = (task.automation && task.automation.templateKey === "release.pre_dev") || PRE_RELEASE_PARENT_TITLE.test(String(task.title || ""));
+    if (!main || opts.fromParent) fail("not a sub-task");
+    if (!opts.force && !/^completed$/i.test(String(task.status || "").trim())) fail(`the main pre-release task is ${task.status || "without a status"} - not a sub-task, and not Completed`);
+    const sub = (await tedListSubtasks(task.id)).find((s) => s && s.id && !/^sub_/i.test(String(s.id)) && PRE_RELEASE_VIDEO_TITLE.test(String(s.title || "")));
+    if (!sub) fail("the main pre-release task has no Responsive sub-task");
+    return startPreReleaseVideosFromTed(String(sub.id), { ...opts, fromParent: true });
+  }
   if (!PRE_RELEASE_VIDEO_TITLE.test(String(task.title || ""))) fail(`"${String(task.title || "").slice(0, 80)}" is not the pre-release Responsive sub-task`);
   if (!opts.force && !/^completed$/i.test(String(task.status || "").trim())) fail(`the sub-task is ${task.status || "without a status"} - videos are made when it is marked Completed`);
   // Once per move to Completed: an edit to a Completed sub-task (this run's own
@@ -29784,26 +29826,27 @@ const server = http.createServer(async (req, res) => {
       if (sent !== secret) return json(res, 401, { error: "bad webhook secret" });
       let body = {};
       try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      const answer = (code, out) => { noteWebhook("onboarding-qa", body, code, out); return json(res, code, out); };
       const { taskId, isPing } = tedSubtaskIdFromPayload(body);
-      if (!taskId) return isPing ? json(res, 200, { ok: true, test: true, message: "Endpoint reachable and authenticated." }) : json(res, 422, { error: "no task id in payload" });
-      if (String(body.event || body.eventType || body.type || "").toUpperCase() === "TASK_COMMENT_ADDED") return json(res, 200, { ignored: true, taskId, reason: "comments do not start a QA run" });
+      if (!taskId) return isPing ? answer(200, { ok: true, test: true, message: "Endpoint reachable and authenticated." }) : answer(422, { error: "no task id in payload" });
+      if (String(body.event || body.eventType || body.type || "").toUpperCase() === "TASK_COMMENT_ADDED") return answer(200, { ignored: true, taskId, reason: "comments do not start a QA run" });
       // This subscription has no template key to narrow it (QA Onboarding tasks are
       // made by hand), so it hears every task update in TED. When the event names
       // the task, a title that is not "QA Onboarding ..." is turned away here,
       // without a TED call - TED allows the tool 120 calls a minute.
       const evTitle = [body.data, body.trigger, body.task, body.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle : "").find(Boolean);
-      if (evTitle && !ONBOARDING_QA_TITLE.test(String(evTitle))) return json(res, 200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA Onboarding task` });
+      if (evTitle && !ONBOARDING_QA_TITLE.test(String(evTitle))) return answer(200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA Onboarding task` });
       // The request is moving the task to In Progress (see QA_START_STATUS). A change
       // to anything else - title, description, dates - is not one; neither is a move
       // to another status. Turned away here when the event says so, without a TED call.
       const why = qaWebhookSkip(body);
-      if (why) return json(res, 200, { ignored: true, taskId, reason: why });
+      if (why) return answer(200, { ignored: true, taskId, reason: why });
       try {
         const out = await startOnboardingQaFromTed(taskId, { dryRun: !!body.dryRun, requireInProgress: true });
-        return json(res, 202, { accepted: true, taskId, ...out });
+        return answer(202, { accepted: true, taskId, ...out });
       } catch (e) {
-        if (e && e.ignore) return json(res, 200, { ignored: true, taskId, reason: e.message });
-        return json(res, 502, { error: `could not start Onboarding QA for ${taskId}: ${e.message}` });
+        if (e && e.ignore) return answer(200, { ignored: true, taskId, reason: e.message });
+        return answer(502, { taskId, error: `could not start Onboarding QA for ${taskId}: ${e.message}` });
       }
     }
     // Pre-release phone videos: TED's "Subtask Activity" webhook under release.pre_dev
@@ -29816,22 +29859,24 @@ const server = http.createServer(async (req, res) => {
       if (sent !== secret) return json(res, 401, { error: "bad webhook secret" });
       let body = {};
       try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      const answer = (code, out) => { noteWebhook("pre-release-videos", body, code, out); return json(res, code, out); };
       const { taskId, isPing } = tedSubtaskIdFromPayload(body);
-      if (!taskId) return isPing ? json(res, 200, { ok: true, test: true, message: "Endpoint reachable and authenticated." }) : json(res, 422, { error: "no task id in payload" });
-      // Turned away without a TED call when the event says enough: another sub-task,
-      // a change that is not the status, or a move to anything but Completed.
-      const evTitle = [body.data, body.trigger, body.task, body.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle || o.subtaskTitle : "").find(Boolean);
-      if (evTitle && !PRE_RELEASE_VIDEO_TITLE.test(String(evTitle))) return json(res, 200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not the Responsive sub-task` });
-      const ev = qaEventFacts(body);
-      if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return json(res, 200, { ignored: true, taskId, reason: `only ${ev.changed.join(", ") || "nothing"} changed` });
-      if (ev.status && !/^completed$/i.test(ev.status)) return json(res, 200, { ignored: true, taskId, reason: `moved to ${ev.status}, not Completed` });
+      if (!taskId) return isPing ? answer(200, { ok: true, test: true, message: "Endpoint reachable and authenticated." }) : answer(422, { error: "no task id in payload" });
+      // Turned away without a TED call when the event says enough (videoWebhookSkip).
+      const why = videoWebhookSkip(body);
+      if (why) return answer(200, { ignored: true, taskId, reason: why });
       try {
         const out = await startPreReleaseVideosFromTed(taskId, { dryRun: !!body.dryRun });
-        return json(res, 202, { accepted: true, taskId, ...out });
+        return answer(202, { accepted: true, taskId, ...out });
       } catch (e) {
-        if (e && e.ignore) return json(res, 200, { ignored: true, taskId, reason: e.message });
-        return json(res, 502, { error: `could not start the phone videos for ${taskId}: ${e.message}` });
+        if (e && e.ignore) return answer(200, { ignored: true, taskId, reason: e.message });
+        return answer(502, { taskId, error: `could not start the phone videos for ${taskId}: ${e.message}` });
       }
+    }
+    // What the TED webhooks were answered (noteWebhook): ?hook=pre-release-videos | onboarding-qa.
+    if (p === "/api/admin/webhook-log" && req.method === "GET") {
+      const hook = String(u.searchParams.get("hook") || "");
+      return json(res, 200, hook ? { hook, events: WEBHOOK_LOG.get(hook) || [] } : Object.fromEntries(WEBHOOK_LOG));
     }
     // Manual phone-video run (testing): { tedSubtaskId, dryRun?, limit?, siteUrl?, githubRepo? }.
     if (p === "/api/pre-release-videos-run" && req.method === "POST") {
@@ -34143,7 +34188,7 @@ module.exports = {
   closeSupersededPerformPrs, reusableChecklistSubtasks, checklistReuse, checklistDescription, buildLogoShareCard,
   fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal, PRE_RELEASE_HANDBACK_STATUS,
-  startPreReleaseVideosFromTed, runPreReleaseVideosJob, tedLastCompleted, PRE_RELEASE_VIDEO_TITLE,
+  startPreReleaseVideosFromTed, runPreReleaseVideosJob, tedLastCompleted, PRE_RELEASE_VIDEO_TITLE, PRE_RELEASE_PARENT_TITLE, videoWebhookSkip, noteWebhook, WEBHOOK_LOG,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,

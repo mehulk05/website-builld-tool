@@ -22,16 +22,33 @@ const TASKS = {
   "802": { id: "802", title: "Pre-Release: Favicon - Site Icon & Search Results Check", status: "Completed", clientId: "2264", parentId: "62716" },
   "803": { id: "803", title: RESP, status: "Completed", clientId: "2264", parentId: "62716" },
   "62716": { id: "62716", title: "Complete website pre-release development", clientId: "2264", clientName: "Beauty Co", parentId: null },
+  // Main pre-release tasks TED completed by itself when their last sub-task was
+  // (Bright Eyes 60041 / 91708, 2026-10-23), and other top-level tasks.
+  "900": { id: "900", title: "Complete website pre-release development", status: "Completed", clientId: "1591", clientName: "Bright Eyes Medspa", parentId: null, automation: { templateKey: "release.pre_dev" } },
+  "901": { id: "901", title: RESP, status: "Completed", clientId: "1591", parentId: "900" },
+  "910": { id: "910", title: "Complete website pre-release development", status: "Completed", clientId: "2264", parentId: null, automation: { templateKey: "release.pre_dev" } },
+  "911": { id: "911", title: RESP, status: "Completed", clientId: "2264", parentId: "910" },
+  "920": { id: "920", title: "Website Launch (Beta to Live)", status: "Completed", clientId: "2264", parentId: null, automation: { templateKey: "release.security" } },
+  "930": { id: "930", title: "Complete website pre-release development", status: "In Progress", clientId: "2264", parentId: null, automation: { templateKey: "release.pre_dev" } },
+};
+const SUBTASKS = {
+  // TED lists its template checklist rows ("sub_...") beside the real sub-tasks.
+  "900": [{ id: "sub_1", title: "Pre-Release: Responsive", status: "pending" }, { id: "902", title: "Pre-Release: Favicon - Site Icon & Search Results Check", status: "Completed" }, { id: "901", title: RESP, status: "Completed" }],
+  "910": [{ id: "911", title: RESP, status: "Completed" }],
+  "930": [{ id: "801", title: RESP, status: "In Progress" }],
 };
 const HISTORY = {
   "800": [{ id: "h-old", fieldName: "status", newValue: "Completed", timestamp: "2026-10-13T07:00:00Z" },
     { id: "h-new", fieldName: "status", newValue: "Completed", timestamp: "2026-10-13T08:00:00Z" },
     { id: "h-desc", fieldName: "description", newValue: "x", timestamp: "2026-10-13T09:00:00Z" }],
   "803": [{ id: "h-803", fieldName: "status", newValue: "Completed", timestamp: "2026-10-13T08:00:00Z" }],
+  "901": [{ id: "h-901", fieldName: "status", newValue: "Completed", timestamp: "2026-10-23T06:17:28Z" }],
+  "911": [{ id: "h-911", fieldName: "status", newValue: "Completed", timestamp: "2026-10-23T06:00:00Z" }],
 };
 const COMMENTS = {
   // 803 already has this move's recording.
   "803": [{ id: "c1", aiGenerated: true, text: "<p>Recording phone-view videos ...</p><p>[videos for status change h-803] [automated: Growth99 Studio]</p>", createdAt: "2026-10-13T08:01:00Z" }],
+  "911": [{ id: "c2", aiGenerated: true, text: "<p>Recording phone-view videos ...</p><p>[videos for status change h-911] [automated: Growth99 Studio]</p>", createdAt: "2026-10-23T06:01:00Z" }],
 };
 const calls = [];
 const ted = http.createServer(async (req, res) => {
@@ -40,6 +57,7 @@ const ted = http.createServer(async (req, res) => {
   const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
   let m;
   if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)$/))) return TASKS[m[1]] ? send(200, TASKS[m[1]]) : send(404, { error: "no" });
+  if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)\/subtasks/))) return send(200, SUBTASKS[m[1]] || []);
   if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)\/history/))) return send(200, { items: HISTORY[m[1]] || [], page: 1, hasNext: false });
   if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)\/comments/))) return send(200, { items: COMMENTS[m[1]] || [], hasMore: false });
   return send(200, { ok: true });
@@ -64,6 +82,38 @@ t("the Responsive sub-task moved to Completed starts one run; a second event whi
   assert.ok(/^pre-release-videos-dry-/.test(a.jobId), JSON.stringify(a));
   const b = await S.startPreReleaseVideosFromTed("800", { dryRun: true });
   assert.ok(b.dedupe && b.jobId === a.jobId, JSON.stringify(b));
+});
+t("the main pre-release task, Completed by TED with its last sub-task, records the Responsive sub-task's videos - once", async () => {
+  const a = await S.startPreReleaseVideosFromTed("900", { dryRun: true });
+  assert.ok(/^pre-release-videos-dry-/.test(a.jobId), JSON.stringify(a));
+  const job = [...S.JOBS.values()].find((j) => j.draftId === a.jobId);
+  assert.deepStrictEqual([job.payload.tedSubtaskId, job.payload.tedParentId, job.payload.changeId], ["901", "900", "h-901"], "the real Responsive sub-task, not the checklist row");
+  // The sub-task's own event, arriving beside the main task's: the same run.
+  const b = await S.startPreReleaseVideosFromTed("901", { dryRun: true });
+  assert.ok(b.dedupe && b.jobId === a.jobId, JSON.stringify(b));
+});
+t("refused for the main task too: videos already made for that move, another top-level task, not Completed", async () => {
+  for (const [id, re] of [["910", /already made for this move to Completed/], ["920", /not a sub-task/], ["930", /not Completed/]]) {
+    await assert.rejects(S.startPreReleaseVideosFromTed(id, { dryRun: true }), (e) => e.ignore && re.test(e.message), id);
+  }
+});
+t("webhook prefilter: the main pre-release task's event goes through; other tasks and other moves are turned away", () => {
+  assert.strictEqual(S.videoWebhookSkip({ event: "TASK_UPDATED", trigger: { taskId: 900, title: "Complete website pre-release development" }, data: { newStatus: "Completed" } }), "");
+  assert.strictEqual(S.videoWebhookSkip({ event: "TASK_UPDATED", trigger: { subtaskId: 901, title: RESP }, data: { newStatus: "Completed" } }), "");
+  assert.ok(/is not the Responsive sub-task/.test(S.videoWebhookSkip({ trigger: { title: "Website Launch (Beta to Live)" } })));
+  assert.ok(/moved to In Progress, not Completed/.test(S.videoWebhookSkip({ trigger: { title: RESP }, data: { newStatus: "In Progress" } })));
+  assert.ok(/only dueDate changed/.test(S.videoWebhookSkip({ trigger: { title: RESP }, data: { changedFields: ["dueDate"] } })));
+});
+t("webhook log: what each event was answered and why, newest first, 50 kept per webhook", () => {
+  S.WEBHOOK_LOG.clear();
+  S.noteWebhook("pre-release-videos", { event: "TASK_UPDATED" }, 200, { ignored: true, taskId: "60041", reason: "not a sub-task" });
+  S.noteWebhook("pre-release-videos", { event: "TASK_UPDATED" }, 202, { accepted: true, taskId: "91708", jobId: "pre-release-videos-1" });
+  const log = S.WEBHOOK_LOG.get("pre-release-videos");
+  assert.deepStrictEqual(log.map((e) => [e.taskId, e.outcome, e.reason, e.jobId]), [["91708", "accepted", "", "pre-release-videos-1"], ["60041", "ignored", "not a sub-task", ""]]);
+  for (let i = 0; i < 60; i++) S.noteWebhook("onboarding-qa", {}, 200, { ignored: true, taskId: String(i), reason: "x" });
+  assert.strictEqual(S.WEBHOOK_LOG.get("onboarding-qa").length, 50);
+  assert.strictEqual(S.WEBHOOK_LOG.get("onboarding-qa")[0].taskId, "59");
+  assert.strictEqual(S.WEBHOOK_LOG.get("pre-release-videos").length, 2, "each webhook keeps its own 50");
 });
 t("recorder: file names from the page address; iPhone 17 Pro size; the video is the screen's own size", () => {
   const V = require("./lib/qa/phone-video");
