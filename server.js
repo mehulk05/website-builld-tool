@@ -9096,6 +9096,10 @@ if (HISTORY_DB.enabled()) {
     // Once more later: a slow rolling deploy can leave the old task's rows "running" past the first pass.
     if (!localSafe) setTimeout(() => healInterruptedRuns().catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)),
       3 * INTERRUPTED_RUN_GRACE_MS).unref();
+    // And then for good: a run no server here has in memory, quiet for ORPHAN_QUIET_MS, is a run
+    // nobody will finish (the same rule as the Stop button's, lib/history/db.js cancelOrphanRun).
+    if (!localSafe) setInterval(() => healInterruptedRuns(new Date(Date.now() - ORPHAN_QUIET_MS), { scans: false })
+      .catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)), INTERRUPTED_RUN_GRACE_MS).unref();
     // Builds paused for a missing repo / beta URL wait across deploys (see pauseBuild).
     if (!localSafe) loadPausedBuilds().catch((e) => console.warn("job runs: could not reload paused builds:", e.message));
     // Older runs learn their TED client, so the Clients screen can group them (TED_CLIENT_BACKFILL=off).
@@ -10190,6 +10194,7 @@ async function remindPagesPending(key, betaUrl, t, business) {
 
 const PROCESS_STARTED = new Date();
 const INTERRUPTED_RUN_GRACE_MS = 5 * 60000;
+const ORPHAN_QUIET_MS = 10 * 60000;
 // Runs stored before job_runs had a TED client (migration 012) learn it here, once per boot and only
 // for runs that still have none. In order of trust: what the run itself carries (payload.tedClientId,
 // a "ted-<id>" siteId), TED's own answer for its HubSpot company id or exact name (tedClientIdFor —
@@ -10282,11 +10287,26 @@ function retryInterruptedBuild(job) {
   return true;
 }
 
-async function healInterruptedRuns() {
-  const healed = await HISTORY_DB.interruptStaleRuns([...JOBS.keys()], PROCESS_STARTED);
+// The TED task of a run cut off by a restart hears it stopped, and how to start it again
+// (lib/cut-off-note.js says which runs). Once per run: the key makes a repeat a no-op.
+const CUT_OFF = require("./lib/cut-off-note");
+function tellTedCutOff(job) {
+  const note = CUT_OFF.cutOffNote(job);
+  if (!note) return;
+  tedSayAsAi(note.taskId, note.html, note.key, { rawHtml: true })
+    .catch((e) => console.warn(`job runs: could not tell TED ${note.taskId} that ${job.draftId} was cut off: ${e.message}`));
+}
+
+// `since`: rows not written since then belong to no running server. At boot that is this
+// process's start (after the deploy overlap, INTERRUPTED_RUN_GRACE_MS); the recurring pass uses
+// "quiet for ORPHAN_QUIET_MS", because the old task of a slow deploy can keep a run's row fresh
+// past both boot passes and then die - SmileCraft 2026-10-23 sat at "Running 0%" for 31 minutes.
+async function healInterruptedRuns(since = PROCESS_STARTED, { scans = true } = {}) {
+  const healed = await HISTORY_DB.interruptStaleRuns([...JOBS.keys()], since, "cut off by a restart of the tool (a deploy) - start it again");
   for (const job of healed) {
     console.warn(`job runs: ${job.draftId} (${job.type}) was cut off by a server restart — marked interrupted`);
     if (retryInterruptedBuild(job)) continue;
+    tellTedCutOff(job);
     // Not started again: G99 must hear the build stopped, or its onboarding stays on "running".
     postStatus(job);
     afterJobReminders(job);                                       // the bell: "<type> failed — run it again"
@@ -10296,9 +10316,10 @@ async function healInterruptedRuns() {
     }
   }
   if (healed.length) console.log(`job runs: closed ${healed.length} run(s) interrupted by a restart`);
-  const scans = await HISTORY_DB.interruptStaleScans(PROCESS_STARTED);
-  for (const s of scans) remindScanFailed(s.client_key, { liveUrl: s.live_url, betaUrl: s.beta_url, error: "interrupted by a server restart" });
-  if (scans.length) console.log(`scans: closed ${scans.length} scan(s) interrupted by a restart (${scans.map((s) => `${s.id} ${s.client_key}`).join(", ")})`);
+  if (!scans) return;
+  const stale = await HISTORY_DB.interruptStaleScans(PROCESS_STARTED);
+  for (const s of stale) remindScanFailed(s.client_key, { liveUrl: s.live_url, betaUrl: s.beta_url, error: "interrupted by a server restart" });
+  if (stale.length) console.log(`scans: closed ${stale.length} scan(s) interrupted by a restart (${stale.map((s) => `${s.id} ${s.client_key}`).join(", ")})`);
 }
 
 // After every job: a failure is a reminder, and a finished beta build or
@@ -30452,6 +30473,7 @@ const server = http.createServer(async (req, res) => {
         if (done) {
           console.log(`job ${id}: stopped from the UI — no server had it in memory any more`);
           postStatus(done);                                         // G99's onboarding must not stay on "running"
+          tellTedCutOff(done);                                      // and its TED task, how to start it again
           const ted = done.payload && done.payload.ted;
           if (ted && ted.callbackUrl) tedDesignCallback(ted, done, { status: "failed", message: "Stopped from the build tool." }).catch(() => {});
           return json(res, 200, { ok: true, status: done.status });
@@ -34188,7 +34210,7 @@ module.exports = {
   closeSupersededPerformPrs, reusableChecklistSubtasks, checklistReuse, checklistDescription, buildLogoShareCard,
   fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal, PRE_RELEASE_HANDBACK_STATUS,
-  startPreReleaseVideosFromTed, runPreReleaseVideosJob, tedLastCompleted, PRE_RELEASE_VIDEO_TITLE, PRE_RELEASE_PARENT_TITLE, videoWebhookSkip, noteWebhook, WEBHOOK_LOG,
+  startPreReleaseVideosFromTed, runPreReleaseVideosJob, tedLastCompleted, PRE_RELEASE_VIDEO_TITLE, PRE_RELEASE_PARENT_TITLE, videoWebhookSkip, noteWebhook, WEBHOOK_LOG, healInterruptedRuns,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
