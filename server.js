@@ -426,6 +426,7 @@ const DESIGN_AGENT_KIT = require("./lib/design-agent");
 const COVERAGE_SCAN = require("./lib/coverage/scan");
 const CLAUDE = require("./lib/llm/claude-call.js");
 const { createContentAgent } = require("./lib/ted/content-agent");
+const { createDocGen } = require("./lib/ted/doc-gen");
 // Jobs run strictly one at a time (processJobQueue), so every Claude call made
 // while one is running belongs to it — including calls that arrive through
 // localApi() over HTTP, which an async-context approach would lose. Each call
@@ -11591,6 +11592,15 @@ async function runProductMigrateJob(job) {
   }
   job.finishedAt = new Date().toISOString();
   saveJobs();
+}
+
+// TED's onboarding documents (lib/ted/doc-gen): Brand Guidelines and the rest of the Project Plan.
+let DOC_GEN = null;
+function docGen() {
+  return DOC_GEN ||= createDocGen({
+    tedFetchJson, tedFetchRaw, fetchLiveHtml, pageText,
+    claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+  });
 }
 
 // The @TED Content Agent (lib/ted/content-agent). Built on first use because the
@@ -29819,6 +29829,20 @@ const server = http.createServer(async (req, res) => {
         { referenceUrl: gate.referenceUrl || "" }));
       const ok = results.filter((r) => r.ok);
       return json(res, ok.length ? 202 : 409, { ok: ok.length > 0, resumed: ok.map((r) => r.draftId), results });
+    }
+
+    // TED queued an onboarding document: only its id comes in; the work is read back from TED with
+    // this tool's token (lib/ted/doc-gen), so a forged call can only start a document a person queued.
+    if (p === "/api/webhook/ted-docgen" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); }
+      catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set — cannot read the document from TED" });
+      try {
+        return json(res, 202, { ok: true, ...docGen().accept(body) });
+      } catch (e) {
+        return json(res, e.status || 502, { error: e.message });
+      }
     }
 
     if (p === "/api/webhook/ted-content" && req.method === "POST") {
