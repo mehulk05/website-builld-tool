@@ -675,7 +675,7 @@ const jobBeta = (j) => j.liveUrl || (j.payload && (j.payload.liveUrl || j.payloa
 // disagrees is the whole diagnosis — that is how the "R / Unpacking..." bug was
 // found, and the job page could not show it.
 function artifactCard(j) {
-  if (j.type === "restyle") return restyleArtifactCard(j);
+  if (j.type === "restyle" || j.type === "build-pages") return restyleArtifactCard(j);
   if (j.type !== "enhancement") return "";
   const key = String(j.liveUrl || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
   const links = [];
@@ -1086,11 +1086,11 @@ function outputsCard(j) {
   if (j.zipUrl) rows.push(item("download", "", "Site archive", (j.pushed && j.pushed.siteZip) ? String(j.pushed.siteZip).split("/").pop() : "zip of the assembled site", j.zipUrl, "Download", ' data-act="zip"'));
   if (j.liveUrl) {
     // A restyle goes live through its ship job, so the ship's outcome is the live state.
-    const shipSt = j.type === "restyle" && j.ship ? j.ship.status : null;
+    const shipSt = (j.type === "restyle" || j.type === "build-pages") && j.ship ? j.ship.status : null;
     const ok = j.deployConfirmed || shipSt === "done";
     const bad = j.status === "error" || shipSt === "error";
     const live = ok ? (shipSt === "done" ? "shipped · live" : "verified live") : bad ? "not verified"
-      : shipSt === "queued" || shipSt === "running" ? "shipping · not live yet" : j.type === "restyle" && !shipSt ? "not shipped yet" : "waiting for deploy";
+      : shipSt === "queued" || shipSt === "running" ? "shipping · not live yet" : (j.type === "restyle" || j.type === "build-pages") && !shipSt ? "not shipped yet" : "waiting for deploy";
     rows.push(item("ext", ok ? "good" : bad ? "bad" : "", "Live site", live, j.liveUrl, "Open site", ext));
   }
   if (j.servicesJobId || j.enrichJobId) rows.push(item("spark", "", "Services run", "child run", `/job?id=${encodeURIComponent(j.servicesJobId || j.enrichJobId)}`, "View run"));
@@ -1147,7 +1147,7 @@ function relatedRunCard(j) {
 function render() {
   const j = JOB;
   // A finished restyle is not the end: its ship decides what the title chip says.
-  const ship = j.type === "restyle" && j.status === "done" ? j.ship : null;
+  const ship = (j.type === "restyle" || j.type === "build-pages") && j.status === "done" ? j.ship : null;
   const st = !ship ? jobState(j)
     : ship.status === "done" ? { key: "done", label: "Shipped", cls: "good" }
     : ship.status === "error" ? { key: "error", label: "Ship failed", cls: "bad" }
@@ -1179,7 +1179,7 @@ function render() {
     ${j.status === "paused" ? pausedBanner(j) : ""}
     ${j.status === "queued" && j.waitReason ? `<div class="banner">${svg("refresh", 18)}<div style="flex:1"><div class="bt">Queued</div><div class="bd">${esc(j.waitReason[0].toUpperCase() + j.waitReason.slice(1))}</div></div></div>` : ""}
     ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div><div class="bd brieftext">${esc(j.error || "")}</div></div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
-    ${j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.type === "product-migrate" ? (j.status === "done" && j.products ? productBanner(j) : "") : j.type === "restyle" ? (j.status === "done" ? restyleShipBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
+    ${j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.type === "product-migrate" ? (j.status === "done" && j.products ? productBanner(j) : "") : j.type === "restyle" ? (j.status === "done" ? restyleShipBanner(j) : "") : j.type === "build-pages" ? (j.status === "error" ? "" : j.status === "done" || j.ship ? restyleShipBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
 
     ${j.type === "blog-migrate" && j.blog ? blogKpis(j) : j.type === "product-migrate" ? (j.products ? productKpis(j) : "") : kpiStrip(j)}
 
