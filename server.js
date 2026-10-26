@@ -10479,6 +10479,11 @@ function designAgent() {
           message: `${done} page${done === 1 ? "" : "s"} ${built ? "built" : "restyled"}`
             + (failed ? `, ${failed} kept on the old design` : "") + ". Check it, then ship.",
           link: outcome.previewUrl, meta: { jobId: job.draftId, version: outcome.version } });
+        if (built && P.autoShip && done > 0) {
+          job.status = "running"; job.finishedAt = null;
+          const ship = queueRestyleShip(job);
+          console.log(`[${job.draftId}] preview ready, shipping ${(ship.payload.slugs || []).join(", ")} as ${ship.draftId}`);
+        }
       }
       if (P.ted && P.ted.callbackUrl) await tedDesignCallback(P.ted, job, outcome);
     },
@@ -10527,17 +10532,118 @@ async function tedDesignCallback(ted, job, outcome) {
 // Queue the push of a finished restyle. Shared by the Studio's Ship button and TED's Approve, so
 // both carry the TED request along (a restyle TED asked for reports its ship back to TED, whoever
 // clicked) and a second click while one is in flight reuses it instead of pushing twice.
+/**
+ * A page TED asked for ("Add a new page", or "Build" for a page on the live site) stops at its preview; a person
+ * ships it (Ship on the job page, or in TED). The ship needs the client's repo and TED client (the Growth99 form):
+ * a page built from the site scan had neither ("githubRepo is required", "no TED client", tedtest 2026-10-26).
+ */
+async function prepareForShip(job, tedClientId) {
+  const ted = tedClientId || (await tedClientOfKey(job.payload && job.payload.clientKey).catch(() => null));
+  job.payload = { ...(job.payload || {}), autoShip: true, ...(ted ? { tedClientId: String(ted) } : {}) };
+  if (!job.repo && ted) {
+    const t = await tedTargetFields("", "", ted).catch(() => null);
+    if (t && t.githubRepo) job.repo = t.githubRepo;
+  }
+  return job;
+}
+
+/** The new pages of a page build: what its ship pushes. Not the pages whose header only gained a menu link. */
+function newPagesOf(src) {
+  const asked = new Set(((src.payload && src.payload.pages) || []).map((x) => x.slug));
+  return ((src.restyle && src.restyle.pages) || []).filter((x) => x.ok && !x.menu && asked.has(x.slug)).map((x) => {
+    const pg = ((src.payload && src.payload.pages) || []).find((y) => y.slug === x.slug) || {};
+    return { slug: x.slug, title: String(pg.title || x.slug), section: pg.section || "" };
+  });
+}
+
+/** Does the page link to /<slug>/ (relative, or absolute on the beta site)? */
+function hrefTo(html, base, slug) {
+  const esc = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, (c) => "\\" + c);
+  return new RegExp(`href=["'](?:${esc(base)})?/${esc(slug)}/?["'#?]`).test(String(html || ""));
+}
+
+/**
+ * Is each new page really on the beta site? Its own address answers 200 without a redirect (WordPress redirects an
+ * unknown slug to a look-alike post: tedtest /microneedling/ went to a blog post and read as built, 2026-10-23) and
+ * shows the page's title. Retries while the CDN catches up.
+ */
+async function checkBuiltPagesLive(src, { tries = 12, waitMs = 20000 } = {}) {
+  const base = String(src.liveUrl || (src.payload && src.payload.betaUrl) || "").replace(/\/+$/, "");
+  const want = newPagesOf(src);
+  if (!base || !want.length) return { ok: false, detail: "no page to check" };
+  const norm = (t) => String(t).toLowerCase().replace(/&amp;/g, "&").replace(/&#8217;|&rsquo;/g, "'").replace(/\s+/g, " ");
+  let last = [];
+  for (let n = 0; n < tries; n++) {
+    last = [];
+    for (const w of want) {
+      const r = await fetch(`${base}/${w.slug}/?g99check=${Date.now()}`, { redirect: "manual", headers: { "User-Agent": "Mozilla/5.0 G99Bot" } })
+        .catch((e) => ({ status: 0, text: async () => String(e.message) }));
+      const html = r.status === 200 ? await r.text() : "";
+      if (r.status !== 200) last.push(`/${w.slug}/ answered ${r.status}${r.status >= 300 && r.status < 400 ? " (a redirect, not this page)" : ""}`);
+      else if (!norm(html).includes(norm(w.title))) last.push(`/${w.slug}/ does not show "${w.title}"`);
+    }
+    if (!last.length) return { ok: true, detail: want.map((w) => `/${w.slug}/ live`).join(", ") };
+    if (n < tries - 1) await new Promise((r) => setTimeout(r, waitMs));
+  }
+  return { ok: false, detail: last.join("; ") };
+}
+
+/** The ship of a page build ended: the build job shows the push and the live check. */
+async function finishPageShip(ship) {
+  const src = JOBS.get(String((ship.payload || {}).restyleJobId || ""));
+  if (!src || src.type !== "build-pages") return;
+  const iShip = src.steps.findIndex((x) => x.label === "Push to GitHub, merge and deploy");
+  const iLive = src.steps.findIndex((x) => x.label === "Live on the beta site");
+  if (ship.status !== "done") {
+    if (iShip >= 0) jobStep(src, iShip, "error", ship.error || "the ship failed");
+    if (iLive >= 0) jobStep(src, iLive, "skipped", "not shipped");
+    src.shipError = ship.error || "the ship failed";
+  } else {
+    src.prUrl = ship.prUrl || src.prUrl || null;
+    if (iShip >= 0) jobStep(src, iShip, "done", ship.prUrl ? `Merged and deployed: ${ship.prUrl}` : "No changes to push");
+    if (iLive >= 0) jobStep(src, iLive, "running", "Opening the page on the beta site&");
+    const live = await checkBuiltPagesLive(src).catch((e) => ({ ok: false, detail: String(e.message || e) }));
+    if (iLive >= 0) jobStep(src, iLive, live.ok ? "done" : "error", live.detail);
+    src.deployConfirmed = live.ok;
+    src.shipError = live.ok ? null : `Shipped, but not live on the beta site: ${live.detail}`;
+  }
+  if (src.payload && src.payload.autoShip) {
+    src.status = src.shipError ? "error" : "done";
+    src.error = src.shipError || null;
+    src.finishedAt = new Date().toISOString();
+  }
+  saveJobs();
+}
+
 function queueRestyleShip(src, { slugs, overwriteRevised = false } = {}) {
   const inFlight = [...JOBS.values()].find((j) => j.type === "restyle-ship" && j.payload
     && j.payload.restyleJobId === src.draftId && (j.status === "queued" || j.status === "running"));
   if (inFlight) return inFlight;
   const ted = (src.payload && src.payload.ted) || undefined;
+  // A page build ships only its new pages (not every page whose header gained the link: 20 pages for one new
+  // page, tedtest 2026-10-26), and its menu item goes into the site menu once.
+  let menuAdd;
+  if (src.type === "build-pages") {
+    const fresh = newPagesOf(src);
+    if (!(Array.isArray(slugs) && slugs.length)) slugs = fresh.map((x) => x.slug);
+    menuAdd = fresh.filter((x) => x.section !== "other").map((x) => ({ title: x.title, slug: x.slug }));
+    for (const label of ["Push to GitHub, merge and deploy", "Live on the beta site"]) {
+      const at = src.steps.findIndex((x) => x.label === label);
+      if (at < 0) src.steps.push({ label, status: "pending", detail: "" });
+      else src.steps[at] = { label, status: "pending", detail: "" };
+    }
+    src.shipError = null;
+  }
   const job = { type: "restyle-ship", draftId: `restyle-ship-${Date.now()}`, businessName: src.businessName,
     status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
-    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted, slugs: Array.isArray(slugs) && slugs.length ? slugs.map(String) : undefined, overwriteRevised: overwriteRevised || undefined },
+    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted, menuAdd, slugs: Array.isArray(slugs) && slugs.length ? slugs.map(String) : undefined, overwriteRevised: overwriteRevised || undefined },
     error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
   // The restyle's own page shows this ship (shipOf), so "done" there never reads as "live".
   src.shipJobId = job.draftId;
+  if (src.type === "build-pages") {
+    const i = src.steps.findIndex((x) => x.label === "Push to GitHub, merge and deploy");
+    if (i >= 0) jobStep(src, i, "running", `Shipping ${(slugs || []).map((x) => "/" + x + "/").join(", ")} (${job.draftId})`);
+  }
   JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
   return job;
 }
@@ -10991,7 +11097,7 @@ async function runRestyleShip(job) {
     const seo = restyleSeo(pages, live, renames);
     if (Object.keys(seo).length) jobStep(job, STEP, "running", `SEO from the live site: ${Object.keys(seo).filter((k) => pages.some((pg) => pg.slug === k)).join(", ")}`);
     const push = await localApi("/api/push-wordpress", {
-      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo,
+      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo, menuAdd: P.menuAdd,
     }, 15 * 60 * 1000);
     const kept = keptRevisedNote(job, push);
     if (push.siteStandard) {
@@ -11030,6 +11136,7 @@ async function runRestyleShip(job) {
     }
   } catch (e) { console.warn(`[restyle-ship ${job.draftId}] could not record the pages' design: ${e.message}`); }
   if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
+  await finishPageShip(job).catch((e) => console.warn(`[restyle-ship ${job.draftId}] could not finish the page build: ${e.message}`));
 }
 
 /**
@@ -29263,7 +29370,7 @@ const server = http.createServer(async (req, res) => {
     // TED's "Build missing service pages" calls /api/services-remaining with the same webhook secret it
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
     // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status.
-    const tedServiceCall = ["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/queue"].includes(p) && !!process.env.WEBHOOK_SECRET
+    const tedServiceCall = ["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/ship", "/api/ted/queue"].includes(p) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
     if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo" && !tedServiceCall
       && (req.headers["x-admin-key"] || "") !== ADMIN) {
@@ -30449,7 +30556,7 @@ const server = http.createServer(async (req, res) => {
       const j = JOBS.get(id) || await HISTORY_DB.readJobRun(id);
       if (!j) return json(res, 404, { error: "job not found" });
       // A restyle only saves a preview; whether the beta site has it is its ship's status.
-      return json(res, 200, j.type === "restyle" ? { ...j, ship: shipOf(j) } : j);
+      return json(res, 200, j.type === "restyle" || j.type === "build-pages" ? { ...j, ship: shipOf(j) } : j);
     }
     // Import job history into the live server WITHOUT a redeploy or file access —
     // the deploy-safe way to restore /jobs on Render (disk is ephemeral). Accepts
@@ -30947,6 +31054,7 @@ const server = http.createServer(async (req, res) => {
       if (!want.length) return json(res, 409, { error: "nothing is missing — every page is on the beta site" });
       const job = designAgent().newBuildJob({ clientKey: key, betaUrl: scan.beta_url, repo: scan.repo || "",
         businessName: body.business || key, pages: want, requestedBy: req.headers["x-user-email"] || "" });
+      if (body.forTed === true) await prepareForShip(job, body.tedClientId);
       JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), pages: want });
     }
@@ -32586,6 +32694,7 @@ const server = http.createServer(async (req, res) => {
           mode === "exact" ? "Copy the mockup into the page (Claude)" : mode ? "Write the page in the mockup's layout (Claude)" : "Write the page (Claude)",
           section === "other" ? "Check the page" : "Check the page and add it to the menu", "Save the preview"];
         job.steps.forEach((st, i) => { if (labels[i]) st.label = labels[i]; });
+        await prepareForShip(job, b.tedClientId);
         JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
         return json(res, 202, { ok: true, jobId: job.draftId, slug: slugN, path: `/${slugN}/` });
       }
@@ -32602,7 +32711,7 @@ const server = http.createServer(async (req, res) => {
       const notes = String(b.notes || "").slice(0, 12000);
       try {
         const r = b.source === "live"
-          ? await localApi("/api/build-pages/next", { client: b.client, paths: [String(b.path)], count: 1, business: b.business || "",
+          ? await localApi("/api/build-pages/next", { client: b.client, paths: [String(b.path)], count: 1, business: b.business || "", forTed: true, tedClientId: b.tedClientId,
             ...(slug !== own ? { slugAs: { [String(b.path)]: slug } } : {}), ...(notes ? { notes } : {}) }, 60000)
           : await localApi("/api/services-remaining", { client: b.client, services: Array.isArray(b.services) ? b.services : undefined,
             only: [own], ...(slug !== own ? { slugAs: { [own]: slug } } : {}), ...(notes ? { pageNotes: { [own]: notes } } : {}) }, 60000);
@@ -32654,6 +32763,17 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { slug, valid: true, taken, similar });
     }
     // Where a build TED started stands: the job's steps and its outcome (webhook secret, like the call above).
+    // TED's "Ship" on a built page: push it (and its menu item) to the beta site. Webhook secret, like the calls above.
+    if (p === "/api/ted/build-page/ship" && req.method === "POST") {
+      const id = String((JSON.parse(await readBody(req) || "{}")).id || "");
+      const src = JOBS.get(id) || (await HISTORY_DB.readJobRun(id).catch(() => null));
+      if (!src || src.type !== "build-pages") return json(res, 404, { error: "no page build with that id" });
+      if (src.status !== "done" || !src.restyle) return json(res, 409, { error: "the page has no preview yet" });
+      if (!JOBS.has(src.draftId)) JOBS.set(src.draftId, src);
+      if (!src.repo || !(src.payload && src.payload.tedClientId)) await prepareForShip(src);
+      const ship = queueRestyleShip(src);
+      return json(res, 202, { ok: true, jobId: ship.draftId, slugs: ship.payload.slugs || [] });
+    }
     if (p === "/api/ted/build-page/status") {
       const id = u.searchParams.get("id") || "";
       const live = JOBS.get(id);
@@ -32666,7 +32786,10 @@ const server = http.createServer(async (req, res) => {
       const etaSeconds = took.length ? Math.round(took.reduce((a, x) => a + x, 0) / took.length) : (rec.type === "services" ? 420 : 900);
       return json(res, 200, { id, status: rec.status, currentStep: rec.currentStep ?? null, steps, error: rec.error || null,
         startedAt: rec.startedAt || null, finishedAt: rec.finishedAt || null, etaSeconds,
-        pages: (rec.newPageSlugs || []).map((x) => (typeof x === "string" ? x : x.slug)) });
+        pages: (rec.newPageSlugs || []).map((x) => (typeof x === "string" ? x : x.slug)),
+        previewUrl: rec.restyle && rec.restyle.previewUrl ? G99_TOOL_PUBLIC_URL + rec.restyle.previewUrl : null,
+        ship: rec.shipJobId ? { id: rec.shipJobId, status: (JOBS.get(rec.shipJobId) || {}).status || null, prUrl: rec.prUrl || null,
+          live: rec.deployConfirmed === true, error: rec.shipError || null } : null });
     }
     if (p === "/api/services-remaining") {
       const body0 = req.method === "POST" ? JSON.parse(await readBody(req) || "{}") : {};
@@ -33643,6 +33766,12 @@ const server = http.createServer(async (req, res) => {
           // whose front page was never set still shows the blog at "/" while our home page sits at /home/
           // (Embodied, 2026-10-19: show_on_front "posts", front_page_git_id null). Set it only then, never
           // over a front page someone already chose.
+          if (pagesOnly && Array.isArray(body.menuAdd) && body.menuAdd.length) try {
+            const mf = path.join(tmpG, "resources", "menus.json");
+            const r = require("./lib/gitops/menu-add").addMenuItems(JSON.parse(fs.readFileSync(mf, "utf8")), body.menuAdd);
+            if (r.changed) fs.writeFileSync(mf, JSON.stringify(r.doc, null, 4) + "\n");
+            console.log(`[gitops] ${repo}: menu  ${r.notes.join("; ")}`);
+          } catch (e) { console.warn("[gitops] menu item not added:", e.message); }
           if (pagesOnly) try {
             const sj = path.join(tmpG, "resources", "site.json");
             const site = JSON.parse(fs.readFileSync(sj, "utf8"));
