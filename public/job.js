@@ -717,10 +717,15 @@ function restyleArtifactCard(j) {
   const links = [];
   if (key && r.version) {
     const changed = (r.pages || []).filter((x) => x.ok && !x.unchanged && !x.brandGuide).length;
+    // A page build: the new page itself, not "36 pages restyled" (the pages whose menu gained the link do not ship).
+    const fresh = j.type === "build-pages" ? (r.pages || []).filter((x) => x.ok && !x.menu) : null;
+    const shipped = !!(j.ship && j.ship.status === "done" && j.deployConfirmed);
     links.push({
-      href: "/preview/" + encodeURIComponent(key) + "/v" + r.version + "/",
-      title: "Assembled preview — V" + r.version,
-      sub: `What this redesign made${changed ? ` · ${changed} page${changed === 1 ? "" : "s"} restyled` : ""} — not on the beta site until it is shipped`,
+      href: "/preview/" + encodeURIComponent(key) + "/v" + r.version + "/" + (fresh && fresh[0] ? fresh[0].slug : ""),
+      title: (fresh ? "Preview of the new page — V" : "Assembled preview — V") + r.version,
+      sub: fresh
+        ? `${fresh.map((x) => "/" + x.slug + "/").join(", ") || "the new page"} — ${shipped ? "shipped, live on the beta site" : "not on the beta site until it is shipped"}`
+        : `What this redesign made${changed ? ` · ${changed} page${changed === 1 ? "" : "s"} restyled` : ""} — not on the beta site until it is shipped`,
       primary: true,
     });
   } else if (j.status === "queued" || j.status === "running") {

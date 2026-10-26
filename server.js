@@ -10603,7 +10603,7 @@ async function finishPageShip(ship) {
     if (iShip >= 0) jobStep(src, iShip, "done", ship.prUrl ? `Merged and deployed: ${ship.prUrl}` : "No changes to push");
     if (iLive >= 0) jobStep(src, iLive, "running", "Opening the page on the beta site&");
     const live = await checkBuiltPagesLive(src).catch((e) => ({ ok: false, detail: String(e.message || e) }));
-    if (iLive >= 0) jobStep(src, iLive, live.ok ? "done" : "error", live.detail);
+    if (iLive >= 0) jobStep(src, iLive, live.ok ? "done" : "error", live.detail + (ship.menuNotes && ship.menuNotes.length ? `; ${ship.menuNotes.join("; ")}` : ""));
     src.deployConfirmed = live.ok;
     src.shipError = live.ok ? null : `Shipped, but not live on the beta site: ${live.detail}`;
   }
@@ -10650,7 +10650,7 @@ function queueRestyleShip(src, { slugs, overwriteRevised = false } = {}) {
 
 /** A restyle's ship, for its job page: the job TED or the Studio queued, newest first. */
 function shipOf(restyle) {
-  if (!restyle || restyle.type !== "restyle") return null;
+  if (!restyle || (restyle.type !== "restyle" && restyle.type !== "build-pages")) return null;
   const ship = (restyle.shipJobId && JOBS.get(restyle.shipJobId))
     || [...JOBS.values()].filter((j) => j.type === "restyle-ship" && j.payload && j.payload.restyleJobId === restyle.draftId)
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
@@ -11100,6 +11100,7 @@ async function runRestyleShip(job) {
       format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo, menuAdd: P.menuAdd,
     }, 15 * 60 * 1000);
     const kept = keptRevisedNote(job, push);
+    if (Array.isArray(push.menuNotes) && push.menuNotes.length) job.menuNotes = push.menuNotes;
     if (push.siteStandard) {
       job.siteStandard = { ...(job.siteStandard || {}), shipped: push.siteStandard.notes };
       if (push.siteStandard.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...push.siteStandard.warnings.map((w) => `Build check: ${w}`)];
@@ -33766,12 +33767,14 @@ const server = http.createServer(async (req, res) => {
           // whose front page was never set still shows the blog at "/" while our home page sits at /home/
           // (Embodied, 2026-10-19: show_on_front "posts", front_page_git_id null). Set it only then, never
           // over a front page someone already chose.
+          let menuNotesG = [];
           if (pagesOnly && Array.isArray(body.menuAdd) && body.menuAdd.length) try {
             const mf = path.join(tmpG, "resources", "menus.json");
             const r = require("./lib/gitops/menu-add").addMenuItems(JSON.parse(fs.readFileSync(mf, "utf8")), body.menuAdd);
             if (r.changed) fs.writeFileSync(mf, JSON.stringify(r.doc, null, 4) + "\n");
-            console.log(`[gitops] ${repo}: menu  ${r.notes.join("; ")}`);
-          } catch (e) { console.warn("[gitops] menu item not added:", e.message); }
+            menuNotesG = r.notes;
+            console.log(`[gitops] ${repo}: menu: ${r.notes.join("; ")}`);
+          } catch (e) { menuNotesG = [`not added to the menu: ${e.message}`]; console.warn("[gitops] menu item not added:", e.message); }
           if (pagesOnly) try {
             const sj = path.join(tmpG, "resources", "site.json");
             const site = JSON.parse(fs.readFileSync(sj, "utf8"));
@@ -33864,7 +33867,7 @@ const server = http.createServer(async (req, res) => {
           const prUrlG = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
-          return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size, siteStandard: siteStandardG, deadLinks: deadG.removed,
+          return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size, siteStandard: siteStandardG, deadLinks: deadG.removed, menuNotes: typeof menuNotesG === "undefined" ? [] : menuNotesG,
             siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
