@@ -40,7 +40,7 @@ t("gh's error text is not mistaken for an answer", () => {
 });
 t("the undo route asks gh for the field gh has", () => {
   const src = fs.readFileSync(require.resolve("./server.js"), "utf8");
-  const call = src.match(/gh pr view \$\{d\.pr\} --repo \$\{d\.repo\} --json ([a-zA-Z,]+)/);
+  const call = src.match(/"gh", "pr", "view", String\(d\.pr\), "--repo", d\.repo, "--json", "([a-zA-Z,]+)"/);
   assert.ok(call, "undo lookup not found");
   assert.ok(call[1].split(",").includes("mergeCommit"), `asks for ${call[1]}`);
   assert.ok(!call[1].split(",").includes("mergeCommitSha"), "mergeCommitSha is not a gh field");

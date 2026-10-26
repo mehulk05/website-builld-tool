@@ -7,7 +7,7 @@ const assert = require("assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { execSync } = require("child_process");
+const { execSync, execFileSync } = require("child_process");
 
 let pass = 0, fail = 0;
 const tests = [];
@@ -19,7 +19,9 @@ const body = src.match(/async function undoDraftCreatedPages\([\s\S]*?\n}\r?\n/)
 const undoDraftCreatedPages = new Function("fs", "path", `return (${body});`)(fs, path);
 
 const run = async (cmd, cwd) => {
-  try { return { code: 0, stdout: execSync(cmd, { cwd, stdio: ["ignore", "pipe", "pipe"] }).toString() }; }
+  // The server passes an argument list for git (no shell); a string still goes through the shell.
+  const opts = { cwd, stdio: ["ignore", "pipe", "pipe"] };
+  try { return { code: 0, stdout: (Array.isArray(cmd) ? execFileSync(cmd[0], cmd.slice(1), opts) : execSync(cmd, opts)).toString() }; }
   catch (e) { return { code: e.status || 1, stdout: String(e.stdout || ""), stderr: String(e.stderr || "") }; }
 };
 const git = (cwd, cmd) => execSync(`git -c user.name=t -c user.email=t@t -c core.autocrlf=false ${cmd}`, { cwd, stdio: "pipe" }).toString().trim();

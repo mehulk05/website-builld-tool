@@ -6,7 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");   // GitHub App JWT signing
-const { exec, spawn } = require("child_process");
+const { exec, execFile, spawn } = require("child_process");
 const shellQuote = require("./lib/shell-quote");
 const { URL } = require("url");
 const zlib = require("zlib");
@@ -305,7 +305,7 @@ const DEPLOY_BRANCH_CACHE = new Map();
 async function resolveDeployBranch(repo) {
   const hit = DEPLOY_BRANCH_CACHE.get(repo);
   if (hit && Date.now() - hit.at < 5 * 60e3) return hit.branch;
-  const r = await sh(`git ls-remote --heads "${await ghCloneUrl(repo)}" beta`);
+  const r = await sh(["git", "ls-remote", "--heads", await ghCloneUrl(repo), "beta"]);
   if (r.code) throw new Error(`could not read ${repo}'s branches to pick the deploy branch: ${String(r.stderr || "").replace(/x-access-token:[^@]+@/g, "").slice(-160)}`);
   const branch = /\trefs\/heads\/beta\s*$/m.test(r.stdout) ? "beta" : "main";
   DEPLOY_BRANCH_CACHE.set(repo, { branch, at: Date.now() });
@@ -314,16 +314,16 @@ async function resolveDeployBranch(repo) {
 // The clone every revision job starts from, on the deploy branch. Shallow by
 // default; a restore passes depth 0 because it needs the history its sha is in.
 async function cloneDeployBranch(repo, dir, branch, { depth = 1, retry = sh } = {}) {
-  const d = depth ? ` --depth ${depth}` : "";
-  let r = await retry(`gh repo clone ${repo} "${dir}" --${d} --branch ${branch}`);
+  const d = depth ? ["--depth", String(depth)] : [];
+  let r = await retry(["gh", "repo", "clone", repo, dir, "--", ...d, "--branch", branch]);
   const cloneUrl = await ghCloneUrl(repo);
-  if (r.code) r = await retry(`git clone${d} --branch ${branch} "${cloneUrl}" "${dir}"`);
+  if (r.code) r = await retry(["git", "clone", ...d, "--branch", branch, cloneUrl, dir]);
   if (r.code) throw new Error(`clone of ${branch} failed: ` + r.stderr.slice(-200));
-  if (/x-access-token:/.test(cloneUrl)) await sh(`git remote set-url origin "${cloneUrl}"`, dir);
+  if (/x-access-token:/.test(cloneUrl)) await sh(["git", "remote", "set-url", "origin", cloneUrl], dir);
 }
 // The commit a merged pull request landed as — the one the site is asked about.
 async function prMergeSha(prUrl) {
-  const r = await sh(`gh pr view "${prUrl}" --json mergeCommit -q .mergeCommit.oid`);
+  const r = await sh(["gh", "pr", "view", prUrl, "--json", "mergeCommit", "-q", ".mergeCommit.oid"]);
   return String(r.stdout || "").trim();
 }
 
@@ -331,22 +331,34 @@ async function prMergeSha(prUrl) {
 // 15 Oct 2026 the queue starts several jobs in the same tick (lib/job-scheduler.js), and two runs
 // in the same millisecond would clone into one folder; a few random bytes keep each run its own.
 const uniqueStamp = () => Date.now() + "-" + crypto.randomBytes(3).toString("hex");
-// Run a shell command. `gh` reads GH_TOKEN from the environment; when the App is in use its
-// installation token is injected here so every gh call is authenticated as the App.
+// Run a program. `cmd` is either a fixed command string, run through the shell (only for commands
+// with nothing from a request, a plan or a client's answers in them), or an argument list, run with
+// no shell at all: every element reaches the program as exactly one argument, so the values in it
+// cannot become shell syntax. Anything dynamic goes in the list form. `gh` reads GH_TOKEN from the
+// environment; when the App is in use its installation token is injected here.
 function sh(cmd, cwd) {
+  const argv = Array.isArray(cmd) ? cmd.map((a) => String(a)) : null;
   return new Promise((resolve) => {
-    const go = (token) => exec(cmd, {
-      cwd, maxBuffer: 1e8, windowsHide: true,
-      env: token ? { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token } : process.env,
-    }, (e, stdout, stderr) => resolve({ code: e ? (e.code || 1) : 0, stdout: stdout || "", stderr: stderr || "" }));
+    const go = (token) => {
+      const opts = {
+        cwd, maxBuffer: 1e8, windowsHide: true,
+        env: token ? { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token } : process.env,
+      };
+      const done = (e, stdout, stderr) => resolve({ code: e ? (e.code || 1) : 0, stdout: stdout || "", stderr: stderr || "" });
+      if (argv) execFile(argv[0], argv.slice(1), opts, done);
+      else exec(cmd, opts, done);
+    };
+    const head = argv ? argv.slice(0, 3).join(" ") : cmd;
     // Only gh needs the injected token; plain shell commands skip the lookup entirely.
-    if (!GH_APP_CONFIGURED || !/^\s*gh\b/.test(cmd)) return go(process.env.GH_TOKEN || "");
+    if (!GH_APP_CONFIGURED || !/^\s*gh\b/.test(head)) return go(process.env.GH_TOKEN || "");
     // CI status reads need checks+statuses, which the App may not have yet, while push/PR/merge
     // need pull_requests, which it may. Pick the token per command rather than per process.
-    const purpose = /\bpr\s+checks\b|check-runs|commits\/[^\s"]*\/status/.test(cmd) ? "checks" : "write";
+    const purpose = /\bpr\s+checks\b|check-runs|commits\/[^\s"]*\/status/.test(head) ? "checks" : "write";
     ghToken(purpose).then(go).catch(() => go(process.env.GH_TOKEN || ""));
   });
 }
+// git with the bot's identity, for a commit.
+const BOT_GIT = ["git", "-c", "user.email=tools@growth99.com", "-c", "user.name=Growth99 Bot"];
 
 const GEN = path.join(DIR, "generated");
 const PORT = process.env.PORT || 8793;
@@ -4454,7 +4466,7 @@ const WORKFLOW_CACHE = new Map();   // repo -> boolean
 // bad guess costs time and merging on one costs a site.
 async function repoHasWorkflows(repo) {
   if (WORKFLOW_CACHE.has(repo)) return WORKFLOW_CACHE.get(repo);
-  const r = await sh(`gh api repos/${repo}/contents/.github/workflows --jq ".[].path"`);
+  const r = await sh(["gh", "api", `repos/${repo}/contents/.github/workflows`, "--jq", ".[].path"]);
   if (r.code) {
     const has = !/not found|404/i.test((r.stderr || "") + (r.stdout || ""));
     WORKFLOW_CACHE.set(repo, has);
@@ -4464,7 +4476,7 @@ async function repoHasWorkflows(repo) {
   if (!files.length) { WORKFLOW_CACHE.set(repo, false); return false; }
   let gated = false;
   for (const f of files) {
-    const c = await sh(`gh api "repos/${repo}/contents/${f}" --jq ".content" -H "Accept: application/vnd.github+json"`);
+    const c = await sh(["gh", "api", `repos/${repo}/contents/${f}`, "--jq", ".content", "-H", "Accept: application/vnd.github+json"]);
     // Unreadable file: assume it gates, and stop looking.
     if (c.code) { gated = true; break; }
     let text = "";
@@ -4546,7 +4558,7 @@ function selectPrChecks(rows, requireAllChecks = false) {
 // same [name, status, "", url] row shape selectPrChecks() expects, so nothing downstream
 // has to change.
 async function fetchCheckRows(repo, prNum) {
-  const pv = await sh(`gh pr view ${prNum} --repo ${repo} --json headRefOid,state,mergedAt`);
+  const pv = await sh(["gh", "pr", "view", String(prNum), "--repo", repo, "--json", "headRefOid,state,mergedAt"]);
   let sha = "", prState = "", merged = false;
   try {
     const v = JSON.parse(pv.stdout || "{}");
@@ -4554,8 +4566,8 @@ async function fetchCheckRows(repo, prNum) {
   } catch (e) { /* leave unknown — the watcher just keeps waiting */ }
   if (!sha) return { rows: [], prState, merged };
   const [runsR, statusR] = await Promise.all([
-    sh(`gh api repos/${repo}/commits/${sha}/check-runs`),
-    sh(`gh api repos/${repo}/commits/${sha}/status`),
+    sh(["gh", "api", `repos/${repo}/commits/${sha}/check-runs`]),
+    sh(["gh", "api", `repos/${repo}/commits/${sha}/status`]),
   ]);
   const rows = [];
   try {
@@ -4600,9 +4612,9 @@ async function detectActiveTheme(url) {
   } catch (e) { return null; }
 }
 async function syncSiteRegistry() {
-  const themes = await sh(`gh api "repos/${WP_REPO}/contents/web/app/themes?ref=main" --jq ".[]|select(.type==\\"dir\\")|.name"`);
+  const themes = await sh(["gh", "api", `repos/${WP_REPO}/contents/web/app/themes?ref=main`, "--jq", '.[]|select(.type=="dir")|.name']);
   const slugs = (themes.stdout || "").split("\n").map(s => s.trim()).filter(s => s.startsWith("g99-"));
-  const prsRaw = await sh(`gh pr list --repo ${WP_REPO} --state merged --limit 80 --json number,title,headRefName,mergedAt,url`);
+  const prsRaw = await sh(["gh", "pr", "list", "--repo", WP_REPO, "--state", "merged", "--limit", "80", "--json", "number,title,headRefName,mergedAt,url"]);
   let prs = []; try { prs = JSON.parse(prsRaw.stdout || "[]"); } catch (e) { prs = []; }
   const byId = {}; (readRegistry().sites || []).forEach(s => { byId[s.siteId] = s; });
   const sites = slugs.map(slug => {
@@ -4737,7 +4749,7 @@ async function findWebsite(siteId) {
 // Real theme dirs in a repo (no clone — one contents API call). Excludes the
 // .gitkeep placeholder and any dotfiles; accepts any theme name, not just g99-*.
 async function listRepoThemes(repo, ref = "main") {
-  const r = await sh(`gh api "repos/${repo}/contents/web/app/themes?ref=${ref}" --jq ".[]|select(.type==\\"dir\\")|.name"`);
+  const r = await sh(["gh", "api", `repos/${repo}/contents/web/app/themes?ref=${ref}`, "--jq", '.[]|select(.type=="dir")|.name']);
   // gh writes its error body to stdout, not stderr, so a repository that does
   // not exist comes back as the single line {"message":"Not Found",...}. Read
   // without this check it is one plausible-looking theme name, and the caller
@@ -4763,7 +4775,7 @@ async function listRepoThemes(repo, ref = "main") {
 // caller has no safe default; a caller that does have one says so with .catch().
 async function repoFileExists(repo, filePath, ref = "main") {
   if (!repo) return null;
-  const r = await sh(`gh api "repos/${repo}/contents/${filePath}?ref=${ref}" --jq ".name"`);
+  const r = await sh(["gh", "api", `repos/${repo}/contents/${filePath}?ref=${ref}`, "--jq", ".name"]);
   if (r.code === 0) return true;
   const out = String(r.stdout || "") + String(r.stderr || "");
   if (/Not Found/i.test(out)) return false;
@@ -5048,7 +5060,7 @@ async function matchSiteAI(text, sites) {
 // WP_REPO instead, so a site living in a different repo could have its diff read
 // — or, far worse, a same-numbered PR merged — in the wrong repository.
 function repoFromPrUrl(prUrl) {
-  const m = String(prUrl || "").match(/github\.com\/([^\/]+\/[^\/]+)\/pull\//);
+  const m = String(prUrl || "").match(/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\//);
   return m ? m[1] : WP_REPO;
 }
 // Merged / closed / open, straight from GitHub — the source of truth for
@@ -5059,7 +5071,7 @@ async function prLiveState(prUrl) {
   // No --jq here: its \(…) interpolation needs quoting that cmd.exe eats,
   // which silently returned an empty state. Parsing the JSON in Node is
   // shell-independent.
-  const r = await sh(`gh pr view ${num} --repo ${repoFromPrUrl(prUrl)} --json state,mergedAt`);
+  const r = await sh(["gh", "pr", "view", String(num), "--repo", repoFromPrUrl(prUrl), "--json", "state,mergedAt"]);
   let d = {}; try { d = JSON.parse(r.stdout || "{}"); } catch (e) { return {}; }
   return { state: String(d.state || "").toUpperCase(), mergedAt: d.mergedAt || null };
 }
@@ -9747,7 +9759,7 @@ async function runPrSmoke(mode, repoIn, baseIn) {
     const pushWho = mode === "pat" ? "PAT" : (appTok ? "GitHub App" : "PAT");
     if (!pushTok) throw new Error("no credentials — set GH_TOKEN or the GH_APP_* vars in .env");
 
-    let r = await sh(`git clone --depth 1 --branch ${base} "https://x-access-token:${pushTok}@github.com/${repo}.git" "${tmp}"`);
+    let r = await sh(["git", "clone", "--depth", "1", "--branch", base, `https://x-access-token:${pushTok}@github.com/${repo}.git`, tmp]);
     if (r.code) throw new Error("clone failed: " + (r.stderr || r.stdout).slice(-220));
     step(`Clone ${repo}`, true, `branch ${base}, authenticated as ${pushWho}`);
 
@@ -9760,11 +9772,11 @@ async function runPrSmoke(mode, repoIn, baseIn) {
     fs.writeFileSync(abs, `${prev}- ${stamp} — smoke test via ${pushWho}\n`);
     step("Write a small change", true, SMOKE_FILE);
 
-    await sh(`git checkout -b "${branch}"`, tmp);
-    await sh(`git add -A "${SMOKE_FILE}"`, tmp);
-    r = await sh(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "Smoke test: verify ${pushWho} can push"`, tmp);
+    await sh(["git", "checkout", "-b", branch], tmp);
+    await sh(["git", "add", "-A", SMOKE_FILE], tmp);
+    r = await sh([...BOT_GIT, "commit", "-m", `Smoke test: verify ${pushWho} can push`], tmp);
     if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-220));
-    r = await sh(`git push -u origin "${branch}"`, tmp);
+    r = await sh(["git", "push", "-u", "origin", branch], tmp);
     if (r.code) throw new Error(`push failed as ${pushWho}: ` + r.stderr.slice(-240));
     step("Push branch", true, `${branch} — pushed as ${pushWho}`);
 
@@ -11334,7 +11346,7 @@ async function runBlogMigrateJob(job) {
       for (const r of rows.filter((x) => !x.ok)) fs.rmSync(path.join(repoDir, "resources", "posts", r.slug), { recursive: true, force: true });
       const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await sh(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
       const branch = `g99/blog-${Date.now()}`;
-      let r = await sh(`git checkout -b "${branch}"`, repoDir);
+      let r = await sh(["git", "checkout", "-b", branch], repoDir);
       // The page the posts are listed on (the old site's own blog address), and a link to it in every page's header.
       // Elementor Pro or not, posts and the blog page carry the site's header/footer inside their own Elementor
       // document (lib/blog/chrome.js): GitOps cannot put a site-wide header on them without Pro's Theme Builder,
@@ -11350,7 +11362,7 @@ async function runBlogMigrateJob(job) {
         // A page the agent left as invalid JSON goes back as it was: no Blog link beats a page that fails to import.
         for (const d of navMissing) {
           const rel = `resources/pages/${d}/elementor.json`;
-          try { JSON.parse(fs.readFileSync(path.join(repoDir, rel), "utf8")); } catch (e) { await sh(`git checkout -- "${rel}"`, repoDir); }
+          try { JSON.parse(fs.readFileSync(path.join(repoDir, rel), "utf8")); } catch (e) { await sh(["git", "checkout", "--", rel], repoDir); }
         }
         navMissing = BLOG.pagesWithoutLink(repoDir, index.path);
       }
@@ -11375,15 +11387,15 @@ async function runBlogMigrateJob(job) {
         : `${wrap.wrapped} post(s)${wrap.index ? ` and ${index.path}` : ""} in the site's header/footer (Elementor Pro ${pro === null ? "unknown" : "off"})`
           + (wrap.reverted.length ? ` · left on the theme: ${wrap.reverted.join(", ")}` : ""));
       for (const p of ["resources/posts", "resources/media", "resources/pages", "resources/templates", "resources/site.json"]) {
-        if (fs.existsSync(path.join(repoDir, p))) await sh(`git add -A "${p}"`, repoDir);
+        if (fs.existsSync(path.join(repoDir, p))) await sh(["git", "add", "-A", p], repoDir);
       }
       const staged = (await sh(`git diff --cached --name-only`, repoDir)).stdout.trim();
       if (!staged) { jobStep(job, 3, "done", "Every post is already on the beta site as it is — nothing to push"); job.status = "done"; }
       else {
         const title = `Blog: ${ok.length} post(s) from ${P.liveOrigin.replace(/^https?:\/\//, "")} for ${job.businessName}`;
-        r = await sh(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${title.replace(/"/g, "'")}"`, repoDir);
+        r = await sh([...BOT_GIT, "commit", "-m", title.replace(/"/g, "'")], repoDir);
         if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-160));
-        r = await runRetry(`git push -u origin "${branch}"`, repoDir);
+        r = await runRetry(["git", "push", "-u", "origin", branch], repoDir);
         if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
         const bodyFile = path.join(work, "pr-body.md");
         fs.writeFileSync(bodyFile, `Blog posts copied from ${P.liveOrigin} by the build tool (job ${job.draftId}).\n\n`
@@ -11391,7 +11403,7 @@ async function runBlogMigrateJob(job) {
           + (index.path ? `Blog page: ${index.path}${index.created ? " (new)" : ""}`
             + (navMissing.length ? ` · no header link on: ${navMissing.join(", ")}` : " · linked from the header") + "\n\n" : "")
           + ok.map((x) => `- ${x.title || x.slug} — ${x.words} words`).join("\n"));
-        r = await runRetry(`gh pr create --repo ${P.repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, repoDir);
+        r = await runRetry(["gh", "pr", "create", "--repo", P.repo, "--base", base, "--head", branch, "--title", title.replace(/"/g, "'"), "--body-file", bodyFile], repoDir);
         job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
         if (!job.prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
         jobStep(job, 3, "running", `Merging ${job.prUrl}…`);
@@ -11648,15 +11660,15 @@ async function runProductMigrateJob(job) {
       job.products = { ...prev.products, dryRun: false };
       const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await sh(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
       const branch = `g99/products-${Date.now()}`;
-      let r = await sh(`git checkout -b "${branch}"`, repoDir);
+      let r = await sh(["git", "checkout", "-b", branch], repoDir);
       for (const p of ["resources/products", "resources/media", "resources/product-attributes.json", path.posix.dirname(SHOP.SHOP_SNIPPET_PATH),
         ...(job.storeOpened ? ["resources/plugin-settings.json"] : []), ...(menuChanged ? ["resources/menus.json"] : [])]) {
-        if (fs.existsSync(path.join(repoDir, p))) await sh(`git add -A "${p}"`, repoDir);
+        if (fs.existsSync(path.join(repoDir, p))) await sh(["git", "add", "-A", p], repoDir);
       }
       const staged = (await sh(`git diff --cached --name-only`, repoDir)).stdout.trim();
       // The hard stop: a product push changes products, their media and the few shared bits above — nothing
       // else of the site. Checked on what git actually staged, before anything is committed or pushed.
-      const atHead = (rel) => sh(`git show "HEAD:${rel}"`, repoDir).then((x) => { try { return x.code ? null : JSON.parse(x.stdout); } catch (e) { return null; } });
+      const atHead = (rel) => sh(["git", "show", `HEAD:${rel}`], repoDir).then((x) => { try { return x.code ? null : JSON.parse(x.stdout); } catch (e) { return null; } });
       const readNow = (rel) => { try { return JSON.parse(fs.readFileSync(path.join(repoDir, rel), "utf8")); } catch (e) { return null; } };
       const refused = SHOP.pushGuard({ staged: staged ? staged.split(/\r?\n/) : [],
         settingsBefore: await atHead("resources/plugin-settings.json"), settingsAfter: readNow("resources/plugin-settings.json"),
@@ -11665,16 +11677,16 @@ async function runProductMigrateJob(job) {
       if (!staged) { jobStep(job, 4, "done", "Every product is already on the beta site as it is — nothing to push"); job.status = "done"; }
       else {
         const title = `Products: ${prev.products.converted} from ${P.liveUrl.replace(/^https?:\/\//, "").replace(/\/+$/, "")} for ${job.businessName}`;
-        r = await sh(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${title.replace(/"/g, "'")}"`, repoDir);
+        r = await sh([...BOT_GIT, "commit", "-m", title.replace(/"/g, "'")], repoDir);
         if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-160));
-        r = await runRetry(`git push -u origin "${branch}"`, repoDir);
+        r = await runRetry(["git", "push", "-u", "origin", branch], repoDir);
         if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
         const bodyFile = path.join(work, "pr-body.md");
         fs.writeFileSync(bodyFile, `WooCommerce products copied from ${P.liveUrl} by the build tool (job ${job.draftId}).\n\n`
           + `Needs WooCommerce active on the beta site; without it g99-control skips every product.\n\n`
           + (shopNotes.length ? `Shop: ${shopNotes.join(" · ")}\n\n` : "")
           + prev.products.rows.filter((x) => x.ok).map((x) => `- ${x.name} — ${x.price || "no price"}${(x.warnings || []).length ? ` (${x.warnings.join("; ")})` : ""}`).join("\n"));
-        r = await runRetry(`gh pr create --repo ${P.repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, repoDir);
+        r = await runRetry(["gh", "pr", "create", "--repo", P.repo, "--base", base, "--head", branch, "--title", title.replace(/"/g, "'"), "--body-file", bodyFile], repoDir);
         job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
         if (!job.prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
         jobStep(job, 4, "running", `Merging ${job.prUrl}…`);
@@ -12125,12 +12137,14 @@ async function runEnhancementJob(job) {
       // on main" can be an older, already-green deploy and reports a false success.
       jobStep(job, 6, "running", "Waiting for the WordPress deployment on main");
       let mergeSha = "";
-      try { mergeSha = (await sh(`gh api repos/${job.repo}/commits/main --jq .sha`)).stdout.trim(); } catch (e) { /* fall back to latest */ }
+      try { mergeSha = (await sh(["gh", "api", `repos/${job.repo}/commits/main`, "--jq", ".sha"])).stdout.trim(); } catch (e) { /* fall back to latest */ }
       let deployOk = false, lastState = "";
       for (let i = 0; i < 90; i++) {                       // ~15 min
         const r = mergeSha
-          ? await sh(`gh run list --repo ${job.repo} --branch main --workflow wordpress-deployment.yml --limit 5 --json status,conclusion,headSha --jq "[.[] | select(.headSha==\\"${mergeSha}\\")][0] | if . then .status + \\":\\" + (.conclusion // \\"\\") else \\"\\" end"`)
-          : await sh(`gh run list --repo ${job.repo} --branch main --workflow wordpress-deployment.yml --limit 1 --json status,conclusion --jq ".[0] | .status + \\":\\" + (.conclusion // \\"\\")"`);
+          ? await sh(["gh", "run", "list", "--repo", job.repo, "--branch", "main", "--workflow", "wordpress-deployment.yml", "--limit", "5", "--json", "status,conclusion,headSha",
+            "--jq", `[.[] | select(.headSha=="${mergeSha}")][0] | if . then .status + ":" + (.conclusion // "") else "" end`])
+          : await sh(["gh", "run", "list", "--repo", job.repo, "--branch", "main", "--workflow", "wordpress-deployment.yml", "--limit", "1", "--json", "status,conclusion",
+            "--jq", '.[0] | .status + ":" + (.conclusion // "")']);
         lastState = (r.stdout || "").trim();
         if (/completed:success/.test(lastState)) { deployOk = true; break; }
         if (/completed:(failure|cancelled|timed_out)/.test(lastState)) break;
@@ -14303,7 +14317,7 @@ async function postPrComment(job) {
   ].join("\n");
   const tmpFile = path.join(os.tmpdir(), `prc-${uniqueStamp()}.md`);
   fs.writeFileSync(tmpFile, body);
-  const r = await sh(`gh pr comment ${prNum} --repo ${job.repo || WP_REPO} --body-file "${tmpFile}"`);
+  const r = await sh(["gh", "pr", "comment", String(prNum), "--repo", job.repo || WP_REPO, "--body-file", tmpFile]);
   fs.rmSync(tmpFile, { force: true });
   if (r.code) console.warn("PR comment failed:", (r.stderr || "").slice(-200));
 }
@@ -16013,7 +16027,7 @@ async function runEditJob(job) {
         let before = null;
         // sh() never throws: a file new in this change has no HEAD version, and
         // reading its failed `git show` as "" would restore it as an empty file.
-        const shown = await run(`git show "HEAD:${file}"`, tmp);
+        const shown = await run(["git", "show", `HEAD:${file}`], tmp);
         if (shown.code === 0) before = shown.stdout;
         const after = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : null;
         const problems = GATE.validateFile(file, before, after, {
@@ -16021,7 +16035,7 @@ async function runEditJob(job) {
         if (!problems.length) continue;
         // Back through git, so the file keeps the line endings this checkout uses.
         if (before === null) fs.rmSync(abs, { force: true });
-        else await run(`git checkout HEAD -- "${file}"`, tmp);
+        else await run(["git", "checkout", "HEAD", "--", file], tmp);
         job.gateRefused = (job.gateRefused || []).concat({ file, problems });
         console.warn(`edit job ${job.draftId}: the safety check undid ${file} —`, problems[0]);
         for (const it of gateOwners.get(file) || []) {
@@ -16059,15 +16073,15 @@ async function runEditJob(job) {
     //     machine yet. Staging first is what puts newly created files into the
     //     diff; the push step below stages the same paths again and commits.
     jobStep(job, 3, "running", "Checking the work…");
-    const paths = `"${P.themePath}"${P.muPath ? ` "${P.muPath}"` : ""}`;
+    const paths = [P.themePath, ...(P.muPath ? [P.muPath] : [])];
     const stagedDiff = async () => {
       // A local rehearsal must not touch the index of somebody's working
       // checkout, so it reads the unstaged diff instead. Same evidence for the
       // verifier; the only thing it cannot show is a brand-new untracked file,
       // which a GitOps edit never produces.
-      if (localRepo) return (await run(`git --no-pager diff --unified=1 -- ${paths}`, tmp)).stdout || "";
-      await run(`git add -A -- ${paths}`, tmp);
-      return (await run(`git --no-pager diff --cached --unified=1 -- ${paths}`, tmp)).stdout || "";
+      if (localRepo) return (await run(["git", "--no-pager", "diff", "--unified=1", "--", ...paths], tmp)).stdout || "";
+      await run(["git", "add", "-A", "--", ...paths], tmp);
+      return (await run(["git", "--no-pager", "diff", "--cached", "--unified=1", "--", ...paths], tmp)).stdout || "";
     };
     let check = null;
     // Nothing for a model to confirm when a model did nothing. Every item was an
@@ -16195,11 +16209,11 @@ async function runEditJob(job) {
     jobStep(job, 4, "running", "Pushing + opening PR…");
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
     const branch = `g99/edit-${P.themeSlug.replace(/^g99-/, "")}-${stamp}`;
-    await run(`git checkout -b "${branch}"`, tmp);
-    await run(`git add -A "${P.themePath}" ${P.muPath ? `"${P.muPath}"` : ""}`, tmp);
-    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m ${shellQuote(`Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`)}`, tmp);
+    await run(["git", "checkout", "-b", branch], tmp);
+    await run(["git", "add", "-A", "--", ...paths], tmp);
+    r = await run([...BOT_GIT, "commit", "-m", `Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`], tmp);
     if (r.code) throw new Error("commit failed (no changes?): " + (r.stderr || r.stdout).slice(-160));
-    r = await runRetry(`git push -u origin "${branch}"`, tmp);
+    r = await runRetry(["git", "push", "-u", "origin", branch], tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
     // Whoever opens this on GitHub sees the same verdict the Studio job page
     // shows, so the PR is readable without going back to the tool.
@@ -16208,7 +16222,7 @@ async function runEditJob(job) {
         + check.results.map((r2) => `\\n- ${r2.done === true ? "[x]" : "[ ] awaiting live verification —"} ${String(r2.what).replace(/"/g, "'").slice(0, 120)}`).join("")
       : "";
     const prBody = `Automated edit for **${P.businessName}**.\\n\\n**Request:** ${P.prompt.replace(/"/g, "'").slice(0, 300)}\\n\\n**Plan:** ${(plan.summary || "").replace(/"/g, "'")}\\n\\nFiles: ${plan.files.map(f => `${f.op} ${f.path}`).join(", ")}${checkLine}`;
-    r = await runRetry(`gh pr create --repo ${shellQuote(repo)} --base ${shellQuote(base)} --head ${shellQuote(branch)} --title ${shellQuote(`Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`)} --body ${shellQuote(prBody)}`, tmp);
+    r = await runRetry(["gh", "pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", `Edit ${P.businessName}: ${(plan.summary || "AI change").slice(0, 60)}`, "--body", prBody], tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -16366,19 +16380,19 @@ function undoConflictMessage({ files = [], later = [], src = "edit" } = {}) {
 // /membership-plans/ stayed live after "Change undone", 2026-10-12). So the
 // page comes back as a draft instead: the deployer then takes it off the site.
 async function undoDraftCreatedPages(tmp, full, themePath, run) {
-  const added = (await run(`git diff --name-only --diff-filter=A ${full}~1 ${full}`, tmp)).stdout
+  const added = (await run(["git", "diff", "--name-only", "--diff-filter=A", `${full}~1`, full], tmp)).stdout
     .split("\n").map((l) => l.trim()).filter((f) => new RegExp(`^${themePath}/pages/[^/]+/resource\\.json$`).test(f));
   const drafted = [];
   for (const res of added) {
     const dir = path.posix.dirname(res);
-    const back = await run(`git checkout ${full} -- "${dir}"`, tmp);
+    const back = await run(["git", "checkout", full, "--", dir], tmp);
     if (back.code) continue;
     const abs = path.join(tmp, res);
     try {
       const j = JSON.parse(fs.readFileSync(abs, "utf8"));
       j.status = "draft";
       fs.writeFileSync(abs, JSON.stringify(j, null, 4) + "\n");
-      await run(`git add -- "${dir}"`, tmp);
+      await run(["git", "add", "--", dir], tmp);
       drafted.push({ dir, title: String(j.title || path.posix.basename(dir)), path: `/${path.posix.basename(dir)}/` });
     } catch (e) { /* unreadable: left deleted, as git reverted it */ }
   }
@@ -16390,10 +16404,10 @@ async function undoDraftCreatedPages(tmp, full, themePath, run) {
 // undo restores), theirs = the file now. Every clashing file must be JSON and
 // merge cleanly, or nothing is resolved and the caller refuses as before.
 async function undoByJsonMerge(tmp, full, run) {
-  const clashed = (await run("git diff --name-only --diff-filter=U", tmp)).stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  const clashed = (await run(["git", "diff", "--name-only", "--diff-filter=U"], tmp)).stdout.split("\n").map((l) => l.trim()).filter(Boolean);
   if (!clashed.length || !clashed.every((file) => /\.json$/i.test(file))) return { ok: false, conflicts: [] };
   const show = async (rev, file) => {
-    const x = await run(`git show "${rev}:${file}"`, tmp);
+    const x = await run(["git", "show", `${rev}:${file}`], tmp);
     if (x.code) return undefined;
     try { return JSON.parse(x.stdout); } catch (e) { return null; }
   };
@@ -16410,9 +16424,9 @@ async function undoByJsonMerge(tmp, full, run) {
   for (const { file, merged } of results) {
     // Written in the file's own format (indent, escaping, line endings), read
     // off the current version, so the undo's diff is only the undo.
-    await run(`git checkout HEAD -- "${file}"`, tmp);
+    await run(["git", "checkout", "HEAD", "--", file], tmp);
     GJ.writeJson(path.join(tmp, file), merged);
-    await run(`git add -- "${file}"`, tmp);
+    await run(["git", "add", "--", file], tmp);
   }
   return { ok: true, files: results.map((x) => x.file), conflicts: [] };
 }
@@ -16432,13 +16446,13 @@ async function runRestoreJob(job) {
     job.baseBranch = base;
     jobStep(job, 0, "running", `Cloning ${repo} (${base})`);
     await cloneDeployBranch(repo, tmp, base, { depth: 0, retry: (c) => runRetry(c) });
-    let r = await run(`git rev-parse --verify --quiet ${P.sha}`, tmp);
+    let r = await run(["git", "rev-parse", "--verify", "--quiet", P.sha], tmp);
     if (r.code || !r.stdout.trim()) throw new Error(`commit ${P.sha.slice(0, 7)} isn't in ${repo}`);
     const full = r.stdout.trim();
     // An undo reverses one commit; a restore replaces the whole tree. Only the
     // "theme must exist" check differs — a revert has nothing to prove there.
     if (!P.undo) {
-      r = await run(`git ls-tree ${full} -- "${P.themePath}"`, tmp);
+      r = await run(["git", "ls-tree", full, "--", P.themePath], tmp);
       if (!r.stdout.trim()) throw new Error(`${P.themePath} didn't exist at ${P.sha.slice(0, 7)} — nothing to restore to`);
     }
     jobStep(job, 0, "done", "Latest code pulled");
@@ -16456,14 +16470,14 @@ async function runRestoreJob(job) {
       // Already undone? git writes "This reverts commit <sha>" into the message
       // of every revert, so history is the record — and unlike anything this tool
       // stores, it survives a redeploy.
-      const prior = await run(`git log --grep="This reverts commit ${full}" --format=%h`, tmp);
+      const prior = await run(["git", "log", `--grep=This reverts commit ${full}`, "--format=%h"], tmp);
       if (prior.stdout.trim()) throw new Error(`that change was already undone (${prior.stdout.trim().split("\n")[0]}) — nothing to do`);
-      await run(`git checkout -b "${branch}"`, tmp);
+      await run(["git", "checkout", "-b", branch], tmp);
       // This tool squash-merges, but a PR merged by hand on GitHub may be a true
       // merge commit, which git refuses to revert without being told which side
       // was the mainline. Left alone, that refusal read as "edited again since".
-      const parents = (await run(`git rev-list --parents -n 1 ${full}`, tmp)).stdout.trim().split(/\s+/).length - 1;
-      r = await run(`git revert --no-commit ${parents > 1 ? "-m 1 " : ""}${full}`, tmp);
+      const parents = (await run(["git", "rev-list", "--parents", "-n", "1", full], tmp)).stdout.trim().split(/\s+/).length - 1;
+      r = await run(["git", "revert", "--no-commit", ...(parents > 1 ? ["-m", "1"] : []), full], tmp);
       // A line-based revert collides with the WordPress admin syncs that keep
       // rewriting the same JSON files. Merge the trees instead: take the change
       // out, keep everything that landed since, and stop only where both
@@ -16482,11 +16496,11 @@ async function runRestoreJob(job) {
         // Which files clashed, and what changed them after the edit — read
         // before the revert is abandoned, so the refusal can say what actually
         // happened instead of a generic "changed again since".
-        const clashed = (await run("git diff --name-only --diff-filter=U", tmp)).stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-        await run("git revert --abort", tmp).catch(() => {});
-        await run("git reset --hard", tmp).catch(() => {});
+        const clashed = (await run(["git", "diff", "--name-only", "--diff-filter=U"], tmp)).stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+        await run(["git", "revert", "--abort"], tmp).catch(() => {});
+        await run(["git", "reset", "--hard"], tmp).catch(() => {});
         const log = clashed.length
-          ? (await run(`git log --format=%h%x09%cI%x09%an%x09%s ${full}..HEAD -- ${clashed.map((f) => `"${f}"`).join(" ")}`, tmp)).stdout
+          ? (await run(["git", "log", "--format=%h%x09%cI%x09%an%x09%s", `${full}..HEAD`, "--", ...clashed], tmp)).stdout
           : "";
         const later = log.split("\n").filter(Boolean).map((l) => { const [sha, date, author, ...subj] = l.split("\t"); return { sha, date, author, subject: subj.join("\t") }; });
         throw new Error(undoConflictMessage({ files: clashed, later, src: P.undoSrc }));
@@ -16501,21 +16515,21 @@ async function runRestoreJob(job) {
     // 2 — swap the theme tree for the one at that commit. Removing first is what
     // makes this a snapshot: files added after the version go away too.
     jobStep(job, 1, "running", "Restoring " + P.themeSlug + " to " + P.sha.slice(0, 7));
-    await run(`git checkout -b "${branch}"`, tmp);
-    await run(`git rm -r -q --ignore-unmatch -- "${P.themePath}"`, tmp);
-    r = await run(`git checkout ${full} -- "${P.themePath}"`, tmp);
+    await run(["git", "checkout", "-b", branch], tmp);
+    await run(["git", "rm", "-r", "-q", "--ignore-unmatch", "--", P.themePath], tmp);
+    r = await run(["git", "checkout", full, "--", P.themePath], tmp);
     if (r.code) throw new Error("restore failed: " + (r.stderr || r.stdout).slice(-200));
     // The activator plugin only comes along if it existed then; deleting a
     // plugin the live site now depends on would take the theme offline.
     if (P.muPath) {
-      const had = await run(`git ls-tree ${full} -- "${P.muPath}"`, tmp);
-      if (had.stdout.trim()) await run(`git checkout ${full} -- "${P.muPath}"`, tmp);
+      const had = await run(["git", "ls-tree", full, "--", P.muPath], tmp);
+      if (had.stdout.trim()) await run(["git", "checkout", full, "--", P.muPath], tmp);
     }
     }
     // Guardrail: a restore may only ever touch this website's own files.
     // --cached against HEAD lists one clean path per line (no status columns or
     // rename arrows to parse) and everything above is already staged.
-    const status = await run(`git diff --cached --name-only HEAD`, tmp);
+    const status = await run(["git", "diff", "--cached", "--name-only", "HEAD"], tmp);
     const touched = status.stdout.split("\n").map(l => l.trim().replace(/^"|"$/g, "")).filter(Boolean);
     const stray = touched.filter(f => f !== P.muPath && !f.startsWith(P.themePath + "/"));
     if (stray.length) throw new Error(`${P.undo ? "undo" : "restore"} would touch files outside the theme — aborted: ` + stray.slice(0, 3).join(", "));
@@ -16538,7 +16552,7 @@ async function runRestoreJob(job) {
 
     // 3 — push + PR
     jobStep(job, 2, "running", "Pushing + opening PR…");
-    await run(`git add -A "${P.themePath}" ${P.muPath ? `"${P.muPath}"` : ""}`, tmp);
+    await run(["git", "add", "-A", "--", P.themePath, ...(P.muPath ? [P.muPath] : [])], tmp);
     const title = P.undo
       ? `Undo ${P.undoSrc === "edit" ? "" : "content "}change ${P.sha.slice(0, 7)} for ${P.businessName}`
       : `Restore ${P.businessName} to ${P.sha.slice(0, 7)}`;
@@ -16546,15 +16560,15 @@ async function runRestoreJob(job) {
     // away the message git would have generated, and that line is the whole
     // one-shot guard: the check above greps history for it. Without it the same
     // undo link would apply a second time and quietly re-undo the undo.
-    const trailer = P.undo ? ` -m "This reverts commit ${full}."` : "";
-    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${title}"${trailer}`, tmp);
+    const trailer = P.undo ? ["-m", `This reverts commit ${full}.`] : [];
+    r = await run([...BOT_GIT, "commit", "-m", title, ...trailer], tmp);
     if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-160));
-    r = await runRetry(`git push -u origin "${branch}"`, tmp);
+    r = await runRetry(["git", "push", "-u", "origin", branch], tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
     const prBody = P.undo
       ? `Undoes a ${P.undoSrc === "edit" ? `Studio edit${P.undoOfJob ? ` (${P.undoOfJob})` : ""}` : "content-review change"} for **${P.businessName}**.\\n\\nReverses \`${P.sha.slice(0, 7)}\`${P.versionLabel ? ` (${P.versionLabel.replace(/"/g, "'")})` : ""}, putting ${P.undoSrc === "edit" ? "that part of the site" : "that wording"} back as it was. Nothing else is touched.\\n\\nFiles: ${touched.length}`
       : `Snapshot restore for **${P.businessName}**.\\n\\nPuts \`${P.themePath}\` back exactly as it was at \`${P.sha.slice(0, 7)}\`${P.versionLabel ? ` (${P.versionLabel.replace(/"/g, "'")})` : ""}, discarding theme changes made after it.\\n\\nFiles: ${touched.length}`;
-    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "${title}" --body "${prBody}"`, tmp);
+    r = await runRetry(["gh", "pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title, "--body", prBody], tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -16660,7 +16674,7 @@ async function postEditPrComment(job) {
   const body = [`## 🤖 Automated edit — ${job.businessName}`, "", `**Change:** ${job.editSummary || ""}`, "", `Files: ${(job.editPlan || []).map(f => `\`${f.op} ${f.path}\``).join(", ")}`, "", `Requested via the edit tool.`].join("\n");
   const tmpFile = path.join(os.tmpdir(), `epc-${uniqueStamp()}.md`);
   fs.writeFileSync(tmpFile, body);
-  const r = await sh(`gh pr comment ${prNum} --repo ${job.payload.githubRepo || WP_REPO} --body-file "${tmpFile}"`);
+  const r = await sh(["gh", "pr", "comment", String(prNum), "--repo", job.payload.githubRepo || WP_REPO, "--body-file", tmpFile]);
   fs.rmSync(tmpFile, { force: true });
   if (r.code) console.warn("edit PR comment failed:", (r.stderr || "").slice(-160));
 }
@@ -18534,11 +18548,11 @@ async function runEnrichJob(job) {
       jobStep(job, 0, "done", "Dry run — writing to " + themeAbs);
     } else {
       jobStep(job, 0, "running", "Cloning " + repo);
-      r = await runRetry(`gh repo clone ${repo} "${tmp}" -- --depth 1`);
+      r = await runRetry(["gh", "repo", "clone", repo, tmp, "--", "--depth", "1"]);
       const cloneUrl = await ghCloneUrl(repo);
-      if (r.code) r = await runRetry(`git clone --depth 1 "${cloneUrl}" "${tmp}"`);
+      if (r.code) r = await runRetry(["git", "clone", "--depth", "1", cloneUrl, tmp]);
       if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
-      if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
+      if (/x-access-token:/.test(cloneUrl)) await run(["git", "remote", "set-url", "origin", cloneUrl], tmp);
       themeAbs = path.join(tmp, P.themePath);
       muAbs = path.join(tmp, P.muPath);
       if (!fs.existsSync(themeAbs)) throw new Error("theme not found in repo: " + P.themePath);
@@ -18791,16 +18805,16 @@ async function runEnrichJob(job) {
       });
     } catch (e) { log_srv("manifest write skipped: " + e.message); }
 
-    await run(`git checkout -b "${branch}"`, tmp);
-    await run(`git add -A "${P.themePath}" "${P.muPath}"`, tmp);
-    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${title.replace(/"/g, "'")}"`, tmp);
+    await run(["git", "checkout", "-b", branch], tmp);
+    await run(["git", "add", "-A", "--", P.themePath, P.muPath], tmp);
+    r = await run([...BOT_GIT, "commit", "-m", title.replace(/"/g, "'")], tmp);
     if (r.code) throw new Error("commit failed (no changes?): " + (r.stderr || r.stdout).slice(-160));
-    r = await runRetry(`git push -u origin "${branch}"`, tmp);
+    r = await runRetry(["git", "push", "-u", "origin", branch], tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
     const prBody = P.headerOnly
       ? `Navigation fix for **${P.businessName}**.\\n\\nThe dropdown enhancer wrapped the whole nav container (these themes have no <li>), so hovering Home / Team / Contact opened the Treatments menu. It now wraps only the Treatments link.\\n\\nHeader template only — no pages regenerated.`
       : `Automated enrichment for **${P.businessName}**.\\n\\nAdds ${services.length} individual service page(s) (${services.map((s) => s.name).join(", ") || "none"}) under a Treatments dropdown, a services hub, and a public Brand Guide.${truncated ? `\\n\\n> Services capped at ${MAX_SERVICE_PAGES} of ${total}.` : ""}`;
-    r = await runRetry(`gh pr create --repo ${repo} --base main --head "${branch}" --title "${title.replace(/"/g, "'")}" --body "${prBody}"`, tmp);
+    r = await runRetry(["gh", "pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title.replace(/"/g, "'"), "--body", prBody], tmp);
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
     // Snapshot the theme + mu-plugin as pushed — `tmp` (the clone) is deleted right below,
@@ -19755,7 +19769,7 @@ async function runSeoJob(job) {
         fs.cpSync(from, path.join(workRoot, P.themePath), { recursive: true });
       } else {
         const scratch = tmp + "-src";
-        r = await runRetry(`gh repo clone ${repo} "${scratch}" -- --depth 1`);
+        r = await runRetry(["gh", "repo", "clone", repo, scratch, "--", "--depth", "1"]);
         if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
         fs.cpSync(path.join(scratch, P.themePath), path.join(workRoot, P.themePath), { recursive: true });
         if (P.muPath && fs.existsSync(path.join(scratch, P.muPath))) {
@@ -19773,11 +19787,11 @@ async function runSeoJob(job) {
       jobStep(job, 0, "done", "Dry run — working in " + workRoot);
     } else {
       jobStep(job, 0, "running", "Cloning " + repo);
-      r = await runRetry(`gh repo clone ${repo} "${tmp}" -- --depth 1`);
+      r = await runRetry(["gh", "repo", "clone", repo, tmp, "--", "--depth", "1"]);
       const cloneUrl = await ghCloneUrl(repo);
-      if (r.code) r = await runRetry(`git clone --depth 1 "${cloneUrl}" "${tmp}"`);
+      if (r.code) r = await runRetry(["git", "clone", "--depth", "1", cloneUrl, tmp]);
       if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
-      if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
+      if (/x-access-token:/.test(cloneUrl)) await run(["git", "remote", "set-url", "origin", cloneUrl], tmp);
       jobStep(job, 0, "done", "Latest code pulled");
     }
     const themeAbs = path.join(workRoot, P.themePath);
@@ -19933,17 +19947,17 @@ async function runSeoJob(job) {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
     const branch = `g99/seo-${String(P.themeSlug).replace(/^g99-/, "")}-${stamp}`;
     const title = `SEO ${P.businessName}: ${pages.length} page(s)`;
-    await run(`git checkout -b "${branch}"`, tmp);
-    await run(`git add -A "${P.themePath}" ${P.muPath ? `"${P.muPath}"` : ""}`, tmp);
-    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${title.replace(/"/g, "'")}"`, tmp);
+    await run(["git", "checkout", "-b", branch], tmp);
+    await run(["git", "add", "-A", "--", P.themePath, ...(P.muPath ? [P.muPath] : [])], tmp);
+    r = await run([...BOT_GIT, "commit", "-m", title.replace(/"/g, "'")], tmp);
     if (r.code) throw new Error("commit failed (no changes?): " + (r.stderr || r.stdout).slice(-160));
-    r = await runRetry(`git push -u origin "${branch}"`, tmp);
+    r = await runRetry(["git", "push", "-u", "origin", branch], tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
     // The body is a full report with tables — far past what survives being
     // quoted into a shell argument, so it goes via a file.
     const bodyFile = path.join(os.tmpdir(), `seo-pr-${uniqueStamp()}.md`);
     fs.writeFileSync(bodyFile, seoPrBody(job, entries, renames, audit, check, stripped, origin));
-    r = await runRetry(`gh pr create --repo ${repo} --base main --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
+    r = await runRetry(["gh", "pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title.replace(/"/g, "'"), "--body-file", bodyFile], tmp);
     fs.rmSync(bodyFile, { force: true });
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
@@ -20538,13 +20552,13 @@ async function runPreReleaseJob(job) {
     jobStep(job, 4, "done", `${plan.files.length} file(s) proposed`);
 
     jobStep(job, 5, "running", "Checking diff, syntax, and issue coverage...");
-    const paths = `"${P.themePath}"`;
-    await run(`git add -A -- ${paths}`, tmp);
-    let diff = await run(`git --no-pager diff --cached --stat -- ${paths}`, tmp);
+    const paths = [P.themePath];
+    await run(["git", "add", "-A", "--", ...paths], tmp);
+    let diff = await run(["git", "--no-pager", "diff", "--cached", "--stat", "--", ...paths], tmp);
     if (!String(diff.stdout || "").trim()) throw new Error("responsive fix produced no code changes");
-    let whitespace = await run(`git diff --cached --check -- ${paths}`, tmp);
+    let whitespace = await run(["git", "diff", "--cached", "--check", "--", ...paths], tmp);
     if (whitespace.code) throw new Error("responsive fix failed git diff check: " + String(whitespace.stdout || whitespace.stderr).slice(-200));
-    let patch = await run(`git --no-pager diff --cached -- ${paths}`, tmp);
+    let patch = await run(["git", "--no-pager", "diff", "--cached", "--", ...paths], tmp);
     let coverage = await verifyResponsiveDiff(audited, patch.stdout || "");
     const pagesByFile = new Map(audited.map((page) => [page.file, page]));
     for (let repairAttempt = 1; coverage.missed.length && repairAttempt <= 3; repairAttempt++) {
@@ -20567,10 +20581,10 @@ async function runPreReleaseJob(job) {
         fs.writeFileSync(abs, repaired);
         if (!job.editPlan.some((item) => item.path === rel)) job.editPlan.push({ path: rel, op: "modify" });
       }
-      await run(`git add -A -- ${paths}`, tmp);
-      whitespace = await run(`git diff --cached --check -- ${paths}`, tmp);
+      await run(["git", "add", "-A", "--", ...paths], tmp);
+      whitespace = await run(["git", "diff", "--cached", "--check", "--", ...paths], tmp);
       if (whitespace.code) throw new Error("responsive repair failed git diff check: " + String(whitespace.stdout || whitespace.stderr).slice(-200));
-      patch = await run(`git --no-pager diff --cached -- ${paths}`, tmp);
+      patch = await run(["git", "--no-pager", "diff", "--cached", "--", ...paths], tmp);
       const retryIds = new Set(targets.map((missed) => missed.id));
       const retryCoverage = await verifyResponsiveDiff(audited, patch.stdout || "", retryIds);
       coverage = { issues: coverage.issues, missed: retryCoverage.missed };
@@ -20582,20 +20596,20 @@ async function runPreReleaseJob(job) {
       job.failedPatch = failedPatchPath;
       saveJobs();      throw new Error(`responsive patch does not directly address ${coverage.missed.length} finding(s): ${coverage.missed.slice(0, 3).map((miss) => `${miss.page}: ${miss.description}`).join(" | ")}`);
     }
-    diff = await run(`git --no-pager diff --cached --stat -- ${paths}`, tmp);
+    diff = await run(["git", "--no-pager", "diff", "--cached", "--stat", "--", ...paths], tmp);
     jobStep(job, 5, "done", `All ${coverage.issues.length} issue(s) grounded in patch - ${String(diff.stdout || "").trim().split("\n").slice(-1)[0]}`);
     jobStep(job, 6, "running", "Pushing + opening PR...");
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
     const branch = `g99/pre-release-mobile-${P.themeSlug.replace(/^g99-/, "")}-${stamp}`;
     const title = `Pre-release ${P.businessName}: mobile responsiveness`;
-    await run(`git checkout -b "${branch}"`, tmp);
-    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${title.replace(/"/g, "'")}"`, tmp);
+    await run(["git", "checkout", "-b", branch], tmp);
+    r = await run([...BOT_GIT, "commit", "-m", title.replace(/"/g, "'")], tmp);
     if (r.code) throw new Error("commit failed: " + String(r.stderr || r.stdout).slice(-180));
-    r = await runRetry(`git push -u origin "${branch}"`, tmp);
+    r = await runRetry(["git", "push", "-u", "origin", branch], tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
     const bodyFile = path.join(os.tmpdir(), `pre-release-pr-${uniqueStamp()}.md`);
     fs.writeFileSync(bodyFile, mobilePrBody(job, audited, job.editPlan));
-    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
+    r = await runRetry(["gh", "pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title.replace(/"/g, "'"), "--body-file", bodyFile], tmp);
     fs.rmSync(bodyFile, { force: true });
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     job.branch = branch;
@@ -25712,15 +25726,15 @@ async function closeSupersededPerformPrs(repo, themeSlug, keepPrUrl) {
   const prefix = `g99/perform-pr-${String(themeSlug || "").replace(/^g99-/, "")}-`;
   const keepNum = ((keepPrUrl || "").match(/\/pull\/(\d+)/) || [])[1];
   try {
-    const r = await sh(`gh pr list --repo ${repo} --state open --limit 60 --json number,headRefName`);
+    const r = await sh(["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "60", "--json", "number,headRefName"]);
     if (r.code) return [];
     const stale = JSON.parse(r.stdout || "[]")
       .filter((pr) => String(pr.headRefName || "").startsWith(prefix) && String(pr.number) !== keepNum);
     const closed = [];
     for (const pr of stale) {
       const body = `Superseded by #${keepNum} — a newer pre-release run has been opened for this site. Closing so its changes, which were built against an older state of this repository, are not merged later by mistake.`;
-      await sh(`gh pr comment ${pr.number} --repo ${repo} --body "${body.replace(/"/g, "'")}"`);
-      const c = await sh(`gh pr close ${pr.number} --repo ${repo} --delete-branch`);
+      await sh(["gh", "pr", "comment", String(pr.number), "--repo", repo, "--body", body.replace(/"/g, "'")]);
+      const c = await sh(["gh", "pr", "close", String(pr.number), "--repo", repo, "--delete-branch"]);
       if (!c.code) closed.push(pr.number);
     }
     if (closed.length) console.log(`perform-pr: closed superseded PR(s) ${closed.map((n) => "#" + n).join(", ")}`);
@@ -29009,18 +29023,18 @@ async function runPerformPrJob(job) {
     // fail the deployment and roll it back. Model B has a better signal anyway:
     // the control plugin reports the exact commit it deployed. See below.
     if (!gitops) fs.writeFileSync(path.join(themeAbs, "g99-perform-pr-marker.txt"), job.draftId + "\n");
-    const paths = `"${P.themePath}"`;
-    await run(`git add -A -- ${paths}`, tmp);
+    const paths = [P.themePath];
+    await run(["git", "add", "-A", "--", ...paths], tmp);
     // cr-at-eol: g99-control exports its JSON with CRLF line endings, so every
     // line a fix touches ends in "\r" — the file's own line ending, not
     // trailing whitespace (the image fix rewrites hundreds of these lines).
-    const whitespace = await run(`git -c core.whitespace=cr-at-eol diff --cached --check -- ${paths}`, tmp);
+    const whitespace = await run(["git", "-c", "core.whitespace=cr-at-eol", "diff", "--cached", "--check", "--", ...paths], tmp);
     if (whitespace.code) throw new Error("fixes failed git diff check: " + String(whitespace.stdout || whitespace.stderr).slice(-200));
-    const stat = await run(`git --no-pager diff --cached --stat -- ${paths}`, tmp);
+    const stat = await run(["git", "--no-pager", "diff", "--cached", "--stat", "--", ...paths], tmp);
     // Without a marker the index can be genuinely empty, and `git commit` fails on
     // one. A run that found nothing to fix is a good outcome, not a failure: it
     // publishes its audit and opens no pull request.
-    const staged = await run(`git diff --cached --name-only -- ${paths}`, tmp);
+    const staged = await run(["git", "diff", "--cached", "--name-only", "--", ...paths], tmp);
     const nothingStaged = !String(staged.stdout || "").trim();
     jobStep(job, 7, "done", String(stat.stdout || "").trim().split("\n").slice(-1)[0] || (gitops ? "nothing to change" : "marker only"));
 
@@ -29070,17 +29084,17 @@ async function runPerformPrJob(job) {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
     const branch = `g99/perform-pr-${P.themeSlug.replace(/^g99-/, "")}-${stamp}`;
     const title = `Pre-release ${P.businessName}: automated checks + fixes`;
-    await run(`git checkout -b "${branch}"`, tmp);
-    r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "${title.replace(/"/g, "'")}"`, tmp);
+    await run(["git", "checkout", "-b", branch], tmp);
+    r = await run([...BOT_GIT, "commit", "-m", title.replace(/"/g, "'")], tmp);
     if (r.code) throw new Error("commit failed: " + String(r.stderr || r.stdout).slice(-180));
-    r = await runRetry(`git push -u origin "${branch}"`, tmp);
+    r = await runRetry(["git", "push", "-u", "origin", branch], tmp);
     if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
     job.branch = branch;
     // Report first so the PR body can link to it; rewritten again after verification.
     job.reportUrl = writePerformPrReport(job);
     const bodyFile = path.join(os.tmpdir(), `perform-pr-${uniqueStamp()}.md`);
     fs.writeFileSync(bodyFile, performPrPrBody(job, absUrl(job.reportUrl)));
-    r = await runRetry(`gh pr create --repo ${repo} --base ${base} --head "${branch}" --title "${title.replace(/"/g, "'")}" --body-file "${bodyFile}"`, tmp);
+    r = await runRetry(["gh", "pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title.replace(/"/g, "'"), "--body-file", bodyFile], tmp);
     fs.rmSync(bodyFile, { force: true });
     job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
     if (!job.prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
@@ -29172,7 +29186,7 @@ async function runPerformPrJob(job) {
     if (gitops) {
       // Which commit landed on the deploy branch, so the site can be asked about that one
       // rather than about whatever it happens to be serving now.
-      const v = await run(`gh pr view "${job.prUrl}" --json mergeCommit -q .mergeCommit.oid`);
+      const v = await run(["gh", "pr", "view", job.prUrl, "--json", "mergeCommit", "-q", ".mergeCommit.oid"]);
       const sha = String(v.stdout || "").trim();
       jobStep(job, 10, "running", `Waiting for ${sha.slice(0, 8) || "the merge commit"} to reconcile into WordPress...`);
       const dep = await waitForGitopsDeployment(P.liveUrl, sha, base);
@@ -29872,7 +29886,7 @@ const server = http.createServer(async (req, res) => {
 
       // The squash sha is only knowable after the merge, so it is resolved now
       // rather than baked into a link minted the moment the PR opened.
-      const view = await sh(`gh pr view ${d.pr} --repo ${d.repo} --json mergeCommit,state,title`);
+      const view = await sh(["gh", "pr", "view", String(d.pr), "--repo", d.repo, "--json", "mergeCommit,state,title"]);
       const pr = prMergeInfo(view.stdout);
       if (!view.stdout || view.code) console.warn(`undo: gh pr view ${d.repo}#${d.pr} failed:`, String(view.stderr || view.stdout || "").slice(0, 200));
       if (!pr || !pr.mergeCommitSha) return page("That change cannot be undone", "Its pull request could not be read on GitHub. A developer will need to look.");
@@ -30775,7 +30789,7 @@ const server = http.createServer(async (req, res) => {
       const prUrl = u.searchParams.get("prUrl") || "";
       const prNum = (prUrl.match(/\/pull\/(\d+)/) || [])[1];
       if (!prNum) return json(res, 400, { error: "prUrl required" });
-      const r = await sh(`gh pr diff ${prNum} --repo ${repoFromPrUrl(prUrl)}`);
+      const r = await sh(["gh", "pr", "diff", String(prNum), "--repo", repoFromPrUrl(prUrl)]);
       return json(res, 200, { diff: (r.stdout || r.stderr || "").slice(0, 200000) });
     }
     // Re-audit the currently-active live site now (also runs on a schedule).
@@ -32372,7 +32386,7 @@ const server = http.createServer(async (req, res) => {
       if (!site) return json(res, 404, { error: "unknown site — refresh the list" });
       let target; try { target = await resolveEditTarget(site); } catch (e) { return json(res, 200, { siteId, repo: site.githubRepo, themeSlug: null, resolveError: e.message, history: [] }); }
       const bare = target.themeSlug.replace(/^g99-/, "");
-      const raw = await sh(`gh pr list --repo ${site.githubRepo} --state all --limit 80 --json number,title,url,state,mergedAt,createdAt,headRefName,statusCheckRollup`);
+      const raw = await sh(["gh", "pr", "list", "--repo", site.githubRepo, "--state", "all", "--limit", "80", "--json", "number,title,url,state,mergedAt,createdAt,headRefName,statusCheckRollup"]);
       let prs = []; try { prs = JSON.parse(raw.stdout || "[]"); } catch (e) { prs = []; }
       const re = new RegExp("(^|[/-])" + bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(-|$)");
       const history = prs.filter(pr => re.test(pr.headRefName || ""))
@@ -32388,7 +32402,7 @@ const server = http.createServer(async (req, res) => {
       const site = await findWebsite(u.searchParams.get("siteId"));
       if (!site) return json(res, 404, { error: "unknown site — refresh the list" });
       let target; try { target = await resolveEditTarget(site); } catch (e) { return json(res, 200, { siteId: site.siteId, repo: site.githubRepo, resolveError: e.message, versions: [] }); }
-      const r = await sh(`gh api "repos/${site.githubRepo}/commits?path=${encodeURIComponent(target.themePath)}&per_page=30"`);
+      const r = await sh(["gh", "api", `repos/${site.githubRepo}/commits?path=${encodeURIComponent(target.themePath)}&per_page=30`]);
       let raw = []; try { raw = JSON.parse(r.stdout || "[]"); } catch (e) { raw = []; }
       if (!Array.isArray(raw)) return json(res, 502, { error: "GitHub returned no commit list for " + target.themePath });
       const versions = raw.map((c, i) => {
@@ -33557,7 +33571,7 @@ const server = http.createServer(async (req, res) => {
           // whenever the repo has one. Main is exactly the wrong base for a beta site:
           // the pages would merge somewhere WordPress never reads.
           const baseG = await resolveDeployBranch(repo);
-          let r = await runG(`git clone --depth 1 --branch ${baseG} -c core.longpaths=true "${await ghCloneUrl(repo)}" "${tmpG}"`);
+          let r = await runG(["git", "clone", "--depth", "1", "--branch", baseG, "-c", "core.longpaths=true", await ghCloneUrl(repo), tmpG]);
           if (r.code) throw new Error("clone failed: " + r.stderr.slice(-200));
           // Reuse the repo's existing git_id per slug so the import updates pages
           // in place (stable _g99_git_id) instead of delete+create.
@@ -33820,20 +33834,20 @@ const server = http.createServer(async (req, res) => {
             if (themeReset.patched) console.log(`[gitops] ${repo}: ${themeReset.notes.join(" · ")}`);
           } catch (e) { console.warn("[gitops] theme reset check failed:", e.message); }
           const zipRel = pagesOnly ? "" : writeSiteZip(tmpG);
-          await runG(`git checkout -b "${branchG}"`, tmpG);
+          await runG(["git", "checkout", "-b", branchG], tmpG);
           // Stage everything we may have touched under resources/: pages,
           // site.json, and any custom-css.css deletion. A single -A on the dir is
           // robust to files that were removed (inline-CSS mode) or never existed.
-          await runG(`git add -A resources`, tmpG);
-          if (zipRel) await runG(`git add -A artifacts`, tmpG);
+          await runG(["git", "add", "-A", "resources"], tmpG);
+          if (zipRel) await runG(["git", "add", "-A", "artifacts"], tmpG);
           // An earlier version of this feature wrote the archive to dist/. Remove
           // that copy so the repo does not carry two, targeting the exact filename
           // rather than the directory — another repo's dist/ is not ours to delete.
           // --ignore-unmatch makes this a no-op once the migration has happened.
-          await runG(`git rm -q --ignore-unmatch "dist/${zipBaseName}-site.zip"`, tmpG);
+          await runG(["git", "rm", "-q", "--ignore-unmatch", `dist/${zipBaseName}-site.zip`], tmpG);
           // When the motion channel was self-healed, stage the plugin change too so
           // it rides in the same PR (MuPluginUpdater promotes it on the next deploy).
-          if (motion.patched || themeReset.patched) await runG(`git add "${PLUGIN_REL}"`, tmpG);
+          if (motion.patched || themeReset.patched) await runG(["git", "add", PLUGIN_REL], tmpG);
           // If a re-run produced byte-identical resources, there is genuinely
           // nothing to commit — that is NOT a failure, the repo already holds this
           // exact site. Detect it up front (staged diff empty) and return a clean
@@ -33844,9 +33858,9 @@ const server = http.createServer(async (req, res) => {
             console.log(`[gitops] ${repo}: no changes — repo already matches generated output`);
             return json(res, 200, { format: "gitops", branch: null, prUrl: null, pages, files: files.size, noChanges: true, baseBranch: baseG, skippedRevised, skippedApproved });
           }
-          r = await runG(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "GitOps: ${body.businessName || aG.business_name} generated pages (${pages.filter((x) => !skippedSlugs.has(x)).join(", ")})${zipRel ? " + site archive" : ""}${skippedRevised.length ? " - kept revised: " + skippedRevised.map((x) => x.slug).join(", ") : ""}${skippedApproved.length ? " - kept approved: " + skippedApproved.map((x) => x.slug).join(", ") : ""}"`, tmpG);
+          r = await runG([...BOT_GIT, "commit", "-m", `GitOps: ${body.businessName || aG.business_name} generated pages (${pages.filter((x) => !skippedSlugs.has(x)).join(", ")})${zipRel ? " + site archive" : ""}${skippedRevised.length ? " - kept revised: " + skippedRevised.map((x) => x.slug).join(", ") : ""}${skippedApproved.length ? " - kept approved: " + skippedApproved.map((x) => x.slug).join(", ") : ""}`], tmpG);
           if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-200));
-          r = await runG(`git push -u origin "${branchG}"`, tmpG);
+          r = await runG(["git", "push", "-u", "origin", branchG], tmpG);
           if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
           // What actually landed on the remote — reported back so the job UI can
           // show the commit rather than only the PR link.
@@ -33863,7 +33877,7 @@ const server = http.createServer(async (req, res) => {
             + (offColoursG.length ? `\\n\\n**Check colours:** used on the new pages but on no other page of the site — ${offColoursG.slice(0, 8).map((c) => `${c.colour} (${c.count}× on ${c.slug})`).join(", ")}.` : "")
             + (motion.patched ? `\\n\\n**Motion channel self-healed** on this repo's g99-control so premium.js renders site-wide: ${motion.notes.join("; ")}.` : "")
             + (zipRel ? `\\n\\n**Site archive:** \\\`${zipRel}\\\` — the built site as a downloadable zip. Not read by the MU-plugin; it sits outside \\\`resources/\\\` purely as the build artifact.` : "");
-          r = await runG(`gh pr create --repo ${repo} --base ${baseG} --head "${branchG}" --title "GitOps: ${aG.business_name} generated pages" --body "${prBodyG}"`, tmpG);
+          r = await runG(["gh", "pr", "create", "--repo", repo, "--base", baseG, "--head", branchG, "--title", `GitOps: ${aG.business_name} generated pages`, "--body", prBodyG], tmpG);
           const prUrlG = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
@@ -33902,14 +33916,14 @@ const server = http.createServer(async (req, res) => {
       try {
         // gh repo clone hits api.github.com/graphql, which flaky DNS occasionally
         // refuses; retry, then fall back to a plain git clone over github.com.
-        let r = await runRetry(`gh repo clone ${repo} "${tmp}" -- --depth 1`);
+        let r = await runRetry(["gh", "repo", "clone", repo, tmp, "--", "--depth", "1"]);
         // Fallback avoids api.github.com (flaky DNS). With GH_TOKEN (deployed),
         // embed it so the plain clone is authenticated too.
         const cloneUrl = await ghCloneUrl(repo);
-        if (r.code) r = await runRetry(`git clone --depth 1 "${cloneUrl}" "${tmp}"`);
+        if (r.code) r = await runRetry(["git", "clone", "--depth", "1", cloneUrl, tmp]);
         if (r.code) throw new Error("clone failed (network — could not reach GitHub): " + r.stderr.slice(-200));
         // Deployed (headless) git push must authenticate via the token URL too.
-        if (/x-access-token:/.test(cloneUrl)) await run(`git remote set-url origin "${cloneUrl}"`, tmp);
+        if (/x-access-token:/.test(cloneUrl)) await run(["git", "remote", "set-url", "origin", cloneUrl], tmp);
         const dest = path.join(tmp, rel);
         // Delete-then-copy so an UPDATE PR also shows file removals (copy alone
         // would leave stale templates from earlier merged builds in the repo).
@@ -33957,8 +33971,8 @@ const server = http.createServer(async (req, res) => {
             run: { type: "build", at: new Date().toISOString(), buildId: built.buildId },
           });
         } catch (e) { console.error("manifest seed skipped:", e.message); }
-        await run(`git checkout -b "${branch}"`, tmp);
-        await run(`git add -A "${rel}" "${muRel}"`, tmp);
+        await run(["git", "checkout", "-b", branch], tmp);
+        await run(["git", "add", "-A", "--", rel, muRel], tmp);
         // DIAGNOSTIC: how many files does git actually see staged? 0 → the copied theme matched HEAD
         // (stale GEN/site), which is the "nothing to commit" case we're proving.
         try {
@@ -33966,20 +33980,20 @@ const server = http.createServer(async (req, res) => {
           const changed = (st.stdout || "").split("\n").filter(l => l.trim()).length;
           console.log(`[push-wordpress] slug=${slug} copied ${built.files.length} files → git sees ${changed} changed path(s) staged before commit`);
         } catch (e) { console.warn("[push-wordpress] git status diag failed:", e.message); }
-        r = await run(`git -c user.email="tools@growth99.com" -c user.name="Growth99 Bot" commit -m "Add ${a.business_name} beta theme + auto-activator (Growth99 generated)"`, tmp);
+        r = await run([...BOT_GIT, "commit", "-m", `Add ${a.business_name} beta theme + auto-activator (Growth99 generated)`], tmp);
         if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-200));
-        r = await run(`git push -u origin "${branch}"`, tmp);
+        r = await run(["git", "push", "-u", "origin", branch], tmp);
         if (r.code) {
           // Remote ref already exists / non-fast-forward — retry once on a guaranteed-unique branch.
           const alt = `${branch}-${Date.now().toString(36)}`;
-          await run(`git branch -m "${branch}" "${alt}"`, tmp);
+          await run(["git", "branch", "-m", branch, alt], tmp);
           branch = alt;
-          r = await run(`git push -u origin "${branch}"`, tmp);
+          r = await run(["git", "push", "-u", "origin", branch], tmp);
           if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
         }
         const title = `Add ${a.business_name} beta theme (Growth99 generated)`;
         const prBody = `AI-generated classic WordPress theme for **${a.business_name}**, added at \`${rel}/\`.\\n\\nShips a must-use plugin (\`${muRel}/${muFile}\`) that auto-activates the theme once on deploy — no manual wp-admin click. Delete that file to disable auto-activation.\\n\\nGenerated by the Growth99 Website Build Tool. Beta: styling loads Tailwind + fonts from CDN; compile to static CSS before production.`;
-        r = await runRetry(`gh pr create --repo ${repo} --base main --head "${branch}" --title "${title.replace(/"/g, "'")}" --body "${prBody}"`, tmp);
+        r = await runRetry(["gh", "pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title.replace(/"/g, "'"), "--body", prBody], tmp);
         const prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
         fs.rmSync(tmp, { recursive: true, force: true });
         if (!prUrl && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
@@ -34021,14 +34035,14 @@ const server = http.createServer(async (req, res) => {
       const prNum = ((prUrl || "").match(/\/pull\/(\d+)/) || [])[1];
       if (!prNum) return json(res, 400, { error: "prUrl with /pull/<n> required" });
       const repo = repoFromPrUrl(prUrl);
-      let r = await sh(`gh pr merge ${prNum} --repo ${repo} --squash --delete-branch`);
+      let r = await sh(["gh", "pr", "merge", String(prNum), "--repo", repo, "--squash", "--delete-branch"]);
       // "not mergeable" means main moved after this branch was cut — someone else
       // merged while we were auditing, opening the PR or waiting on CI. The branch
       // is stale, not wrong. Ask GitHub to update it from the base and merge again.
       // Once only: a second failure means something a retry cannot settle.
       if (r.code && /not mergeable|merge commit cannot be cleanly created/i.test(String(r.stderr || r.stdout))) {
         console.log(`pr-merge: #${prNum} is behind ${repo}'s base branch — updating it and retrying`);
-        const up = await sh(`gh api -X PUT repos/${repo}/pulls/${prNum}/update-branch`);
+        const up = await sh(["gh", "api", "-X", "PUT", `repos/${repo}/pulls/${prNum}/update-branch`]);
         if (up.code) return json(res, 500, { error: "merge failed and the branch could not be updated: " + (up.stderr || up.stdout).slice(-300) });
         // The update lands a merge commit, which re-runs CI. So the retry has to
         // wait for the checks the branch protection asks for, not just for
@@ -34036,7 +34050,7 @@ const server = http.createServer(async (req, res) => {
         // the checks this update invalidated.
         for (let i = 0; i < 8; i++) {
           await sleep(15000);
-          r = await sh(`gh pr merge ${prNum} --repo ${repo} --squash --delete-branch`);
+          r = await sh(["gh", "pr", "merge", String(prNum), "--repo", repo, "--squash", "--delete-branch"]);
           if (!r.code) break;
           console.log(`pr-merge: #${prNum} retry ${i + 1}/8 — ${String(r.stderr || r.stdout).trim().split("\n")[0].slice(0, 120)}`);
         }
@@ -34068,7 +34082,7 @@ const server = http.createServer(async (req, res) => {
       const { prUrl } = JSON.parse(await readBody(req) || "{}");
       const prNum = ((prUrl || "").match(/\/pull\/(\d+)/) || [])[1];
       if (!prNum) return json(res, 400, { error: "prUrl with /pull/<n> required" });
-      const branch = (await sh(`gh pr view ${prNum} --repo ${repoFromPrUrl(prUrl)} --json headRefName --jq .headRefName`)).stdout.trim();
+      const branch = (await sh(["gh", "pr", "view", prNum, "--repo", repoFromPrUrl(prUrl), "--json", "headRefName", "--jq", ".headRefName"])).stdout.trim();
       if (!branch) return json(res, 500, { error: "could not resolve PR branch" });
       // find a failing build check and its run id
       const { rows: checks } = await fetchCheckRows(repoFromPrUrl(prUrl), prNum);
@@ -34077,20 +34091,20 @@ const server = http.createServer(async (req, res) => {
       const runId = ((failing[3] || "").match(/\/runs\/(\d+)/) || [])[1];
       // Detect the "Actions can't run" case (org billing / spending limit / disabled)
       // — Gemini can't fix that; surface it clearly instead of hunting a file.
-      const runSummary = runId ? (await sh(`gh run view ${runId} --repo ${repoFromPrUrl(prUrl)}`)).stdout : "";
+      const runSummary = runId ? (await sh(["gh", "run", "view", runId, "--repo", repoFromPrUrl(prUrl)])).stdout : "";
       if (/recent account payments|spending limit|not started because|Actions.*disabled|billing/i.test(runSummary)) {
         return json(res, 200, { fixed: [], billing: true, message: "GitHub Actions is not running for this repo (billing / spending-limit). CI can't pass until org billing is fixed." });
       }
-      const log = runId ? (await sh(`gh run view ${runId} --repo ${repoFromPrUrl(prUrl)} --log-failed`)).stdout.slice(-8000) : "";
+      const log = runId ? (await sh(["gh", "run", "view", runId, "--repo", repoFromPrUrl(prUrl), "--log-failed"])).stdout.slice(-8000) : "";
       // offending files: Pint prints "⨯ path/to/file.php" (often truncated with …) — also accept any .php path in the log
       const raw = [...new Set([...log.matchAll(/[⨯x]\s+(\S+?\.php)|((?:web|config)\/[\w\/.-]+?\.php)/g)].map(m => (m[1] || m[2])).filter(Boolean))];
       // resolve truncated paths against the branch tree
-      const tree = (await sh(`gh api repos/${repoFromPrUrl(prUrl)}/git/trees/${branch}?recursive=1 --jq ".tree[].path"`)).stdout.split("\n");
+      const tree = (await sh(["gh", "api", `repos/${repoFromPrUrl(prUrl)}/git/trees/${branch}?recursive=1`, "--jq", ".tree[].path"])).stdout.split("\n");
       const files = [...new Set(raw.map(f => tree.find(t => t === f) || tree.find(t => t.startsWith(f.replace(/…$/, ""))) || null).filter(Boolean))].slice(0, 3);
       if (!files.length) return json(res, 200, { fixed: [], message: "could not identify offending file from log", log: log.slice(-1500) });
       const fixed = [];
       for (const f of files) {
-        const meta = JSON.parse((await sh(`gh api "repos/${repoFromPrUrl(prUrl)}/contents/${f}?ref=${branch}"`)).stdout || "{}");
+        const meta = JSON.parse((await sh(["gh", "api", `repos/${repoFromPrUrl(prUrl)}/contents/${f}?ref=${branch}`])).stdout || "{}");
         if (!meta.content) continue;
         const content = Buffer.from(meta.content, "base64").toString("utf8");
         const prompt = [
@@ -34107,7 +34121,7 @@ const server = http.createServer(async (req, res) => {
         // discarding a correct fix and reporting "Gemini produced no usable fix".
         if (fixedContent === content) continue; // truly nothing changed
         const b64 = Buffer.from(fixedContent, "utf8").toString("base64");
-        const put = await sh(`gh api -X PUT "repos/${repoFromPrUrl(prUrl)}/contents/${f}" -f message="Auto-fix CI build failure (Gemini)" -f content="${b64}" -f sha="${meta.sha}" -f branch="${branch}"`);
+        const put = await sh(["gh", "api", "-X", "PUT", `repos/${repoFromPrUrl(prUrl)}/contents/${f}`, "-f", "message=Auto-fix CI build failure (Gemini)", "-f", `content=${b64}`, "-f", `sha=${meta.sha}`, "-f", `branch=${branch}`]);
         if (!put.code) fixed.push(f);
       }
       return json(res, 200, { fixed, branch, message: fixed.length ? `committed fix to ${fixed.join(", ")}` : "Gemini produced no usable fix", log: fixed.length ? undefined : log.slice(-1500) });
@@ -34352,6 +34366,7 @@ if (require.main === module) {
 // The job/postStatus entries are for the local test harness that drives the per-step emission audit
 // against a stub product-service without running a real build.
 module.exports = {
+  sh,
   tedSubtaskIdFromPayload,
   seoEnhance, audit, sharpenStitchImages, injectCanonicalNav, qcStitchImages, fixImages,
   JOBS, postStatus, jobStatusSnapshot, saveJobs, loadJobs, emitAudit,
