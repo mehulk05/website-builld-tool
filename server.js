@@ -10650,7 +10650,7 @@ function queueRestyleShip(src, { slugs, overwriteRevised = false } = {}) {
 
 /** A restyle's ship, for its job page: the job TED or the Studio queued, newest first. */
 function shipOf(restyle) {
-  if (!restyle || restyle.type !== "restyle") return null;
+  if (!restyle || (restyle.type !== "restyle" && restyle.type !== "build-pages")) return null;
   const ship = (restyle.shipJobId && JOBS.get(restyle.shipJobId))
     || [...JOBS.values()].filter((j) => j.type === "restyle-ship" && j.payload && j.payload.restyleJobId === restyle.draftId)
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
