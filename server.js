@@ -754,6 +754,36 @@ async function aiCall(parts, opts = {}) {
       return txt;
     }
   }
+  // "claude" pinned (a TED revision, TED_UNDERSTAND_MODEL / TED_EDIT_MODEL): Claude, screenshots
+  // included, with a 10-minute floor. When it is down or fails, TED_FALLBACK_MODEL (Kimi K3)
+  // finishes the call, and Gemini only after that.
+  if (model === "claude") {
+    const fallback = isOllamaModel(TED_FALLBACK_MODEL) ? TED_FALLBACK_MODEL : "";
+    if (await claudeUp()) {
+      try {
+        const txt = await CLAUDE.claudeCall(parts, { ...opts, timeoutMs: Math.max(opts.timeoutMs || 0, TED_CLAUDE_TIMEOUT_MS) });
+        bumpUsage("claude");
+        served("claude");
+        return txt;
+      } catch (e) {
+        console.warn("claude failed — falling back:", e.message);
+        if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, fallback || "Gemini");
+      }
+    }
+    if (fallback) {
+      try {
+        const txt = await ollamaCall(parts, { ...opts, model: fallback });
+        served(fallback);
+        return txt;
+      } catch (e) {
+        console.warn(`${fallback} failed — falling back to Gemini:`, e.message);
+        if (typeof opts.onFallback === "function") opts.onFallback(fallback, e.message, "Gemini");
+      }
+    }
+    const txt = await geminiCall(parts, opts);
+    served("gemini");
+    return txt;
+  }
 
   if (await claudeUp()) {
     try {
@@ -763,7 +793,7 @@ async function aiCall(parts, opts = {}) {
       return txt;
     } catch (e) {
       console.warn("claude failed — falling back:", e.message);
-      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, opts.ownAgentFallback ? (writerConfigured() ? WRITER_LLM.model : TED_EDIT_MODEL) : "Gemini");
+      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, opts.ownAgentFallback ? (writerConfigured() ? WRITER_LLM.model : TED_FALLBACK_MODEL) : "Gemini");
     }
   }
   // Content Agent work tries our own model before Gemini: Gemini is the last resort there,
@@ -778,14 +808,14 @@ async function aiCall(parts, opts = {}) {
       console.warn(`${WRITER_LLM.model} failed — falling back to Gemini:`, e.message);
       if (typeof opts.onFallback === "function") opts.onFallback(WRITER_LLM.model, e.message, "Gemini");
     }
-  } else if (opts.ownAgentFallback && isOllamaModel(TED_EDIT_MODEL)) {
+  } else if (opts.ownAgentFallback && isOllamaModel(TED_FALLBACK_MODEL)) {
     try {
-      const txt = await ollamaCall(parts, { ...opts, model: TED_EDIT_MODEL });
-      served(TED_EDIT_MODEL);
+      const txt = await ollamaCall(parts, { ...opts, model: TED_FALLBACK_MODEL });
+      served(TED_FALLBACK_MODEL);
       return txt;
     } catch (e) {
-      console.warn(`${TED_EDIT_MODEL} failed — falling back to Gemini:`, e.message);
-      if (typeof opts.onFallback === "function") opts.onFallback(TED_EDIT_MODEL, e.message, "Gemini");
+      console.warn(`${TED_FALLBACK_MODEL} failed — falling back to Gemini:`, e.message);
+      if (typeof opts.onFallback === "function") opts.onFallback(TED_FALLBACK_MODEL, e.message, "Gemini");
     }
   }
   const txt = await geminiCall(parts, opts);
@@ -7594,18 +7624,25 @@ async function tedOutcomeShot(job) {
 // a per-item outcome last. See lib/ted/*. Off with TED_CHECKLIST=off, which puts
 // TED runs back on the one-pass reading every other channel uses.
 const TED_CHECKLIST = !/^(0|off|false|no)$/i.test(process.env.TED_CHECKLIST || "on");
-const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "kimi-k3:cloud";
-// Kimi K3 by default: the same model that read the request (and its
-// screenshots) plans and writes the change. GLM 5.3 is text-only, and on
-// edit-1790254968514 it failed the planning step, which fell back to a Gemini
-// that answered 503, and a one-line menu change was reported "not done".
-const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "kimi-k3:cloud";
+// Claude (CLAUDE_MODEL, "opus" by default) reads the request, screenshots included,
+// and plans and writes the change. Rehearsed on TED 87241 (Beauty Co, five homepage
+// items) against Kimi K3's live run, prodteam PR #321: Kimi did 3 of 5 and rewrote a
+// customer review it was never asked to touch; Claude did 4 of 5 and nothing else, and
+// read the request in 33s where Kimi took about 6 minutes. An Ollama model id here
+// still works, as before.
+const TED_UNDERSTAND_MODEL = process.env.TED_UNDERSTAND_MODEL || "claude";
+const TED_EDIT_MODEL = process.env.TED_EDIT_MODEL || "claude";
+// Who finishes a pinned-Claude call when Claude is down or fails, before Gemini.
+const TED_FALLBACK_MODEL = process.env.TED_FALLBACK_MODEL || "kimi-k3:cloud";
+// A revision rewrites a whole page view; the homepage one took Claude 459s in the
+// rehearsal, and the CLI's 300s default failed that item.
+const TED_CLAUDE_TIMEOUT_MS = Number(process.env.TED_CLAUDE_TIMEOUT_MS) || 600000;
 // A request like "on every service page, both locations" is dozens of pages.
 // Each is a model rewrite, so an item is capped, and the cap is said out loud.
 const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
 // Models that can be sent a picture. The editing model is text-only by
 // default; the checklist has already put what each screenshot shows into words.
-const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini/i;
+const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini|^claude$/i;
 // Page photographs for the outcome comment, held in memory only — they are
 // megabytes, and a job record is written to disk and to the database.
 const TED_SHOTS = new Map();
@@ -7691,7 +7728,7 @@ async function tedUnderstand({ title, text, refImages, liveUrl, root, businessNa
   }).filter(Boolean);
   let usedModel = TED_UNDERSTAND_MODEL;
   const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL,
-    onFallback: (m, why) => { usedModel = `gemini (${m} failed: ${String(why).slice(0, 80)})`; } });
+    onFallback: (m, why, to) => { usedModel = `${String(to || "gemini").toLowerCase()} (${m} failed: ${String(why).slice(0, 80)})`; } });
   const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl, referenceContext }, call);
   checklist.model = usedModel;
   checklist.imageCount = images.length;
