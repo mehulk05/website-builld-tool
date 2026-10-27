@@ -33,6 +33,7 @@ const TED_VISUAL = require("./lib/ted/visual");
 const LOOSE = require("./lib/ted/loose-text");
 const BROWSER = require("./lib/browser/inspector");
 const BROWSER_VERIFY = require("./lib/browser/verify");
+const BROWSER_SPOTS = require("./lib/browser/spots");
 // Which TED client a job belongs to — the Clients screen's grouping key (lib/ted-client-id.js).
 const TED_CLIENT = require("./lib/ted-client-id");
 // The pre-release run's Model B half: the page list, the brand colour and the
@@ -7875,7 +7876,8 @@ async function tedBrowserCheck(job, items) {
   const before = await (BEFORE_SNAPSHOTS.get(job.draftId) || Promise.resolve(new Map()));
   BEFORE_SNAPSHOTS.delete(job.draftId);
   const urls = tedItemUrls(P.liveUrl, items);
-  const after = new Map(await Promise.all(urls.map((u) => BROWSER.snapshot(u, { screenshot: true }).then((s) => [u, s]))));
+  const targets = spotTargets(P.liveUrl, items, before);
+  const after = new Map(await Promise.all(urls.map((u) => BROWSER.snapshot(u, { screenshot: true, spots: targets.get(u) || [] }).then((s) => [u, s]))));
   job.browserChecked = urls.length;
   const rest = [], touched = new Set(), warns = [];
   let idsKnown = true;
@@ -7898,16 +7900,34 @@ async function tedBrowserCheck(job, items) {
   for (const u of urls) {
     for (const c of BROWSER_VERIFY.collateral(before.get(u), after.get(u), [...touched], { expect, idsKnown })) job.collateral.push({ url: u, ...c });
   }
-  // The top of each checked page for the thread, on the screen its items are
-  // about: a phone request gets the phone view, not the desktop one.
-  TED_SHOTS.set(job.draftId, urls.map((u) => {
-    const s = after.get(u);
-    const dev = itemScreen(items.find((it) => tedItemUrls(P.liveUrl, [it]).includes(u)));
-    const v = s && (s.views[dev] && s.views[dev].shot ? s.views[dev] : s.views.desktop);
-    return v && v.shot ? { dev, shot: v.shot } : null;
-  }).filter(Boolean).slice(0, 3)
-    .map((x, i) => ({ name: `studio-check-${i + 1}${x.dev === "desktop" ? "" : "-" + x.dev}.jpg`, b64: x.shot.toString("base64") })));
+  // For the thread: where each item changed, on the screen it is about (a phone
+  // request gets the phone view). An item not found on the page (the SEO title,
+  // something folded away) gets the whole page instead - never just its top,
+  // which on a homepage is always the hero (TED 92794).
+  TED_SHOTS.set(job.draftId, BROWSER_SPOTS.threadShots(urls, (u, dev) => {
+    const v = after.get(u) && after.get(u).views[dev];
+    return v && (v.spots || (v.shot ? { spots: [], missing: ["?"], full: null, top: v.shot } : null));
+  }, targets));
   return rest;
+}
+// What to photograph for each item, by page: the Elementor elements the edit
+// touched, the words it put there (or quoted in the item), and for a removal
+// the section the removed element sat in (from the before snapshot).
+function spotTargets(liveUrl, items, before = new Map()) {
+  const out = new Map();
+  for (const it of items) {
+    const ids = it.ids || {};
+    const vp = itemScreen(it);
+    const words = [...String(it.title || "").matchAll(/['"“‘]([^'"”’]{3,120})['"”’]/g)].map((m) => m[1]);
+    for (const u of tedItemUrls(liveUrl, [it])) {
+      const b = before.get(u);
+      const was = ((b && b.views && b.views[vp] && b.views[vp].elements) || []).filter((e) => (ids.removed || []).includes(e.id));
+      const near = [...new Set(was.flatMap((e) => (e.ids || []).filter((x) => x !== e.id)))];
+      if (!out.has(u)) out.set(u, []);
+      out.get(u).push({ key: String(it.n), vp, ids: [...(ids.changed || []), ...(ids.added || [])], text: String(it.literal || "").trim(), words, near });
+    }
+  }
+  return out;
 }
 // The screen an item is about: the one it is limited to, else the one its
 // screenshots were taken on, else desktop.
@@ -7967,12 +7987,14 @@ async function tedVisualCheck(job) {
     }
   }
   const keys = [...byKey.keys()].slice(0, TED_VISUAL.MAX_PAGES);
+  const targets = spotTargets(P.liveUrl, items);
   const shots = [];
   for (const dev of ["desktop", "tablet", "mobile"]) {
     const urls = keys.filter((k) => k.startsWith(dev + " ")).map((k) => k.slice(dev.length + 1));
     if (!urls.length) continue;
     const viewport = dev === "desktop" && !BROWSER.available() ? null : BROWSER.viewportFor(dev, urls[0]);
-    for (const sh of await TED_VISUAL.screenshotPages(urls, { viewport, device: dev })) shots.push({ ...sh, key: `${dev} ${sh.url}` });
+    const spotsFor = (u) => (targets.get(u) || []).filter((t) => t.vp === dev);
+    for (const sh of await TED_VISUAL.screenshotPages(urls, { viewport, device: dev, spotsFor })) shots.push({ ...sh, key: `${dev} ${sh.url}` });
   }
   const refs = (P.refImages || []);
   const pagesToJudge = shots.map((sh) => {
@@ -8002,10 +8024,15 @@ async function tedVisualCheck(job) {
     // unsure on the page but confirmed in the change: stays done, and the
     // comment does not claim it was seen on the page.
   }
-  // Up to three photographs for the thread: the top of each checked page
-  // (the browser check already supplied them when it ran).
-  if (!TED_SHOTS.has(job.draftId)) TED_SHOTS.set(job.draftId, shots.filter((sh) => sh.slices && sh.slices[0]).slice(0, 3)
-    .map((sh, i) => ({ name: `studio-check-${i + 1}.jpg`, b64: sh.slices[0].toString("base64") })));
+  // Up to three photographs for the thread, where each item changed, else the
+  // whole page (the browser check already supplied them when it ran).
+  if (!TED_SHOTS.has(job.draftId)) {
+    const shotUrls = [...new Set(shots.map((sh) => sh.url))];
+    TED_SHOTS.set(job.draftId, BROWSER_SPOTS.threadShots(shotUrls, (u, dev) => {
+      const sh = shots.find((x) => x.key === `${dev} ${u}`);
+      return sh && (sh.spots || (sh.slices && sh.slices[0] ? { spots: [], missing: ["?"], full: null, top: sh.slices[0] } : null));
+    }, targets));
+  }
   job.tedVisualChecked = shots.filter((sh) => sh.slices && sh.slices.length).length;
 }
 
