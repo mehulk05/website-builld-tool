@@ -15,7 +15,7 @@ t("pre-release checks: the note goes on the pre-release task, and says to re-app
   assert.strictEqual(n.taskId, "7657");
   assert.strictEqual(n.key, "cut-off:perform-pr-1792735951775");
   assert.ok(/Pre-release checks did not finish/.test(n.html) && /Obtain beta site release approval/.test(n.html), n.html);
-  assert.ok(/2026-10-23 06:20 UTC/.test(n.html) && /\[automated: Growth99 Studio\]/.test(n.html));
+  assert.ok(/2026-10-23 06:20 UTC/.test(n.html) && !/\[automated: Growth99 Studio\]/.test(n.html));
 });
 t("Onboarding QA: on the QA task, Not Started then In Progress", () => {
   const n = cutOffNote({ type: "onboarding-qa", draftId: "onboarding-qa-1", payload: { tedTaskId: "91709" } }, AT);

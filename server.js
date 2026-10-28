@@ -28,6 +28,9 @@ const TED_DYNAMIC_DIFF = require("./lib/ted/dynamic-diff");
 const TED_VERIFICATION = require("./lib/ted/verification");
 const TED_FOLLOWUP = require("./lib/ted/followup");
 const TED_REPORT = require("./lib/ted/report");
+const TED_ESTIMATE = require("./lib/ted/estimate");
+// Used until there are three finished TED runs to time (minutes).
+const TED_ESTIMATE_DEFAULT_MIN = Number(process.env.TED_ESTIMATE_DEFAULT_MIN) > 0 ? Number(process.env.TED_ESTIMATE_DEFAULT_MIN) : 20;
 const TED_VISUAL = require("./lib/ted/visual");
 // Screen wording found through inline tags and entities (TED 86140).
 const LOOSE = require("./lib/ted/loose-text");
@@ -5537,11 +5540,7 @@ async function tedSayAsAi(taskId, text, eventKey, opts = {}) {
 
 async function tedComment(text, image = null, attempt = 0, taskId = null, opts = {}) {
   if (!TED_API_TOKEN || !text) return;
-  // Stamped here rather than at each call site so nothing this tool ever posts
-  // can be mistaken for a person's request. Added before the retry recursion so
-  // a retried comment does not collect a second copy.
   text = tedAscii(text);
-  if (!text.includes(TED_AUTOMATION_MARK)) text += `\n\n${TED_AUTOMATION_MARK}`;
   const target = taskId || TED_REVISIONS_TASK_ID;
   // As the AI Agent first. A plain comment is credited to the token's owner, so
   // "Picked up by Growth99 Studio", undo notices and late outcomes all appeared
@@ -5560,6 +5559,12 @@ async function tedComment(text, image = null, attempt = 0, taskId = null, opts =
     }
     console.warn(`TED AI comment on ${target} refused (${ai.reason}) - posting a named comment instead`);
   }
+  // TED flags the AI Agent's comments itself (aiGenerated), and that is what keeps
+  // the tool from taking its own comment for a request. A comment under a person's
+  // name has no such flag, so it carries the mark instead (user, 28 Oct 2026: the
+  // mark is noise on every other comment). Added before the retry recursion so a
+  // retried comment does not collect a second copy.
+  if (!text.includes(TED_AUTOMATION_MARK)) text += `\n\n${TED_AUTOMATION_MARK}`;
   const headers = {};
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
@@ -5734,7 +5739,8 @@ async function tedFetchRaw(path, { allowHtml = false } = {}) {
     const r = await fetch(`${TED_BASE}${path}`, { headers, signal: ctl.signal });
     // A design package's pages are HTML files: only there is text/html the file itself, not the web app.
     if (!allowHtml && /html/i.test(r.headers.get("content-type") || "")) throw new Error("got the TED web app, not the API (route missing or not permitted)");
-    return { status: r.status, body: Buffer.from(await r.arrayBuffer()) };
+    // retryAfter: TED's rate limit (429) says how long to wait; the design download honours it.
+    return { status: r.status, body: Buffer.from(await r.arrayBuffer()), retryAfter: r.headers.get("retry-after") };
   } finally { clearTimeout(timer); }
 }
 
@@ -6451,7 +6457,7 @@ function tedMissingComment(clientName, missing, when = new Date()) {
   const body = missing.includes("client")
     ? "This task's client could not be read from TED, so the pre-release checks could not run. Please check the task belongs to the right client in TED, then complete this task again to run the checks."
     : `No ${what} ${missing.length > 1 ? "are" : "is"} added in TED for this client, so the pre-release checks could not run. Please add the ${what} in TED, then complete this task again to run the checks.`;
-  return `<p><strong>Pre-release checks did not run for ${name}</strong></p><p>${body}</p><p>Checked ${when.toISOString().replace("T", " ").slice(0, 16)} UTC</p><p>[automated: Growth99 Studio]</p>`;
+  return `<p><strong>Pre-release checks did not run for ${name}</strong></p><p>${body}</p><p>Checked ${when.toISOString().replace("T", " ").slice(0, 16)} UTC</p>`;
 }
 
 // The check that makes TED-first safe. A repository the pipeline cannot edit is
@@ -7048,7 +7054,6 @@ function tedSayNoSite(taskId, clientName, assignee, reason) {
       `<p><strong>Growth99 Studio cannot start this task</strong>${who ? " " + TED_REPORT.mentionHtml(who) : ""}</p>`,
       `<p>It could not work out which website "${esc(clientName)}" is: ${esc(reason)}.</p>`,
       `<p>Check the client's <strong>GitHub site URL</strong> and <strong>Beta site URL</strong> in TED, then create a new sub-task with the same request (Assign to AI ticked) to start it again - comments and edits on this one do not restart it.</p>`,
-      `<p>[automated: Growth99 Studio]</p>`,
     ].join("");
     const key = `ted-nosite:${taskId}:${crypto.createHash("sha1").update(String(reason)).digest("hex").slice(0, 10)}`;
     await tedPostHtml(String(taskId), html, key);
@@ -7188,6 +7193,30 @@ function tedSubtaskIdFromPayload(body) {
   return { taskId, dat, isPing };
 }
 
+// The picked-up comment: the job page, and the time such a run usually takes
+// here (lib/ted/estimate.js) - from finished runs of about this size, plus the
+// wait when other jobs are ahead of it. Past runs come from memory and, since
+// memory starts empty after a deploy, from the history database (read at most
+// every 10 minutes).
+let TED_RUN_TIMES = { at: 0, runs: [] };
+async function tedPickedUpHtml(job, request) {
+  let eta = "";
+  try {
+    if (HISTORY_DB.enabled() && Date.now() - TED_RUN_TIMES.at > 600000) {
+      TED_RUN_TIMES = { at: Date.now(), runs: await HISTORY_DB.recentTedRunTimes(30).catch(() => []) };
+    }
+    const jobs = [...JOBS.values()];
+    const known = new Set(jobs.map((j) => j.draftId));
+    eta = TED_ESTIMATE.words(TED_ESTIMATE.estimate({
+      jobs: [...jobs, ...TED_RUN_TIMES.runs.filter((j) => !known.has(j.draftId))], job, changes: TED_ESTIMATE.countChanges(request),
+      queue: JOB_QUEUE.map((id) => JOBS.get(id)).filter(Boolean),
+      running: [...RUNNING_JOBS.values()].map((x) => x.job).filter((j) => j !== job),
+      slots: SCHED.settings().maxJobs, fallback: TED_ESTIMATE_DEFAULT_MIN,
+    }));
+  } catch (e) { console.warn(`estimate for ${job.draftId} failed:`, e.message); }
+  return TED_REPORT.pickedUpComment({ jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`, eta });
+}
+
 async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   const r = await tedResolveSubtaskRequest(taskId);   // throws; .ignore marks a refusal
   const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
@@ -7219,21 +7248,14 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
     // and are read back only at the moment a model call is made.
     refImages: (r.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
   });
-  // Says the request was picked up, and — because every comment this tool writes
-  // carries the automation mark — it is also what stops a later event on the same
-  // subtask (this comment's own TASK_COMMENT_ADDED, an edit) starting it again.
-  // The acknowledgement and the guard are
-  // deliberately the same act: one cannot be forgotten without the other.
-  tedComment([
-    `Picked up by Growth99 Studio - ${r.site.businessName}`,
-    // TED runs are never held for approval (forceApproval is off above), so
-    // the comment says what actually happens next.
-    `Studio job: ${job.draftId} - ${TED_CHECKLIST ? "reading the request now; the plan and then the result will be posted here." : "building now; the result will be posted here."}`,
-    // Says what was read, so a reference file that TED holds but this tool
-    // skipped (a PDF, say) is visible to the person who attached it rather than
-    // silently ignored while the run reports success.
-    (r.media || []).length ? `Reading ${r.media.length} reference image(s): ${r.media.map((m) => m.filename).join(", ")}` : "",
-  ].filter(Boolean).join("\n"), null, 0, String(taskId));
+  // Says the request was picked up, and — because TED flags the AI Agent's
+  // comments (aiGenerated), and a named fallback carries the automation mark —
+  // it is also what stops a later event on the same subtask (this comment's own
+  // TASK_COMMENT_ADDED, an edit) starting it again. The acknowledgement and the
+  // guard are deliberately the same act: one cannot be forgotten without the other.
+  // Two comments in all (user, 28 Oct 2026): this one, with the job page to
+  // watch and how long such a run usually takes, and the result at the end.
+  tedPickedUpHtml(job, r.instruction).then((html) => tedPostHtml(String(taskId), html, `ted-picked-up:${taskId}:${job.draftId}`)).catch(() => {});
   notify(`📝 TED subtask ${taskId} → *${r.site.businessName}*: ${r.instruction.slice(0, 140)}`);
   return { jobId: job.draftId, taskId, businessName: r.site.businessName };
 }
@@ -7271,7 +7293,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   const comment = TED_FOLLOWUP.selectComment(comments, commentId, TED_AUTOMATION_MARK);
   if (!comment) throw tedSkip("the comment was posted by the tool");
   if (!TED_FOLLOWUP.hasAgentTag(comment.text || comment.html)) throw tedSkip("the comment does not tag @TED Revision Agent");
-  if (comments.some((c) => c.text.includes(TED_AUTOMATION_MARK)
+  if (comments.some((c) => (c.aiGenerated || c.text.includes(TED_AUTOMATION_MARK))
     && new RegExp(`follow-up comment #${commentId}:`, "i").test(c.text))) {
     return { dedupe: true, commentId };
   }
@@ -7285,7 +7307,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   }
   const busy = runs.find((j) => j.status === "queued" || j.status === "running");
   if (busy) {
-    if (!dryRun) await tedPostHtml(taskId, `<p>Follow-up comment #${commentId}: Still working on the previous request. Please ask again with @TED Revision Agent after the result is posted.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-busy:${taskId}:${commentId}`);
+    if (!dryRun) await tedPostHtml(taskId, `<p>Follow-up comment #${commentId}: Still working on the previous request. Please ask again with @TED Revision Agent after the result is posted.</p>`, `ted-followup-busy:${taskId}:${commentId}`);
     return { busy: true, jobId: busy.draftId };
   }
   const previous = TED_FOLLOWUP.previousRun(runs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))), comment);
@@ -7297,7 +7319,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   const request = await tedRequestFrom(taskId, { title: "", description: TED_FOLLOWUP.withoutAgentTag(comment.html) }, [], { includeTaskMedia: false });
   const latestClarification = comments.filter((c) => String(c.createdAt) < String(comment.createdAt)
     && String(c.createdAt) > String(previous ? previous.finishedAt || previous.createdAt : "")
-    && c.text.includes("Clarification for follow-up comment #") && c.text.includes(TED_AUTOMATION_MARK))
+    && c.text.includes("Clarification for follow-up comment #") && (c.aiGenerated || c.text.includes(TED_AUTOMATION_MARK)))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
   const clarifiedId = latestClarification && (latestClarification.text.match(/Clarification for follow-up comment #(\d+)/) || [])[1];
   const unresolved = clarifiedId && comments.find((c) => String(c.id) === clarifiedId);
@@ -7307,7 +7329,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     ? `Earlier unresolved follow-up: ${unresolved.text}\nNew clarification: ${request.instruction}` : request.instruction;
   if (decision.action === "ignore") return { ignored: true, reason: "comment has no actionable website revision" };
   if (decision.action === "question") {
-    if (!dryRun) await tedPostHtml(taskId, `<p>Clarification for follow-up comment #${commentId}: ${String(decision.question).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))} Reply here with @TED Revision Agent and your answer.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-question:${taskId}:${commentId}`);
+    if (!dryRun) await tedPostHtml(taskId, `<p>Clarification for follow-up comment #${commentId}: ${String(decision.question).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))} Reply here with @TED Revision Agent and your answer.</p>`, `ted-followup-question:${taskId}:${commentId}`);
     return { question: decision.question };
   }
   const target = await resolveEditTarget(site);
@@ -7321,7 +7343,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     tedLinks: request.links || [], refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
   });
   if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job);
-  await tedPostHtml(taskId, `<p>Picked up the follow-up request. Studio job: ${job.draftId}. The result will be posted here.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-start:${taskId}:${commentId}`);
+  await tedPostHtml(taskId, await tedPickedUpHtml(job, instruction), `ted-followup-start:${taskId}:${commentId}`);
   return { jobId: job.draftId, taskId, businessName: site.businessName };
 }
 
@@ -8087,9 +8109,11 @@ async function tedPostChecklistOutcome(job, outcome) {
       });
     } catch (e) { console.warn("undo link not minted:", e.message); }
   }
+  // Greets the person who created the task and asks them the questions; the
+  // person it is assigned to is tagged on what the tool cannot do.
   const html = TED_REPORT.outcomeComment(job.tedChecklist, {
-    jobId: job.draftId, businessName: P.businessName, liveUrl: outcome.ok ? P.liveUrl : "",
-    mention: await tedMemberByName(P.tedAssignee), prUrl: job.prUrl, undoUrl,
+    creator: P.requestedBy && P.requestedBy !== "TED" ? await tedMemberByName(P.requestedBy) : null,
+    assignee: await tedMemberByName(P.tedAssignee), prUrl: job.prUrl, undoUrl,
     error: outcome.ok ? "" : outcome.detail, deployUnconfirmed: job.deployUnconfirmed,
     collateral: job.collateral || [],
   });
@@ -15600,7 +15624,6 @@ async function runEditJob(job) {
       job.editSummary = why;
       saveJobs();
       if (!localRepo) fs.rmSync(tmp, { recursive: true, force: true });
-      // The plan comment already said there is nothing for the tool here.
       if (report) tedPostOutcome(job, { ok: true, detail: why });
     };
     if (tedChecklistRun) {
@@ -15699,18 +15722,14 @@ async function runEditJob(job) {
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
         saveJobs();
-        tedPostHtml(P.tedSubtaskId, TED_REPORT.planComment(checklist, {
-          jobId: job.draftId, businessName: P.businessName, liveUrl: P.liveUrl,
-          mention: await tedMemberByName(P.tedAssignee), imageCount: checklist.imageCount,
-        }), `ted-plan:${P.tedSubtaskId}:${job.draftId}`).catch(() => {});
         if (!tedItems.length) {
-          // Reported only when something was meant for the tool and could not
-          // be done; otherwise the plan comment already said it all.
+          // Always answered: with no plan comment any more, the result is the
+          // only place the questions and "needs a person" items are said.
           const attempted = checklist.items.some((i) => i.action === "do");
           const why = allAlready(checklist.items) ? "Everything asked for is already on the site - nothing needed changing"
             : attempted ? "None of the changes could be made as asked" : "Nothing in this request is for the tool to change";
           jobStep(job, 1, "done", why);
-          await finishWithoutChange(why, { report: attempted });
+          await finishWithoutChange(why);
           return;
         }
       } catch (e) {
@@ -26195,17 +26214,9 @@ function sitemapItemReport(job, item, verdict) {
     else L.push(`Dev Site: ${url(r.dev)}`);
     return L;
   };
-  const T = [title, "", ...intro];
-  for (const r of rows) T.push("", r.name, ...blockLines(r, (u) => u || "Not Found"));
-  T.push("", stamp);
-
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const link = (u) => u ? `<a href="${esc(u)}">${esc(u)}</a>` : "Not Found";
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  // The labels are fixed words ("Current Site:", "Location 2 -"); link() returns HTML.
-  for (const r of rows) H.push(`<p><strong>${esc(r.name)}</strong><br>${blockLines(r, link).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  const blocks = rows.map((r) => ({ name: r.name, issue: !!live.ok && !r.dev, lines: blockLines(r, (u) => u || "Not Found") }));
+  return LAYOUT.render({ title, intro, blocks, stamp,
+    summary: live.ok ? [["Missing on the dev site", rows.filter((r) => !r.dev).length], ["Only on the dev site", rows.filter((r) => !r.current).length], ["On both", rows.filter((r) => r.dev && r.current).length]] : [["Beta site pages", rows.length]] });
 }
 
 // The URL check, in the same shape as the page check: every service page, each
@@ -26232,7 +26243,7 @@ function urlItemReport(job, item, verdict) {
     intro.push(`We checked ${plural(rows.length, "service")} on ${host}: ${incomplete.length} ${incomplete.length === 1 ? "has" : "have"} pages missing, ${rows.length - incomplete.length} ${rows.length - incomplete.length === 1 ? "is" : "are"} complete.`);
     const sorted = [...incomplete.sort((a, b) => a.name.localeCompare(b.name)), ...rows.filter((r) => !incomplete.includes(r)).sort((a, b) => a.name.localeCompare(b.name))];
     for (const r of sorted) {
-      blocks.push({ name: r.name, lines: [
+      blocks.push({ name: r.name, issue: incomplete.includes(r), lines: [
         ["Main Page", r.main ? full(r.main) : "Not Found", !!r.main],
         ...r.locations.map((l, i) => [`Location ${i + 1} (${l.label})`, l.path ? full(l.path) : "Not Found", !!l.path]),
         ...(r.other || []).map((o) => [`Other page (${o.label})`, full(o.path), true]),
@@ -26247,27 +26258,16 @@ function urlItemReport(job, item, verdict) {
     intro.push(`We checked ${plural(rows.length, "service page")} on ${host}: ${bad.length} ${bad.length === 1 ? "needs" : "need"} a new address, ${good.length} ${good.length === 1 ? "is" : "are"} correct.`);
     const byName = (a, b) => a.name.localeCompare(b.name);
     for (const r of bad.sort(byName)) {
-      blocks.push({ name: r.name, lines: [["Current URL", full(r.path), true],
+      blocks.push({ name: r.name, issue: true, lines: [["Current URL", full(r.path), true],
         r.shouldBe ? ["Should Be", full(r.shouldBe), true] : ["Should Be", "add the city and state to the end of this address", false]] });
     }
-    for (const r of good.sort(byName)) blocks.push({ name: r.name, lines: [["Current URL", full(r.path), true], ["", "Correct", false]] });
+    for (const r of good.sort(byName)) blocks.push({ name: r.name, issue: false, lines: [["Current URL", full(r.path), true], ["", "Correct", false]] });
   } else {
     intro.push("No service pages were found on this site, so there was nothing to check.");
   }
   const stamp = runStamp(job);
 
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines.map(([k, v]) => k ? `${k}: ${v}` : v));
-  T.push("", stamp);
-
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const val = (v, isUrl) => isUrl ? `<a href="${esc(v)}">${esc(v)}</a>` : esc(v);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(([k, v, u]) => (k ? `${esc(k)}: ` : "") + val(v, u)).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The link check: every link that needs attention as its own block — the page
@@ -26317,20 +26317,8 @@ function linksItemReport(job, item, verdict) {
   }
   const stamp = runStamp(job);
   const textOf = (v) => Array.isArray(v) ? v.join(" ") : v;
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines.map(([k, v]) => `${k}: ${textOf(v)}`));
-  if (!problems.length && rows.length) T.push("", "Every link opens a page on the new site.");
-  T.push("", stamp);
-
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const a = (u) => `<a href="${esc(u)}">${esc(u)}</a>`;
-  // Inside a status, the URL parts become links and the words stay words.
-  const val = (v, isUrl) => isUrl ? a(v) : Array.isArray(v) ? v.map((x) => /^https?:\/\//.test(x) ? a(x) : esc(x)).join(" ") : esc(v);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(([k, v, u]) => `${esc(k)}: ${val(v, u)}`).join("<br>")}</p>`);
-  if (!problems.length && rows.length) H.push("<p>Every link opens a page on the new site.</p>");
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  if (!problems.length && rows.length) blocks.push({ name: "Passed (1)", lines: ["Every link opens a page on the new site."] });
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // Business name, phone, email and address: one block each. A value that is the
@@ -26408,15 +26396,7 @@ function identityItemReport(job, item, verdict) {
     blocks.push({ name: label, lines: L });
   }
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The CTA check: every page without a CTA section as its own block (Page,
@@ -26440,16 +26420,7 @@ function ctaItemReport(job, item, verdict) {
       : "Action: Add a CTA section above the footer - a heading such as \"Book an Appointment Today\", a short line, and a button to call or book."] });
   }
   // Only the pages that need something: the ones that pass are a count, not a list.
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The clickable-contact check: one block per problem (what is wrong, every place
@@ -26488,16 +26459,7 @@ function clickableItemReport(job, item, verdict) {
   if (c.unread.length) {
     blocks.push({ name: `Could not be opened (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: Open these pages and check their phone numbers and emails by hand."] });
   }
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The spelling & content check: one section per kind of problem, most serious
@@ -26586,19 +26548,7 @@ function contentItemReport(job, item, verdict) {
   }
   const missed = [...(c.unread || []), ...(c.failed || [])];
   if (missed.length) blocks.push({ name: `Could not be checked (${missed.length})`, lines: [...missed.map((u) => u.url ? `${u.name} - ${u.url}` : u.name), "Action: These are checked again on the next pre-release run. Read them by hand if the release cannot wait."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The image check: one block per image (fixed once, in the media library), with
@@ -26720,19 +26670,7 @@ function imageCheckReport(job, item, verdict) {
   if (L1.length) { blocks.push({ head: true, name: `MUST FIX BEFORE LAUNCH (${L1.length})`, lines: [] }); blocks.push(...grouped(1)); }
   if (L2.length) { blocks.push({ head: true, name: `SHOULD FIX (${L2.length})`, lines: [] }); blocks.push(...grouped(2)); }
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: These are checked again on the next pre-release run."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The favicon check: the SOP's two steps, then /favicon.ico — each one either
@@ -26786,15 +26724,7 @@ function faviconItemReport(job, item, verdict) {
   if ((fc.unread || []).length) blocks.push({ name: `Could not be checked (${fc.unread.length})`, lines: fc.unread.map((u) => `${u.name} - ${u.url}`) });
   const intro = [`We checked the browser-tab icon on ${plural(n, "page")} on ${host} - ${where} - against the SOP "Onboarding - Add Favicon": a 48 x 48 Site Icon, and the Custom Code line that shows it in Google's search results.`];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // WooCommerce store setup, in the SOP's order. "What is set" for the client's
@@ -26884,15 +26814,7 @@ function wooEmailsReport(job, item, verdict) {
 }
 function wooReportOut(job, title, intro, blocks) {
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The PageSpeed audit, in the SOP's order: scores and report links, then the four
@@ -26940,15 +26862,7 @@ function pageSpeedItemReport(job, item, verdict) {
   }
   const intro = [`Google PageSpeed Insights on ${origin}/ (the home page), for phones and computers, as the SOP "Onboarding - PageSpeed Audit" asks.`];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/&amp;/g, "&").replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The theme conventions: one numbered block per SOP, each fine or with its Action.
@@ -26993,15 +26907,7 @@ function themeItemReport(job, item, verdict) {
   }
   const intro = [`We checked ${origin.replace(/^https?:\/\//, "")} against three onboarding SOPs: the Call Now button, the booking link, and the colour of links in blog posts.`];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The 404 check: how the site answers wrong links, then the page itself.
@@ -27035,15 +26941,7 @@ function notFoundItemReport(job, item, verdict) {
   if (probs.length) blocks.push({ name: "What to do", lines: [...new Set(probs.map((p) => ACTION[p.rule]))].map((a) => `Action: ${a}`) });
   const intro = ["We opened three addresses that cannot exist on the site (top level, under /services/, and a deeper path) to see what a visitor who follows a wrong or broken link gets. Each should answer with a 404 status and show the site's own 404 page - its header and footer, a way back to the home page, no placeholder text."];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The social sharing image: what the home page shares today, and what this run did.
@@ -27072,11 +26970,8 @@ function socialItemReport(job, item, verdict) {
   }
   const intro = ["We checked the picture that shows when the home page is shared on Facebook, LinkedIn or in a message: it should be the site's logo, at least 600 x 315 px (1200 x 630 is ideal), and not an SVG or GIF."];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro, "", ...L, "", stamp];
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`, `<p>${L.map(linkify).join("<br>")}</p>`, `<p>${esc(stamp)}</p>`];
-  return { text: T.join("\n"), html: H.join("") };
+  const blocks = [{ name: "Home page sharing image", lines: L }];
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // Which finding slugs belong to which check, so each result line counts its own.
@@ -27122,19 +27017,7 @@ function clientInfoItemReport(job, item, verdict) {
   }
   if ((c.passed || []).length) blocks.push({ name: `Passed (${c.passed.length})`, lines: c.passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: Open these pages and compare them with the task description by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 const clientInfoVerdict = (c) => (c.items.length || (c.missing || []).length ? "Needs attention" : "Pass");
 
@@ -27146,6 +27029,8 @@ const QA_RESPONSIVE = require("./lib/qa/responsive");
 const QA_PAGES = require("./lib/qa/pages");
 // Parts of a page named in plain words ('the "Book Now" button'), no Elementor ids (user, 2026-10-27).
 const QA_PLAIN = require("./lib/qa/plain");
+// One layout for every QA and pre-release report (user, 2026-10-28): numbered to-dos, rows, screenshots, passed lines.
+const LAYOUT = require("./lib/report-layout");
 async function checkResponsive(docs, betaUrl, opts = {}) {
   const origin = String(betaUrl || "").replace(/\/+$/, "");
   const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
@@ -27337,25 +27222,7 @@ function responsiveItemReport(job, item, verdict) {
   if ((c.menus || []).length && !c.items.some((i) => i.area === "menu")) passed.push(`The phone menu opens and reaches every link of the computer menu (${(c.menus || []).map((m) => plural(m.desktop.length, "link")).join(", ")}).`);
   if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages on a phone, a tablet and a computer and check them by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  // Each "Screenshot: R3" line becomes the picture itself.
-  // (Action always follows, so the line ends in <br>.)
-  const html = H.join("").replace(/Screenshot: (R\d+)<br>/g, (all, id) => {
-    const s = shotById.get(id);
-    return s ? `</p><img src="data:image/jpeg;base64,${s.buf.toString("base64")}" data-attachment-type="image" data-filename="${esc(s.name)}" /><p>` : all;
-  });
-  return { text: T.join("\n"), html };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), shots: c.shots });
 }
 const responsiveVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -27410,24 +27277,7 @@ function readabilityItemReport(job, item, verdict) {
   if (!c.items.some((i) => i.area === "small")) passed.push("No text under 12 px on computers or tablets.");
   if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages on a phone and a computer and check the text and pictures by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  // Each "Screenshot: V3" / "F1" line becomes the picture itself (Action always follows it).
-  const html = H.join("").replace(/Screenshot: ([VF]\d+)<br>/g, (all, id) => {
-    const s = shotById.get(id);
-    return s ? `</p><img src="data:image/jpeg;base64,${s.buf.toString("base64")}" data-attachment-type="image" data-filename="${esc(s.name)}" /><p>` : all;
-  });
-  return { text: T.join("\n"), html };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), shots: c.shots });
 }
 const readabilityVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -27573,21 +27423,7 @@ function mediaItemReport(job, item, verdict) {
   const passed = c.items.passed || [];
   if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Look at these pages' pictures and videos by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;,)]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    // The picture itself under its item, small (the AI's copy, or the on-screen crop).
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-    if (b.buf) H.push(`<img src="data:image/jpeg;base64,${b.buf.toString("base64")}" data-attachment-type="image" data-filename="qa-picture.jpg" />`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 const mediaVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -27802,19 +27638,7 @@ function formsItemReport(job, item, verdict) {
   const passed = c.items.passed || c.passed || [];
   if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages and try their forms and buttons by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;,)]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 

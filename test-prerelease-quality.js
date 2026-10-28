@@ -564,7 +564,10 @@ function serve(routes) {
       assert.match(r.text, /IV Therapy\nCurrent Site: Not Found\nDev Site: https:\/\/prodteam\.gogroth\.com\/iv-therapy\//);
       assert.match(r.text, /40 pages are missing on the dev site, 1 page is only on the dev site, 1 page is on both\./);
       assert.ok(!/more|What happens next|Changes:/.test(r.text), "nothing folded away, no next-step or PR lines");
-      assert.match(r.html, /<p><strong>About<\/strong><br>Current Site: <a href="https:\/\/btyco\.com\/about\/">/);
+      assert.match(r.html, /<p><strong>About<\/strong><\/p><table><tr><td width="110" nowrap><strong>Current Site<\/strong><\/td><td><a href="https:\/\/btyco\.com\/about\/">/);
+      // A page missing on the dev site is a numbered to-do (TED gives it a Done tick); the count line leads.
+      assert.match(r.html, /<ol start="1"><li><strong>Page \d+<\/strong><\/li><\/ol>/);
+      assert.match(r.html, /Missing on the dev site: 40 &nbsp;\|&nbsp; Only on the dev site: 1 &nbsp;\|&nbsp; On both: 1/);
     });
   }
   await t("a page only the old site has is named from its address, like the onboarding team does", async () => {
@@ -635,7 +638,7 @@ function serve(routes) {
     const both = S.tedMissingComment("Beauty Co", ["GitHub repo", "beta site URL"], when);
     assert.ok(both.includes("<strong>Pre-release checks did not run for Beauty Co</strong>"), both);
     assert.ok(both.includes("No GitHub repo and beta site URL are added in TED for this client") && both.includes("Please add the GitHub repo and beta site URL in TED"), both);
-    assert.ok(both.includes("Checked 2026-10-13 09:30 UTC") && both.includes("[automated: Growth99 Studio]"), "dated, so TED does not drop a repeat as identical");
+    assert.ok(both.includes("Checked 2026-10-13 09:30 UTC") && !both.includes("[automated: Growth99 Studio]"), "dated, so TED does not drop a repeat as identical");
     assert.ok(S.tedMissingComment("Beauty Co", ["beta site URL"], when).includes("No beta site URL is added in TED"));
     assert.ok(S.tedMissingComment("<b>X</b>", ["client"], when).includes("could not be read from TED") && !S.tedMissingComment("<b>X</b>", ["client"], when).includes("<b>X"));
   });
@@ -686,7 +689,7 @@ function serve(routes) {
       prTasks: [{ label: "Pages from the live site", status: "pass", detail: "" }], prFindings: [] };
     const r = S.checklistItemReport(job, item);
     assert.ok(r.text.includes(["SkinPen® Microneedling", "Current Site: https://btyco.com/services/skinpen-in-raleigh-nc/", "Dev Site:", "Location 1 - " + beta + "/services/skinpen-in-raleigh-nc/", "Location 2 - " + beta + "/services/skinpen-in-utah-la/"].join(String.fromCharCode(10))), r.text);
-    assert.ok(r.html.includes("Dev Site:<br>Location 1 - <a href="), "each location is a link on its own line");
+    assert.ok(r.html.includes('<strong>Dev Site</strong></td><td><a href="' + beta + '/services/skinpen-in-raleigh-nc/">Location 1</a><br><a href="'), "each location is a link on its own line");
   });
   console.log("\nservice page URLs: location and the full list");
   {
@@ -725,7 +728,7 @@ function serve(routes) {
       assert.ok(text.includes(["Botox® in Raleigh, NC", "Current URL: " + beta + "/services/botox-in-raleigh-nc/", "Correct"].join(String.fromCharCode(10))));
       assert.ok(text.indexOf("DEKA Consultation") < text.indexOf("Botox®"), "pages needing a change come first");
       assert.ok(!/more|What happens next|Changes:/.test(text));
-      assert.ok(html.includes('Should Be: <a href="' + beta + '/services/deka-consultation-in-raleigh-nc/">'));
+      assert.ok(html.includes('<strong>Should Be</strong></td><td><a href="' + beta + '/services/deka-consultation-in-raleigh-nc/">'), html);
     });
     await t("the multi-location comment has one block per service, a line per location", () => {
       const r = S.findingsUrlStructure([], {}, svc2(["botox", "Botox"], ["botox-in-austin-tx", "Botox in Austin, TX"], ["botox-in-dallas-tx", "Botox in Dallas, TX"],
@@ -833,7 +836,7 @@ function serve(routes) {
       assert.ok(text.indexOf("does not exist") < text.indexOf("goes to the live site") && text.indexOf("goes to the live site") < text.indexOf("forwards to"), "broken, then live, then redirects");
       assert.ok(!/Status:/.test(text));
       assert.ok(!/What happens next|Changes:/.test(text));
-      assert.ok(html.includes('Action: This address forwards to another one. Change the link to <a href="' + beta + '/new-page/">'));
+      assert.ok(html.includes('<strong>Fix</strong></td><td>This address forwards to another one. Change the link to <a href="' + beta + '/new-page/">'), html);
     });
     await t("a link the visitor cannot see is dropped; one WordPress rewrites is judged by the printed address", async () => {
       const page = { kind: "page", name: "Treatments", path: "/treatments/" };
