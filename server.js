@@ -5748,7 +5748,8 @@ async function tedFetchJson(path, init) {
   const headers = { accept: "application/json", ...(init && init.headers) };
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
-  const r = await fetch(`${TED_BASE}${path}`, { ...init, headers });
+  const r = await require("./lib/ted/rate-limit").withRetry(() => fetch(`${TED_BASE}${path}`, { ...init, headers }));
+  if (r.status === 429) throw new Error(require("./lib/ted/rate-limit").RATE_LIMITED);
   // Same trap as everywhere else in this file: TED answers 200 with its Angular
   // shell both for routes it does not register AND for writes the token is not
   // permitted to make, so the status alone proves nothing.
@@ -8692,11 +8693,17 @@ async function tedGetClientInfo(clientId) {
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
   try {
-    const r = await fetch(`${TED_BASE}/api/clients/${clientId}/info`, { headers });
+    const RL = require("./lib/ted/rate-limit");
+    const r = await RL.withRetry(() => fetch(`${TED_BASE}/api/clients/${clientId}/info`, { headers }));
+    // A 429 is not "no such client": say so, or a rebuild reports a client that exists as missing.
+    if (r.status === 429) throw new Error(RL.RATE_LIMITED);
     if (!r.ok) return null;
     if (/html/i.test(r.headers.get("content-type") || "")) return null;
     return await r.json();
-  } catch (e) { return null; }
+  } catch (e) {
+    if (e && e.message === require("./lib/ted/rate-limit").RATE_LIMITED) throw e;
+    return null;
+  }
 }
 
 // Stand-in site when a client has no beta URL yet (rule 7.1: audit it and flag it).
