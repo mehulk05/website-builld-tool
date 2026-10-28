@@ -1,9 +1,26 @@
-FROM mcr.microsoft.com/playwright:v1.62.1-jammy
+FROM mcr.microsoft.com/playwright:v1.64.1-jammy
 
 WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=8793
+
+# The base image only pins Node's major version (24) and installs whatever
+# NodeSource had as "latest 24.x" on the day Microsoft built this tag, which
+# predates the Oct 2026 Node security releases (CVE-2026-111497 brotli RCE
+# among them, directly reachable through this app's fetch() calls against
+# client-controlled URLs). Re-pin to the fixed patch and hold it so later
+# layers or image rebuilds can't drift it back to an older 24.x.
+ARG NODE_VERSION=24.22.1
+RUN set -eux; \
+    curl -fsSL https://deb.nodesource.com/setup_24.x | bash -; \
+    NODE_PKG_VERSION="$(apt-cache madison nodejs | awk -v v="$NODE_VERSION" '$3 ~ v {print $3; exit}')"; \
+    if [ -z "$NODE_PKG_VERSION" ]; then \
+      echo "nodejs ${NODE_VERSION} not found in the NodeSource repo" >&2; exit 1; \
+    fi; \
+    apt-get install -y --allow-change-held-packages "nodejs=${NODE_PKG_VERSION}"; \
+    apt-mark hold nodejs; \
+    node --version
 
 # The GitHub CLI. server.js shells out to `gh` in 53 places — cloning client
 # repositories, opening and merging pull requests, reading Actions runs — and the
