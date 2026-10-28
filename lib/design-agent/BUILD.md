@@ -43,6 +43,12 @@ Some pages are not on the live site at all: the content team asked for them. For
   and images — as the page body. Only replace its own header/footer (if any) with the beta site's
   `<header>` and `<footer>`, so visitors can move around the site. Scope its CSS to the body so
   it does not restyle the site header and footer. Keep its text unless the brief changes it.
+- **"TEXT: COPY EXACTLY"**: `live/<slug>.md` has a section "The client's document — COPY EXACTLY".
+  Every heading and sentence of it goes on the page **character for character**, in its order:
+  no rewording, shortening, merging, splitting or synonyms, and no sentences of your own in the
+  page body. You choose only the structure: which text is a heading, a paragraph or a list item,
+  the sections, the images and the booking buttons (a button label may be short, e.g. "Book a
+  consultation"). This overrides the mockup's own text.
 - **"no mockup"**: design from `DESIGN.md` and the beta pages, like any other page; pick the
   section patterns that suit the brief.
 
