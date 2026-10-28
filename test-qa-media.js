@@ -74,7 +74,7 @@ t("runs the site on a computer and a phone, measures, then asks the AI once per 
   assert.strictEqual(result.pagesChecked, 1, JSON.stringify(result.unread));
   assert.ok(result.findings.some((f) => f.type === "stretched" && /square/.test(f.src)), JSON.stringify(result.findings.map((f) => [f.type, f.src])));
   assert.ok(result.findings.some((f) => f.type === "enlarged" && /small/.test(f.src)));
-  assert.ok(result.findings.some((f) => f.type === "enlarged" && /banner/.test(f.src) && f.at[0].label === "Header 47"), "the shared banner is listed once, by its template");
+  assert.ok(result.findings.some((f) => f.type === "enlarged" && /banner/.test(f.src) && f.at[0].label === "Header"), "the shared banner is listed once, by its template (named, no id)");
 });
 t("the prompt: the service page's OWN main picture carries the Botox rules; the shared banner does not", async () => {
   const all = sentPrompts.join("\n");
