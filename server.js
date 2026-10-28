@@ -32597,7 +32597,11 @@ const server = http.createServer(async (req, res) => {
         if (taken.has(slugN)) return json(res, 409, { error: `A page already exists at /${slugN}/ on the beta site.`, taken: true, slug: slugN });
         const scan = await HISTORY_DB.latestScan(key).catch(() => null);
         const page = { slug: slugN, title, category: { core: "Core", service: "Service hubs", treatment: "Treatments", other: "Other" }[section],
-          isNew: true, section, brief: notesN, ...(docN.trim() ? { doc: docN } : {}), ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
+          isNew: true, section, brief: notesN, ...(docN.trim() ? { doc: docN } : {}),
+          // What the client confirmed (KOC / onboarding), and the menu item the page goes under.
+          ...(String(b.context || "").trim() ? { context: String(b.context).slice(0, 20000) } : {}),
+          ...(String(b.parent || "").trim() ? { parent: String(b.parent).trim().slice(0, 120) } : {}),
+          ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
         const job = designAgent().newBuildJob({ clientKey: key, betaUrl: (scan && scan.beta_url) || b.client, repo: (scan && scan.repo) || "",
           businessName: b.business || key, pages: [page], requestedBy: req.headers["x-user-email"] || "" });
         // The steps as the person reads them in TED: this page has no live page, and may join the menu.
