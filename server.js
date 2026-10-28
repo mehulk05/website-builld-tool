@@ -33932,6 +33932,13 @@ const server = http.createServer(async (req, res) => {
       if (!prNum) return json(res, 400, { error: "prUrl with /pull/<n> required" });
       const repo = repoFromPrUrl(prUrl);
       let r = await sh(["gh", "pr", "merge", String(prNum), "--repo", repo, "--squash", "--delete-branch"]);
+      // "Base branch was modified": another merge landed on main in the same moment (Elevate's
+      // womens-hormone-therapy, 2026-10-28). Nothing is wrong with the branch; merge again shortly.
+      for (let i = 0; i < 3 && r.code && /base branch was modified/i.test(String(r.stderr || r.stdout)); i++) {
+        console.log(`pr-merge: #${prNum} — base branch moved during the merge, retrying (${i + 1}/3)`);
+        await sleep(5000);
+        r = await sh(["gh", "pr", "merge", String(prNum), "--repo", repo, "--squash", "--delete-branch"]);
+      }
       // "not mergeable" means main moved after this branch was cut — someone else
       // merged while we were auditing, opening the PR or waiting on CI. The branch
       // is stale, not wrong. Ask GitHub to update it from the base and merge again.
