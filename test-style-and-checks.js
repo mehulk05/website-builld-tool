@@ -221,13 +221,11 @@ const checklist = { items: [
   { n: 1, title: "Move Facial Aesthetics first in the header menu", kind: "menu", action: "do", pages: ["header"], result: { status: "done", how: "browser", note: "checked in the browser: the menu now reads Facial Aesthetics, Home, About us" } },
   { n: 2, title: "Make Facial Aesthetics bigger than the other menu items", kind: "style", action: "do", pages: ["header"], result: { status: "checked", note: "All five menu items share one font size (11.5px), set once on the header menu; no setting makes Facial Aesthetics alone bigger." } },
 ] };
-t("the outcome lists a checked item on its own, with what was found, and tags a person", () => {
-  const html = R.outcomeComment(checklist, { jobId: "edit-1", businessName: "Aesthetic Smile Studio", mention: { id: 2, name: "Yashwant Dharmdas" } });
-  assert.match(html, /1 of 2 changes done - 1 checked and left for you/);
-  assert.match(html, /Checked - not changed \(1\)/);
-  assert.match(html, /share one font size \(11\.5px\)/);
-  assert.match(html, /data-member-id="2"/);
-  assert.ok(!/Not done \(/.test(html), "not reported as a failure");
+t("the outcome puts a checked item under clarification, with what was found, and tags the creator", () => {
+  const html = R.outcomeComment(checklist, { creator: { id: 2, name: "Yashwant Dharmdas" } });
+  assert.match(html, /Completed: 1<br>Needs clarification: 1<\/p>/);
+  assert.match(html, /Needs clarification<\/strong> <span data-member-id="2".*share one font size \(11\.5px\)/);
+  assert.ok(!/Out of my capability/.test(html), "not reported as a failure");
 });
 t("a done style change says the setting, from and to", () => {
   const html = R.outcomeComment({ items: [{ n: 1, title: "Bigger menu", kind: "style", action: "do", pages: ["header"], result: { status: "done", how: "diff" },

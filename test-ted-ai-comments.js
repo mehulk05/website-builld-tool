@@ -40,7 +40,8 @@ global.fetch = async (url, opts = {}) => {
     const ok = await S.tedComment("Picked up by Growth99 Studio - Amani\nStudio job: edit-1", null, 0, "86124");
     assert.strictEqual(ok, true);
     assert.deepStrictEqual(calls.map((c) => c.url), ["https://ted.test/api/tasks/86124/comments/ai"]);
-    assert.match(JSON.parse(calls[0].body).text, /\[automated: Growth99 Studio\]/, "the automation mark still guards against re-triggering");
+    // TED flags an AI Agent comment itself (aiGenerated); the mark is only for a named one (user, 28 Oct 2026).
+    assert.doesNotMatch(JSON.parse(calls[0].body).text, /\[automated: Growth99 Studio\]/, "no automation mark on an AI Agent comment");
   });
 
   await t("when the AI endpoint refuses, it still posts - as a named comment", async () => {
@@ -48,6 +49,8 @@ global.fetch = async (url, opts = {}) => {
     const ok = await S.tedComment("Change undone - Amani", null, 0, "86124");
     assert.strictEqual(ok, true);
     assert.deepStrictEqual(calls.map((c) => c.url.replace("https://ted.test", "")), ["/api/tasks/86124/comments/ai", "/api/tasks/86124/comments"]);
+    // Under a person's name TED does not flag it as the AI's, so the mark keeps it from re-triggering a run.
+    assert.match(JSON.parse(calls[1].body).text, /\[automated: Growth99 Studio\]/, "the named fallback carries the mark");
   });
 
   await t("a caller that already tried the AI endpoint does not try it twice", async () => {
