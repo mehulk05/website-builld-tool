@@ -32589,7 +32589,9 @@ const server = http.createServer(async (req, res) => {
         const mode = mockup ? (b.mockupMode === "exact" ? "exact" : "layout") : "";
         const notesN = String(b.notes || "").slice(0, 12000);
         // The client's document, kept apart from the notes when TED asks for its exact wording.
-        const docN = b.exactCopy ? String(b.docText || "").slice(0, 60000) : "";
+        // Not sliced: the word-for-word check compares against this text, so a cut tail would go unnoticed.
+        const docN = b.exactCopy ? String(b.docText || "") : "";
+        if (docN.length > 60000) return json(res, 400, { error: `The document is too long to copy word for word (${docN.length.toLocaleString("en-US")} characters, the limit is 60,000). Split it or shorten it.`, tooLong: true });
         if (!notesN.trim() && !docN.trim() && !mockup) return json(res, 400, { error: "Add notes or a file: there is nothing to write the page from" });
         const taken = new Set((await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug));
         if (taken.has(slugN)) return json(res, 409, { error: `A page already exists at /${slugN}/ on the beta site.`, taken: true, slug: slugN });
