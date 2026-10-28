@@ -142,71 +142,94 @@ const PAGES = [
   console.log("\nthe TED comments");
 
   const mention = { id: "15", name: "Apurva Ghute", email: "apurva.ghute@growth99.net" };
-  const plan = R.planComment(cl, { jobId: "edit-1", businessName: "Optimize", mention, imageCount: 5 });
+  const creator = { id: "2", name: "Yashwant Dharmdas", email: "yashwant.dharmdas@growth99.com" };
+  const chip = (m) => `<span data-member-id="${m.id}" data-email="${m.email}" class="comment-mention" contenteditable="false"><span>@${m.name}</span></span>`;
 
-  await t("the plan tags the assignee exactly as TED's editor does", () => {
-    assert.ok(plan.includes('<span data-member-id="15" data-email="apurva.ghute@growth99.net" class="comment-mention" contenteditable="false"><span>@Apurva Ghute</span></span>'));
-  });
-  await t("the plan splits do / person / question and says who owns each", () => {
-    assert.match(plan, /I will do \(2\)/);
-    assert.match(plan, /Needs a person \(2\)/);
-    assert.match(plan, /Questions \(3\)/);
-    assert.match(plan, /Content team/);
-    assert.match(plan, /read the text and 5 screenshots/);
-  });
-  await t("the plan escapes what the sender wrote", () => {
-    const x = R.planComment({ items: [{ n: 1, action: "do", title: "<script>x</script>", pages: ["/"] }] }, { jobId: "j" });
-    assert.ok(!x.includes("<script>") && x.includes("&lt;script&gt;"));
+  await t("picked up: one line with the job link, then the wait and the estimate - nothing else (user, 28 Oct)", () => {
+    const x = R.pickedUpComment({ jobUrl: "https://tool/job?id=edit-1", eta: "15 mins" });
+    assert.strictEqual(x, '<p>Hi, your request has been picked up by Growth99 Studio. Watch the progress here: <a href="https://tool/job?id=edit-1">Open job</a></p>'
+      + "<p>The results will be posted here soon. No action needed from you.</p><p>Estimated time: 15 mins</p>");
+    assert.doesNotMatch(R.pickedUpComment({ jobUrl: "u", eta: "" }), /Estimated/);
   });
 
   const done = JSON.parse(JSON.stringify(cl));
   done.items[0].result = { status: "done", how: "screenshot" };
   done.items[1].result = { status: "not_done", note: "the section is still there" };
-  const outcome = R.outcomeComment(done, { jobId: "edit-1", businessName: "Optimize", liveUrl: "https://x.test", mention, prUrl: "https://github.com/a/b/pull/9", undoUrl: "https://tool/undo?t=abc" });
+  const outcome = R.outcomeComment(done, { creator, assignee: mention, prUrl: "https://github.com/a/b/pull/9", undoUrl: "https://tool/undo?t=abc" });
 
-  await t("the outcome counts only what was done", () => assert.match(outcome, /1 of 2 changes done/));
-  await t("the outcome says which were checked on the live page", () => assert.match(outcome, /Rename Biote menu item.*checked on the live page/));
-  await t("the outcome says what was not done, and why", () => assert.match(outcome, /Not done \(1\).*the section is still there/));
-  await t("anything left over tags the assignee", () => assert.match(outcome, /Over to you <span data-member-id="15"/));
-  await t("the outcome carries the undo link and the PR", () => {
-    assert.match(outcome, /<a href="https:\/\/tool\/undo\?t=abc">Undo here<\/a>/);
-    assert.match(outcome, /<a href="https:\/\/github.com\/a\/b\/pull\/9">Pull request #9<\/a>/);
+  await t("the result greets the task's creator, tagged exactly as TED's editor does", () => {
+    assert.ok(outcome.startsWith(`<p>Hey ${chip(creator)}, your requested changes have been completed.</p>`), outcome);
+  });
+  await t("the result counts: requested, completed, needs clarification, out of my capability", () => {
+    // 2 to do (1 done, 1 not), 2 for a person, 3 questions.
+    assert.match(outcome, /<p>Requested changes: 7<br>Completed: 1<br>Needs clarification: 3<br>Out of my capability: 3<\/p>/);
+  });
+  await t("completed items are listed, one short line each", () => {
+    assert.match(outcome, /<strong>Completed<\/strong><\/p><ul><li>Rename Biote menu item[^<]*<\/li><\/ul>/);
+    assert.doesNotMatch(outcome, /checked on the live page/);
+  });
+  await t("questions tag the creator; what the tool cannot do (and why) tags the assignee", () => {
+    assert.ok(outcome.includes(`<strong>Needs clarification</strong> ${chip(creator)}`));
+    assert.ok(outcome.includes(`<strong>Out of my capability</strong> ${chip(mention)}`));
+    assert.match(outcome, /Out of my capability.*the section is still there/);
+    assert.match(outcome, /Out of my capability.*\(Content team\)/);
+  });
+  await t("the undo link stays; no pull request, no job id, no automation mark", () => {
+    assert.match(outcome, /<a href="https:\/\/tool\/undo\?t=abc">Undo here<\/a> - reverses everything this run changed\./);
     assert.ok(!outcome.includes(">https://tool/undo"), "the address itself is not shown as the link text");
+    assert.doesNotMatch(outcome, /Pull request|github\.com|Studio job|automated/);
+  });
+  await t("lines with nothing in them are left out", () => {
+    const one = { items: [{ n: 1, action: "do", title: "Bold the title", pages: ["/"], result: { status: "done" } }] };
+    const x = R.outcomeComment(one, { creator });
+    assert.match(x, /<p>Requested changes: 1<br>Completed: 1<\/p>/);
+    assert.doesNotMatch(x, /Needs clarification|Out of my capability|Undo/);
+  });
+  await t("the result escapes what the sender wrote", () => {
+    const x = R.outcomeComment({ items: [{ n: 1, action: "do", title: "<script>x</script>", pages: ["/"], result: { status: "done" } }] }, {});
+    assert.ok(!x.includes("<script>") && x.includes("&lt;script&gt;"));
   });
   await t("a run that stopped says so, and claims nothing done", () => {
-    const x = R.outcomeComment(cl, { jobId: "j", error: "CI failed" });
-    assert.match(x, /Changes could not be completed/);
+    const x = R.outcomeComment(cl, { error: "CI failed" });
+    assert.match(x, /your requested changes could not be completed/);
     assert.match(x, /The run stopped: CI failed/);
+    assert.match(x, /Completed: 0/);
   });
   await t("a failed commit does not report a locally checked edit as done", () => {
     const one = { items: [{ n: 1, action: "do", title: "Remove placeholder", pages: ["/"], result: { status: "done", how: "diff" } }] };
-    const x = R.outcomeComment(one, { jobId: "edit-1", error: "commit failed" });
-    assert.match(x, /Changes could not be completed/);
-    assert.match(x, /Not done \(1\).*no pull request was opened or deployed/);
-    assert.doesNotMatch(x, /Done \(1\)/);
+    const x = R.outcomeComment(one, { error: "commit failed" });
+    assert.match(x, /Completed: 0/);
+    assert.match(x, /Out of my capability.*before it went live/);
+  });
+  await t("a request with only questions still gets an answer: nothing completed, the questions to the creator", () => {
+    const q = { items: [{ n: 1, action: "question", title: "Which page?", question: "Which page should the new banner go on?" }] };
+    const x = R.outcomeComment(q, { creator, assignee: mention });
+    assert.match(x, /could not be completed/);
+    assert.match(x, /Requested changes: 1<br>Completed: 0<br>Needs clarification: 1/);
+    assert.match(x, /Which page should the new banner go on\?/);
   });
   await t("with no one found to tag, the name is still written", () => assert.strictEqual(R.mentionHtml({ name: "Sam" }), "@Sam"));
-  await t("a change checked in the browser says what was seen; unasked changes go under 'Please check'", () => {
+  await t("unasked changes on the page are listed to check, not counted", () => {
     const one = JSON.parse(JSON.stringify(cl));
     one.items = [one.items[0]];
-    one.items[0].result = { status: "done", how: "browser", note: "checked in the browser on desktop, tablet, mobile: shows \"Expert Clinicians\"" };
-    const x = R.outcomeComment(one, { jobId: "j", mention, collateral: [{ url: "https://x.test/", what: "text no longer shows", text: "Serving Artesia since 2015", viewports: ["desktop", "mobile"] }] });
-    assert.match(x, /Done \(1\).*checked in the browser on desktop, tablet, mobile: shows &quot;Expert Clinicians&quot;|Done \(1\).*checked in the browser on desktop, tablet, mobile: shows "Expert Clinicians"/);
-    assert.match(x, /Please check - changed on the page without being asked \(1\).*text no longer shows: .*Serving Artesia since 2015.*desktop, mobile/);
-    assert.match(x, /Over to you/);
+    one.items[0].result = { status: "done", how: "browser", note: "checked in the browser" };
+    const x = R.outcomeComment(one, { creator, collateral: [{ url: "https://x.test/", what: "text no longer shows", text: "Serving Artesia since 2015", viewports: ["desktop", "mobile"] }] });
+    assert.match(x, /Requested changes: 1<br>Completed: 1<\/p>/);
+    assert.match(x, /Please check - changed on the page without being asked.*text no longer shows: .*Serving Artesia since 2015/);
   });
-  await t("wording already on the page reads 'Already in place', not 'Not done' (TED 86119)", () => {
+  await t("wording already on the page counts as completed, marked 'already in place' (TED 86119)", () => {
     const one = JSON.parse(JSON.stringify(cl));
     one.items = [one.items[0]];
     one.items[0].result = { status: "already", note: "already on / - nothing needed changing" };
-    const x = R.outcomeComment(one, { jobId: "j", businessName: "Optimize", mention });
-    assert.match(x, /Already in place - nothing needed changing/);
-    assert.match(x, /Already in place \(1\).*already on \/ - nothing needed changing/);
-    assert.ok(!/Not done|Over to you/.test(x), x);
-    const two = JSON.parse(JSON.stringify(cl));
-    two.items[0].result = { status: "already", note: "already on /" };
-    two.items[1].result = { status: "done", how: "diff" };
-    assert.match(R.outcomeComment(two, { jobId: "j" }), /2 of 2 changes done \(1 already in place\)/);
+    const x = R.outcomeComment(one, { creator, assignee: mention });
+    assert.match(x, /have been completed/);
+    assert.match(x, /Completed: 1/);
+    assert.match(x, /\(already in place\)/);
+    assert.ok(!/Out of my capability|Needs clarification/.test(x), x);
+  });
+  await t("a change the page could not confirm goes under clarification, with what was seen", () => {
+    const one = { items: [{ n: 1, action: "do", title: "Hero text", pages: ["/"], result: { status: "unsure", note: "made, but not seen on the phone" } }] };
+    assert.match(R.outcomeComment(one, { creator }), /Needs clarification.*Hero text - made, but not seen on the phone/);
   });
 
   console.log("\nscreens: which device a change is for, and what a screenshot shows");
@@ -237,11 +260,6 @@ const PAGES = [
     const p = U.buildPrompt({ title: "t", text: "x", imageCount: 1, inventory: "/", shots: [{ n: 1, w: 1170, h: 2532, device: "mobile" }] });
     assert.match(p, /Screenshot 1: 1170x2532 - looks like a phone screen/);
     assert.match(p, /"devices" — the screen sizes the change is FOR/);
-  });
-  await t("the plan says when a change is for one screen, or was shown on a phone", () => {
-    const x = R.planComment({ summary: "s", items: [{ n: 1, action: "do", title: "Smaller heading", pages: ["/"], devices: ["mobile"] }, { n: 2, action: "do", title: "Hero text", pages: ["/"], devices: [], seenOn: ["mobile"] }] }, { jobId: "j" });
-    assert.match(x, /Smaller heading.*phone only/);
-    assert.match(x, /Hero text.*screenshot shows the phone view; changed for every screen/);
   });
 
   console.log("\nthe page check");

@@ -28,6 +28,9 @@ const TED_DYNAMIC_DIFF = require("./lib/ted/dynamic-diff");
 const TED_VERIFICATION = require("./lib/ted/verification");
 const TED_FOLLOWUP = require("./lib/ted/followup");
 const TED_REPORT = require("./lib/ted/report");
+const TED_ESTIMATE = require("./lib/ted/estimate");
+// Used until there are three finished TED runs to time (minutes).
+const TED_ESTIMATE_DEFAULT_MIN = Number(process.env.TED_ESTIMATE_DEFAULT_MIN) > 0 ? Number(process.env.TED_ESTIMATE_DEFAULT_MIN) : 20;
 const TED_VISUAL = require("./lib/ted/visual");
 // Screen wording found through inline tags and entities (TED 86140).
 const LOOSE = require("./lib/ted/loose-text");
@@ -5537,11 +5540,7 @@ async function tedSayAsAi(taskId, text, eventKey, opts = {}) {
 
 async function tedComment(text, image = null, attempt = 0, taskId = null, opts = {}) {
   if (!TED_API_TOKEN || !text) return;
-  // Stamped here rather than at each call site so nothing this tool ever posts
-  // can be mistaken for a person's request. Added before the retry recursion so
-  // a retried comment does not collect a second copy.
   text = tedAscii(text);
-  if (!text.includes(TED_AUTOMATION_MARK)) text += `\n\n${TED_AUTOMATION_MARK}`;
   const target = taskId || TED_REVISIONS_TASK_ID;
   // As the AI Agent first. A plain comment is credited to the token's owner, so
   // "Picked up by Growth99 Studio", undo notices and late outcomes all appeared
@@ -5560,6 +5559,12 @@ async function tedComment(text, image = null, attempt = 0, taskId = null, opts =
     }
     console.warn(`TED AI comment on ${target} refused (${ai.reason}) - posting a named comment instead`);
   }
+  // TED flags the AI Agent's comments itself (aiGenerated), and that is what keeps
+  // the tool from taking its own comment for a request. A comment under a person's
+  // name has no such flag, so it carries the mark instead (user, 28 Oct 2026: the
+  // mark is noise on every other comment). Added before the retry recursion so a
+  // retried comment does not collect a second copy.
+  if (!text.includes(TED_AUTOMATION_MARK)) text += `\n\n${TED_AUTOMATION_MARK}`;
   const headers = {};
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
@@ -6453,7 +6458,7 @@ function tedMissingComment(clientName, missing, when = new Date()) {
   const body = missing.includes("client")
     ? "This task's client could not be read from TED, so the pre-release checks could not run. Please check the task belongs to the right client in TED, then complete this task again to run the checks."
     : `No ${what} ${missing.length > 1 ? "are" : "is"} added in TED for this client, so the pre-release checks could not run. Please add the ${what} in TED, then complete this task again to run the checks.`;
-  return `<p><strong>Pre-release checks did not run for ${name}</strong></p><p>${body}</p><p>Checked ${when.toISOString().replace("T", " ").slice(0, 16)} UTC</p><p>[automated: Growth99 Studio]</p>`;
+  return `<p><strong>Pre-release checks did not run for ${name}</strong></p><p>${body}</p><p>Checked ${when.toISOString().replace("T", " ").slice(0, 16)} UTC</p>`;
 }
 
 // The check that makes TED-first safe. A repository the pipeline cannot edit is
@@ -7050,7 +7055,6 @@ function tedSayNoSite(taskId, clientName, assignee, reason) {
       `<p><strong>Growth99 Studio cannot start this task</strong>${who ? " " + TED_REPORT.mentionHtml(who) : ""}</p>`,
       `<p>It could not work out which website "${esc(clientName)}" is: ${esc(reason)}.</p>`,
       `<p>Check the client's <strong>GitHub site URL</strong> and <strong>Beta site URL</strong> in TED, then create a new sub-task with the same request (Assign to AI ticked) to start it again - comments and edits on this one do not restart it.</p>`,
-      `<p>[automated: Growth99 Studio]</p>`,
     ].join("");
     const key = `ted-nosite:${taskId}:${crypto.createHash("sha1").update(String(reason)).digest("hex").slice(0, 10)}`;
     await tedPostHtml(String(taskId), html, key);
@@ -7190,6 +7194,30 @@ function tedSubtaskIdFromPayload(body) {
   return { taskId, dat, isPing };
 }
 
+// The picked-up comment: the job page, and the time such a run usually takes
+// here (lib/ted/estimate.js) - from finished runs of about this size, plus the
+// wait when other jobs are ahead of it. Past runs come from memory and, since
+// memory starts empty after a deploy, from the history database (read at most
+// every 10 minutes).
+let TED_RUN_TIMES = { at: 0, runs: [] };
+async function tedPickedUpHtml(job, request) {
+  let eta = "";
+  try {
+    if (HISTORY_DB.enabled() && Date.now() - TED_RUN_TIMES.at > 600000) {
+      TED_RUN_TIMES = { at: Date.now(), runs: await HISTORY_DB.recentTedRunTimes(30).catch(() => []) };
+    }
+    const jobs = [...JOBS.values()];
+    const known = new Set(jobs.map((j) => j.draftId));
+    eta = TED_ESTIMATE.words(TED_ESTIMATE.estimate({
+      jobs: [...jobs, ...TED_RUN_TIMES.runs.filter((j) => !known.has(j.draftId))], job, changes: TED_ESTIMATE.countChanges(request),
+      queue: JOB_QUEUE.map((id) => JOBS.get(id)).filter(Boolean),
+      running: [...RUNNING_JOBS.values()].map((x) => x.job).filter((j) => j !== job),
+      slots: SCHED.settings().maxJobs, fallback: TED_ESTIMATE_DEFAULT_MIN,
+    }));
+  } catch (e) { console.warn(`estimate for ${job.draftId} failed:`, e.message); }
+  return TED_REPORT.pickedUpComment({ jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`, eta });
+}
+
 async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   const r = await tedResolveSubtaskRequest(taskId);   // throws; .ignore marks a refusal
   const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
@@ -7221,21 +7249,14 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
     // and are read back only at the moment a model call is made.
     refImages: (r.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
   });
-  // Says the request was picked up, and — because every comment this tool writes
-  // carries the automation mark — it is also what stops a later event on the same
-  // subtask (this comment's own TASK_COMMENT_ADDED, an edit) starting it again.
-  // The acknowledgement and the guard are
-  // deliberately the same act: one cannot be forgotten without the other.
-  tedComment([
-    `Picked up by Growth99 Studio - ${r.site.businessName}`,
-    // TED runs are never held for approval (forceApproval is off above), so
-    // the comment says what actually happens next.
-    `Studio job: ${job.draftId} - ${TED_CHECKLIST ? "reading the request now; the plan and then the result will be posted here." : "building now; the result will be posted here."}`,
-    // Says what was read, so a reference file that TED holds but this tool
-    // skipped (a PDF, say) is visible to the person who attached it rather than
-    // silently ignored while the run reports success.
-    (r.media || []).length ? `Reading ${r.media.length} reference image(s): ${r.media.map((m) => m.filename).join(", ")}` : "",
-  ].filter(Boolean).join("\n"), null, 0, String(taskId));
+  // Says the request was picked up, and — because TED flags the AI Agent's
+  // comments (aiGenerated), and a named fallback carries the automation mark —
+  // it is also what stops a later event on the same subtask (this comment's own
+  // TASK_COMMENT_ADDED, an edit) starting it again. The acknowledgement and the
+  // guard are deliberately the same act: one cannot be forgotten without the other.
+  // Two comments in all (user, 28 Oct 2026): this one, with the job page to
+  // watch and how long such a run usually takes, and the result at the end.
+  tedPickedUpHtml(job, r.instruction).then((html) => tedPostHtml(String(taskId), html, `ted-picked-up:${taskId}:${job.draftId}`)).catch(() => {});
   notify(`📝 TED subtask ${taskId} → *${r.site.businessName}*: ${r.instruction.slice(0, 140)}`);
   return { jobId: job.draftId, taskId, businessName: r.site.businessName };
 }
@@ -7273,7 +7294,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   const comment = TED_FOLLOWUP.selectComment(comments, commentId, TED_AUTOMATION_MARK);
   if (!comment) throw tedSkip("the comment was posted by the tool");
   if (!TED_FOLLOWUP.hasAgentTag(comment.text || comment.html)) throw tedSkip("the comment does not tag @TED Revision Agent");
-  if (comments.some((c) => c.text.includes(TED_AUTOMATION_MARK)
+  if (comments.some((c) => (c.aiGenerated || c.text.includes(TED_AUTOMATION_MARK))
     && new RegExp(`follow-up comment #${commentId}:`, "i").test(c.text))) {
     return { dedupe: true, commentId };
   }
@@ -7287,7 +7308,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   }
   const busy = runs.find((j) => j.status === "queued" || j.status === "running");
   if (busy) {
-    if (!dryRun) await tedPostHtml(taskId, `<p>Follow-up comment #${commentId}: Still working on the previous request. Please ask again with @TED Revision Agent after the result is posted.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-busy:${taskId}:${commentId}`);
+    if (!dryRun) await tedPostHtml(taskId, `<p>Follow-up comment #${commentId}: Still working on the previous request. Please ask again with @TED Revision Agent after the result is posted.</p>`, `ted-followup-busy:${taskId}:${commentId}`);
     return { busy: true, jobId: busy.draftId };
   }
   const previous = TED_FOLLOWUP.previousRun(runs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))), comment);
@@ -7299,7 +7320,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   const request = await tedRequestFrom(taskId, { title: "", description: TED_FOLLOWUP.withoutAgentTag(comment.html) }, [], { includeTaskMedia: false });
   const latestClarification = comments.filter((c) => String(c.createdAt) < String(comment.createdAt)
     && String(c.createdAt) > String(previous ? previous.finishedAt || previous.createdAt : "")
-    && c.text.includes("Clarification for follow-up comment #") && c.text.includes(TED_AUTOMATION_MARK))
+    && c.text.includes("Clarification for follow-up comment #") && (c.aiGenerated || c.text.includes(TED_AUTOMATION_MARK)))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
   const clarifiedId = latestClarification && (latestClarification.text.match(/Clarification for follow-up comment #(\d+)/) || [])[1];
   const unresolved = clarifiedId && comments.find((c) => String(c.id) === clarifiedId);
@@ -7309,7 +7330,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     ? `Earlier unresolved follow-up: ${unresolved.text}\nNew clarification: ${request.instruction}` : request.instruction;
   if (decision.action === "ignore") return { ignored: true, reason: "comment has no actionable website revision" };
   if (decision.action === "question") {
-    if (!dryRun) await tedPostHtml(taskId, `<p>Clarification for follow-up comment #${commentId}: ${String(decision.question).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))} Reply here with @TED Revision Agent and your answer.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-question:${taskId}:${commentId}`);
+    if (!dryRun) await tedPostHtml(taskId, `<p>Clarification for follow-up comment #${commentId}: ${String(decision.question).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))} Reply here with @TED Revision Agent and your answer.</p>`, `ted-followup-question:${taskId}:${commentId}`);
     return { question: decision.question };
   }
   const target = await resolveEditTarget(site);
@@ -7323,7 +7344,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     tedLinks: request.links || [], refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
   });
   if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job);
-  await tedPostHtml(taskId, `<p>Picked up the follow-up request. Studio job: ${job.draftId}. The result will be posted here.</p><p>${TED_AUTOMATION_MARK}</p>`, `ted-followup-start:${taskId}:${commentId}`);
+  await tedPostHtml(taskId, await tedPickedUpHtml(job, instruction), `ted-followup-start:${taskId}:${commentId}`);
   return { jobId: job.draftId, taskId, businessName: site.businessName };
 }
 
@@ -8089,9 +8110,11 @@ async function tedPostChecklistOutcome(job, outcome) {
       });
     } catch (e) { console.warn("undo link not minted:", e.message); }
   }
+  // Greets the person who created the task and asks them the questions; the
+  // person it is assigned to is tagged on what the tool cannot do.
   const html = TED_REPORT.outcomeComment(job.tedChecklist, {
-    jobId: job.draftId, businessName: P.businessName, liveUrl: outcome.ok ? P.liveUrl : "",
-    mention: await tedMemberByName(P.tedAssignee), prUrl: job.prUrl, undoUrl,
+    creator: P.requestedBy && P.requestedBy !== "TED" ? await tedMemberByName(P.requestedBy) : null,
+    assignee: await tedMemberByName(P.tedAssignee), prUrl: job.prUrl, undoUrl,
     error: outcome.ok ? "" : outcome.detail, deployUnconfirmed: job.deployUnconfirmed,
     collateral: job.collateral || [],
   });
@@ -15608,7 +15631,6 @@ async function runEditJob(job) {
       job.editSummary = why;
       saveJobs();
       if (!localRepo) fs.rmSync(tmp, { recursive: true, force: true });
-      // The plan comment already said there is nothing for the tool here.
       if (report) tedPostOutcome(job, { ok: true, detail: why });
     };
     if (tedChecklistRun) {
@@ -15707,18 +15729,14 @@ async function runEditJob(job) {
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
         saveJobs();
-        tedPostHtml(P.tedSubtaskId, TED_REPORT.planComment(checklist, {
-          jobId: job.draftId, businessName: P.businessName, liveUrl: P.liveUrl,
-          mention: await tedMemberByName(P.tedAssignee), imageCount: checklist.imageCount,
-        }), `ted-plan:${P.tedSubtaskId}:${job.draftId}`).catch(() => {});
         if (!tedItems.length) {
-          // Reported only when something was meant for the tool and could not
-          // be done; otherwise the plan comment already said it all.
+          // Always answered: with no plan comment any more, the result is the
+          // only place the questions and "needs a person" items are said.
           const attempted = checklist.items.some((i) => i.action === "do");
           const why = allAlready(checklist.items) ? "Everything asked for is already on the site - nothing needed changing"
             : attempted ? "None of the changes could be made as asked" : "Nothing in this request is for the tool to change";
           jobStep(job, 1, "done", why);
-          await finishWithoutChange(why, { report: attempted });
+          await finishWithoutChange(why);
           return;
         }
       } catch (e) {
@@ -32577,12 +32595,16 @@ const server = http.createServer(async (req, res) => {
         const mockup = String(b.mockupHtml || "");
         const mode = mockup ? (b.mockupMode === "exact" ? "exact" : "layout") : "";
         const notesN = String(b.notes || "").slice(0, 12000);
-        if (!notesN.trim() && !mockup) return json(res, 400, { error: "Add notes or a file: there is nothing to write the page from" });
+        // The client's document, kept apart from the notes when TED asks for its exact wording.
+        // Not sliced: the word-for-word check compares against this text, so a cut tail would go unnoticed.
+        const docN = b.exactCopy ? String(b.docText || "") : "";
+        if (docN.length > 60000) return json(res, 400, { error: `The document is too long to copy word for word (${docN.length.toLocaleString("en-US")} characters, the limit is 60,000). Split it or shorten it.`, tooLong: true });
+        if (!notesN.trim() && !docN.trim() && !mockup) return json(res, 400, { error: "Add notes or a file: there is nothing to write the page from" });
         const taken = new Set((await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug));
         if (taken.has(slugN)) return json(res, 409, { error: `A page already exists at /${slugN}/ on the beta site.`, taken: true, slug: slugN });
         const scan = await HISTORY_DB.latestScan(key).catch(() => null);
         const page = { slug: slugN, title, category: { core: "Core", service: "Service hubs", treatment: "Treatments", other: "Other" }[section],
-          isNew: true, section, brief: notesN, ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
+          isNew: true, section, brief: notesN, ...(docN.trim() ? { doc: docN } : {}), ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
         const job = designAgent().newBuildJob({ clientKey: key, betaUrl: (scan && scan.beta_url) || b.client, repo: (scan && scan.repo) || "",
           businessName: b.business || key, pages: [page], requestedBy: req.headers["x-user-email"] || "" });
         // The steps as the person reads them in TED: this page has no live page, and may join the menu.
