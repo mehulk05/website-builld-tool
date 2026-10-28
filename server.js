@@ -5734,7 +5734,8 @@ async function tedFetchRaw(path, { allowHtml = false } = {}) {
     const r = await fetch(`${TED_BASE}${path}`, { headers, signal: ctl.signal });
     // A design package's pages are HTML files: only there is text/html the file itself, not the web app.
     if (!allowHtml && /html/i.test(r.headers.get("content-type") || "")) throw new Error("got the TED web app, not the API (route missing or not permitted)");
-    return { status: r.status, body: Buffer.from(await r.arrayBuffer()) };
+    // retryAfter: TED's rate limit (429) says how long to wait; the design download honours it.
+    return { status: r.status, body: Buffer.from(await r.arrayBuffer()), retryAfter: r.headers.get("retry-after") };
   } finally { clearTimeout(timer); }
 }
 
