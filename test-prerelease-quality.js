@@ -904,7 +904,7 @@ function serve(routes) {
     const v = (kind, key) => id.values[kind].get(key);
     await t("header, footer, popup, Call Now button and the post template count once, by name", () => {
       const main = v("phones", "9842220026");
-      assert.deepStrictEqual([...main.at.keys()].sort(), ["Blog post template 738", "Call Now button", "Footer", "Header", "Popup 782 (e.g. mobile menu)"].sort());
+      assert.deepStrictEqual([...main.at.keys()].sort(), ["Blog post template", "Call Now button", "Footer", "Header", "Popup 1 (e.g. mobile menu)"].sort());
     });
     await t("a different phone, a different spelling and a printed staging address are found where they are", () => {
       assert.deepStrictEqual([...v("phones", "9848332893").at.keys()], ["Refund & Returns"]);

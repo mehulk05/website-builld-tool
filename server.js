@@ -20928,7 +20928,7 @@ const ONBOARDING_QA_CHECKLIST = [
     fix: "Nothing is changed automatically. A person updates each item listed, following its Action. To check a missing detail, add it to the task description as 'Label: value' and run the QA again." },
   { key: "readability", title: "Readability & Visibility - Text Contrast, Text on Pictures, Faces, Hidden Pictures & Small Text Check",
     task: "Check every piece of text can be read and every picture can be seen, on a computer and on a phone.",
-    verify: "Every page is opened in a real browser on a computer (1440 px) and a phone (380 px). The colour of every piece of text is measured against the pixels actually behind it - a plain colour, a picture, an overlay or a gradient - using the web accessibility rule (WCAG 2.2): at least 4.5:1, or 3:1 for large text; logos are exempt. Text over a picture is also measured on its worst part. Pictures that cannot be seen are listed: hidden under an overlay of 85% or more, covered by a solid box, shrunk to nothing, faded out, or never loaded. Text smaller than 12 px on computers and tablets is listed (phones are the Responsive check's), and reading text under 14 px is listed to verify. AI looks at each picture that has text on it and says whether the text or a button covers a face or the main subject. Text on a background video is listed for a person to check, as the video is not played. Each item shows a screenshot with the text outlined in red.",
+    verify: "Every page is opened in a real browser on a computer (1440 px) and a phone (380 px). The colour of every piece of text is measured against the pixels actually behind it - a plain colour, a picture, an overlay or a gradient - using the web accessibility rule (WCAG 2.2): at least 4.5:1, or 3:1 for large text; logos are exempt. Text over a picture is also measured on its worst part. Pictures that cannot be seen are listed: hidden under an overlay of 85% or more, covered by a solid box, shrunk to nothing, faded out, or never loaded. Text smaller than 12 px on computers and tablets is listed (phones are the Responsive check's), and reading text under 14 px is listed to verify. AI looks at each picture that has text on it and says whether the text or a button covers a person's face, and whether a person's head is cut off at the picture's edge on that screen (not repeated when the Images & Videos check already lists it). Text on a background video is listed for a person to check, as the video is not played. Each item shows a screenshot with the text outlined in red.",
     fix: "Nothing is changed automatically. A person fixes each item in Elementor's matching device view, following its Action - the colour to use is named for each contrast item." },
 ].map((it) => ({ ...it, what: it.verify }));
 
@@ -21759,6 +21759,7 @@ function elementorRegion(html, cls) {
 // <head> is dropped wholesale anyway). Each is reported once, by name.
 function siteWideRegions(page) {
   const out = [];
+  let popupN = 0;
   const header = elementorRegion(page, "elementor-location-header");
   const footer = elementorRegion(page, "elementor-location-footer");
   if (header) out.push({ label: "Header", html: header });
@@ -21768,7 +21769,7 @@ function siteWideRegions(page) {
     const re = /<\/?div\b[^>]*>/gi;
     let depth = 0, end = tail.length, x;
     while ((x = re.exec(tail))) { depth += x[0][1] === "/" ? -1 : 1; if (depth === 0) { end = re.lastIndex; break; } }
-    out.push({ label: `Popup ${m[1]} (e.g. mobile menu)`, html: tail.slice(0, end) });
+    out.push({ label: `Popup ${++popupN} (e.g. mobile menu)`, html: tail.slice(0, end) });
   }
   const cnb = String(page).match(/<a\b[^>]*id=["']callnowbutton["'][\s\S]*?<\/a>/i);
   if (cnb) out.push({ label: "Call Now button", html: cnb[0] });
@@ -21891,9 +21892,9 @@ async function checkIdentity(docs, betaUrl, expectedName, getPage) {
       const own = ["elementor-widget-theme-post-content", "elementor-widget-woocommerce-product-content", "elementor-widget-woocommerce-product-short-description"]
         .map((c) => elementorRegion(block, c)).filter(Boolean);
       if (block && own.length) {
-        const label = `${{ "single-post": "Blog post template", product: "Product template", "single-page": "Page template", single: "Post template" }[tpl[1].toLowerCase()]} ${tpl[2]}`;
-        if (!templatesSeen.has(label)) {
-          templatesSeen.add(label);
+        const label = `${{ "single-post": "Blog post template", product: "Product template", "single-page": "Page template", single: "Post template" }[tpl[1].toLowerCase()]}`;
+        if (!templatesSeen.has(`${label}|${tpl[2]}`)) {
+          templatesSeen.add(`${label}|${tpl[2]}`);
           let rest = block;
           for (const o of own) rest = rest.replace(o, " ");
           add(identityIn(rest, nameRe), label, origin + d.path, "chrome");
@@ -22191,9 +22192,9 @@ async function readRenderedSite(docs, betaUrl, getPage) {
       const own = ["elementor-widget-theme-post-content", "elementor-widget-woocommerce-product-content", "elementor-widget-woocommerce-product-short-description"]
         .map((c) => elementorRegion(block, c)).filter(Boolean);
       if (block && own.length) {
-        const label = `${{ "single-post": "Blog post template", product: "Product template", "single-page": "Page template", single: "Post template" }[tpl[1].toLowerCase()]} ${tpl[2]}`;
-        if (!seenRegions.has(label)) {
-          seenRegions.add(label);
+        const label = `${{ "single-post": "Blog post template", product: "Product template", "single-page": "Page template", single: "Post template" }[tpl[1].toLowerCase()]}`;
+        if (!seenRegions.has(`${label}|${tpl[2]}`)) {
+          seenRegions.add(`${label}|${tpl[2]}`);
           let rest = block;
           for (const o of own) rest = rest.replace(o, " ");
           parts.push({ label, url, kind: "chrome", siteWide: true, html: rest, title: "" });
@@ -27143,6 +27144,8 @@ const clientInfoVerdict = (c) => (c.items.length || (c.missing || []).length ? "
 const QA_RESPONSIVE = require("./lib/qa/responsive");
 // Which pages each check opens, and what the reports say about the rest.
 const QA_PAGES = require("./lib/qa/pages");
+// Parts of a page named in plain words ('the "Book Now" button'), no Elementor ids (user, 2026-10-27).
+const QA_PLAIN = require("./lib/qa/plain");
 async function checkResponsive(docs, betaUrl, opts = {}) {
   const origin = String(betaUrl || "").replace(/\/+$/, "");
   const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
@@ -27162,12 +27165,7 @@ const CUT_HOW = {
 };
 function responsiveItems(r) {
   const items = [];
-  const elText = (el, ids2) => {
-    if (!el) return "";
-    const what = el.widget ? `${el.widget.replace(/[._-]/g, " ")} widget` : `<${el.tag}>`;
-    const ids = ids2 && ids2.length > 1 ? ` (Elementor element ${ids2.map((x) => `${x.id} on ${x.page}`).join(", ")})` : el.id ? ` (Elementor element ${el.id})` : "";
-    return `${el.text ? `"${el.text}" - ` : ""}${what}${ids}`;
-  };
+  const elText = (el) => QA_PLAIN.plainElement(el);
   // The same element and problem at several widths and devices is one item - and
   // so is the same Elementor element on many pages: a page copied 30 times (each
   // team member's page) keeps its element ids, so its one problem is one item.
@@ -27291,11 +27289,11 @@ function responsiveItems(r) {
     if (!list.length) continue;
     items.push({ level: 2, area: "sticky", name: `Header does not stay on screen when scrolling down on ${DEVICE_WORD[dev]}`, seenAt: `${list.length} of ${s.pages} pages with this header`,
       // A few pages: name them, so there is something to open (one btyco page on 2026-10-07).
-      at: list.length <= 3 ? list.map((p) => ({ label: p.label, url: p.url })) : [{ label: `Header ${s.header}`, url: "", siteWide: true, pages: list.length, example: list[0] }], element: "",
+      at: list.length <= 3 ? list.map((p) => ({ label: p.label, url: p.url })) : [{ label: "Header", url: "", siteWide: true, pages: list.length, example: list[0] }], element: "",
       action: `Make the header sticky: Elementor > the header template > Advanced > Motion Effects > Sticky: Top, on ${dev === "phone" ? "Mobile" : "Desktop"}.` });
   }
   for (const m of r.menus || []) {
-    const pl = [{ label: `Header ${m.header} - phone menu, tried on ${m.page.label}`, url: m.page.url, siteWide: false }];
+    const pl = [{ label: `Header - phone menu, tried on ${m.page.label}`, url: m.page.url, siteWide: false }];
     if (m.error && !m.phone.length) items.push({ level: 3, area: "menu", name: "The phone menu could not be checked", at: pl, seenAt: "", element: "", action: `Open the site on a phone and check the menu by hand (${m.error}).` });
     else if (!m.button && m.desktop.length >= 3) items.push({ level: 1, area: "menu", name: "No menu button on phones", at: pl, seenAt: "phones", element: "", action: "Add a menu (hamburger) button to the phone header so visitors can reach the menu." });
     else if (m.button && !m.opens) items.push({ level: 1, area: "menu", name: "The phone menu button does not open the menu", at: pl, seenAt: "phones", element: "", action: "Fix the menu button so tapping it opens the menu." });
@@ -27371,7 +27369,7 @@ async function checkReadability(docs, betaUrl, opts = {}) {
   const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
   const modelsUsed = {};
   const ai = opts.ai === false ? null : (opts.ai || ((parts, o) => qaVisionCall(parts, o, (m) => { modelsUsed[m] = (modelsUsed[m] || 0) + 1; })));
-  const r = await QA_READABILITY.runReadability({ pages, ai, parseJson: TED_UNDERSTAND.parseJsonLoose, concurrency: opts.concurrency, shots: opts.shots, onProgress: opts.onProgress, onVisionProgress: opts.onVisionProgress });
+  const r = await QA_READABILITY.runReadability({ pages, ai, parseJson: TED_UNDERSTAND.parseJsonLoose, croppedAlready: opts.croppedAlready, concurrency: opts.concurrency, shots: opts.shots, onProgress: opts.onProgress, onVisionProgress: opts.onVisionProgress });
   r.visionModels = modelsUsed;
   return { ...r, coverage: QA_PAGES.coverageLines({ sampled: opts.sampled || [] }), items: QA_READABILITY.itemsOf(r), counts: (docs || []).reduce((m, d) => ((m[d.kind] = (m[d.kind] || 0) + 1), m), {}) };
 }
@@ -27387,8 +27385,9 @@ function readabilityItemReport(job, item, verdict) {
   const intro = [
     `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - in a real browser on a computer (1440 px) and a phone (380 px), and measured every piece of text against what is actually behind it: the web accessibility rule (WCAG 2.2) asks for a contrast of 4.5:1, or 3:1 for large text. Text size was also checked on a tablet (768 px).`,
     ...(c.coverage || []),
+    ...((c.notLoaded || []).length ? [`${plural(new Set(c.notLoaded.map((x) => x.src)).size, "background picture")} did not load in time (${[...new Set(c.notLoaded.map((x) => x.page.label))].slice(0, 5).join(", ")}), so the text on ${c.notLoaded.length === 1 ? "it" : "them"} was not judged.`] : []),
     c.aiSkipped ? "AI did not look at the pictures in this run, so faces covered by text were not checked."
-      : `AI${models.length ? ` (${models.join(", ")})` : ""} looked at ${plural(c.aiLooked || 0, "picture")} that ${c.aiLooked === 1 ? "has" : "have"} text on ${c.aiLooked === 1 ? "it" : "them"}, for text covering a face or the main subject.`,
+      : `AI${models.length ? ` (${models.join(", ")})` : ""} looked at ${plural(c.aiLooked || 0, "picture")} that ${c.aiLooked === 1 ? "has" : "have"} text on ${c.aiLooked === 1 ? "it" : "them"}, for text covering a face and heads cut off at the picture's edge.`,
     `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
     ...((c.shots || []).length ? ["Each item shows a screenshot with the text or picture outlined in red."] : []),
   ];
@@ -27406,7 +27405,8 @@ function readabilityItemReport(job, item, verdict) {
   if (!c.items.some((i) => i.area === "contrast")) passed.push("All text on plain backgrounds has enough contrast.");
   if (!c.items.some((i) => i.area === "contrast-picture")) passed.push("Text over pictures and gradients can be read.");
   if (!c.items.some((i) => i.area === "picture")) passed.push("No picture is hidden by an overlay, covered, shrunk, faded or left unloaded.");
-  if (!c.aiSkipped && !c.items.some((i) => i.area === "face")) passed.push("No text or button covers a face or the main subject of a picture.");
+  if (!c.aiSkipped && !c.items.some((i) => i.area === "face")) passed.push("No text covers a person's face.");
+  if (!c.aiSkipped && !c.items.some((i) => i.area === "head")) passed.push("No head is cut off at a picture's edge.");
   if (!c.items.some((i) => i.area === "small")) passed.push("No text under 12 px on computers or tablets.");
   if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages on a phone and a computer and check the text and pictures by hand."] });
@@ -27762,9 +27762,9 @@ function formsItems(r, o = {}) {
     if (!b.pages.some((q) => q.url === t.page.url)) b.pages.push(t.page);
   }
   for (const { t, devices, pages: ps } of broken.values()) {
-    const where = t.shared ? [{ label: `${{ header: "Header", footer: "Footer", popup: "Popup" }[t.doc.type] || "Template"} ${t.doc.id}`, url: "" }] : ps.map(pl);
+    const where = t.shared ? [{ label: { header: "Header", footer: "Footer", popup: "Pop-up" }[t.doc.type] || "Shared template", url: "" }] : ps.map(pl);
     items.push({ level: t.kind === "slider" ? 2 : 1, area: t.kind, name: `${KIND[t.kind][0].toUpperCase() + KIND[t.kind].slice(1)} does not work on ${[...devices].map((d) => DEV[d]).join(" and ")}: ${t.why}`,
-      at: where, element: `${t.text ? `"${t.text}" - ` : ""}Elementor element ${t.id}`, action: t.kind === "popup" ? "Check the link's pop-up action and the pop-up's settings in Elementor." : `Check the ${KIND[t.kind]} in Elementor - its content should open/move when clicked.` });
+      at: where, element: t.text ? `the "${QA_PLAIN.shortText(t.text)}" ${KIND[t.kind] || "part"}` : "", action: t.kind === "popup" ? "Check the link's pop-up action and the pop-up's settings in Elementor." : `Check the ${KIND[t.kind]} in Elementor - its content should open/move when clicked.` });
   }
   const tally = {};
   for (const t of r.interactive || []) { tally[t.kind] = tally[t.kind] || { ok: 0, all: 0 }; tally[t.kind].all++; if (t.ok) tally[t.kind].ok++; }
@@ -27772,7 +27772,8 @@ function formsItems(r, o = {}) {
   if (tl) passed.push(`Tried on computers and phones: ${tl}.`);
   const auto = new Map();
   for (const p of pages) for (const d of devNames) for (const id of inv(p, d).autoPopups || []) { if (!auto.has(id)) auto.set(id, []); if (!auto.get(id).some((q) => q.url === p.url)) auto.get(id).push(p); }
-  for (const [id, ps] of auto) items.push({ level: 3, area: "popup", name: `Popup ${id} opens by itself when the page loads`, at: ps.map(pl), action: "Confirm it is meant to open on its own on these pages." });
+  let autoN = 0;
+  for (const [, ps] of auto) items.push({ level: 3, area: "popup", name: `${auto.size > 1 ? `Pop-up ${++autoN}` : "A pop-up"} opens by itself when the page loads`, at: ps.map(pl), action: "Confirm it is meant to open on its own on these pages." });
   if ((r.attempted || []).length) passed.push(`Nothing was sent: ${plural(r.attempted.length, "outgoing request")} (forms, tracking) stopped inside the browser.`);
   items.sort((a, b) => a.level - b.level);
   items.passed = passed;
@@ -27936,12 +27937,15 @@ async function runOnboardingQaJob(job) {
     // 4-8. The checks, one after another; each report is posted the moment it is ready.
     const view = { draftId: job.draftId, startedAt: job.startedAt, payload: { liveUrl: site.liveUrl } };
     const progress = (i) => (n, t) => { if (n === t || n % 10 === 0) jobStep(job, i, "running", `${n}/${t} pages`); };
+    // Pictures Images & Videos found cut off (a head or face): Readability does not list them again.
+    let croppedAlready = [];
+    const remember = (c) => { croppedAlready = (c.items || []).filter((i) => i.area === "crop" && i.src).map((i) => i.src); return c; };
     const RUN = {
       responsive: { step: 3, prop: "responsiveCheck", go: () => checkResponsive(plan.docs, site.liveUrl, { sampled: plan.sampled, onProgress: progress(3) }), report: responsiveItemReport, verdict: responsiveVerdict },
-      images: { step: 4, prop: "mediaCheck", go: () => checkMedia(docs, site.liveUrl, { clientName: info.fields.name || site.businessName, onProgress: progress(4), onVisionProgress: (n, t) => { if (n === t || n % 60 < 6) jobStep(job, 4, "running", `AI looked at ${n}/${t} pictures`); } }), report: mediaItemReport, verdict: mediaVerdict },
+      images: { step: 4, prop: "mediaCheck", go: async () => remember(await checkMedia(docs, site.liveUrl, { clientName: info.fields.name || site.businessName, onProgress: progress(4), onVisionProgress: (n, t) => { if (n === t || n % 60 < 6) jobStep(job, 4, "running", `AI looked at ${n}/${t} pictures`); } })), report: mediaItemReport, verdict: mediaVerdict },
       forms: { step: 5, prop: "formsCheck", go: () => checkFormsInteractive(plan.docs, site.liveUrl, { root: tmp, allDocs: docs, sampled: plan.sampled, liveUrl: site.existingSiteUrl, booking: info.fields.booking, businessId: info.fields.businessId, onProgress: progress(5) }), report: formsItemReport, verdict: formsVerdict },
       "client-info": { step: 6, prop: "clientInfoCheck", go: () => checkClientInfo(docs, site.liveUrl, info, { tedClientName: site.businessName }), report: clientInfoItemReport, verdict: clientInfoVerdict },
-      readability: { step: 7, prop: "readabilityCheck", go: () => checkReadability(plan.docs, site.liveUrl, { sampled: plan.sampled, onProgress: progress(7), onVisionProgress: (n, t) => { if (n === t) jobStep(job, 7, "running", `AI looked at ${n} pictures with text on them`); } }), report: readabilityItemReport, verdict: readabilityVerdict },
+      readability: { step: 7, prop: "readabilityCheck", go: () => checkReadability(plan.docs, site.liveUrl, { sampled: plan.sampled, croppedAlready, onProgress: progress(7), onVisionProgress: (n, t) => { if (n === t) jobStep(job, 7, "running", `AI looked at ${n} pictures with text on them`); } }), report: readabilityItemReport, verdict: readabilityVerdict },
     };
     for (const item of ONBOARDING_QA_CHECKLIST) {
       const R = RUN[item.key];

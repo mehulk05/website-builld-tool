@@ -58,6 +58,9 @@ const PAGES = {
   // Text on a background video (which does not play during the check).
   "/video/": page(`<section data-id="v1" style="height:240px;background:#fff"><div class="elementor-background-video-container" style="position:absolute;inset:0"><video muted autoplay loop style="width:100%;height:100%"></video></div><h2 data-id="vh1" style="position:relative;color:#fff">Words on a video</h2></section>`),
   // The same picture with words on it, on two pages: the AI looks at it once.
+  // A background picture that never arrives (vibe-aesthetics /cancellation-policy/, 2026-10-27):
+  // the white heading is not compared with the empty white box.
+  "/unloaded/": page(`<section data-id="u1" style="background-image:url('/missing-hero.jpg');height:200px"><h2 data-id="uh1" style="color:#fff">Heading on a missing picture</h2></section>`),
   "/face-a/": page(`<section data-id="f1" style="background-image:url('${PLAIN("#d9b38c")}');height:300px"><h2 data-id="fh1" style="color:#000">Look at this face</h2></section>`),
   "/face-b/": page(`<section data-id="f1" style="background-image:url('${PLAIN("#d9b38c")}');height:300px"><h2 data-id="fh1" style="color:#000">Look at this face</h2></section>`),
   // The false alarms of the first prodteam run (2026-10-22), each as it is built there.
@@ -93,6 +96,9 @@ t("verdicts: plain background on the colour most text sits on; a picture also on
   assert.strictEqual(R.judgeText(photo, { median: 8, worst: 1.2, spread: 0.9, bg: [20, 20, 20] }).level, 2);
   assert.strictEqual(R.judgeText({ ...photo, shadow: true }, { median: 8, worst: 1.2, spread: 0.9, bg: [20, 20, 20] }).level, 3);
   assert.strictEqual(R.judgeText(photo, { median: 8, worst: 6, spread: 0.2, bg: [20, 20, 20] }), null);
+  // vibe-aesthetics' "BOOK AN APPOINTMENT" over skin tones reads fine (user, 2026-10-27): 3.5:1, 2.6:1 at worst.
+  assert.strictEqual(R.judgeText(photo, { median: 3.5, worst: 2.6, spread: 0.4, bg: [174, 126, 93] }), null);
+  assert.strictEqual(R.judgeText(photo, { median: 2.6, worst: 2.2, spread: 0.4, bg: [174, 126, 93] }).level, 2, "most of it hard to read");
   // A gradient that is one flat colour behind the text is judged as plain.
   assert.strictEqual(R.judgeText({ ...base, color: [208, 169, 144], under: "gradient" }, { median: 2, worst: 2, spread: 0.01, bg: [250, 248, 245] }).sub, "plain");
 });
@@ -102,9 +108,10 @@ t("a real browser run over the sample pages", async () => {
   const calls = [];
   const ai = async (parts) => {
     calls.push(parts.length - 1);
-    return JSON.stringify({ results: Array.from({ length: parts.length - 1 }, (_, i) => ({ n: i + 1, people: true, covered: i === 0 ? "face" : "none", what: i === 0 ? "The heading covers the woman's eyes" : "" })) });
+    return JSON.stringify({ results: Array.from({ length: parts.length - 1 }, (_, i) => ({ n: i + 1, people: true, faceCovered: i === 0, headCut: true, what: i === 0 ? "The heading covers the woman's eyes" : "The woman's head is cut off at the top" })) });
   };
-  RES = await R.runReadability({ pages: Object.keys(PAGES).map(pg), ai, concurrency: 2, shots: 40 });
+  // The face pages' picture is one Images & Videos already reported as cut off.
+  RES = await R.runReadability({ pages: Object.keys(PAGES).map(pg), ai, concurrency: 2, shots: 40, croppedAlready: [PLAIN("#d9b38c")] });
   RES.aiCalls = calls;
   assert.strictEqual(RES.unread.length, 0, JSON.stringify(RES.unread));
   assert.strictEqual(RES.pagesChecked, Object.keys(PAGES).length);
@@ -167,6 +174,10 @@ t("prodteam's false alarms (2026-10-22): a button cut off by its card, a hidden 
   // Text in its own background's colour with no label on it is still invisible text.
   assert.ok(of("fa5").some((f) => f.type === "contrast" && f.level === 1), JSON.stringify(of("fa5")));
 });
+t("text on a background picture that never loaded is not judged, and the report says so", () => {
+  assert.ok(!RES.findings.some((f) => f.el && f.el.id === "uh1"), JSON.stringify(RES.findings.filter((f) => f.el && f.el.id === "uh1")));
+  assert.ok(RES.notLoaded.some((x) => /missing-hero.jpg/.test(x.src) && /unloaded/.test(x.page.url)), JSON.stringify(RES.notLoaded));
+});
 t("text on a background video is left for a person to check", () => {
   const v = find(RES, (f) => f.type === "video");
   assert.ok(v.length === 1 && v[0].level === 3, JSON.stringify(v));
@@ -174,8 +185,11 @@ t("text on a background video is left for a person to check", () => {
 t("the AI looks at each picture with words on it once per device, and a covered face becomes an item with its picture", () => {
   const faceCands = RES.aiLooked;
   assert.ok(faceCands >= 2, String(faceCands));
-  const face = RES.faces.find((f) => f.covered === "face");
+  const face = RES.faces.find((f) => f.kind === "face");
   assert.ok(face && face.shot && RES.shots.some((s) => s.id === face.shot));
+  assert.ok(RES.faces.some((f) => f.kind === "head"), "a head cut off at the picture's edge is listed");
+  assert.ok(!RES.faces.some((f) => f.kind === "head" && /face-/.test(f.url)), "not again when Images & Videos already listed that picture");
+  assert.ok(!RES.faces.some((f) => /subject/.test(f.kind || "")), "'covers the main subject' is gone");
   const shared = RES.faces.concat([]).filter((f) => f.url.includes("face-"));
   assert.ok(shared.every((f) => f.pages.length === 2), "face-a and face-b share one look");
 });
@@ -185,7 +199,11 @@ t("the report's items: levels, wording, action and the colour to use", () => {
   assert.ok(grey && grey.level === 2 && /contrast 2\.\d:1 \(needs 4\.5:1\)/.test(grey.name), grey && grey.name);
   assert.match(grey.action, /^Change the text colour to #[0-9a-f]{6} - the nearest shade .* Global Colors/);
   assert.ok(items.some((i) => i.area === "picture" && /90% overlay|9\d% overlay/.test(i.name)));
-  assert.ok(items.some((i) => i.area === "face" && i.level === 2 && /covers a face/.test(i.name) && /eyes/.test(i.element)));
+  assert.ok(items.some((i) => i.area === "face" && i.level === 2 && /Text covers a person's face/.test(i.name) && i.element === "The heading covers the woman's eyes"));
+  assert.ok(items.some((i) => i.area === "head" && /head is cut off at the edge of the picture/.test(i.name)));
+  // Plain words, no Elementor ids (user, 2026-10-27).
+  assert.ok(!items.some((i) => /Elementor element|widget/.test(i.element || "")), JSON.stringify(items.map((i) => i.element)));
+  assert.match(grey.element, /^the "Light grey words on a white page that nobody can..." text$/);
   assert.ok(items.every((i, k) => !k || items[k - 1].level <= i.level), "sorted Must, Should, Verify");
   // The same two colours on several elements are one item listing them.
   const two = R.itemsOf({ findings: [
