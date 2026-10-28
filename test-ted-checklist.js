@@ -146,9 +146,9 @@ const PAGES = [
   const chip = (m) => `<span data-member-id="${m.id}" data-email="${m.email}" class="comment-mention" contenteditable="false"><span>@${m.name}</span></span>`;
 
   await t("picked up: one line with the job link, then the wait and the estimate - nothing else (user, 28 Oct)", () => {
-    const x = R.pickedUpComment({ jobUrl: "https://tool/job?id=edit-1", eta: "15 mins" });
+    const x = R.pickedUpComment({ jobUrl: "https://tool/job?id=edit-1", eta: "10 to 25 mins" });
     assert.strictEqual(x, '<p>Hi, your request has been picked up by Growth99 Studio. Watch the progress here: <a href="https://tool/job?id=edit-1">Open job</a></p>'
-      + "<p>The results will be posted here soon. No action needed from you.</p><p>Estimated time: 15 mins</p>");
+      + "<p>The results will be posted here soon. No action needed from you.</p><p>Estimated time: 10 to 25 mins, depending on the number of changes and the queue. Please check back after some time.</p>");
     assert.doesNotMatch(R.pickedUpComment({ jobUrl: "u", eta: "" }), /Estimated/);
   });
 
