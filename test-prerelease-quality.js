@@ -635,7 +635,7 @@ function serve(routes) {
     const both = S.tedMissingComment("Beauty Co", ["GitHub repo", "beta site URL"], when);
     assert.ok(both.includes("<strong>Pre-release checks did not run for Beauty Co</strong>"), both);
     assert.ok(both.includes("No GitHub repo and beta site URL are added in TED for this client") && both.includes("Please add the GitHub repo and beta site URL in TED"), both);
-    assert.ok(both.includes("Checked 2026-10-13 09:30 UTC") && both.includes("[automated: Growth99 Studio]"), "dated, so TED does not drop a repeat as identical");
+    assert.ok(both.includes("Checked 2026-10-13 09:30 UTC") && !both.includes("[automated: Growth99 Studio]"), "dated, so TED does not drop a repeat as identical");
     assert.ok(S.tedMissingComment("Beauty Co", ["beta site URL"], when).includes("No beta site URL is added in TED"));
     assert.ok(S.tedMissingComment("<b>X</b>", ["client"], when).includes("could not be read from TED") && !S.tedMissingComment("<b>X</b>", ["client"], when).includes("<b>X"));
   });

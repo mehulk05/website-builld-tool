@@ -118,19 +118,18 @@ t("a merged-but-missing edit never tells the requester nothing changed", () => {
   assert.doesNotMatch(copy, /Nothing was changed on the live site/i);
 });
 
-console.log("\n3. the plan says what cannot be done as asked");
+console.log("\n3. the result says what cannot be done as asked");
 
 const checklist = { items: [
   { n: 1, action: "do", title: "Change the philosophy heading", pages: ["/"], result: { status: "not_done", note: '"OUR PHILOSOPHY" is not on / in this site\'s files, so nothing was changed for it.' } },
-  { n: 2, action: "do", title: "Rename a menu item", pages: ["header"] },
+  { n: 2, action: "do", title: "Rename a menu item", pages: ["header"], result: { status: "done" } },
 ] };
-const plan = R.planComment(checklist, { jobId: "edit-1", businessName: "NUVO", mention: { id: "15", name: "Apurva Ghute" } });
-t("an impossible item is not promised", () => {
-  assert.match(plan, /I will do \(1\)/);
-  assert.doesNotMatch(plan, /I will do \(2\)/);
+const plan = R.outcomeComment(checklist, { assignee: { id: "15", name: "Apurva Ghute" } });
+t("an impossible item is not counted as completed", () => {
+  assert.match(plan, /Requested changes: 2<br>Completed: 1<br>Out of my capability: 1/);
 });
-t("it is listed as cannot-do, with the reason, and the assignee is tagged", () => {
-  assert.match(plan, /Cannot do as asked \(1\) <span data-member-id="15"/);
+t("it is listed as out of my capability, with the reason, and the assignee is tagged", () => {
+  assert.match(plan, /Out of my capability<\/strong> <span data-member-id="15"/);
   assert.match(plan, /is not on \/ in this site&#39;s files|is not on \/ in this site's files/);
 });
 
