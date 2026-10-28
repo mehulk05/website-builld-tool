@@ -85,6 +85,30 @@ test("fetchVideos also waits out a 429", async () => {
   assert.strictEqual(n, 2);
 });
 
+const RL = require("./lib/ted/rate-limit");
+const res = (status, retryAfter) => ({ status, headers: { get: (h) => (h.toLowerCase() === "retry-after" ? retryAfter : null) } });
+
+test("TED calls (client info, work) wait out a 429 and return the real answer", async () => {
+  const answers = [res(429, "2"), res(429, null), res(200, null)];
+  const waits = [];
+  const r = await RL.withRetry(async () => answers.shift(), { sleep: async (ms) => { waits.push(ms); } });
+  assert.strictEqual(r.status, 200);
+  assert.deepStrictEqual(waits, [2000, RL.DEFAULT_RETRY_MS]);
+});
+
+test("TED calls stop waiting when the budget is spent and hand back the 429", async () => {
+  let n = 0;
+  const r = await RL.withRetry(async () => { n++; return res(429, "30"); }, { maxWaitMs: 45000, sleep: async () => {} });
+  assert.strictEqual(r.status, 429);
+  assert.strictEqual(n, 2); // one 30 s wait fits in 45 s, a second does not
+});
+
+test("server.js: a 429 on the client lookup is reported as rate limiting, not as a missing client", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const fn = src.slice(src.indexOf("async function tedGetClientInfo"), src.indexOf("// Stand-in site when a client has no beta URL"));
+  assert.ok(/withRetry\(/.test(fn) && /status === 429\) throw new Error\(RL\.RATE_LIMITED\)/.test(fn), "tedGetClientInfo must retry and name a 429");
+});
+
 test("exact copies are matched by their path inside the zip", () => {
   const pages = [{ slug: "home" }, { slug: "about" }];
   const P = { copies: [{ slug: "home", file: "index.html" }, { slug: "about", file: "pages/about.html" }] };
