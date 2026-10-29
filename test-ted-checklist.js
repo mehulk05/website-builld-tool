@@ -215,7 +215,7 @@ const PAGES = [
     one.items[0].result = { status: "done", how: "browser", note: "checked in the browser" };
     const x = R.outcomeComment(one, { creator, collateral: [{ url: "https://x.test/", what: "text no longer shows", text: "Serving Artesia since 2015", viewports: ["desktop", "mobile"] }] });
     assert.match(x, /Requested changes: 1<br>Completed: 1<\/p>/);
-    assert.match(x, /Please check - changed on the page without being asked.*text no longer shows: .*Serving Artesia since 2015/);
+    assert.match(x, /Please check<\/strong>.*Changed on the page without being asked - text no longer shows: .*Serving Artesia since 2015/);
   });
   await t("wording already on the page counts as completed, marked 'already in place' (TED 86119)", () => {
     const one = JSON.parse(JSON.stringify(cl));
