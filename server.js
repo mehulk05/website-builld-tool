@@ -418,6 +418,8 @@ const TED_REVISIONS_TASK_ID = process.env.TED_REVISIONS_TASK_ID || "9078";
 // The API docs cover Bearer JWTs from Google sign-in but never say how a
 // personal API token is presented. If Bearer 401s, flip this to x-api-key.
 const TED_AUTH_HEADER = (process.env.TED_AUTH_HEADER || "bearer").toLowerCase();
+// TED gates /api/webhooks/onboarding/* on X-Webhook-Secret, which is TED's WEBHOOK_SECRET (not this tool's own).
+const TED_WEBHOOK_SECRET = (process.env.TED_WEBHOOK_SECRET || "").trim();
 // How long to wait after a merge before screenshotting the live site. There is
 // no way to detect the deploy landing — the page returns different markup on
 // every request, so a before/after comparison reports "changed" immediately.
@@ -5743,7 +5745,8 @@ async function tedFetchRaw(path, { allowHtml = false } = {}) {
     const r = await fetch(`${TED_BASE}${path}`, { headers, signal: ctl.signal });
     // A design package's pages are HTML files: only there is text/html the file itself, not the web app.
     if (!allowHtml && /html/i.test(r.headers.get("content-type") || "")) throw new Error("got the TED web app, not the API (route missing or not permitted)");
-    return { status: r.status, body: Buffer.from(await r.arrayBuffer()) };
+    // retryAfter: TED's rate limit (429) says how long to wait; the design download honours it.
+    return { status: r.status, body: Buffer.from(await r.arrayBuffer()), retryAfter: r.headers.get("retry-after") };
   } finally { clearTimeout(timer); }
 }
 
@@ -5751,7 +5754,8 @@ async function tedFetchJson(path, init) {
   const headers = { accept: "application/json", ...(init && init.headers) };
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
-  const r = await fetch(`${TED_BASE}${path}`, { ...init, headers });
+  const r = await require("./lib/ted/rate-limit").withRetry(() => fetch(`${TED_BASE}${path}`, { ...init, headers }));
+  if (r.status === 429) throw new Error(require("./lib/ted/rate-limit").RATE_LIMITED);
   // Same trap as everywhere else in this file: TED answers 200 with its Angular
   // shell both for routes it does not register AND for writes the token is not
   // permitted to make, so the status alone proves nothing.
@@ -8255,6 +8259,7 @@ async function tedPushArtifacts(eventType, { businessId, draftId, mockups, servi
   const headers = { "Content-Type": "application/json" };
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
+  if (TED_WEBHOOK_SECRET) headers["X-Webhook-Secret"] = TED_WEBHOOK_SECRET;
   const body = JSON.stringify({
     eventType, businessId, draftId,
     // companyId is TED's most reliable resolver (unique per client, unlike businessId which repeats
@@ -8288,6 +8293,7 @@ async function tedPushSubtaskStep(parentTemplateKey, stepKey, status, {
   const headers = { "Content-Type": "application/json" };
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
+  if (TED_WEBHOOK_SECRET) headers["X-Webhook-Secret"] = TED_WEBHOOK_SECRET;
   const body = JSON.stringify({
     parentTemplateKey, stepKey, status,
     businessId, draftId,
@@ -8704,11 +8710,17 @@ async function tedGetClientInfo(clientId) {
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
   try {
-    const r = await fetch(`${TED_BASE}/api/clients/${clientId}/info`, { headers });
+    const RL = require("./lib/ted/rate-limit");
+    const r = await RL.withRetry(() => fetch(`${TED_BASE}/api/clients/${clientId}/info`, { headers }));
+    // A 429 is not "no such client": say so, or a rebuild reports a client that exists as missing.
+    if (r.status === 429) throw new Error(RL.RATE_LIMITED);
     if (!r.ok) return null;
     if (/html/i.test(r.headers.get("content-type") || "")) return null;
     return await r.json();
-  } catch (e) { return null; }
+  } catch (e) {
+    if (e && e.message === require("./lib/ted/rate-limit").RATE_LIMITED) throw e;
+    return null;
+  }
 }
 
 // Stand-in site when a client has no beta URL yet (rule 7.1: audit it and flag it).
@@ -10666,7 +10678,7 @@ function newPagesOf(src) {
   const asked = new Set(((src.payload && src.payload.pages) || []).map((x) => x.slug));
   return ((src.restyle && src.restyle.pages) || []).filter((x) => x.ok && !x.menu && asked.has(x.slug)).map((x) => {
     const pg = ((src.payload && src.payload.pages) || []).find((y) => y.slug === x.slug) || {};
-    return { slug: x.slug, title: String(pg.title || x.slug), section: pg.section || "" };
+    return { slug: x.slug, title: String(pg.title || x.slug), section: pg.section || "", parent: pg.parent || "", after: x.after || "" };
   });
 }
 
@@ -10717,9 +10729,18 @@ async function finishPageShip(ship) {
     if (iShip >= 0) jobStep(src, iShip, "done", ship.prUrl ? `Merged and deployed: ${ship.prUrl}` : "No changes to push");
     if (iLive >= 0) jobStep(src, iLive, "running", "Opening the page on the beta site&");
     const live = await checkBuiltPagesLive(src).catch((e) => ({ ok: false, detail: String(e.message || e) }));
-    if (iLive >= 0) jobStep(src, iLive, live.ok ? "done" : "error", live.detail + (ship.menuNotes && ship.menuNotes.length ? `; ${ship.menuNotes.join("; ")}` : ""));
+    // Live but linked from nowhere is not done: nobody finds the page (Elevate, 2026-10-29).
+    const unlinked = (ship.menuNotes || []).filter((n) => /^NOT (linked|listed)/.test(n));
+    const ok = live.ok && !unlinked.length;
+    if (iLive >= 0) jobStep(src, iLive, ok ? "done" : "error", live.detail + (ship.menuNotes && ship.menuNotes.length ? `; ${ship.menuNotes.join("; ")}` : ""));
     src.deployConfirmed = live.ok;
-    src.shipError = live.ok ? null : `Shipped, but not live on the beta site: ${live.detail}`;
+    src.shipError = !live.ok ? `Shipped, but not live on the beta site: ${live.detail}`
+      : unlinked.length ? `Built, not linked: ${unlinked.join("; ")}` : null;
+    // TED already heard "shipped" from the push; tell it the page cannot be found from the site.
+    const ted = src.payload && src.payload.ted;
+    if (live.ok && unlinked.length && ted && ted.callbackUrl) {
+      await tedShipCallback(ted, { draftId: ship.draftId, status: "error", error: src.shipError });
+    }
   }
   if (src.payload && src.payload.autoShip) {
     src.status = src.shipError ? "error" : "done";
@@ -10740,7 +10761,7 @@ function queueRestyleShip(src, { slugs, overwriteRevised = false } = {}) {
   if (src.type === "build-pages") {
     const fresh = newPagesOf(src);
     if (!(Array.isArray(slugs) && slugs.length)) slugs = fresh.map((x) => x.slug);
-    menuAdd = fresh.filter((x) => x.section !== "other").map((x) => ({ title: x.title, slug: x.slug }));
+    menuAdd = fresh.filter((x) => x.section !== "other").map((x) => ({ title: x.title, slug: x.slug, parent: x.parent || undefined, after: x.after || undefined }));
     for (const label of ["Push to GitHub, merge and deploy", "Live on the beta site"]) {
       const at = src.steps.findIndex((x) => x.label === label);
       if (at < 0) src.steps.push({ label, status: "pending", detail: "" });
@@ -26254,17 +26275,9 @@ function sitemapItemReport(job, item, verdict) {
     else L.push(`Dev Site: ${url(r.dev)}`);
     return L;
   };
-  const T = [title, "", ...intro];
-  for (const r of rows) T.push("", r.name, ...blockLines(r, (u) => u || "Not Found"));
-  T.push("", stamp);
-
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const link = (u) => u ? `<a href="${esc(u)}">${esc(u)}</a>` : "Not Found";
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  // The labels are fixed words ("Current Site:", "Location 2 -"); link() returns HTML.
-  for (const r of rows) H.push(`<p><strong>${esc(r.name)}</strong><br>${blockLines(r, link).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  const blocks = rows.map((r) => ({ name: r.name, issue: !!live.ok && !r.dev, lines: blockLines(r, (u) => u || "Not Found") }));
+  return LAYOUT.render({ title, intro, blocks, stamp,
+    summary: live.ok ? [["Missing on the dev site", rows.filter((r) => !r.dev).length], ["Only on the dev site", rows.filter((r) => !r.current).length], ["On both", rows.filter((r) => r.dev && r.current).length]] : [["Beta site pages", rows.length]] });
 }
 
 // The URL check, in the same shape as the page check: every service page, each
@@ -26291,7 +26304,7 @@ function urlItemReport(job, item, verdict) {
     intro.push(`We checked ${plural(rows.length, "service")} on ${host}: ${incomplete.length} ${incomplete.length === 1 ? "has" : "have"} pages missing, ${rows.length - incomplete.length} ${rows.length - incomplete.length === 1 ? "is" : "are"} complete.`);
     const sorted = [...incomplete.sort((a, b) => a.name.localeCompare(b.name)), ...rows.filter((r) => !incomplete.includes(r)).sort((a, b) => a.name.localeCompare(b.name))];
     for (const r of sorted) {
-      blocks.push({ name: r.name, lines: [
+      blocks.push({ name: r.name, issue: incomplete.includes(r), lines: [
         ["Main Page", r.main ? full(r.main) : "Not Found", !!r.main],
         ...r.locations.map((l, i) => [`Location ${i + 1} (${l.label})`, l.path ? full(l.path) : "Not Found", !!l.path]),
         ...(r.other || []).map((o) => [`Other page (${o.label})`, full(o.path), true]),
@@ -26306,27 +26319,16 @@ function urlItemReport(job, item, verdict) {
     intro.push(`We checked ${plural(rows.length, "service page")} on ${host}: ${bad.length} ${bad.length === 1 ? "needs" : "need"} a new address, ${good.length} ${good.length === 1 ? "is" : "are"} correct.`);
     const byName = (a, b) => a.name.localeCompare(b.name);
     for (const r of bad.sort(byName)) {
-      blocks.push({ name: r.name, lines: [["Current URL", full(r.path), true],
+      blocks.push({ name: r.name, issue: true, lines: [["Current URL", full(r.path), true],
         r.shouldBe ? ["Should Be", full(r.shouldBe), true] : ["Should Be", "add the city and state to the end of this address", false]] });
     }
-    for (const r of good.sort(byName)) blocks.push({ name: r.name, lines: [["Current URL", full(r.path), true], ["", "Correct", false]] });
+    for (const r of good.sort(byName)) blocks.push({ name: r.name, issue: false, lines: [["Current URL", full(r.path), true], ["", "Correct", false]] });
   } else {
     intro.push("No service pages were found on this site, so there was nothing to check.");
   }
   const stamp = runStamp(job);
 
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines.map(([k, v]) => k ? `${k}: ${v}` : v));
-  T.push("", stamp);
-
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const val = (v, isUrl) => isUrl ? `<a href="${esc(v)}">${esc(v)}</a>` : esc(v);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(([k, v, u]) => (k ? `${esc(k)}: ` : "") + val(v, u)).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The link check: every link that needs attention as its own block — the page
@@ -26376,20 +26378,8 @@ function linksItemReport(job, item, verdict) {
   }
   const stamp = runStamp(job);
   const textOf = (v) => Array.isArray(v) ? v.join(" ") : v;
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines.map(([k, v]) => `${k}: ${textOf(v)}`));
-  if (!problems.length && rows.length) T.push("", "Every link opens a page on the new site.");
-  T.push("", stamp);
-
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const a = (u) => `<a href="${esc(u)}">${esc(u)}</a>`;
-  // Inside a status, the URL parts become links and the words stay words.
-  const val = (v, isUrl) => isUrl ? a(v) : Array.isArray(v) ? v.map((x) => /^https?:\/\//.test(x) ? a(x) : esc(x)).join(" ") : esc(v);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(([k, v, u]) => `${esc(k)}: ${val(v, u)}`).join("<br>")}</p>`);
-  if (!problems.length && rows.length) H.push("<p>Every link opens a page on the new site.</p>");
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  if (!problems.length && rows.length) blocks.push({ name: "Passed (1)", lines: ["Every link opens a page on the new site."] });
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // Business name, phone, email and address: one block each. A value that is the
@@ -26467,15 +26457,7 @@ function identityItemReport(job, item, verdict) {
     blocks.push({ name: label, lines: L });
   }
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The CTA check: every page without a CTA section as its own block (Page,
@@ -26499,16 +26481,7 @@ function ctaItemReport(job, item, verdict) {
       : "Action: Add a CTA section above the footer - a heading such as \"Book an Appointment Today\", a short line, and a button to call or book."] });
   }
   // Only the pages that need something: the ones that pass are a count, not a list.
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The clickable-contact check: one block per problem (what is wrong, every place
@@ -26547,16 +26520,7 @@ function clickableItemReport(job, item, verdict) {
   if (c.unread.length) {
     blocks.push({ name: `Could not be opened (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: Open these pages and check their phone numbers and emails by hand."] });
   }
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The spelling & content check: one section per kind of problem, most serious
@@ -26645,19 +26609,7 @@ function contentItemReport(job, item, verdict) {
   }
   const missed = [...(c.unread || []), ...(c.failed || [])];
   if (missed.length) blocks.push({ name: `Could not be checked (${missed.length})`, lines: [...missed.map((u) => u.url ? `${u.name} - ${u.url}` : u.name), "Action: These are checked again on the next pre-release run. Read them by hand if the release cannot wait."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The image check: one block per image (fixed once, in the media library), with
@@ -26779,19 +26731,7 @@ function imageCheckReport(job, item, verdict) {
   if (L1.length) { blocks.push({ head: true, name: `MUST FIX BEFORE LAUNCH (${L1.length})`, lines: [] }); blocks.push(...grouped(1)); }
   if (L2.length) { blocks.push({ head: true, name: `SHOULD FIX (${L2.length})`, lines: [] }); blocks.push(...grouped(2)); }
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: These are checked again on the next pre-release run."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The favicon check: the SOP's two steps, then /favicon.ico — each one either
@@ -26845,15 +26785,7 @@ function faviconItemReport(job, item, verdict) {
   if ((fc.unread || []).length) blocks.push({ name: `Could not be checked (${fc.unread.length})`, lines: fc.unread.map((u) => `${u.name} - ${u.url}`) });
   const intro = [`We checked the browser-tab icon on ${plural(n, "page")} on ${host} - ${where} - against the SOP "Onboarding - Add Favicon": a 48 x 48 Site Icon, and the Custom Code line that shows it in Google's search results.`];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // WooCommerce store setup, in the SOP's order. "What is set" for the client's
@@ -26943,15 +26875,7 @@ function wooEmailsReport(job, item, verdict) {
 }
 function wooReportOut(job, title, intro, blocks) {
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The PageSpeed audit, in the SOP's order: scores and report links, then the four
@@ -26999,15 +26923,7 @@ function pageSpeedItemReport(job, item, verdict) {
   }
   const intro = [`Google PageSpeed Insights on ${origin}/ (the home page), for phones and computers, as the SOP "Onboarding - PageSpeed Audit" asks.`];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/&amp;/g, "&").replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The theme conventions: one numbered block per SOP, each fine or with its Action.
@@ -27052,15 +26968,7 @@ function themeItemReport(job, item, verdict) {
   }
   const intro = [`We checked ${origin.replace(/^https?:\/\//, "")} against three onboarding SOPs: the Call Now button, the booking link, and the colour of links in blog posts.`];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map((l) => (l.startsWith("  ") ? "&nbsp;&nbsp;&nbsp;&nbsp;" : "") + linkify(l.trim())).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The 404 check: how the site answers wrong links, then the page itself.
@@ -27094,15 +27002,7 @@ function notFoundItemReport(job, item, verdict) {
   if (probs.length) blocks.push({ name: "What to do", lines: [...new Set(probs.map((p) => ACTION[p.rule]))].map((a) => `Action: ${a}`) });
   const intro = ["We opened three addresses that cannot exist on the site (top level, under /services/, and a deeper path) to see what a visitor who follows a wrong or broken link gets. Each should answer with a 404 status and show the site's own 404 page - its header and footer, a way back to the home page, no placeholder text."];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // The social sharing image: what the home page shares today, and what this run did.
@@ -27131,11 +27031,8 @@ function socialItemReport(job, item, verdict) {
   }
   const intro = ["We checked the picture that shows when the home page is shared on Facebook, LinkedIn or in a message: it should be the site's logo, at least 600 x 315 px (1200 x 630 is ideal), and not an SVG or GIF."];
   const stamp = runStamp(job);
-  const T = [title, "", ...intro, "", ...L, "", stamp];
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u.replace(/[.,)]+$/, "")}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`, `<p>${L.map(linkify).join("<br>")}</p>`, `<p>${esc(stamp)}</p>`];
-  return { text: T.join("\n"), html: H.join("") };
+  const blocks = [{ name: "Home page sharing image", lines: L }];
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
 // Which finding slugs belong to which check, so each result line counts its own.
@@ -27181,19 +27078,7 @@ function clientInfoItemReport(job, item, verdict) {
   }
   if ((c.passed || []).length) blocks.push({ name: `Passed (${c.passed.length})`, lines: c.passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: Open these pages and compare them with the task description by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 const clientInfoVerdict = (c) => (c.items.length || (c.missing || []).length ? "Needs attention" : "Pass");
 
@@ -27205,6 +27090,8 @@ const QA_RESPONSIVE = require("./lib/qa/responsive");
 const QA_PAGES = require("./lib/qa/pages");
 // Parts of a page named in plain words ('the "Book Now" button'), no Elementor ids (user, 2026-10-27).
 const QA_PLAIN = require("./lib/qa/plain");
+// One layout for every QA and pre-release report (user, 2026-10-28): numbered to-dos, rows, screenshots, passed lines.
+const LAYOUT = require("./lib/report-layout");
 async function checkResponsive(docs, betaUrl, opts = {}) {
   const origin = String(betaUrl || "").replace(/\/+$/, "");
   const pages = (docs || []).map((d) => ({ url: origin + d.path, label: decodeTitle(d.name), kind: d.kind }));
@@ -27396,25 +27283,7 @@ function responsiveItemReport(job, item, verdict) {
   if ((c.menus || []).length && !c.items.some((i) => i.area === "menu")) passed.push(`The phone menu opens and reaches every link of the computer menu (${(c.menus || []).map((m) => plural(m.desktop.length, "link")).join(", ")}).`);
   if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages on a phone, a tablet and a computer and check them by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  // Each "Screenshot: R3" line becomes the picture itself.
-  // (Action always follows, so the line ends in <br>.)
-  const html = H.join("").replace(/Screenshot: (R\d+)<br>/g, (all, id) => {
-    const s = shotById.get(id);
-    return s ? `</p><img src="data:image/jpeg;base64,${s.buf.toString("base64")}" data-attachment-type="image" data-filename="${esc(s.name)}" /><p>` : all;
-  });
-  return { text: T.join("\n"), html };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), shots: c.shots });
 }
 const responsiveVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -27469,24 +27338,7 @@ function readabilityItemReport(job, item, verdict) {
   if (!c.items.some((i) => i.area === "small")) passed.push("No text under 12 px on computers or tablets.");
   if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages on a phone and a computer and check the text and pictures by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  // Each "Screenshot: V3" / "F1" line becomes the picture itself (Action always follows it).
-  const html = H.join("").replace(/Screenshot: ([VF]\d+)<br>/g, (all, id) => {
-    const s = shotById.get(id);
-    return s ? `</p><img src="data:image/jpeg;base64,${s.buf.toString("base64")}" data-attachment-type="image" data-filename="${esc(s.name)}" /><p>` : all;
-  });
-  return { text: T.join("\n"), html };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), shots: c.shots });
 }
 const readabilityVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -27632,21 +27484,7 @@ function mediaItemReport(job, item, verdict) {
   const passed = c.items.passed || [];
   if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Look at these pages' pictures and videos by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;,)]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    // The picture itself under its item, small (the AI's copy, or the on-screen crop).
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-    if (b.buf) H.push(`<img src="data:image/jpeg;base64,${b.buf.toString("base64")}" data-attachment-type="image" data-filename="qa-picture.jpg" />`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 const mediaVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -27861,19 +27699,7 @@ function formsItemReport(job, item, verdict) {
   const passed = c.items.passed || c.passed || [];
   if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
   if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages and try their forms and buttons by hand."] });
-  const T = [title, "", ...intro];
-  for (const b of blocks) T.push("", b.name, ...b.lines);
-  const stamp = runStamp(job);
-  T.push("", stamp);
-  const esc = (s) => String(s || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<;,)]+/g, (u) => `<a href="${u}">${u}</a>`);
-  const H = [`<p><strong>${esc(title)}</strong></p>`, `<p>${intro.map(esc).join("<br>")}</p>`];
-  for (const b of blocks) {
-    if (b.head) { H.push(`<p><strong><u>${esc(b.name)}</u></strong></p>`); continue; }
-    H.push(`<p><strong>${esc(b.name)}</strong><br>${b.lines.map(linkify).join("<br>")}</p>`);
-  }
-  H.push(`<p>${esc(stamp)}</p>`);
-  return { text: T.join("\n"), html: H.join("") };
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -32823,12 +32649,20 @@ const server = http.createServer(async (req, res) => {
         const mockup = String(b.mockupHtml || "");
         const mode = mockup ? (b.mockupMode === "exact" ? "exact" : "layout") : "";
         const notesN = String(b.notes || "").slice(0, 12000);
-        if (!notesN.trim() && !mockup) return json(res, 400, { error: "Add notes or a file: there is nothing to write the page from" });
+        // The client's document, kept apart from the notes when TED asks for its exact wording.
+        // Not sliced: the word-for-word check compares against this text, so a cut tail would go unnoticed.
+        const docN = b.exactCopy ? String(b.docText || "") : "";
+        if (docN.length > 60000) return json(res, 400, { error: `The document is too long to copy word for word (${docN.length.toLocaleString("en-US")} characters, the limit is 60,000). Split it or shorten it.`, tooLong: true });
+        if (!notesN.trim() && !docN.trim() && !mockup) return json(res, 400, { error: "Add notes or a file: there is nothing to write the page from" });
         const taken = new Set((await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug));
         if (taken.has(slugN)) return json(res, 409, { error: `A page already exists at /${slugN}/ on the beta site.`, taken: true, slug: slugN });
         const scan = await HISTORY_DB.latestScan(key).catch(() => null);
         const page = { slug: slugN, title, category: { core: "Core", service: "Service hubs", treatment: "Treatments", other: "Other" }[section],
-          isNew: true, section, brief: notesN, ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
+          isNew: true, section, brief: notesN, ...(docN.trim() ? { doc: docN } : {}),
+          // What the client confirmed (KOC / onboarding), and the menu item the page goes under.
+          ...(String(b.context || "").trim() ? { context: String(b.context).slice(0, 20000) } : {}),
+          ...(String(b.parent || "").trim() ? { parent: String(b.parent).trim().slice(0, 120) } : {}),
+          ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
         const job = designAgent().newBuildJob({ clientKey: key, betaUrl: (scan && scan.beta_url) || b.client, repo: (scan && scan.repo) || "",
           businessName: b.business || key, pages: [page], requestedBy: req.headers["x-user-email"] || "" });
         // The steps as the person reads them in TED: this page has no live page, and may join the menu.
@@ -33911,11 +33745,26 @@ const server = http.createServer(async (req, res) => {
           let menuNotesG = [];
           if (pagesOnly && Array.isArray(body.menuAdd) && body.menuAdd.length) try {
             const mf = path.join(tmpG, "resources", "menus.json");
-            const r = require("./lib/gitops/menu-add").addMenuItems(JSON.parse(fs.readFileSync(mf, "utf8")), body.menuAdd);
-            if (r.changed) fs.writeFileSync(mf, JSON.stringify(r.doc, null, 4) + "\n");
-            menuNotesG = r.notes;
-            console.log(`[gitops] ${repo}: menu: ${r.notes.join("; ")}`);
-          } catch (e) { menuNotesG = [`not added to the menu: ${e.message}`]; console.warn("[gitops] menu item not added:", e.message); }
+            const MA = require("./lib/gitops/menu-add");
+            const doc = JSON.parse(fs.readFileSync(mf, "utf8"));
+            if (MA.mainMenu(doc)) {
+              const r = MA.addMenuItems(doc, body.menuAdd);
+              if (r.changed) fs.writeFileSync(mf, JSON.stringify(r.doc, null, 4) + "\n");
+              menuNotesG = r.notes;
+            } else {
+              // No WordPress menu: each page carries its own header (Elevate, 2026-10-29). Link the new page in
+              // every page's menu, in the repo's live pages (not regenerated ones, which would erase later edits).
+              menuNotesG = require("./lib/gitops/page-links").linkInPageMenus(path.join(tmpG, "resources"), body.menuAdd).notes;
+            }
+            console.log(`[gitops] ${repo}: menu: ${menuNotesG.join("; ")}`);
+          } catch (e) { menuNotesG = [`NOT linked: the menu step failed (${e.message})`]; console.warn("[gitops] menu item not added:", e.message); }
+          // The treatments page (and the parent's page) list the new page, as a card in their own style.
+          if (pagesOnly && Array.isArray(body.menuAdd) && body.menuAdd.length) try {
+            const r = await require("./lib/gitops/page-links").addListingCards(path.join(tmpG, "resources"), body.menuAdd,
+              async (text, schema) => { const t = await CLAUDE.claudeCallJSON([{ text }], schema, { timeoutMs: 300000 }); bumpUsage("claude"); return t; });
+            menuNotesG = menuNotesG.concat(r.notes);
+            console.log(`[gitops] ${repo}: listings: ${r.notes.join("; ")}`);
+          } catch (e) { menuNotesG.push(`NOT listed: the listing step failed (${e.message})`); console.warn("[gitops] listing cards not added:", e.message); }
           if (pagesOnly) try {
             const sj = path.join(tmpG, "resources", "site.json");
             const site = JSON.parse(fs.readFileSync(sj, "utf8"));
@@ -34163,6 +34012,13 @@ const server = http.createServer(async (req, res) => {
       if (!prNum) return json(res, 400, { error: "prUrl with /pull/<n> required" });
       const repo = repoFromPrUrl(prUrl);
       let r = await sh(["gh", "pr", "merge", String(prNum), "--repo", repo, "--squash", "--delete-branch"]);
+      // "Base branch was modified": another merge landed on main in the same moment (Elevate's
+      // womens-hormone-therapy, 2026-10-28). Nothing is wrong with the branch; merge again shortly.
+      for (let i = 0; i < 3 && r.code && /base branch was modified/i.test(String(r.stderr || r.stdout)); i++) {
+        console.log(`pr-merge: #${prNum} — base branch moved during the merge, retrying (${i + 1}/3)`);
+        await sleep(5000);
+        r = await sh(["gh", "pr", "merge", String(prNum), "--repo", repo, "--squash", "--delete-branch"]);
+      }
       // "not mergeable" means main moved after this branch was cut — someone else
       // merged while we were auditing, opening the PR or waiting on CI. The branch
       // is stale, not wrong. Ask GitHub to update it from the base and merge again.
