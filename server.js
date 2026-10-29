@@ -3879,7 +3879,20 @@ function audit(html, kw) {
 }
 
 // ---------------------------------------------------------------- HTTP
-function send(res, code, type, body) { res.writeHead(code, { "Content-Type": type }); res.end(body); }
+function send(res, code, type, body, extraHeaders) { res.writeHead(code, Object.assign({ "Content-Type": type }, extraHeaders)); res.end(body); }
+// Designer-uploaded zips and LLM-generated pages run as real HTML/JS on this origin, which is also
+// where the admin key lives (in localStorage — see nav.js). `sandbox` with no `allow-same-origin`
+// forces that script into an opaque origin: it can still run and submit forms, but it gets a fresh,
+// empty localStorage/cookie jar instead of this origin's, so it cannot read the admin key even
+// though the bytes came from the same host and port. `frame-ancestors 'self'` keeps the admin's own
+// iframes (dashboard.js, app.js, job.js embed these URLs) working while blocking third-party embeds.
+const UNTRUSTED_CONTENT_HEADERS = {
+  "Content-Security-Policy": "sandbox allow-scripts allow-popups allow-forms; frame-ancestors 'self'",
+  "X-Content-Type-Options": "nosniff",
+  // The global default below is DENY; these pages are legitimately framed by the admin's own
+  // dashboard/job/app screens, so this route group opts back into same-origin framing only.
+  "X-Frame-Options": "SAMEORIGIN",
+};
 // No Cache-Control header anywhere in send() means Chrome's heuristic caching can serve a stale
 // copy of a file with no versioned URL — harmless for most static assets, but nav.js/login.html
 // carry the auth/SSO logic itself, so a stale copy after a fix ships means silently testing
@@ -29354,6 +29367,27 @@ const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, `http://localhost:${PORT}`);
     const p = u.pathname;
 
+    // Baseline hardening for every response. The preview/artifact/history routes below override
+    // Content-Security-Policy and X-Frame-Options with a `sandbox` policy — writeHead() headers win
+    // over setHeader() ones of the same name, so that override is safe to layer on top of this.
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Strict-Transport-Security", "max-age=15552000; includeSubDomains");
+    // 'unsafe-inline' on script/style because every admin page's logic is an inline <script>
+    // block with no nonce infra yet — this still blocks loading an attacker-hosted external
+    // script, exfiltrating over fetch/XHR/WebSocket to any non-self host (connect-src), and
+    // framing/object/base-tag tricks. img-src allows https: (not just 'self') because the TED
+    // SSO profile photo (nav.js:974) is an external URL off the signed SSO claims, not user input.
+    // frame-src allows https: because edit.js/site.js embed each client's own live site
+    // (SITE.liveUrl, a different external domain per client) in a preview pane — without this,
+    // default-src 'self' would silently block that iframe from ever loading.
+    res.setHeader("Content-Security-Policy",
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+      "font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data:; " +
+      "connect-src 'self'; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+
     // Public on purpose (not under /api/, so no admin key): it says which code
     // is running and nothing else — no config, no secrets, no client data.
     if (p === "/version") {
@@ -32046,17 +32080,25 @@ const server = http.createServer(async (req, res) => {
         ".txt": "text/plain", ".xml": "application/xml", ".webmanifest": "application/manifest+json",
       };
       const type = TYPES[path.extname(full).toLowerCase()] || "application/octet-stream";
+      const ext = path.extname(full).toLowerCase();
       // A shipped page hotlinks these on every visit, so they are worth caching
       // hard. The path carries the artifact id and a content-hashed filename, so
       // a new upload is a new URL — immutable is true here.
-      res.writeHead(200, {
+      const headers = {
         "Content-Type": type,
         "Content-Length": fs.statSync(full).size,
         "Cache-Control": "public, max-age=31536000, immutable",
         // The point of this route is being loadable from the client's own
         // domain, which is a different origin.
         "Access-Control-Allow-Origin": "*",
-      });
+        "X-Content-Type-Options": "nosniff",
+      };
+      // A designer's zip is untrusted, so a .js or .svg in it is a potential script-execution
+      // payload. <script src>/<img src> hotlinking (the whole point of this route) ignores
+      // Content-Disposition, but it stops the same URL from running as a page if someone is
+      // tricked into opening it directly in a browser tab.
+      if (ext === ".js" || ext === ".svg") headers["Content-Disposition"] = "attachment";
+      res.writeHead(200, headers);
       return res.end(fs.readFileSync(full));
     }
 
@@ -32101,7 +32143,7 @@ const server = http.createServer(async (req, res) => {
       // saw a page with no pictures and no error to explain it.
       const { html } = HISTORY_PREVIEW.rewriteNav(pointed, "", 0, have,
         (s) => `/preview/artifact/${id}/${s === "home" ? "" : s}`);
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex, nofollow", "Cache-Control": "no-store" });
+      res.writeHead(200, Object.assign({ "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex, nofollow", "Cache-Control": "no-store" }, UNTRUSTED_CONTENT_HEADERS));
       return res.end(html);
     }
 
@@ -32139,11 +32181,11 @@ const server = http.createServer(async (req, res) => {
       // noindex because these are client sites, and no-store because a version's
       // bytes are immutable but the version a link points at is not worth caching
       // across a redeploy.
-      res.writeHead(200, {
+      res.writeHead(200, Object.assign({
         "Content-Type": "text/html; charset=utf-8",
         "X-Robots-Tag": "noindex, nofollow",
         "Cache-Control": "no-store",
-      });
+      }, UNTRUSTED_CONTENT_HEADERS));
       return res.end(html);
     }
 
@@ -32399,7 +32441,7 @@ const server = http.createServer(async (req, res) => {
       }
       const html = await HISTORY_DB.readPage(key, version, parts[2]);
       if (html == null) return json(res, 404, { error: `no stored page "${parts[2]}" in V${version} for "${key}"` });
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex" });
+      res.writeHead(200, Object.assign({ "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex" }, UNTRUSTED_CONTENT_HEADERS));
       return res.end(html);
     }
 
@@ -34328,7 +34370,7 @@ const server = http.createServer(async (req, res) => {
     // proven before a thousand client sites are asked to run it.
     if (p.startsWith("/preview/")) {
       const f = path.join(GEN, p.slice(9).replace(/[^a-z0-9_-]/gi, "") + ".html");
-      if (fs.existsSync(f)) return send(res, 200, "text/html", fs.readFileSync(f));
+      if (fs.existsSync(f)) return send(res, 200, "text/html", fs.readFileSync(f), UNTRUSTED_CONTENT_HEADERS);
       return send(res, 404, "text/html", "<h1>Not generated yet</h1>");
     }
     if (p.startsWith("/export/")) {
