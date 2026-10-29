@@ -28,6 +28,7 @@ const TED_DYNAMIC_DIFF = require("./lib/ted/dynamic-diff");
 const TED_VERIFICATION = require("./lib/ted/verification");
 const TED_FOLLOWUP = require("./lib/ted/followup");
 const TED_REPORT = require("./lib/ted/report");
+const TED_GUARD = require("./lib/ted/guardrails");
 const TED_ESTIMATE = require("./lib/ted/estimate");
 // The range said until there are three finished TED runs to time (minutes).
 const TED_ESTIMATE_DEFAULT = {
@@ -16267,6 +16268,32 @@ async function runEditJob(job) {
       jobStep(job, 3, "done", check
         ? `${check.done} of ${check.total} confirmed in the diff${check.missed ? ` · ${check.missed} missing from the diff` : ""}${job.retried ? " (after a retry)" : ""}`
         : "Nothing checkable — skipped");
+    }
+
+    // Whatever the request said, the change itself is checked before it can go
+    // live (lib/ted/guardrails.js, user 28 Oct 2026): no deleted or renamed
+    // files, no script, iframe, redirect or noindex, and no link to another
+    // website that the request does not name and the site does not already use.
+    // A rehearsal is checked too, on its unstaged diff.
+    {
+      const cached = localRepo ? [] : ["--cached"];
+      if (!localRepo) await run(["git", "add", "-A", "--", ...paths], tmp);
+      const nameStatus = (await run(["git", "--no-pager", "diff", ...cached, "--name-status", "-M", "--", ...paths], tmp)).stdout || "";
+      const diff = (await run(["git", "--no-pager", "diff", ...cached, "--unified=0", "--", ...paths], tmp)).stdout || "";
+      const guard = TED_GUARD.checkChange({ nameStatus, diff, request: `${P.tedTaskTitle || ""}\n${P.prompt || ""}`,
+        siteHosts: [P.liveUrl, P.existingSiteUrl].filter(Boolean), allowedFiles: [HEAD_VERIFICATION.SNIPPET_PATH] });
+      for (const host of guard.newHosts) {
+        // A link the site already uses somewhere (its booking or shop domain) is not new.
+        const used = await run(["git", "grep", "-q", "-F", "-i", host, "HEAD", "--"], tmp);
+        if (used.code !== 0) guard.problems.push(`it points a link to ${host}, another website the request does not name`);
+      }
+      if (guard.problems.length) {
+        job.guardrail = guard.problems;
+        jobStep(job, 3, "error", "Stopped for safety - " + guard.problems.slice(0, 2).join("; "));
+        const stop = new Error(TED_GUARD.stopMessage(guard.problems));
+        stop.code = "GUARDRAIL";
+        throw stop;
+      }
     }
 
     // A local rehearsal ends here, with the files written and checked. Steps 5-7
