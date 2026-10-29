@@ -10663,7 +10663,7 @@ function newPagesOf(src) {
   const asked = new Set(((src.payload && src.payload.pages) || []).map((x) => x.slug));
   return ((src.restyle && src.restyle.pages) || []).filter((x) => x.ok && !x.menu && asked.has(x.slug)).map((x) => {
     const pg = ((src.payload && src.payload.pages) || []).find((y) => y.slug === x.slug) || {};
-    return { slug: x.slug, title: String(pg.title || x.slug), section: pg.section || "" };
+    return { slug: x.slug, title: String(pg.title || x.slug), section: pg.section || "", parent: pg.parent || "", after: x.after || "" };
   });
 }
 
@@ -10714,9 +10714,18 @@ async function finishPageShip(ship) {
     if (iShip >= 0) jobStep(src, iShip, "done", ship.prUrl ? `Merged and deployed: ${ship.prUrl}` : "No changes to push");
     if (iLive >= 0) jobStep(src, iLive, "running", "Opening the page on the beta site&");
     const live = await checkBuiltPagesLive(src).catch((e) => ({ ok: false, detail: String(e.message || e) }));
-    if (iLive >= 0) jobStep(src, iLive, live.ok ? "done" : "error", live.detail + (ship.menuNotes && ship.menuNotes.length ? `; ${ship.menuNotes.join("; ")}` : ""));
+    // Live but linked from nowhere is not done: nobody finds the page (Elevate, 2026-10-29).
+    const unlinked = (ship.menuNotes || []).filter((n) => /^NOT (linked|listed)/.test(n));
+    const ok = live.ok && !unlinked.length;
+    if (iLive >= 0) jobStep(src, iLive, ok ? "done" : "error", live.detail + (ship.menuNotes && ship.menuNotes.length ? `; ${ship.menuNotes.join("; ")}` : ""));
     src.deployConfirmed = live.ok;
-    src.shipError = live.ok ? null : `Shipped, but not live on the beta site: ${live.detail}`;
+    src.shipError = !live.ok ? `Shipped, but not live on the beta site: ${live.detail}`
+      : unlinked.length ? `Built, not linked: ${unlinked.join("; ")}` : null;
+    // TED already heard "shipped" from the push; tell it the page cannot be found from the site.
+    const ted = src.payload && src.payload.ted;
+    if (live.ok && unlinked.length && ted && ted.callbackUrl) {
+      await tedShipCallback(ted, { draftId: ship.draftId, status: "error", error: src.shipError });
+    }
   }
   if (src.payload && src.payload.autoShip) {
     src.status = src.shipError ? "error" : "done";
@@ -10737,7 +10746,7 @@ function queueRestyleShip(src, { slugs, overwriteRevised = false } = {}) {
   if (src.type === "build-pages") {
     const fresh = newPagesOf(src);
     if (!(Array.isArray(slugs) && slugs.length)) slugs = fresh.map((x) => x.slug);
-    menuAdd = fresh.filter((x) => x.section !== "other").map((x) => ({ title: x.title, slug: x.slug }));
+    menuAdd = fresh.filter((x) => x.section !== "other").map((x) => ({ title: x.title, slug: x.slug, parent: x.parent || undefined, after: x.after || undefined }));
     for (const label of ["Push to GitHub, merge and deploy", "Live on the beta site"]) {
       const at = src.steps.findIndex((x) => x.label === label);
       if (at < 0) src.steps.push({ label, status: "pending", detail: "" });
@@ -33695,11 +33704,26 @@ const server = http.createServer(async (req, res) => {
           let menuNotesG = [];
           if (pagesOnly && Array.isArray(body.menuAdd) && body.menuAdd.length) try {
             const mf = path.join(tmpG, "resources", "menus.json");
-            const r = require("./lib/gitops/menu-add").addMenuItems(JSON.parse(fs.readFileSync(mf, "utf8")), body.menuAdd);
-            if (r.changed) fs.writeFileSync(mf, JSON.stringify(r.doc, null, 4) + "\n");
-            menuNotesG = r.notes;
-            console.log(`[gitops] ${repo}: menu: ${r.notes.join("; ")}`);
-          } catch (e) { menuNotesG = [`not added to the menu: ${e.message}`]; console.warn("[gitops] menu item not added:", e.message); }
+            const MA = require("./lib/gitops/menu-add");
+            const doc = JSON.parse(fs.readFileSync(mf, "utf8"));
+            if (MA.mainMenu(doc)) {
+              const r = MA.addMenuItems(doc, body.menuAdd);
+              if (r.changed) fs.writeFileSync(mf, JSON.stringify(r.doc, null, 4) + "\n");
+              menuNotesG = r.notes;
+            } else {
+              // No WordPress menu: each page carries its own header (Elevate, 2026-10-29). Link the new page in
+              // every page's menu, in the repo's live pages (not regenerated ones, which would erase later edits).
+              menuNotesG = require("./lib/gitops/page-links").linkInPageMenus(path.join(tmpG, "resources"), body.menuAdd).notes;
+            }
+            console.log(`[gitops] ${repo}: menu: ${menuNotesG.join("; ")}`);
+          } catch (e) { menuNotesG = [`NOT linked: the menu step failed (${e.message})`]; console.warn("[gitops] menu item not added:", e.message); }
+          // The treatments page (and the parent's page) list the new page, as a card in their own style.
+          if (pagesOnly && Array.isArray(body.menuAdd) && body.menuAdd.length) try {
+            const r = await require("./lib/gitops/page-links").addListingCards(path.join(tmpG, "resources"), body.menuAdd,
+              async (text, schema) => { const t = await CLAUDE.claudeCallJSON([{ text }], schema, { timeoutMs: 300000 }); bumpUsage("claude"); return t; });
+            menuNotesG = menuNotesG.concat(r.notes);
+            console.log(`[gitops] ${repo}: listings: ${r.notes.join("; ")}`);
+          } catch (e) { menuNotesG.push(`NOT listed: the listing step failed (${e.message})`); console.warn("[gitops] listing cards not added:", e.message); }
           if (pagesOnly) try {
             const sj = path.join(tmpG, "resources", "site.json");
             const site = JSON.parse(fs.readFileSync(sj, "utf8"));
