@@ -636,10 +636,12 @@ function serve(routes) {
   await t("the pre-release task is told exactly what to add in TED", () => {
     const when = new Date("2026-10-13T09:30:00Z");
     const both = S.tedMissingComment("Beauty Co", ["GitHub repo", "beta site URL"], when);
-    assert.ok(both.includes("<strong>Pre-release checks did not run for Beauty Co</strong>"), both);
-    assert.ok(both.includes("No GitHub repo and beta site URL are added in TED for this client") && both.includes("Please add the GitHub repo and beta site URL in TED"), both);
+    // Why and what to do, in plain words (user, 29 Oct 2026; lib/ted/run-notes.js).
+    assert.ok(both.includes("<strong>Pre-release checks for Beauty Co did not run.</strong>"), both);
+    assert.ok(both.includes("<strong>Why:</strong> The client's TED profile has no GitHub repo and beta site URL.")
+      && both.includes("<strong>To fix:</strong> Add the GitHub repo and beta site URL to the client in TED, then mark this task Completed again"), both);
     assert.ok(both.includes("Checked 2026-10-13 09:30 UTC") && !both.includes("[automated: Growth99 Studio]"), "dated, so TED does not drop a repeat as identical");
-    assert.ok(S.tedMissingComment("Beauty Co", ["beta site URL"], when).includes("No beta site URL is added in TED"));
+    assert.ok(S.tedMissingComment("Beauty Co", ["beta site URL"], when).includes("has no beta site URL."));
     assert.ok(S.tedMissingComment("<b>X</b>", ["client"], when).includes("could not be read from TED") && !S.tedMissingComment("<b>X</b>", ["client"], when).includes("<b>X"));
   });
   await t("Internal Links and WooCommerce emails say which part needed the live site URL", () => {

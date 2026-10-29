@@ -30,6 +30,8 @@ const TED_FOLLOWUP = require("./lib/ted/followup");
 const TED_REPORT = require("./lib/ted/report");
 const TED_GUARD = require("./lib/ted/guardrails");
 const TED_ESTIMATE = require("./lib/ted/estimate");
+// Picked-up and "did not run" comments for pre-release and onboarding QA.
+const TED_RUN_NOTES = require("./lib/ted/run-notes");
 // The range said until there are three finished TED runs to time (minutes).
 const TED_ESTIMATE_DEFAULT = {
   low: Number(process.env.TED_ESTIMATE_DEFAULT_MIN) > 0 ? Number(process.env.TED_ESTIMATE_DEFAULT_MIN) : TED_ESTIMATE.DEFAULT_RANGE.low,
@@ -6462,12 +6464,10 @@ const PRE_RELEASE_MISSING_SAID = new Map();   // TED task id -> when its "TED is
 // The comment on the pre-release task when TED lacks what the run needs. Dated,
 // because TED drops a comment identical to one already on the task.
 function tedMissingComment(clientName, missing, when = new Date()) {
-  const name = esc(clientName || "this client");
-  const what = missing.filter((m) => m !== "client").join(" and ");
-  const body = missing.includes("client")
-    ? "This task's client could not be read from TED, so the pre-release checks could not run. Please check the task belongs to the right client in TED, then complete this task again to run the checks."
-    : `No ${what} ${missing.length > 1 ? "are" : "is"} added in TED for this client, so the pre-release checks could not run. Please add the ${what} in TED, then complete this task again to run the checks.`;
-  return `<p><strong>Pre-release checks did not run for ${name}</strong></p><p>${body}</p><p>Checked ${when.toISOString().replace("T", " ").slice(0, 16)} UTC</p>`;
+  const again = TED_RUN_NOTES.KINDS["perform-pr"].again;
+  const reason = missing.includes("client") ? TED_RUN_NOTES.reasonFor("ted-client", { again })
+    : TED_RUN_NOTES.reasonFor("ted-missing", { missing, again });
+  return TED_RUN_NOTES.notRunComment({ kind: "perform-pr", business: clientName || "this client", reason, when });
 }
 
 // The check that makes TED-first safe. A repository the pipeline cannot edit is
@@ -7216,24 +7216,51 @@ let TED_RUN_TIMES = { at: 0, runs: [], reading: false };
 function refreshTedRunTimes() {
   if (!HISTORY_DB.enabled() || TED_RUN_TIMES.reading || Date.now() - TED_RUN_TIMES.at < 600000) return;
   TED_RUN_TIMES.reading = true;
-  HISTORY_DB.recentTedRunTimes(30)
-    .then((runs) => { TED_RUN_TIMES = { at: Date.now(), runs: runs || [], reading: false }; })
+  Promise.all([HISTORY_DB.recentTedRunTimes(30), HISTORY_DB.recentRunTimes("perform-pr", 30), HISTORY_DB.recentRunTimes("onboarding-qa", 30)])
+    .then((sets) => { TED_RUN_TIMES = { at: Date.now(), runs: sets.flat().filter(Boolean), reading: false }; })
     .catch(() => { TED_RUN_TIMES = { ...TED_RUN_TIMES, at: Date.now(), reading: false }; });
 }
-function tedPickedUpHtml(job, request) {
-  let eta = "";
+// The range said until there are three finished runs of a kind to time (minutes).
+// Pre-release waits for the repo's tests and the beta site's update; QA opens every page.
+const RUN_ESTIMATE_DEFAULT = { edit: TED_ESTIMATE_DEFAULT, "perform-pr": { low: 20, high: 40 }, "onboarding-qa": { low: 15, high: 30 } };
+function tedEstimateWords(job, kind = "edit", changes = 1) {
   try {
     refreshTedRunTimes();
     const jobs = [...JOBS.values()];
     const known = new Set(jobs.map((j) => j.draftId));
-    eta = TED_ESTIMATE.words(TED_ESTIMATE.estimate({
-      jobs: [...jobs, ...TED_RUN_TIMES.runs.filter((j) => !known.has(j.draftId))], job, changes: TED_ESTIMATE.countChanges(request),
+    return TED_ESTIMATE.words(TED_ESTIMATE.estimate({
+      jobs: [...jobs, ...TED_RUN_TIMES.runs.filter((j) => !known.has(j.draftId))], job, kind, changes,
       queue: JOB_QUEUE.map((id) => JOBS.get(id)).filter(Boolean),
       running: [...RUNNING_JOBS.values()].map((x) => x.job).filter((j) => j !== job),
-      slots: SCHED.settings().maxJobs, fallback: TED_ESTIMATE_DEFAULT,
+      slots: SCHED.settings().maxJobs, fallback: RUN_ESTIMATE_DEFAULT[kind] || TED_ESTIMATE_DEFAULT,
     }));
-  } catch (e) { console.warn(`estimate for ${job.draftId} failed:`, e.message); }
-  return TED_REPORT.pickedUpComment({ jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`, eta });
+  } catch (e) { console.warn(`estimate for ${job.draftId} failed:`, e.message); return ""; }
+}
+const tedJobUrl = (job) => `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`;
+function tedPickedUpHtml(job, request) {
+  return TED_REPORT.pickedUpComment({ jobUrl: tedJobUrl(job), eta: tedEstimateWords(job, "edit", TED_ESTIMATE.countChanges(request)) });
+}
+// The same for a pre-release or onboarding QA run, on its parent task, the moment
+// it is queued (user, 29 Oct 2026). Not for a test run. Fire and forget.
+function tedRunPickedUp(job) {
+  const P = job.payload || {};
+  if (!P.tedTaskId || P.dryRun) return;
+  const html = TED_RUN_NOTES.pickedUpComment({ kind: job.type, business: job.businessName, jobUrl: tedJobUrl(job), eta: tedEstimateWords(job, job.type) });
+  tedSayAsAi(String(P.tedTaskId), job.type === "onboarding-qa" ? qaAsciiHtml(html) : html,
+    `${job.type}:${P.tedTaskId}:picked-up:${job.draftId}`, { rawHtml: true }).catch(() => {});
+}
+// Why a pre-release or QA run did not run, or stopped, on its parent task - in plain words.
+function tedRunNotRun(job, reason, { stopped = false } = {}) {
+  const P = job.payload || {};
+  if (!P.tedTaskId) return Promise.resolve(false);
+  const html = TED_RUN_NOTES.notRunComment({ kind: job.type, business: job.businessName, reason, jobUrl: tedJobUrl(job), stopped });
+  return tedSayAsAi(String(P.tedTaskId), job.type === "onboarding-qa" ? qaAsciiHtml(html) : html,
+    `${job.type}:${P.tedTaskId}:not-run:${job.draftId}`, { rawHtml: true }).catch(() => false);
+}
+// The facts a reason names: the repo, the beta site, the branch, and how this kind of run starts again.
+function tedRunFacts(job, extra = {}) {
+  const P = job.payload || {};
+  return { repo: P.githubRepo || "", host: P.liveUrl ? TED_RUN_NOTES.hostOf(P.liveUrl) : "", again: TED_RUN_NOTES.KINDS[job.type].again, ...extra };
 }
 
 async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
@@ -27740,6 +27767,7 @@ function enqueueOnboardingQaJob(payload) {
   JOBS.set(job.draftId, job);
   JOB_QUEUE.push(job.draftId);
   saveJobs();
+  tedRunPickedUp(job);
   processJobQueue();
   return job;
 }
@@ -27800,7 +27828,12 @@ async function runOnboardingQaJob(job) {
     const info = QA_INTAKE.parseClientInfo(task && task.description);
     job.qa.intake = { given: info.given, missing: info.missing, fromPage: info.fromPage };
     jobStep(job, 0, "done", `${site.businessName} - beta ${site.liveUrl}; ${info.given.length}/${QA_INTAKE.FIELDS.length} details in the description`);
-    if (!site.liveUrl) throw new Error(`TED client ${clientId} has no beta site URL`);
+    job.siteFacts = { repo: site.githubRepo || "", host: site.liveUrl ? TED_RUN_NOTES.hostOf(site.liveUrl) : "" };
+    if (!site.liveUrl) {
+      const e = new Error(`TED client ${clientId} has no beta site URL`);
+      e.reason = TED_RUN_NOTES.reasonFor("ted-missing", tedRunFacts(job, { missing: ["beta site URL"] }));
+      throw e;
+    }
 
     // 2. The beta site must be the one this repository deploys, or every check reads the wrong website.
     jobStep(job, 1, "running", site.liveUrl);
@@ -27808,8 +27841,10 @@ async function runOnboardingQaJob(job) {
     const conn = await checkSiteConnection(site.liveUrl, site.githubRepo, base);
     job.siteConnection = conn;
     if (!conn.ok) {
-      await say(`<p><strong>Onboarding QA did not run for ${esc(site.businessName)}</strong></p><p>${esc(conn.why)}</p><p>[automated: Growth99 Studio]</p>`, "wrong-site");
-      throw new Error("Stopped before checking: " + conn.why);
+      // The comment saying why is posted where every failure is (the catch below).
+      const stop = new Error("Stopped before checking: " + conn.why);
+      stop.reason = TED_RUN_NOTES.fromConnection(conn, tedRunFacts(job, { repo: site.githubRepo, host: TED_RUN_NOTES.hostOf(site.liveUrl), branch: base }));
+      throw stop;
     }
     jobStep(job, 1, "done", `${site.liveUrl} deploys ${site.githubRepo} (${base})`);
 
@@ -27878,9 +27913,14 @@ async function runOnboardingQaJob(job) {
     jobStep(job, 8, "done", P.dryRun ? "test run - nothing posted" : P.noIndex ? "index not posted (re-run of some checks)" : "posted");
     job.status = "done";
   } catch (e) {
-    job.status = "error";
+    job.status = e && e.cancelled ? "cancelled" : "error";
     job.error = String(e.message || e).slice(0, 2000);
     console.error(`onboarding-qa ${job.draftId}:`, job.error);
+    // Why, in plain words, on the parent task (user, 29 Oct 2026). "Stopped" once checks have run.
+    if (job.status === "error" && !P.dryRun) {
+      job.notRunReason = e.reason || TED_RUN_NOTES.fromError(job.error, tedRunFacts(job, job.siteFacts || {}));
+      await tedRunNotRun(job, job.notRunReason, { stopped: Object.keys(job.qaSubtasks || {}).length > 0 });
+    }
   } finally {
     job.finishedAt = new Date().toISOString();
     COST_SINK = null;
@@ -28123,7 +28163,11 @@ async function startOnboardingQaFromTed(taskId, opts = {}) {
         : `${pre.open.length} of ${pre.total} Pre-Release tasks are not Completed`;
       const list = pre.open.map((s) => `<li>${esc(s.title)} - ${esc(s.status || "no status")}</li>`).join("");
       if (!opts.dryRun) {
-        await tedSayAsAi(String(taskId), qaAsciiHtml(`<p><strong>Onboarding QA did not start:</strong> ${esc(why)}.</p>${list ? `<ul>${list}</ul>` : ""}<p>Mark every Pre-Release task Completed, then move this task back to Not Started and to In Progress again.</p><p>[automated: Growth99 Studio]</p>`),
+        const reason = TED_RUN_NOTES.reasonFor("prerelease-open", { open: pre.open.length, total: pre.total, again: TED_RUN_NOTES.KINDS["onboarding-qa"].again });
+        // The open tasks listed under "Why"; no dated line, the key already says which state this is.
+        const html = TED_RUN_NOTES.notRunComment({ kind: "onboarding-qa", business: task.clientName || "", reason })
+          .replace(/<p>Checked [^<]*<\/p>$/, "").replace("<p><strong>To fix:", `${list ? `<ul>${list}</ul>` : ""}<p><strong>To fix:`);
+        await tedSayAsAi(String(taskId), qaAsciiHtml(html),
           `onboarding-qa:${taskId}:waiting:${pre.open.length}:${pre.total}`, { rawHtml: true }).catch(() => {});
       }
       const e = new Error(`waiting for pre-release: ${why}`); e.ignore = true; e.preRelease = pre; throw e;
@@ -28289,7 +28333,9 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   // task, not by a developer. No "CI", no "pull request is in".
   const lines = phase === "interim"
     ? [`The pre-release checks for ${job.businessName} have run. The fixes are now being published to the beta site — each check will report on its own subtask when that is done.${scopeSuffix}`]
-    : [`Pre-release checks ${dry ? "finished (test run — nothing on the site was changed)" : "finished"} for ${job.businessName}.${scopeSuffix}`];
+    : job.status === "error" || job.status === "cancelled"
+      ? [`Pre-release checks for ${job.businessName} stopped before finishing.${scopeSuffix}`]
+      : [`Pre-release checks ${dry ? "finished (test run — nothing on the site was changed)" : "finished"} for ${job.businessName}.${scopeSuffix}`];
 
   // An index, not a report. The detail deliberately lives on the thirteen
   // subtasks - repeating it here is what made the old single comment unreadable,
@@ -28431,6 +28477,7 @@ function enqueuePerformPrJob(payload) {
   JOBS.set(job.draftId, job);
   JOB_QUEUE.push(job.draftId);
   saveJobs();
+  tedRunPickedUp(job);
   processJobQueue();
   return job;
 }
@@ -28441,7 +28488,6 @@ async function runPerformPrJob(job) {
   COST_SINK = job.cost;
   RENDER_CACHE.clear();   // a run reads today's pages, not the last run's renders
   const P = job.payload, repo = P.githubRepo || WP_REPO;
-  await refuseTeamRepo(job, repo);
   // Scope, resolved once. wants() is the single question every audit, fix and
   // comment asks before doing anything.
   const scope = scopedKeys(P);
@@ -28468,6 +28514,8 @@ async function runPerformPrJob(job) {
     saveJobs();
   };
   try {
+    // Inside the try, so the task hears why in plain words like any other stop.
+    await refuseTeamRepo(job, repo);
     // The checklist goes up before any work starts. Whoever triggered this should
     // see all thirteen tasks waiting the moment they look, in checklist order,
     // rather than watching them appear one clone later — the board is the progress
@@ -28476,11 +28524,14 @@ async function runPerformPrJob(job) {
     // deploys, or every check reads the wrong website (Revenge MD, 5 Oct: 10
     // pages "could not be opened", 30 "wrong city" items). One comment, no subtasks.
     if (P.themePath === "resources" && P.liveUrl) {
-      const conn = await checkSiteConnection(P.liveUrl, repo, await resolveDeployBranch(repo));
+      const branch = await resolveDeployBranch(repo);
+      const conn = await checkSiteConnection(P.liveUrl, repo, branch);
       job.siteConnection = conn;
       if (!conn.ok) {
-        if (P.tedTaskId) await tedSayAsAi(P.tedTaskId, `<p><strong>Pre-release checks did not run for ${esc(job.businessName || "this site")}</strong></p><p>${esc(conn.why)}</p><p>[automated: Growth99 Studio]</p>`, `perform-pr:${P.tedTaskId}:wrong-site:${job.draftId}`, { rawHtml: true }).catch(() => {});
-        throw new Error("Stopped before checking: " + conn.why);
+        // The comment saying why is posted where every failure is (the catch below).
+        const stop = new Error("Stopped before checking: " + conn.why);
+        stop.reason = TED_RUN_NOTES.fromConnection(conn, tedRunFacts(job, { repo, branch }));
+        throw stop;
       }
     }
     if (P.tedTaskId) {
@@ -29218,12 +29269,24 @@ async function runPerformPrJob(job) {
     // the ordinary way a triggered run ends — the PR is open, every check has a
     // verdict, and thirteen silent subtasks would be the worst of both worlds.
     // Wrapped because a TED failure here must not replace the error that got us here.
+    // Why, in plain words (user, 29 Oct 2026): on the index comment when checks ran,
+    // otherwise as its own "did not run" comment on the parent task.
     try {
-      if ((job.prTasks || []).length && Object.keys(job.checklistSubtasks || {}).length) {
+      if (job.status === "cancelled" && (job.prTasks || []).length && Object.keys(job.checklistSubtasks || {}).length) {
         await postChecklistToTed(job);
-        await postPerformPrToTed(job, job.deployRejected
-          ? `The website refused the update (${job.deployRejected.replace(/^the control plugin rejected [0-9a-f]+: /i, "")}), so none of the fixes are live yet. A developer needs to look at the failed deploy; this task stays open until then.`
-          : `The run stopped before finishing: ${job.error || "unknown error"}`);
+        await postPerformPrToTed(job, "Why it stopped: someone cancelled the run on the job page.");
+      } else if (job.status === "error") {
+        let reason = e.reason || TED_RUN_NOTES.fromError(job.error, tedRunFacts(job));
+        if (job.deployRejected && reason.code === "unknown") {
+          reason = TED_RUN_NOTES.reasonFor("deploy-rejected", tedRunFacts(job, { detail: TED_RUN_NOTES.plainDetail(job.deployRejected.replace(/^the control plugin rejected [0-9a-f]+: /i, "")) }));
+        }
+        job.notRunReason = reason;
+        if ((job.prTasks || []).length && Object.keys(job.checklistSubtasks || {}).length) {
+          await postChecklistToTed(job);
+          await postPerformPrToTed(job, TED_RUN_NOTES.stoppedText(reason));
+        } else {
+          await tedRunNotRun(job, reason);
+        }
       }
     } catch (e2) { console.warn("pre-release: could not post the checklist after a failed run:", e2.message); }
   } finally {
@@ -29742,7 +29805,19 @@ const server = http.createServer(async (req, res) => {
       }
       const site = found.site;
       console.log(`pre-release: ${site.businessName} resolved from TED client ${site.tedClientId} — ${site.githubRepo} / ${site.liveUrl}`);
-      let target; try { target = await resolveEditTarget(site); } catch (e) { return json(res, 409, { error: e.message }); }
+      let target;
+      try { target = await resolveEditTarget(site); }
+      catch (e) {
+        // The repo cannot be read, or is not set up for the tool: said on the task, once per window.
+        const said = PRE_RELEASE_MISSING_SAID.get(prTaskId);
+        if (prTaskId && !(said && Date.now() - said < 10 * 60000)) {
+          PRE_RELEASE_MISSING_SAID.set(prTaskId, Date.now());
+          const reason = TED_RUN_NOTES.fromError(e.message, { repo: site.githubRepo, host: TED_RUN_NOTES.hostOf(site.liveUrl || ""), again: TED_RUN_NOTES.KINDS["perform-pr"].again });
+          tedSayAsAi(prTaskId, TED_RUN_NOTES.notRunComment({ kind: "perform-pr", business: site.businessName, reason }),
+            `perform-pr:${prTaskId}:no-target:${Date.now()}`, { rawHtml: true }).catch(() => {});
+        }
+        return json(res, 409, { error: e.message, commentedOn: prTaskId || null });
+      }
       const running = [...JOBS.values()].find((j) => j.type === "perform-pr"
         && (j.status === "queued" || j.status === "running") && j.payload && j.payload.siteId === site.siteId);
       if (running) return json(res, 202, { jobId: running.draftId, dedupe: true, site: site.businessName });
@@ -34356,7 +34431,7 @@ module.exports = {
   sh,
   tedSubtaskIdFromPayload,
   seoEnhance, audit, sharpenStitchImages, injectCanonicalNav, qcStitchImages, fixImages,
-  JOBS, postStatus, jobStatusSnapshot, saveJobs, loadJobs, emitAudit,
+  JOBS, postStatus, jobStatusSnapshot, saveJobs, loadJobs, emitAudit, enqueuePerformPrJob,
   // Design-quality pass (DESIGN_QUALITY_PLAN.md) — exported for test-design.js.
   retargetNav, vibeFor, designMdFor, clampViewportHeights, enforceArbitraryColors,
   seedCuratedPhotos, curatedPhoto, CURATED_IMAGES,
