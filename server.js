@@ -402,6 +402,9 @@ function webhookSecret(name) {
   return String(process.env[name] || process.env.WEBHOOK_SECRET || "").trim();
 }
 const TED_BASE = (process.env.TED_BASE || "https://ted.growth99.com").replace(/\/$/, "");
+// Any call to TED that gets a 429 (rate limit) waits as TED asks and is sent again, instead of failing a
+// rebuild or a ship. One place for the whole tool, lib/ modules included.
+require("./lib/ted/rate-limit").installFetchRetry([TED_BASE, process.env.G99_FORM_TED_BASE]);
 const TED_API_TOKEN = process.env.TED_API_TOKEN || "";
 // TED's "done" vocabulary (NocoSchema.TaskStatus.DONE) - matched case-insensitively, because the
 // status is a free-text column there and a webhook can carry any of these spellings.
@@ -5754,7 +5757,7 @@ async function tedFetchJson(path, init) {
   const headers = { accept: "application/json", ...(init && init.headers) };
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
-  const r = await require("./lib/ted/rate-limit").withRetry(() => fetch(`${TED_BASE}${path}`, { ...init, headers }));
+  const r = await fetch(`${TED_BASE}${path}`, { ...init, headers });
   if (r.status === 429) throw new Error(require("./lib/ted/rate-limit").RATE_LIMITED);
   // Same trap as everywhere else in this file: TED answers 200 with its Angular
   // shell both for routes it does not register AND for writes the token is not
@@ -8711,7 +8714,7 @@ async function tedGetClientInfo(clientId) {
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
   try {
     const RL = require("./lib/ted/rate-limit");
-    const r = await RL.withRetry(() => fetch(`${TED_BASE}/api/clients/${clientId}/info`, { headers }));
+    const r = await fetch(`${TED_BASE}/api/clients/${clientId}/info`, { headers });
     // A 429 is not "no such client": say so, or a rebuild reports a client that exists as missing.
     if (r.status === 429) throw new Error(RL.RATE_LIMITED);
     if (!r.ok) return null;
@@ -11095,6 +11098,7 @@ async function tedG99Form(tedClientId) {
   if (process.env.G99_FORM_TED_TOKEN) headers["Authorization"] = "Bearer " + process.env.G99_FORM_TED_TOKEN;
   const r = await fetch(`${base}/api/clients/${encodeURIComponent(tedClientId)}/g99-form`, { headers, signal: AbortSignal.timeout(20000) });
   if (/html/i.test(r.headers.get("content-type") || "")) throw new Error("TED has no /g99-form endpoint yet");
+  if (r.status === 429) throw new Error(require("./lib/ted/rate-limit").RATE_LIMITED);
   if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`);
   return r.json();
 }
