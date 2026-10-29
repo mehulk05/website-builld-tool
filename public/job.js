@@ -545,7 +545,7 @@ function actions(j) {
   return b.join("");
 }
 
-const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload", "blog-migrate": "Blog migration", "product-migrate": "Product migration", "perform-pr": "Pre-release", restyle: "Restyle", "restyle-ship": "Ship design", "build-pages": "Build pages", "content-plan": "Content plan", feedback: "Content revision" };
+const TYPE_LABEL = { edit: "Edit", enrich: "Enrich", services: "Service pages", restore: "Restore", build: "Build", seo: "SEO", "pre-release": "Pre-release", "wireframe-audit": "Wireframe QA", enhancement: "Designer upload", "blog-migrate": "Blog migration", "product-migrate": "Product migration", "perform-pr": "Pre-release", "onboarding-qa": "Onboarding QA", restyle: "Restyle", "restyle-ship": "Ship design", "build-pages": "Build pages", "content-plan": "Content plan", feedback: "Content revision" };
 
 // ---- SEO run detail ----------------------------------------------------------
 // What the run decided, page by page, plus the two things it deliberately did

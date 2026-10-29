@@ -4,6 +4,8 @@
 process.env.TED_API_TOKEN = "test-token";
 process.env.TED_AI_API_KEY = "test-ai-key";
 process.env.TED_SUBTASK_POLL_MS = "0";
+// A failed run tells Slack; never from a test.
+process.env.SLACK_WEBHOOK_URL = "";
 // Jobs this test starts go to a temp file, never the real jobs.json.
 process.env.JOBS_FILE = require("path").join(require("os").tmpdir(), "g99-test-jobs-" + process.pid + ".json");
 
@@ -47,6 +49,7 @@ const ted = http.createServer(async (req, res) => {
   if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)$/))) return TASKS[m[1]] ? send(200, TASKS[m[1]]) : send(404, { error: "no" });
   if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)\/subtasks/))) return send(200, SUBS[m[1]] || []);
   if (req.method === "GET" && (m = req.url.match(/^\/api\/clients\/(\d+)\/workflow/))) return send(200, WORKFLOWS[m[1]] || { steps: [] });
+  if (req.method === "GET" && /^\/api\/clients(?:\?|$)/.test(req.url)) return send(200, [{ id: 2264, name: "Beauty Co", isTest: false }]);
   if (req.method === "POST" && /subtasks|\/api\/tasks$/.test(req.url)) return send(200, { id: String(nextId++) });
   if (req.method === "PUT" && /^\/api\/tasks\/\d+$/.test(req.url)) return send(200, { ok: true });
   return send(200, { ok: true });
@@ -76,7 +79,9 @@ t("not before pre-release: an open Pre-Release task stops the run, and the QA ta
       (e) => e.ignore && /waiting for pre-release: 1 of 2 Pre-Release tasks are not Completed/.test(e.message) && e.preRelease.open[0].title === "Favicon Check");
     const said = calls.slice(before).filter((c) => c.method === "POST" && /^\/api\/tasks\/505\/comments/.test(c.url));
     assert.strictEqual(said.length, 1, JSON.stringify(calls.slice(before).map((c) => c.method + " " + c.url)));
-    assert.ok(/Favicon Check - In Progress/.test(said[0].body) && /back to Not Started and to In Progress again/.test(said[0].body), said[0].body.slice(0, 400));
+    // Why (with the open tasks under it) and what to do, in plain words (user, 29 Oct 2026).
+    assert.ok(said[0].body.includes("<strong>Why:</strong> 1 of 2 pre-release tasks are not Completed yet.</p><ul><li>Favicon Check - In Progress")
+      && /back to Not Started, then to In Progress again/.test(said[0].body), said[0].body.slice(0, 400));
     // A dry run is held back the same way but posts nothing.
     const mark = calls.length;
     await assert.rejects(S.startOnboardingQaFromTed("505", { dryRun: true }), (e) => e.ignore && /waiting for pre-release/.test(e.message));
@@ -109,6 +114,32 @@ t("TED's record decides: a task that is not In Progress does not run", async () 
   TASKS["506"].status = "In Progress";
   const ok = await S.startOnboardingQaFromTed("506", { dryRun: true, requireInProgress: true });
   assert.ok(/^onboarding-qa-dry-/.test(ok.jobId), JSON.stringify(ok));
+});
+t("a real run says it was picked up at once, then why it did not run, in plain words (user, 29 Oct 2026)", async () => {
+  TASKS["507"] = { id: "507", title: "QA Onboarding 5", clientId: "2264", clientName: "Beauty Co", aiAssigned: true, parentId: null, status: "In Progress" };
+  const before = calls.length;
+  const said = () => calls.slice(before).filter((c) => c.method === "POST" && /^\/api\/tasks\/507\/comments/.test(c.url)).map((c) => JSON.parse(c.body).text || "");
+  const { jobId } = await S.startOnboardingQaFromTed("507", { force: true });
+  for (let i = 0; i < 100 && !(said().length >= 2 && ["error", "done"].includes((S.JOBS.get(jobId) || {}).status)); i++) await new Promise((r) => setTimeout(r, 50));
+  // Picked up first, then why it did not run.
+  assert.ok(/the onboarding QA for <strong>Beauty Co<\/strong> has been picked up by Growth99 Studio/.test(said()[0] || "")
+    && said()[0].includes(`/job?id=${jobId}`) && /Estimated time: \d+ to \d+ mins, depending on the queue/.test(said()[0]), JSON.stringify(said()));
+  const notRun = said()[1] || "";
+  assert.ok(notRun.includes("<strong>Onboarding QA for Beauty Co did not run.</strong>")
+    && notRun.includes("<strong>Why:</strong> The client&#39;s TED profile has no GitHub repo.".replace("&#39;", "'"))
+    && notRun.includes("<strong>To fix:</strong> Add the GitHub repo to the client in TED, then move this task back to Not Started, then to In Progress again.")
+    && notRun.includes(`/job?id=${jobId}`), JSON.stringify(said()));
+  assert.ok(!said().some((x) => /automated/.test(x)));
+});
+t("pre-release too: picked up at once, then why it did not run (the team's test repo, not the client's)", async () => {
+  const before = calls.length;
+  const said = () => calls.slice(before).filter((c) => c.method === "POST" && /^\/api\/tasks\/508\/comments/.test(c.url)).map((c) => JSON.parse(c.body).text || "");
+  const job = S.enqueuePerformPrJob({ jobId: "perform-pr-" + Date.now(), siteId: "ted-2264", businessName: "Beauty Co", githubRepo: "G99agency/prodteam",
+    themeSlug: "beauty-co", themePath: "resources", muPath: "", liveUrl: "https://prodteam.gogroth.com", tedTaskId: "508" });
+  for (let i = 0; i < 100 && !(said().length >= 2 && ["error", "done"].includes(job.status)); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(/^<p>Hi, the pre-release checks for <strong>Beauty Co<\/strong> have been picked up by Growth99 Studio\. Watch the progress here: <a href="[^"]*\/job\?id=perform-pr-\d+">Open job<\/a><\/p><p>Each check will post its result on its own subtask\. No action needed from you\.<\/p><p>Estimated time: \d+ to \d+ mins/.test(said()[0] || ""), JSON.stringify(said()));
+  assert.ok((said()[1] || "").startsWith("<p><strong>Pre-release checks for Beauty Co did not run.</strong></p><p><strong>Why:</strong> The GitHub repo in TED (G99agency/prodteam) is the team's test site, not this client's.</p>"
+    + "<p><strong>To fix:</strong> Add the client's own GitHub repo in TED, then mark this task Completed again to re-run the checks.</p><p>Details: <a "), JSON.stringify(said()));
 });
 t("subtasks: the existing 'QA: Responsive ...' is reused, the other checks are created under the task", async () => {
   const job = { businessName: "Beauty Co", qaSubtasks: {} };
