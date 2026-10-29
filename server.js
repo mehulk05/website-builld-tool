@@ -29,8 +29,11 @@ const TED_VERIFICATION = require("./lib/ted/verification");
 const TED_FOLLOWUP = require("./lib/ted/followup");
 const TED_REPORT = require("./lib/ted/report");
 const TED_ESTIMATE = require("./lib/ted/estimate");
-// Used until there are three finished TED runs to time (minutes).
-const TED_ESTIMATE_DEFAULT_MIN = Number(process.env.TED_ESTIMATE_DEFAULT_MIN) > 0 ? Number(process.env.TED_ESTIMATE_DEFAULT_MIN) : 20;
+// The range said until there are three finished TED runs to time (minutes).
+const TED_ESTIMATE_DEFAULT = {
+  low: Number(process.env.TED_ESTIMATE_DEFAULT_MIN) > 0 ? Number(process.env.TED_ESTIMATE_DEFAULT_MIN) : TED_ESTIMATE.DEFAULT_RANGE.low,
+  high: Number(process.env.TED_ESTIMATE_DEFAULT_MAX) > 0 ? Number(process.env.TED_ESTIMATE_DEFAULT_MAX) : TED_ESTIMATE.DEFAULT_RANGE.high,
+};
 const TED_VISUAL = require("./lib/ted/visual");
 // Screen wording found through inline tags and entities (TED 86140).
 const LOOSE = require("./lib/ted/loose-text");
@@ -7201,23 +7204,32 @@ function tedSubtaskIdFromPayload(body) {
 
 // The picked-up comment: the job page, and the time such a run usually takes
 // here (lib/ted/estimate.js) - from finished runs of about this size, plus the
-// wait when other jobs are ahead of it. Past runs come from memory and, since
-// memory starts empty after a deploy, from the history database (read at most
-// every 10 minutes).
-let TED_RUN_TIMES = { at: 0, runs: [] };
-async function tedPickedUpHtml(job, request) {
+// wait when other jobs are ahead of it.
+//
+// It must go out the moment the task is picked up (user, 28 Oct 2026), so
+// nothing here waits: the estimate is worked out in memory. Memory starts
+// empty after a deploy, so stored runs are read from the history database in
+// the background - at startup, and again when a comment finds them older
+// than 10 minutes (that comment uses what is already there).
+let TED_RUN_TIMES = { at: 0, runs: [], reading: false };
+function refreshTedRunTimes() {
+  if (!HISTORY_DB.enabled() || TED_RUN_TIMES.reading || Date.now() - TED_RUN_TIMES.at < 600000) return;
+  TED_RUN_TIMES.reading = true;
+  HISTORY_DB.recentTedRunTimes(30)
+    .then((runs) => { TED_RUN_TIMES = { at: Date.now(), runs: runs || [], reading: false }; })
+    .catch(() => { TED_RUN_TIMES = { ...TED_RUN_TIMES, at: Date.now(), reading: false }; });
+}
+function tedPickedUpHtml(job, request) {
   let eta = "";
   try {
-    if (HISTORY_DB.enabled() && Date.now() - TED_RUN_TIMES.at > 600000) {
-      TED_RUN_TIMES = { at: Date.now(), runs: await HISTORY_DB.recentTedRunTimes(30).catch(() => []) };
-    }
+    refreshTedRunTimes();
     const jobs = [...JOBS.values()];
     const known = new Set(jobs.map((j) => j.draftId));
     eta = TED_ESTIMATE.words(TED_ESTIMATE.estimate({
       jobs: [...jobs, ...TED_RUN_TIMES.runs.filter((j) => !known.has(j.draftId))], job, changes: TED_ESTIMATE.countChanges(request),
       queue: JOB_QUEUE.map((id) => JOBS.get(id)).filter(Boolean),
       running: [...RUNNING_JOBS.values()].map((x) => x.job).filter((j) => j !== job),
-      slots: SCHED.settings().maxJobs, fallback: TED_ESTIMATE_DEFAULT_MIN,
+      slots: SCHED.settings().maxJobs, fallback: TED_ESTIMATE_DEFAULT,
     }));
   } catch (e) { console.warn(`estimate for ${job.draftId} failed:`, e.message); }
   return TED_REPORT.pickedUpComment({ jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}`, eta });
@@ -7261,7 +7273,7 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   // guard are deliberately the same act: one cannot be forgotten without the other.
   // Two comments in all (user, 28 Oct 2026): this one, with the job page to
   // watch and how long such a run usually takes, and the result at the end.
-  tedPickedUpHtml(job, r.instruction).then((html) => tedPostHtml(String(taskId), html, `ted-picked-up:${taskId}:${job.draftId}`)).catch(() => {});
+  tedPostHtml(String(taskId), tedPickedUpHtml(job, r.instruction), `ted-picked-up:${taskId}:${job.draftId}`).catch(() => {});
   notify(`📝 TED subtask ${taskId} → *${r.site.businessName}*: ${r.instruction.slice(0, 140)}`);
   return { jobId: job.draftId, taskId, businessName: r.site.businessName };
 }
@@ -7349,7 +7361,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     tedLinks: request.links || [], refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
   });
   if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job);
-  await tedPostHtml(taskId, await tedPickedUpHtml(job, instruction), `ted-followup-start:${taskId}:${commentId}`);
+  await tedPostHtml(taskId, tedPickedUpHtml(job, instruction), `ted-followup-start:${taskId}:${commentId}`);
   return { jobId: job.draftId, taskId, businessName: site.businessName };
 }
 
@@ -9179,6 +9191,8 @@ border-radius:2rem;padding:.5rem 1.25rem;font-size:.9rem;opacity:.72}a:hover{opa
 }
 if (HISTORY_DB.enabled()) {
   HISTORY_DB.migrate().then((ok) => {
+    // Past TED run times for the picked-up comment's estimate, ready before the first one.
+    if (ok) refreshTedRunTimes();
     console.log(ok
       ? "generation history: ON (postgres reachable, schema current)"
       : "generation history: OFF — " + HISTORY_DB.whyDisabled());
