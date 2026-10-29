@@ -43,6 +43,72 @@ test("download refuses a path outside the folder and a foreign link", async () =
   await assert.rejects(PKG.download([{ path: "a.css", url: url(1) }], dir, ok), /no HTML page/);
 });
 
+// TED's per-token rate limit (client 2326, 2026-10-28: six rebuilds failed on the first 429).
+test("download waits out TED's 429 (Retry-After) and finishes the design", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dz-"));
+  const calls = {};
+  const waits = [];
+  const r = await PKG.download([{ path: "index.html", url: url(1) }, { path: "assets/a.jpg", url: url(2) }], dir, async (u) => {
+    calls[u] = (calls[u] || 0) + 1;
+    if (u === url(2) && calls[u] <= 2) return { status: 429, body: Buffer.from(""), retryAfter: "3" };
+    return { status: 200, body: Buffer.from(u === url(1) ? "<h1>Home</h1>" : "IMG") };
+  }, { sleep: async (ms) => { waits.push(ms); } });
+  assert.deepStrictEqual(r.written, ["index.html", "assets/a.jpg"]);
+  assert.strictEqual(calls[url(2)], 3);
+  assert.deepStrictEqual(waits, [3000, 3000]);
+});
+
+test("download gives up with a clear message once the wait budget is spent", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dz-"));
+  let asked = 0;
+  await assert.rejects(PKG.download([{ path: "index.html", url: url(1) }], dir, async () => {
+    asked++;
+    return { status: 429, body: Buffer.from(""), retryAfter: null };
+  }, { maxRateWaitMs: 12000, sleep: async () => {} }), /kept answering HTTP 429.*index\.html/);
+  assert.strictEqual(asked, 3); // 5 s + 5 s fit in 12 s; a third wait would not
+});
+
+test("other errors still stop at once (no retry on 404)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dz-"));
+  let asked = 0;
+  await assert.rejects(PKG.download([{ path: "index.html", url: url(1) }], dir, async () => { asked++; return { status: 404, body: Buffer.from("") }; },
+    { sleep: async () => { throw new Error("should not wait"); } }), /HTTP 404 for index\.html/);
+  assert.strictEqual(asked, 1);
+});
+
+test("fetchVideos also waits out a 429", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dz-"));
+  let n = 0;
+  const got = await PKG.fetchVideos([{ path: "v/intro.mp4", url: url(9), size: 10 }], dir, async () => (++n === 1
+    ? { status: 429, body: Buffer.from(""), retryAfter: "1" } : { status: 200, body: Buffer.from("MP4") }), ["v/intro.mp4"], undefined, { sleep: async () => {} });
+  assert.deepStrictEqual(got.written, ["v/intro.mp4"]);
+  assert.strictEqual(n, 2);
+});
+
+const RL = require("./lib/ted/rate-limit");
+const res = (status, retryAfter) => ({ status, headers: { get: (h) => (h.toLowerCase() === "retry-after" ? retryAfter : null) } });
+
+test("TED calls (client info, work) wait out a 429 and return the real answer", async () => {
+  const answers = [res(429, "2"), res(429, null), res(200, null)];
+  const waits = [];
+  const r = await RL.withRetry(async () => answers.shift(), { sleep: async (ms) => { waits.push(ms); } });
+  assert.strictEqual(r.status, 200);
+  assert.deepStrictEqual(waits, [2000, RL.DEFAULT_RETRY_MS]);
+});
+
+test("TED calls stop waiting when the budget is spent and hand back the 429", async () => {
+  let n = 0;
+  const r = await RL.withRetry(async () => { n++; return res(429, "30"); }, { maxWaitMs: 45000, sleep: async () => {} });
+  assert.strictEqual(r.status, 429);
+  assert.strictEqual(n, 2); // one 30 s wait fits in 45 s, a second does not
+});
+
+test("server.js: a 429 on the client lookup is reported as rate limiting, not as a missing client", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const fn = src.slice(src.indexOf("async function tedGetClientInfo"), src.indexOf("// Stand-in site when a client has no beta URL"));
+  assert.ok(/withRetry\(/.test(fn) && /status === 429\) throw new Error\(RL\.RATE_LIMITED\)/.test(fn), "tedGetClientInfo must retry and name a 429");
+});
+
 test("exact copies are matched by their path inside the zip", () => {
   const pages = [{ slug: "home" }, { slug: "about" }];
   const P = { copies: [{ slug: "home", file: "index.html" }, { slug: "about", file: "pages/about.html" }] };
