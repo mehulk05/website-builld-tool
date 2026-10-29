@@ -103,10 +103,51 @@ test("TED calls stop waiting when the budget is spent and hand back the 429", as
   assert.strictEqual(n, 2); // one 30 s wait fits in 45 s, a second does not
 });
 
-test("server.js: a 429 on the client lookup is reported as rate limiting, not as a missing client", () => {
+test("server.js: every TED call waits out a 429 (one global wrapper); lookups name a 429 they could not outwait", () => {
   const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
-  const fn = src.slice(src.indexOf("async function tedGetClientInfo"), src.indexOf("// Stand-in site when a client has no beta URL"));
-  assert.ok(/withRetry\(/.test(fn) && /status === 429\) throw new Error\(RL\.RATE_LIMITED\)/.test(fn), "tedGetClientInfo must retry and name a 429");
+  const top = src.indexOf("installFetchRetry([TED_BASE");
+  assert.ok(top > 0 && top < src.indexOf("const TED_API_TOKEN"), "installFetchRetry must run right where TED_BASE is defined");
+  const info = src.slice(src.indexOf("async function tedGetClientInfo"), src.indexOf("// Stand-in site when a client has no beta URL"));
+  assert.ok(/status === 429\) throw new Error\(RL\.RATE_LIMITED\)/.test(info), "the client lookup must not turn a 429 into 'no client'");
+  const form = src.slice(src.indexOf("async function tedG99Form"), src.indexOf("/** Each shipped page"));
+  assert.ok(/status === 429\) throw new Error/.test(form), "the Growth99 form lookup must name a 429");
+});
+
+// Elevate's ship, 2026-10-29: the Growth99 form lookup (its own fetch) got a 429 and failed the ship.
+const fakeTarget = (answers) => {
+  const seen = [];
+  return { seen, target: { fetch: async (u) => { seen.push(String(u)); return answers.length ? answers.shift() : res(200, null); } } };
+};
+
+test("installFetchRetry: a TED call that gets 429 waits and is sent again, from any call site", async () => {
+  const { seen, target } = fakeTarget([res(429, "1"), res(429, "2")]);
+  const waits = [];
+  RL.installFetchRetry(["https://ted.growth99.com"], { target, sleep: async (ms) => { waits.push(ms); } });
+  const r = await target.fetch("https://ted.growth99.com/api/clients/2326/g99-form", { headers: {} });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(seen.length, 3);
+  assert.deepStrictEqual(waits, [1000, 2000]);
+});
+
+test("installFetchRetry: other sites are not retried, and a POST to TED is resent after its 429", async () => {
+  const other = fakeTarget([res(429, "1")]);
+  RL.installFetchRetry(["https://ted.growth99.com"], { target: other.target, sleep: async () => { throw new Error("must not wait"); } });
+  assert.strictEqual((await other.target.fetch("https://api.github.com/x")).status, 429);
+  assert.strictEqual((await other.target.fetch("https://ted.growth99.com.evil.example/api")).status, 200);
+  assert.strictEqual(other.seen.length, 2);
+  const post = fakeTarget([res(429, "1")]);
+  RL.installFetchRetry(["https://ted.growth99.com/"], { target: post.target, sleep: async () => {} });
+  const r = await post.target.fetch("https://ted.growth99.com/api/tasks/1/comments", { method: "POST", body: "{}" });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(post.seen.length, 2);
+});
+
+test("installFetchRetry: installing twice does not wrap twice", async () => {
+  const { seen, target } = fakeTarget([res(429, "1")]);
+  RL.installFetchRetry(["https://ted.growth99.com"], { target, sleep: async () => {} });
+  RL.installFetchRetry(["https://ted.growth99.com"], { target, sleep: async () => {} });
+  await target.fetch("https://ted.growth99.com/api/x");
+  assert.strictEqual(seen.length, 2);
 });
 
 test("exact copies are matched by their path inside the zip", () => {
