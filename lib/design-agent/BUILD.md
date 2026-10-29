@@ -35,6 +35,15 @@ Some pages are not on the live site at all: the content team asked for them. For
 - `live/<slug>.md` holds their brief (notes and the text of files they attached). Facts in the
   brief can go on the page; add nothing beyond the brief and the client facts on the beta pages.
   No prices unless the brief gives them.
+- **Location and other client facts: the brief wins.** When the brief (notes, the client's
+  document, or "What the client told us") names the clinic's city, address, phone or a service
+  detail, use it, even where the beta pages say something else; never copy a different city from
+  the beta pages into this page. Only when the brief says nothing about a fact, take it from the
+  beta pages.
+- `live/<slug>.md` may have a section "What the client told us (KOC / onboarding)": confirmed
+  facts about the client and this service. Use them for the page's detail (treatment options,
+  benefits, what to expect, before and after care, FAQs) when the brief gives no document; still
+  nothing beyond it.
 - **"mockup: FOLLOW LAYOUT"**: `mockup/<slug>.html` is a design mockup. Use its sections, their
   order and its images (absolute URLs only), but everything visual — colours, fonts, buttons,
   spacing, header and footer — comes from the beta site, so the page matches the rest of it.
@@ -57,7 +66,9 @@ Some pages are not on the live site at all: the content team asked for them. For
 `MENU.md` lists new pages to add to the site menu: `slug | title | section`. Write
 `out/_header.html`: the home page's `<header>…</header>` exactly as it is, with one link per
 page added — `service`: under the Services menu item (and its dropdown); `treatment`: under
-Treatments (or the closest treatments item); `core`: its own top-level item, before Contact.
+Treatments (or the closest treatments item); `core`: its own top-level item, before Contact. A line may end with a fourth field, a
+**parent** (`slug | title | section | Functional Medicine`): put the link in that menu item's
+dropdown instead (turn the item into a dropdown, in the menu's own dropdown markup, if it has none).
 Write the link the way the menu's other links are written (if they read `pico-laser.html`, write `<slug>.html`). Keep every existing link and all markup otherwise unchanged; if the header
 has a mobile menu too, add the link there as well. Use the same `<header>` in the new page.
 

@@ -32604,7 +32604,11 @@ const server = http.createServer(async (req, res) => {
         if (taken.has(slugN)) return json(res, 409, { error: `A page already exists at /${slugN}/ on the beta site.`, taken: true, slug: slugN });
         const scan = await HISTORY_DB.latestScan(key).catch(() => null);
         const page = { slug: slugN, title, category: { core: "Core", service: "Service hubs", treatment: "Treatments", other: "Other" }[section],
-          isNew: true, section, brief: notesN, ...(docN.trim() ? { doc: docN } : {}), ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
+          isNew: true, section, brief: notesN, ...(docN.trim() ? { doc: docN } : {}),
+          // What the client confirmed (KOC / onboarding), and the menu item the page goes under.
+          ...(String(b.context || "").trim() ? { context: String(b.context).slice(0, 20000) } : {}),
+          ...(String(b.parent || "").trim() ? { parent: String(b.parent).trim().slice(0, 120) } : {}),
+          ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
         const job = designAgent().newBuildJob({ clientKey: key, betaUrl: (scan && scan.beta_url) || b.client, repo: (scan && scan.repo) || "",
           businessName: b.business || key, pages: [page], requestedBy: req.headers["x-user-email"] || "" });
         // The steps as the person reads them in TED: this page has no live page, and may join the menu.
@@ -33939,6 +33943,13 @@ const server = http.createServer(async (req, res) => {
       if (!prNum) return json(res, 400, { error: "prUrl with /pull/<n> required" });
       const repo = repoFromPrUrl(prUrl);
       let r = await sh(["gh", "pr", "merge", String(prNum), "--repo", repo, "--squash", "--delete-branch"]);
+      // "Base branch was modified": another merge landed on main in the same moment (Elevate's
+      // womens-hormone-therapy, 2026-10-28). Nothing is wrong with the branch; merge again shortly.
+      for (let i = 0; i < 3 && r.code && /base branch was modified/i.test(String(r.stderr || r.stdout)); i++) {
+        console.log(`pr-merge: #${prNum} — base branch moved during the merge, retrying (${i + 1}/3)`);
+        await sleep(5000);
+        r = await sh(["gh", "pr", "merge", String(prNum), "--repo", repo, "--squash", "--delete-branch"]);
+      }
       // "not mergeable" means main moved after this branch was cut — someone else
       // merged while we were auditing, opening the PR or waiting on CI. The branch
       // is stale, not wrong. Ask GitHub to update it from the base and merge again.
