@@ -414,6 +414,8 @@ const TED_REVISIONS_TASK_ID = process.env.TED_REVISIONS_TASK_ID || "9078";
 // The API docs cover Bearer JWTs from Google sign-in but never say how a
 // personal API token is presented. If Bearer 401s, flip this to x-api-key.
 const TED_AUTH_HEADER = (process.env.TED_AUTH_HEADER || "bearer").toLowerCase();
+// TED gates /api/webhooks/onboarding/* on X-Webhook-Secret, which is TED's WEBHOOK_SECRET (not this tool's own).
+const TED_WEBHOOK_SECRET = (process.env.TED_WEBHOOK_SECRET || "").trim();
 // How long to wait after a merge before screenshotting the live site. There is
 // no way to detect the deploy landing — the page returns different markup on
 // every request, so a before/after comparison reports "changed" immediately.
@@ -8244,6 +8246,7 @@ async function tedPushArtifacts(eventType, { businessId, draftId, mockups, servi
   const headers = { "Content-Type": "application/json" };
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
+  if (TED_WEBHOOK_SECRET) headers["X-Webhook-Secret"] = TED_WEBHOOK_SECRET;
   const body = JSON.stringify({
     eventType, businessId, draftId,
     // companyId is TED's most reliable resolver (unique per client, unlike businessId which repeats
@@ -8277,6 +8280,7 @@ async function tedPushSubtaskStep(parentTemplateKey, stepKey, status, {
   const headers = { "Content-Type": "application/json" };
   if (TED_AUTH_HEADER === "x-api-key") headers["X-Api-Key"] = TED_API_TOKEN;
   else headers["Authorization"] = "Bearer " + TED_API_TOKEN;
+  if (TED_WEBHOOK_SECRET) headers["X-Webhook-Secret"] = TED_WEBHOOK_SECRET;
   const body = JSON.stringify({
     parentTemplateKey, stepKey, status,
     businessId, draftId,
