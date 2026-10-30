@@ -150,5 +150,20 @@ t("the result lists a flagged change under 'Please check', tagging the creator",
   assert.doesNotMatch(html, /Hero heading - /);
 });
 
+// TED 93958 (Beauty Co retest, 30 Oct): a menu item taken out of a dropdown was
+// refused as deleting a page, and renaming "Reviews" was flagged as a claim.
+t("a menu item out of a dropdown is a menu change, not a deleted page", () => {
+  const item = { kind: "menu", quote: 'Main menu: remove "Training Request" from the About Us dropdown.',
+    instruction: "Remove the Training Request menu item, which links to the Training Request page, from the About Us dropdown." };
+  assert.strictEqual(G.blockedReason(item), null);
+  assert.ok(G.blockedReason({ kind: "menu", quote: "delete the main menu" }), "the menu itself is still refused");
+  assert.ok(G.blockedReason({ kind: "text", quote: "delete the Training Request page" }), "a page is still refused");
+});
+t("a menu label is not a claim about reviews or prices", () => {
+  assert.strictEqual(G.flagReason({ kind: "menu", quote: 'Main menu: rename "Reviews" to "Patient Reviews".' }), null);
+  assert.match(G.flagReason({ kind: "text", quote: "Add '5-star reviews from 400 patients' to the hero" }), /reviews/);
+  assert.match(G.flagReason({ kind: "menu", quote: "Change the menu phone number to (919) 555-0100" }), /phone number/, "other flags still apply to menus");
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
