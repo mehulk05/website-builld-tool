@@ -80,6 +80,43 @@ console.log("\nadding a card with the sender's words");
     assert.throws(() => ADD.applyAnswer(teamPage(), { none: "The page has no testimonials to copy." }), /no testimonials to copy/);
   });
 
+  // TED 93959 (Beauty Co retest, 30 Oct): the team is a nested carousel, each
+  // person a slide, the name three levels down. The answer named a part of the
+  // card while its words sat in the whole slide: "not a word field of the card".
+  const slide = (id, name, role) => ({ id, elType: "container", settings: {}, elements: [{ id: `${id}w`, elType: "container", settings: {}, elements: [
+    { id: `${id}p`, elType: "widget", widgetType: "image", settings: { image: { url: `https://x.test/${id}.webp`, id: 9 } }, elements: [] },
+    { id: `${id}c`, elType: "container", settings: {}, elements: [
+      { id: `${id}n`, elType: "widget", widgetType: "heading", settings: { title: name }, elements: [] },
+      { id: `${id}r`, elType: "widget", widgetType: "heading", settings: { title: role }, elements: [] }] }] }] });
+  const carouselPage = () => ({ elements: [{ id: "sec", elType: "container", settings: {}, elements: [
+    { id: "car", elType: "widget", widgetType: "nested-carousel", settings: { carousel_items: [{ _id: "s1", slide_title: "Slide #1" }, { _id: "s2", slide_title: "Slide #2" }] },
+      elements: [slide("karli", "Karli Dawson", "Patient Care Coordinator"), slide("kai", "Kai Ramirez", "Patient Care Coordinator")] }] }] });
+  const jordan = { words: [{ id: "kain", key: "title", text: "Jordan Lee" }, { id: "kair", key: "title", text: "Aesthetic Nurse Injector" }] };
+  await t("a carousel slide is copied whole when the answer names a part of it", () => {
+    const doc = carouselPage();
+    ADD.applyAnswer(doc, { ...jordan, copy: "kaic", after: "kain" });
+    const car = all(doc).find((e) => e.id === "car");
+    assert.strictEqual(car.elements.length, 3, "a third slide");
+    assert.strictEqual(car.settings.carousel_items.length, 3, "the carousel's own list keeps step");
+    const third = all({ elements: [car.elements[2]] }).map((e) => e.settings.title).filter(Boolean);
+    assert.deepStrictEqual(third, ["Jordan Lee", "Aesthetic Nurse Injector"]);
+    assert.ok(all({ elements: [car.elements[2]] }).some((e) => e.widgetType === "image"), "with its photo slot");
+    assert.strictEqual(all(doc).find((e) => e.id === "kain").settings.title, "Kai Ramirez");
+  });
+  await t("a bio the sender did not give is left empty, not Kai's", () => {
+    const doc = teamPage();
+    ADD.applyAnswer(doc, { copy: "cb", after: "cb", words: [{ id: "cbn", key: "title", text: "Jordan Lee" }, { id: "cbt", key: "editor", text: "<p>Aesthetic Nurse Injector</p>" }, { id: "cbb", key: "editor", text: "" }], keep: [{ id: "cbk", key: "text" }] });
+    const copy = all(doc).find((e) => e.id === "row1").elements[2];
+    const bio = all({ elements: [copy] }).filter((e) => e.widgetType === "text-editor").map((e) => e.settings.editor);
+    assert.deepStrictEqual(bio, ["<p>Aesthetic Nurse Injector</p>", ""]);
+  });
+  await t("and when it names the slide next to the words", () => {
+    const doc = carouselPage();
+    ADD.applyAnswer(doc, { ...jordan, copy: "karli", after: "kai" });
+    const car = all(doc).find((e) => e.id === "car");
+    assert.deepStrictEqual(car.elements.map((e) => all({ elements: [e] }).find((x) => x.widgetType === "heading").settings.title), ["Karli Dawson", "Kai Ramirez", "Jordan Lee"]);
+  });
+
   console.log("\nin a run (a site on disk, the model's answer given)");
   const site = () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "additem-"));
