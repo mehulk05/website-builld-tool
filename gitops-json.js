@@ -422,7 +422,7 @@ function readVirtual(root, rel) {
   const j = readJson(abs);
   if (base === "elementor.json") {
     if (s.sel === "css") return String((j.document_settings || {}).custom_css || "");
-    if (s.sel === "style") return STYLE.renderStyle(j, s.file, menuLabels(root));
+    if (s.sel === "style") return STYLE.renderStyle(j, s.file, menuLabels(root), kitSettings(root));
     if (LAYOUT.parseSelector(s.sel)) return LAYOUT.renderLayout(root, rel, s.sel);
     if (s.sel === "links") return LINKS.renderLinks(root, s.file);
     if (IMAGES.parseSelector(s.sel)) return IMAGES.renderImages(root, rel, s.sel);
@@ -483,7 +483,7 @@ function writeVirtual(root, rel, content) {
       const changedIds = [...new Set([...added.matchAll(/\.elementor-element-([a-z0-9]{5,10})\b/gi)].map((m) => m[1]))];
       report = { updated: 1, changedIds };
     } else if (s.sel === "style") {
-      report = STYLE.applyStyle(j, content, s.file);
+      report = STYLE.applyStyle(j, content, s.file, kitSettings(root));
     } else if (s.sel === "links") {
       report = LINKS.applyLinks(j, content, s.file);
     } else if (IMAGES.parseSelector(s.sel)) {
@@ -563,6 +563,22 @@ function menuView(j, file) {
 }
 
 // Each menu's top-level labels, so a menu widget in the ::style view says what it shows.
+// The active kit's document_settings — the site's global colours and text
+// styles — so ::style can show what a global is and copy a text style onto an
+// element. {} when the site has no active kit.
+function kitSettings(root) {
+  try {
+    const tdir = path.join(root, "resources", "templates");
+    for (const d of fs.readdirSync(tdir)) {
+      let r;
+      try { r = readJson(path.join(tdir, d, "resource.json")); } catch (_) { continue; }
+      if (!r || r.elementor_template_type !== "kit" || !r.is_active_kit) continue;
+      return (readJson(path.join(tdir, d, "elementor.json")).document_settings) || {};
+    }
+  } catch (_) { /* no templates */ }
+  return {};
+}
+
 function menuLabels(root) {
   try {
     const j = readJson(path.join(root, "resources", "menus.json"));

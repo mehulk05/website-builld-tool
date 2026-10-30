@@ -15247,8 +15247,14 @@ const CHECK_FIRST = [
   "Use it only for those reasons, never to skip a change this view can make. When part of the request fits and part does not, make the part that fits and leave the rest unchanged.",
 ].join("\n");
 async function editFileContent(op, path_, instruction, currentContent, planContext, ai, req) {
+  // ::style is answered with the changed markers only. The complete view of a
+  // homepage is longer than a reply can be: cut off before the changed element,
+  // it came back unchanged (TED 92837, 3 of 3 style items "came back as it was").
+  const onlyChanged = op === "modify" && /::style$/.test(String(path_));
   const p = [
-    (req && req.gitops)
+    onlyChanged
+      ? `You are editing the view ${path_} of a WordPress website stored as Elementor JSON. Output ONLY the markers of the elements you change — no markdown fences, no commentary.`
+      : (req && req.gitops)
       ? `You are rewriting the view ${path_} of a WordPress website stored as Elementor JSON. Output the COMPLETE final view — no markdown fences, no commentary.`
       : `You are ${op === "create" ? "creating" : "rewriting"} the file ${path_} in a WordPress theme. Output the COMPLETE final file content — no markdown fences, no commentary.`,
     (req && req.conventions) || THEME_CONVENTIONS,
@@ -15262,7 +15268,9 @@ async function editFileContent(op, path_, instruction, currentContent, planConte
     `\nDO THIS TO ${path_}:\n${instruction}`,
     (req && req.imageCount) ? `\n${req.imageCount} REFERENCE IMAGE(S) ARE ATTACHED — screenshots of the current site marked up (arrow, circle or box) to show which element the request means. Read them to locate the element. They are not artwork: do not add them to the page and do not reference their filenames.` : "",
     (req && req.checkFirst && op === "modify") ? CHECK_FIRST : "",
-    op === "modify"
+    onlyChanged
+      ? `\nReturn ONLY the elements you change: for each, its marker line <!--G99 <id> style-->{…}<!--/G99 <id>--> holding only the settings you change, in the same JSON form as the view. Do not send back elements you leave as they are. Change nothing nobody asked for.`
+      : op === "modify"
       // Spelled out because the plausible-sounding version of this failure is
       // the common one: asked to change one heading from 30 to 40, the model
       // also rewrote a nearby paragraph so the copy would agree. Nobody asked
