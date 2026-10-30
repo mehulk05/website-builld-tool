@@ -51,6 +51,8 @@ const TEXT_KEYS = [
   "before_text", "after_text", "placeholder", "button_text", "form_name",
 ];
 // The same idea inside a repeater row (icon-list items, accordion items, tabs).
+// SEO fields the tool never writes: robots (noindex), canonical, redirects.
+const SEO_LOCKED = /robots|canonical|redirect/i;
 const ITEM_TEXT_KEYS = [
   "text", "title", "item_title", "item_description", "description",
   "content", "tab_title", "tab_content", "testimonial_content",
@@ -442,9 +444,12 @@ function readVirtual(root, rel) {
   if (base === "resource.json") return String(j[s.sel === "title" ? "title" : "content"] || "");
   if (base === "seo.json") {
     const f = j.fields || {};
-    const rows = Object.entries(f).filter((kv) => typeof kv[1] === "string" && kv[1].trim());
-    if (!rows.length) return "";
-    return `<!-- G99 EDITABLE VIEW of ${s.file} — SEO fields. Keep every marker; edit only the text inside. -->\n\n`
+    // The SEO title and meta description are always offered, empty or not:
+    // "add a meta description" has nowhere to go otherwise. Robots, canonical
+    // and redirects are not shown and not written (the guardrails' rule).
+    const rows = Object.entries(f).filter((kv) => typeof kv[1] === "string" && kv[1].trim() && !SEO_LOCKED.test(kv[0]));
+    for (const k of ["rank_math_title", "rank_math_description"]) if (!rows.some((kv) => kv[0] === k)) rows.push([k, ""]);
+    return `<!-- G99 EDITABLE VIEW of ${s.file} — SEO fields (rank_math_title = the page's SEO title, rank_math_description = its meta description). Keep every marker; edit only the text inside. -->\n\n`
       + rows.map((kv) => OPEN("seo", kv[0]) + kv[1] + CLOSE("seo")).join("\n\n") + "\n";
   }
   // The whole site's links hang off site.json, the one file every GitOps tree has.
@@ -503,8 +508,14 @@ function writeVirtual(root, rel, content) {
     j.fields = j.fields || {};
     MARK_RE.lastIndex = 0;
     let m, n = 0;
-    while ((m = MARK_RE.exec(content))) { if (m[1] === "seo") { j.fields[m[2]] = m[3].trim(); n++; } }
-    if (!n) throw new Error(`${s.file}: no G99 markers came back`);
+    while ((m = MARK_RE.exec(content))) {
+      if (m[1] !== "seo") continue;
+      if (SEO_LOCKED.test(m[2])) throw new Error(`${s.file}: "${m[2]}" is not changed by the tool - robots, canonical and redirects are a person's`);
+      const was = typeof j.fields[m[2]] === "string" ? j.fields[m[2]] : "";
+      if (was === m[3].trim()) continue;
+      j.fields[m[2]] = m[3].trim(); n++;
+    }
+    if (!n) throw new Error(`${s.file}: nothing changed — every SEO field came back as it was`);
     report = { updated: n };
   } else if (base === "site.json" && s.sel === "links") {
     // Writes every page it changes itself; site.json is untouched.

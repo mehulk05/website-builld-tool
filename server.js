@@ -7986,6 +7986,11 @@ function tedItemFiles(root, it, pages) {
       if (title.trim() && it.replaces && words(title) === words(it.replaces)) it.titleFile = t;
     }
     if (it.kind === "link") out.push(`${dir}/elementor.json::links`);
+    // The SEO title and meta description, and the pictures' alt text.
+    if (it.kind === "seo") {
+      if (fs.existsSync(path.join(root, dir, "seo.json"))) out.push(`${dir}/seo.json::seo`);
+      out.push(`${dir}/elementor.json::images`);
+    }
     if (it.kind === "image-swap" || (it.publish || []).length) {
       // The same service at the other location, or a page the request links to,
       // is where "use the same photos as…" pictures come from.
@@ -8190,7 +8195,24 @@ async function tedVisualCheck(job) {
       it.result.how = "page source + screen check";
     } catch (e) { it.result.note += ` (The screen check could not run: ${String(e.message).slice(0, 80)}.)`; }
   }
-  items = items.filter((i) => !i.headVerificationTag && !i.headVerificationRemovedTag && !i.newPageUrl);
+  // An SEO title, meta description or alt text: in the served HTML, not on screen.
+  for (const it of items.filter((i) => i.kind === "seo" && String(i.literal || "").trim())) {
+    const urls = tedItemUrls(P.liveUrl, [it]);
+    let found = 0, read = 0;
+    for (const u of urls) {
+      try {
+        const r = await fetch(u + (u.includes("?") ? "&" : "?") + "g99check=" + Date.now(), { signal: AbortSignal.timeout(20000) });
+        if (!r.ok) continue;
+        read++;
+        if (literalPresent(it.literal, await r.text())) found++;
+      } catch (e) { /* unreadable: unsure below */ }
+    }
+    it.result = !read ? { status: "unsure", note: "the page could not be read to check its SEO text", how: "page source" }
+      : found === read ? { status: "done", note: `checked in the page source: "${String(it.literal).slice(0, 80)}" is set${read > 1 ? ` on ${read} pages` : ""}`, how: "page source" }
+        : { status: "not_done", note: `"${String(it.literal).slice(0, 80)}" is not in the page source of ${read - found} of ${read} page(s)`, how: "page source" };
+    it.seoChecked = true;
+  }
+  items = items.filter((i) => !i.headVerificationTag && !i.headVerificationRemovedTag && !i.newPageUrl && !i.seoChecked);
   if (!items.length) return;
   if (browserCheckOn()) {
     try { items = await tedBrowserCheck(job, items); }
