@@ -7726,6 +7726,14 @@ const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
 // rest, up to TED_ITEM_MAX_PAGES pages.
 const TED_PLAN_SAMPLE_AFTER = Number(process.env.TED_PLAN_SAMPLE_AFTER || 3);
 const TED_ITEM_MAX_PAGES = Number(process.env.TED_ITEM_MAX_PAGES || 40);
+// Who answers for a file that failed to edit: its checklist item ("item"); no
+// one, so the file is skipped and the run goes on ("skip": a retry's file, or a
+// checklist run's file with no item); or the whole run ("throw": a plain edit).
+function fileFailureOwner(item, plan, tedItems) {
+  if (item) return "item";
+  return (plan && plan.retry) || tedItems ? "skip" : "throw";
+}
+
 // The page folders an item's files belong to ("resources/pages/botox"); shared
 // blocks under resources/templates are not pages.
 function itemPageDirs(files) {
@@ -16305,6 +16313,17 @@ async function runEditJob(job) {
             console.log(`edit job ${job.draftId}: ${f.path} already reads as asked — nothing to change`);
             continue;
           }
+          // A file the retry planned belongs to no one item. Its failure is the
+          // retry's, not the run's: the first pass's changes stay and go out, and
+          // the items it missed are reported as not done. Before, one such file
+          // ("Gift Cards bigger" in the header's styles) threw away four finished
+          // menu changes (TED 92841, 28 Oct). On a checklist run the same holds for
+          // any file without an item.
+          if (fileFailureOwner(it, pl, tedItems) === "skip") {
+            (job.fileFailures = job.fileFailures || []).push({ path: f.path, error: String(e.message).slice(0, 200) });
+            console.warn(`edit job ${job.draftId}: ${f.path} failed and was skipped (${pl.retry ? "retry" : "no item"}) —`, e.message);
+            continue;
+          }
           if (!it) throw e;
           // The edit came back identical: the wording may have been there already.
           const here = /nothing changed/i.test(String(e.message)) && it.files
@@ -16429,6 +16448,7 @@ async function runEditJob(job) {
           outline: outlineText(scan.source.map((f) => ({ rel: f.rel, items: fileOutline(f.content) })).filter((o) => o.items.length)),
         }, ai);
         plan2.files = (plan2.files || []).filter(f => f && f.path && allowed(f.path)).slice(0, 6);
+        plan2.retry = true;
         if (plan2.files.length) {
           await applyPlan(plan2, retryBrief);
           await runGate();
@@ -34661,7 +34681,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, itemPageDirs, spreadPlan, TED_WANTS_EVERY, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, itemPageDirs, spreadPlan, TED_WANTS_EVERY, fileFailureOwner, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,

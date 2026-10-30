@@ -422,5 +422,22 @@ t("a page without that view is skipped, not invented", () => {
   assert.deepStrictEqual(out.map((f) => f.path), ["resources/portfolio/a/elementor.json::style"]);
 });
 
+// TED 92841 (Beauty Co, 28 Oct): four menu changes made, then the check-the-work
+// retry re-planned "Gift Cards bigger" into the header's styles; that file had no
+// item, its failure threw, and the run ended with nothing on the site.
+console.log("\none failing file does not end the run (TED 92841)\n");
+
+t("a retry's failing file is skipped, so the first pass's changes still go out", () => {
+  assert.strictEqual(S.fileFailureOwner(undefined, { retry: true }, [{ n: 1 }]), "skip");
+  assert.strictEqual(S.fileFailureOwner(undefined, { retry: true }, null), "skip", "an email or Studio edit's retry too");
+});
+t("on a checklist run a file with no item is skipped; an item's file is that item's answer", () => {
+  assert.strictEqual(S.fileFailureOwner(undefined, {}, [{ n: 1 }]), "skip");
+  assert.strictEqual(S.fileFailureOwner({ n: 2 }, {}, [{ n: 2 }]), "item");
+});
+t("a plain one-plan edit still fails as it did", () => {
+  assert.strictEqual(S.fileFailureOwner(undefined, {}, null), "throw");
+});
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exitCode = fail ? 1 : 0;
