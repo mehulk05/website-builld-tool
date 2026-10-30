@@ -383,6 +383,23 @@ t("TED reply: the done item links the new page", async () => {
   assert.ok(/new page: <a href="https:\/\/glow.gogroth.com\/membership-plans\/">/.test(html), html);
 });
 
+// TED 92869 (Beauty Co, 28 Oct): three packages, four cards, the fourth the
+// third again - "Bridal Party Package - $1,200" twice on /bridal-packages/.
+t("a card repeating an earlier card of its row word for word is removed", () => {
+  const card = (id, name, price) => ({ id, elType: "container", settings: {}, elements: [
+    { id: id + "h", elType: "widget", widgetType: "heading", settings: { title: `${name} - ${price}` }, elements: [] },
+    { id: id + "t", elType: "widget", widgetType: "text-editor", settings: { editor: `<p>${name} includes HydraFacial®.</p>` }, elements: [] }] });
+  const doc = { elements: [{ id: "row", elType: "container", settings: {}, elements: [
+    card("c1", "Glow Package", "$350"), card("c2", "Radiance Package", "$650"), card("c3", "Bridal Party Package", "$1,200"), card("c4", "Bridal Party Package", "$1,200")] }] };
+  assert.strictEqual(NP.dropDuplicateCards(doc), 1);
+  assert.deepStrictEqual(doc.elements[0].elements.map((c) => c.id), ["c1", "c2", "c3"]);
+});
+t("cards that only share a layout, or are empty, stay", () => {
+  const empty = (id) => ({ id, elType: "container", settings: {}, elements: [{ id: id + "s", elType: "widget", widgetType: "spacer", settings: {}, elements: [] }] });
+  const doc = { elements: [{ id: "row", elType: "container", settings: {}, elements: [empty("e1"), empty("e2")] }] };
+  assert.strictEqual(NP.dropDuplicateCards(doc), 0);
+});
+
 (async () => {
   for (const [name, fn] of tests) {
     try { await fn(); console.log(`  ok   ${name}`); pass++; }
