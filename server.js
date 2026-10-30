@@ -21,6 +21,7 @@ const HEAD_VERIFICATION = require("./lib/gitops/head-verification");
 // A new page asked for in a TED task, built from the site's own sections.
 const NEW_PAGE = require("./lib/ted/new-page");
 const ADD_ITEM = require("./lib/ted/add-item");
+const ATTACH = require("./lib/ted/attachments");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -3093,6 +3094,29 @@ function isLegacyOfficeFile(buf) {
 // sufficient for the well-formed, non-streamed archives every real DOCX writer produces; a bit 3
 // ("data descriptor", sizes unknown up front) entry is skipped rather than guessed at.
 function unzipEntry(buf, entryName) {
+  // The central directory first: it has every entry's real size, also for one
+  // written streamed (flag 8: sizes 0 in its local header). Word saves files that
+  // way; the scan below gave up on them, so a .docx a client attached in TED
+  // (BodySong, TED 86125) read as "no text".
+  try {
+    let eocd = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    if (eocd > -1) {
+      const count = buf.readUInt16LE(eocd + 10);
+      let p = buf.readUInt32LE(eocd + 16);
+      for (let k = 0; k < count && p + 46 <= buf.length && buf.readUInt32LE(p) === 0x02014b50; k++) {
+        const method = buf.readUInt16LE(p + 10), compSize = buf.readUInt32LE(p + 20);
+        const nameLen = buf.readUInt16LE(p + 28), extraLen = buf.readUInt16LE(p + 30), commentLen = buf.readUInt16LE(p + 32);
+        const local = buf.readUInt32LE(p + 42);
+        if (buf.toString("utf8", p + 46, p + 46 + nameLen) === entryName && buf.readUInt32LE(local) === 0x04034b50) {
+          const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+          const raw = buf.slice(start, start + compSize);
+          return method === 8 ? zlib.inflateRawSync(raw) : raw;
+        }
+        p += 46 + nameLen + extraLen + commentLen;
+      }
+    }
+  } catch (e) { /* fall through to the scan */ }
   let offset = 0;
   while (offset < buf.length - 4) {
     if (buf.readUInt32LE(offset) !== 0x04034b50) { offset++; continue; }
@@ -6972,7 +6996,10 @@ function tedSkip(message) { const e = new Error(message); e.ignore = true; retur
 // developer says PDF is not actually supported, so anything that is not an
 // image is skipped rather than half-handled on a promise that may not hold.
 const MEDIA_EXT = { "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
-async function tedTaskMedia(taskId) {
+// docs: when given, documents attached to the task (Word, PDF, text) are put in
+// it as { name, mime, buf }, read from the same list - it can hold videos, so it
+// is fetched once.
+async function tedTaskMedia(taskId, docs) {
   if (!TED_API_TOKEN) return [];
   let items;
   try { items = await tedFetchJson(`/api/tasks/${taskId}/media`); }
@@ -6985,6 +7012,11 @@ async function tedTaskMedia(taskId) {
     // contentType is trusted only as a fallback: the data: URI carries the type
     // the bytes were actually stored as.
     const mime = ((uri.match(/^data:([^;]+);base64,/) || [])[1] || String(m.contentType || "")).toLowerCase();
+    if (docs && ATTACH.isDocument(m.filename, mime)) {
+      const at = uri.indexOf(",");
+      if (at > -1) docs.push({ name: String(m.filename || m.id || "document"), mime, buf: Buffer.from(uri.slice(at + 1), "base64") });
+      continue;
+    }
     if (!/^image\//.test(mime)) { console.log(`ted media: skipping ${m.filename || m.id} on ${taskId} — ${mime || "unknown type"} is not an image`); continue; }
     const comma = uri.indexOf(",");
     const buf = comma > -1 ? Buffer.from(uri.slice(comma + 1), "base64") : Buffer.alloc(0);
@@ -7060,12 +7092,29 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
   }
   let text = req.text;
   const inline = req.images.length + req.imageUrls.length;
-  const attached = includeTaskMedia ? await tedTaskMedia(taskId) : [];
+  const taskDocs = [];
+  const attached = includeTaskMedia ? await tedTaskMedia(taskId, taskDocs) : [];
   attached.forEach((a, i) => media.push({ ...a, n: inline + i + 1 }));
   if (attached.length) {
     text += "\n\nFiles attached to the task: " + attached.map((a, i) => `[Screenshot ${inline + i + 1}] ${a.filename || ""}`.trim()).join(", ");
   }
-  return { instruction: text, media: media.sort((a, b) => a.n - b.n), links: req.links };
+  // "Update the content as per this document", "please check this Sheet": the
+  // words of attached documents and shared Google Docs, and a plain list of what
+  // could not be opened (Basecamp, Loom), so the reader asks instead of guessing.
+  let documents = { read: [], unreadable: [] };
+  try {
+    documents = await ATTACH.readDocuments({
+      chips: ATTACH.attachmentChips(html), files: taskDocs, links: req.links, base: TED_BASE,
+      fetch: async (url) => {
+        const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(20000) });
+        return { ok: r.ok, status: r.status, type: String(r.headers.get("content-type") || ""), buf: Buffer.from(await r.arrayBuffer()) };
+      },
+      docx: extractDocxText, pdf: extractPdfText,
+    });
+    text += documents.text;
+    if (documents.read.length) console.log(`ted ${taskId}: read ${documents.read.length} document(s): ${documents.read.join(", ")}`);
+  } catch (e) { console.warn(`ted ${taskId}: documents not read — ${e.message}`); }
+  return { instruction: text, media: media.sort((a, b) => a.n - b.n), links: req.links, documents: { read: documents.read, unreadable: documents.unreadable } };
 }
 
 // Tells a sub-task why it cannot run. Keyed on the task and the reason, so TED
