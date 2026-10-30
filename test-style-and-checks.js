@@ -415,5 +415,34 @@ t("a picture that really fails to load on a screen it shows on is still caught",
   assert.match(r.note, /does not load on desktop/);
 });
 
+// "Put the two gift cards side by side" (Gig Harbor, TED 75578), "remove the
+// auto-scrolling, arrows only" (Optimize, TED 74021): settings of what is already
+// on the page. The browser check compared colours and fonts only, so a row that
+// became side by side read as "looks the same as before".
+console.log("\n8. layout and behaviour settings");
+
+const cards = (side) => ({ elements: [
+  { i: 0, tag: "div", id: "gc-row", ids: ["gc-row"], kind: "container", visible: true, fold: "", style: { color: "", background: "", fontSize: "16px", fontWeight: "400", fontFamily: "Jost", textAlign: "left", display: "flex" }, box: { x: 0, y: 500, w: 1200, h: side ? 400 : 800 } },
+  { i: 1, tag: "div", id: "gc-a", ids: ["gc-a", "gc-row"], kind: "widget", visible: true, fold: "", style: { display: "block" }, box: { x: 0, y: 500, w: side ? 600 : 1200, h: 400 } },
+  { i: 2, tag: "div", id: "gc-b", ids: ["gc-b", "gc-row"], kind: "widget", visible: true, fold: "", style: { display: "block" }, box: { x: side ? 600 : 0, y: side ? 500 : 900, w: side ? 600 : 1200, h: 400 } },
+] });
+const sideItem = { n: 1, kind: "style", title: "Put the two gift cards side by side", instruction: "Show the two gift card options side by side instead of stacked", ids: { changed: ["gc-row"] }, styled: [{ id: "gc-row", key: "flex_direction", from: "column", to: "row" }] };
+t("side by side is done when the cards now sit next to each other", () => {
+  const r = V.verifyItem(sideItem, { views: { desktop: cards(false) } }, { views: { desktop: cards(true) } });
+  assert.strictEqual(r.status, "done", r.note);
+});
+t("and not done when they still stack", () => {
+  const r = V.verifyItem(sideItem, { views: { desktop: cards(false) } }, { views: { desktop: cards(false) } });
+  assert.strictEqual(r.status, "not_done");
+});
+t("autoplay off is not judged from a still page", () => {
+  const item = { ...sideItem, title: "Remove the auto-scrolling", styled: [{ id: "gc-row", key: "autoplay", from: "yes", to: "no" }] };
+  const r = V.verifyItem(item, { views: { desktop: cards(false) } }, { views: { desktop: cards(false) } });
+  assert.strictEqual(r.status, "unsure");
+});
+t("the view tells the editor where these settings are", () => {
+  assert.match(G.readVirtual(site(), SREL), /flex_direction \(row = side by side, column =/);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
