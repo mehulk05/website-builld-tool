@@ -10223,7 +10223,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
   try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
   catch (e) {
     console.error("job runner crashed:", e);
@@ -10870,6 +10870,95 @@ async function tedShipCallback(ted, job) {
   } catch (e) { console.warn(`design-agent: TED ship callback for ${job.draftId} failed:`, e.message); }
 }
 
+/** The shared-header state for TED's banner (missing → repairing → repaired | failed). Never throws. */
+async function tedHeaderEvent(ted, header) {
+  try {
+    if (!ted || !ted.callbackUrl || new URL(ted.callbackUrl).origin !== new URL(TED_BASE).origin) return;
+    const u = new URL(ted.callbackUrl);
+    await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ header: { status: header.status, message: String(header.message || "").slice(0, 500), jobId: header.jobId || null, prUrl: header.prUrl || null } }) });
+  } catch (e) { console.warn("design-agent: TED header event failed:", e.message); }
+}
+
+const HEADER_REPAIR_STEPS = ["Pull latest code", "Find the site header", "Push + merge", "Wait for WordPress"];
+function enqueueHeaderRepairJob(payload) {
+  const job = {
+    type: "header-repair", draftId: "header-repair-" + uniqueStamp(), businessId: null,
+    businessName: payload.businessName || payload.githubRepo || "Site",
+    status: "queued", currentStep: 0, steps: HEADER_REPAIR_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
+    payload, prUrl: null, branch: null, error: null, cost: { gemini: 0, stitch: 0 }, cancelRequested: false, awaitingApproval: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+  };
+  JOBS.set(job.draftId, job);
+  JOB_QUEUE.push(job.draftId); saveJobs();
+  processJobQueue();
+  return job;
+}
+
+/**
+ * A restyle ship that could not make the shared header: make it now from what the site already has
+ * (lib/gitops/headerRepair.js), never by converting the pages again. PR on the deploy branch, merged.
+ */
+async function runHeaderRepairJob(job) {
+  const P = job.payload;
+  job.status = "running"; job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
+  const repo = P.githubRepo;
+  const tmp = path.join(os.tmpdir(), "g99header-" + uniqueStamp());
+  const run = (cmd, cwd) => sh(cmd, cwd);
+  try {
+    if (!repo) throw new Error("no repo");
+    if (P.ted) await tedHeaderEvent(P.ted, { status: "repairing", jobId: job.draftId, message: "Finding the site header…" });
+    const base = await resolveDeployBranch(repo);
+    jobStep(job, 0, "running", `Cloning ${repo} (${base})`);
+    await cloneDeployBranch(repo, tmp, base, { depth: 1 });
+    jobStep(job, 0, "done", "Latest code pulled");
+
+    jobStep(job, 1, "running", "Looking for a page that marks the site header…");
+    // The design's own home page, for the agent when no shipped page marks a header.
+    let designHtml = "", designDir = null;
+    try {
+      const src = P.restyleJobId ? (JOBS.get(String(P.restyleJobId)) || await HISTORY_DB.readJobRun(P.restyleJobId)) : null;
+      designDir = src ? await restyleDesignDir(src) : null;
+      const home = designDir && ["index.html", "home.html"].map((f) => path.join(designDir, f)).find((f) => fs.existsSync(f));
+      if (home) designHtml = fs.readFileSync(home, "utf8");
+    } catch (e) { console.warn(`[${job.draftId}] design not read: ${e.message}`); }
+    const HR = require("./lib/gitops/headerRepair");
+    const r = await HR.repairChrome({ repoDir: tmp, menu: P.menu || [], designHtml, designDir,
+      call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
+      log: (m) => jobStep(job, 1, "running", m) });
+    job.headerRepair = r;
+    if (!r.found) throw new Error("no site header found in the shipped pages or in the design: add it by hand in Elementor (Templates > Theme Builder > Header)");
+    jobStep(job, 1, "done", r.summary);
+
+    jobStep(job, 2, "running", "Pushing + opening PR…");
+    const branch = `g99/shared-header-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}`;
+    await run(["git", "checkout", "-b", branch], tmp);
+    await run(["git", "add", "-A", "--", "resources"], tmp);
+    let c = await run([...BOT_GIT, "commit", "-m", `Shared site header + menu for ${job.businessName}`], tmp);
+    if (c.code) throw new Error("commit failed: " + (c.stderr || c.stdout).slice(-160));
+    c = await run(["git", "push", "-u", "origin", branch], tmp);
+    if (c.code) throw new Error("push failed: " + c.stderr.slice(-200));
+    c = await run(["gh", "pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", `Shared site header + menu - ${job.businessName}`,
+      "--body", `${r.summary}\n\nMade by the build tool after a restyle ship whose home page did not mark the header; no page was converted again.`], tmp);
+    job.prUrl = (c.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
+    if (!job.prUrl) throw new Error("PR create failed: " + c.stderr.slice(-200));
+    await localApi("/api/pr-merge", { prUrl: job.prUrl });
+    jobStep(job, 2, "done", job.prUrl);
+    await awaitRevisionDeploy(job, 3, P.liveUrl, base);
+    jobStep(job, 3, "done", job.deployUnconfirmed ? `Merged into ${base}, deploy not confirmed` : "Live: every new page shows the shared header");
+    job.status = "done";
+    if (P.ted) await tedHeaderEvent(P.ted, { status: "repaired", jobId: job.draftId, prUrl: job.prUrl, message: `Shared header made from ${r.from}: ${r.pages} page(s), menu of ${r.menu} item(s).` });
+  } catch (e) {
+    job.status = "error"; job.error = String(e.message || e);
+    jobStep(job, Math.max(0, job.currentStep || 0), "error", job.error);
+    if (P.ted) await tedHeaderEvent(P.ted, { status: "failed", jobId: job.draftId, message: job.error });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    job.finishedAt = new Date().toISOString();
+    saveJobs();
+  }
+}
+
 /**
  * Exact copies whose native Elementor document lost words of the page body (header/footer aside):
  * their document is dropped, so the push ships that page's html widgets — the copy, unchanged.
@@ -11271,6 +11360,10 @@ async function runRestyleShip(job) {
       const chrome = home && require("./lib/oneshot/chrome").saveChrome(siteDir, home, prep ? prep.menu : []);
       job.siteStandard = { ...(job.siteStandard || {}), chrome: chrome ? `header/footer from home, menu ${chrome.menu.length} item(s)` : "not marked: pages keep their own header/footer" };
       if (!chrome) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
+      // Not a failure: the converted pages are good. A separate job finds the header (the shipped pages, or
+      // the design's own via the Elementor agent) and makes it the shared one, once this ship has merged.
+      job.headerMissing = !chrome;
+      job._headerMenu = prep ? prep.menu : [];
     }
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const seo = restyleSeo(pages, live, renames);
@@ -11316,6 +11409,13 @@ async function runRestyleShip(job) {
     }
   } catch (e) { console.warn(`[restyle-ship ${job.draftId}] could not record the pages' design: ${e.message}`); }
   if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
+  if (job.status === "done" && job.headerMissing && job.repo) {
+    const hr = enqueueHeaderRepairJob({ githubRepo: job.repo, liveUrl: job.liveUrl, businessName: job.businessName, ted: P.ted || null,
+      restyleJobId: P.restyleJobId || null, menu: job._headerMenu || [], shipJobId: job.draftId });
+    job.headerRepairJobId = hr.draftId;
+    if (P.ted) await tedHeaderEvent(P.ted, { status: "missing", jobId: hr.draftId, message: "The new pages went live without a shared site header (menu). A separate job is finding it and will make it the shared header." });
+    saveJobs();
+  }
   await finishPageShip(job).catch((e) => console.warn(`[restyle-ship ${job.draftId}] could not finish the page build: ${e.message}`));
 }
 
@@ -31308,6 +31408,22 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return json(res, e.status || 502, { error: e.message });
       }
+    }
+    // TED's banner button: make the shared header for the site a design request shipped to (headerRepair.js).
+    // Same posture as ted-design: the request id is all it takes; the rest is read from this tool's own jobs.
+    if (p === "/api/webhook/ted-header-repair" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      const requestId = Number(body.requestId);
+      if (!Number.isInteger(requestId) || requestId <= 0) return json(res, 400, { error: "requestId is required" });
+      const ship = [...JOBS.values()].filter((j) => j.type === "restyle-ship" && j.status === "done" && j.repo && j.payload && j.payload.ted
+        && Number(j.payload.ted.requestId) === requestId).sort((a, b) => String(b.finishedAt).localeCompare(String(a.finishedAt)))[0];
+      if (!ship) return json(res, 409, { error: `no finished ship for request ${requestId}` });
+      const busy = [...JOBS.values()].find((j) => j.type === "header-repair" && j.payload.githubRepo === ship.repo && (j.status === "queued" || j.status === "running"));
+      if (busy) return json(res, 202, { ok: true, jobId: busy.draftId, dedupe: true });
+      const job = enqueueHeaderRepairJob({ githubRepo: ship.repo, liveUrl: ship.liveUrl, businessName: ship.businessName, ted: ship.payload.ted,
+        restyleJobId: ship.payload.restyleJobId || null, menu: ship._headerMenu || [], shipJobId: ship.draftId });
+      return json(res, 202, { ok: true, jobId: job.draftId });
     }
     if (p === "/api/webhook/ted-design" && req.method === "POST") {
       let body;
