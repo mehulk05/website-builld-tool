@@ -7722,6 +7722,30 @@ const TED_CLAUDE_TIMEOUT_MS = Number(process.env.TED_CLAUDE_TIMEOUT_MS) || 60000
 // A request like "on every service page, both locations" is dozens of pages.
 // Each is a model rewrite, so an item is capped, and the cap is said out loud.
 const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
+// More pages than this in one item: planned on the first page, repeated on the
+// rest, up to TED_ITEM_MAX_PAGES pages.
+const TED_PLAN_SAMPLE_AFTER = Number(process.env.TED_PLAN_SAMPLE_AFTER || 3);
+const TED_ITEM_MAX_PAGES = Number(process.env.TED_ITEM_MAX_PAGES || 40);
+// The page folders an item's files belong to ("resources/pages/botox"); shared
+// blocks under resources/templates are not pages.
+function itemPageDirs(files) {
+  return [...new Set((files || []).map((p) => GJ.realPath(p).replace(/\/(elementor|resource)\.json$/, ""))
+    .filter((d) => !/^resources\/templates\//.test(d) && d !== "resources"))];
+}
+// A plan made on the sample page, given to every page of the item: each planned
+// view of the sample page becomes the same view of each page that has it; a
+// shared block is planned once.
+function spreadPlan(planned, sampleDir, pageDirs, allowedFiles) {
+  const out = [];
+  for (const f of planned) {
+    if (!GJ.realPath(f.path).startsWith(sampleDir + "/")) { out.push(f); continue; }
+    for (const d of pageDirs) {
+      const twin = d + f.path.slice(sampleDir.length);
+      if (allowedFiles.has(twin)) out.push({ ...f, path: twin });
+    }
+  }
+  return out;
+}
 // Models that can be sent a picture. The editing model is text-only by
 // default; the checklist has already put what each screenshot shows into words.
 const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini|^claude$/i;
@@ -14861,7 +14885,7 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       if (found.length) { chosen = found; break; }
     }
     if (!chosen) return;
-    if (O.placeScope && !c.everywhere && chosen.reduce((n, x) => n + x.at.length, 0) > 1) {
+    if (O.placeScope && !c.everywhere && !c.placeFree && chosen.reduce((n, x) => n + x.at.length, 0) > 1) {
       const place = placeWords(c.where);
       if (place.length) {
         for (const x of chosen) x.at = x.at.filter((m) => inNamedPlace(x.f.content, m.start, place));
@@ -14961,7 +14985,7 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
     // guessed at and the change goes on to the planner. A "where" that names only
     // a page ("homepage") says nothing about which copy, so it narrows nothing,
     // and neither does an explicit "everywhere".
-    if (O.placeScope && !c.everywhere && chosen.reduce((n, x) => n + x.count, 0) > 1) {
+    if (O.placeScope && !c.everywhere && !c.placeFree && chosen.reduce((n, x) => n + x.count, 0) > 1) {
       const place = placeWords(c.where);
       if (place.length) {
         const all = chosen.reduce((n, x) => n + x.count, 0);
@@ -15905,7 +15929,15 @@ async function runEditJob(job) {
           }
         }
         tedItems = tedItems.filter((i) => !i.result);
-        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
+        // "where" is the item's pages, not a place on the page: read as section names,
+        // the words of 31 service-page addresses ("services", "raleigh") matched no
+        // section, so "Frequently Asked Questions" → "FAQs" on every service page was
+        // refused and then could not be planned (TED 92867, 28 Oct). The swap is
+        // already held to the item's own files. A request for every copy on several
+        // pages ("all service pages") changes every copy on them.
+        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), placeFree: true,
+          everywhere: (i.pages || []).length > 1 && TED_WANTS_EVERY.test(`${i.quote || ""} ${i.instruction || ""}`),
+          replaces: i.replaces, literal: i.literal, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
         saveJobs();
@@ -16146,8 +16178,14 @@ async function runEditJob(job) {
         k++;
         jobStep(job, 1, "running", `Planning ${k} of ${remaining.length}: ${it.title}`);
         const only = it.files ? new Set(it.files) : null;
-        const itemManifest = only ? manifest.filter((f) => only.has(f.path)) : manifest;
-        const itemSource = only ? source.filter((f) => only.has(f.rel)) : source;
+        // The same change on many pages ("all service pages"): planned on the first
+        // page, then the same instruction is given to each other page's matching
+        // view. One plan over 31 pages' files found nothing to change (TED 92867).
+        const pageDirs = itemPageDirs(it.files);
+        const sampleDir = pageDirs.length > TED_PLAN_SAMPLE_AFTER ? pageDirs[0] : null;
+        const inSample = (p) => !sampleDir || GJ.realPath(p).startsWith(sampleDir + "/") || !pageDirs.some((d) => GJ.realPath(p).startsWith(d + "/"));
+        const itemManifest = (only ? manifest.filter((f) => only.has(f.path)) : manifest).filter((f) => inSample(f.path));
+        const itemSource = (only ? source.filter((f) => only.has(f.rel)) : source).filter((f) => inSample(f.rel));
         const one = { changes: [ch], constraints: [], unclear: [] };
         const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}${sharedNote(it)}${await screensNote(job, it)}`;
         const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one), checkFirst: true };
@@ -16155,8 +16193,13 @@ async function runEditJob(job) {
           const p = await editPlan(itemManifest, { ...itemBrief,
             evidence: evidenceText(locateTerms(itemSource, requestTerms(itemPrompt, one))),
             outline: outlineText(itemSource.map((f) => ({ rel: f.rel, items: fileOutline(f.content) })).filter((o) => o.items.length)) }, ai);
-          const wanted = (p.files || []).filter((f) => f && f.path && allowed(f.path) && (!only || only.has(f.path)) && f.op !== "delete");
-          const files = wanted.slice(0, TED_ITEM_MAX_FILES);
+          let wanted = (p.files || []).filter((f) => f && f.path && allowed(f.path) && (!only || only.has(f.path)) && f.op !== "delete");
+          let cap = TED_ITEM_MAX_FILES;
+          if (sampleDir) {
+            wanted = spreadPlan(wanted, sampleDir, pageDirs, only);
+            cap = Math.max(cap, TED_ITEM_MAX_PAGES);
+          }
+          const files = wanted.slice(0, cap);
           if (!files.length) { it.result = { status: "not_done", note: "the tool could not work out which part of the page to change" }; continue; }
           if (wanted.length > files.length) it.capped = `done on the first ${files.length} of ${wanted.length} pages`;
           for (const f of files) plan.files.push({ ...f, item: it.n, brief: itemBrief });
@@ -16371,7 +16414,7 @@ async function runEditJob(job) {
       if (check && check.missed && check.results.some((r) => r.done === false && !isChecked(r))) {
         jobStep(job, 3, "running", `${check.missed} of ${check.total} item(s) not done — trying once more…`);
         const again = check.results.filter((r) => r.done === false && !isChecked(r));
-        const retryWo = { changes: again.map((r) => ({ what: r.what, where: r.where, everywhere: !!(workOrder.changes[r.n - 1] || {}).everywhere, replaces: r.replaces, literal: r.literal })), constraints: workOrder.constraints, unclear: [] };
+        const retryWo = { changes: again.map((r) => ({ what: r.what, where: r.where, everywhere: !!(workOrder.changes[r.n - 1] || {}).everywhere, placeFree: !!(workOrder.changes[r.n - 1] || {}).placeFree, replaces: r.replaces, literal: r.literal })), constraints: workOrder.constraints, unclear: [] };
         const scan = scanTheme();     // the files as the first pass left them
         const retryBrief = {
           prompt: P.prompt, businessName: P.businessName, gitops, conventions,
@@ -34618,7 +34661,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
+  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, itemPageDirs, spreadPlan, TED_WANTS_EVERY, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,
