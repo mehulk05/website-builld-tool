@@ -85,6 +85,19 @@ console.log("\nwhere the request is");
     assert.match(r.unreadable[0].what, /the attached file "BodySong_Spa_in_Tucson_AZ_Revised\.docx" \(HTTP 404\)/);
   });
 
+  console.log("\nGoogle Drive files");
+  await t("a Drive file link gives its id; a folder is not a file", () => {
+    assert.strictEqual(A.driveFileId("https://drive.google.com/file/d/1UWq4TAJcb_S1AFDKMzTNqYS1tMFRcRah/view?usp=sharing"), "1UWq4TAJcb_S1AFDKMzTNqYS1tMFRcRah");
+    assert.strictEqual(A.driveFileId("https://drive.google.com/open?id=1UWq4TAJcb_S1AFDKMzTNqYS1tMFRcRah"), "1UWq4TAJcb_S1AFDKMzTNqYS1tMFRcRah");
+    assert.strictEqual(A.driveFileId("https://drive.google.com/drive/folders/1z-LJlISkcF9PNbpz-LfHDaaKCcyC3r1d"), null);
+    assert.strictEqual(A.driveDownloadUrl("abc"), "https://drive.google.com/uc?export=download&id=abc");
+  });
+  await t("a Drive file the caller downloaded is not reported as unreadable; one it could not is", async () => {
+    const got = "https://drive.google.com/file/d/1UWq4TAJcb_S1AFDKMzTNqYS1tMFRcRah/view", missed = "https://drive.google.com/file/d/1ak9Hz_Kor-SsdxTunY1HJpmpgJp02DrA/view";
+    const r = await A.readDocuments({ links: [got, missed], done: [got], fetch: async () => null });
+    assert.deepStrictEqual(r.unreadable.map((x) => x.url), [missed]);
+  });
+
   console.log("\nWord files saved the way Word saves them");
   // A .docx written "streamed": sizes 0 in the entry's own header, the real ones
   // after the data and in the central directory. The old scan gave up on it, so

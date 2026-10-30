@@ -7098,13 +7098,38 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
   if (attached.length) {
     text += "\n\nFiles attached to the task: " + attached.map((a, i) => `[Screenshot ${inline + i + 1}] ${a.filename || ""}`.trim()).join(", ");
   }
+  // "Use this photo: drive.google.com/file/d/…" — a Drive file shared by link is
+  // downloaded: a picture becomes an attached photo the publish step can use
+  // (it was "a picture behind a link, a person must download it"), a document is
+  // read with the others. One the tool cannot get stays named as unreadable.
+  const driveDone = [];
+  let next = media.length ? Math.max(...media.map((m) => m.n)) : 0;
+  for (const link of req.links.filter((l) => ATTACH.driveFileId(l)).slice(0, 12)) {
+    try {
+      const r = await fetch(ATTACH.driveDownloadUrl(ATTACH.driveFileId(link)), { redirect: "follow", signal: AbortSignal.timeout(30000) });
+      const mime = String(r.headers.get("content-type") || "").split(";")[0].toLowerCase();
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!r.ok || !buf.length || buf.length > 20e6) throw new Error(`HTTP ${r.status}, ${buf.length} bytes`);
+      if (/^image\/(jpeg|png|webp|gif)$/.test(mime) && next < TED_INTAKE.MAX_IMAGES) {
+        next++;
+        keep(next, mime, buf);
+        media[media.length - 1].filename = `Photo ${next} (from Google Drive)`;
+        text += `\n\n[Screenshot ${next}] is the photo downloaded from ${link} - it is a PHOTO the sender gave, not a screenshot.`;
+        driveDone.push(link);
+      } else if (ATTACH.isDocument(String(r.headers.get("content-disposition") || ""), mime)) {
+        const name = (String(r.headers.get("content-disposition") || "").match(/filename="?([^";]+)/) || [])[1] || `Drive document ${ATTACH.driveFileId(link)}`;
+        taskDocs.push({ name, mime, buf });
+        driveDone.push(link);
+      }
+    } catch (e) { console.warn(`ted ${taskId}: Drive file ${link} not downloaded — ${e.message}`); }
+  }
   // "Update the content as per this document", "please check this Sheet": the
   // words of attached documents and shared Google Docs, and a plain list of what
   // could not be opened (Basecamp, Loom), so the reader asks instead of guessing.
   let documents = { read: [], unreadable: [] };
   try {
     documents = await ATTACH.readDocuments({
-      chips: ATTACH.attachmentChips(html), files: taskDocs, links: req.links, base: TED_BASE,
+      chips: ATTACH.attachmentChips(html), files: taskDocs, links: req.links, base: TED_BASE, done: driveDone,
       fetch: async (url) => {
         const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(20000) });
         return { ok: r.ok, status: r.status, type: String(r.headers.get("content-type") || ""), buf: Buffer.from(await r.arrayBuffer()) };
@@ -34748,7 +34773,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, itemPageDirs, spreadPlan, TED_WANTS_EVERY, fileFailureOwner, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
+  applyTextSwaps, tedRequestFrom, swapsText, EDIT_SWAP_MAX_HITS, itemPageDirs, spreadPlan, TED_WANTS_EVERY, fileFailureOwner, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,
