@@ -354,5 +354,90 @@ t("the place rule is off unless the caller asks for it", () => {
   assert.strictEqual(count(files[0].content, "Book Your Visit"), 3);
 });
 
+// TED 92867 (Beauty Co, 28 Oct): "All service pages: change the heading
+// 'Frequently Asked Questions' to 'FAQs'". 31 pages, one heading each. The item's
+// pages were passed as the swap's "where", their address words ("services",
+// "raleigh") read as section names, no copy sat in a section by those names, so
+// the swap was refused — and one plan over 31 pages found nothing to change.
+console.log("\nthe same change on many pages (TED 92867)\n");
+
+const SLUGS = Array.from({ length: 31 }, (_, i) => `service-${i}-in-raleigh-nc`);
+const servicePages = () => SLUGS.map((slug, i) => ({
+  rel: `resources/portfolio/${slug}/elementor.json::doc`,
+  content: `<!-- G99 EDITABLE VIEW -->\n<!--G99 h${i}a title-->Service ${i} in Raleigh, NC<!--/G99 h${i}a-->\n`
+    + `<!--G99 f${i}b title-->Frequently Asked Questions<!--/G99 f${i}b-->\n<!--G99 q${i}c tab_title-->How long does it last?<!--/G99 q${i}c-->\n`,
+}));
+// The work order a TED run builds from its checklist item.
+const tedOrder = (quote, pages) => ({ changes: [{ n: 1, what: "Shorten FAQ heading to FAQs on all service pages", where: pages.join(", "), placeFree: true,
+  everywhere: pages.length > 1 && S.TED_WANTS_EVERY.test(quote), replaces: "Frequently Asked Questions", literal: "FAQs" }] });
+const tedOpts = (sink, refused, files) => ({ maxHits: 60, refused, advisory: true, loose: true, placeScope: true,
+  scope: () => files.map((f) => f.rel), write: (rel, content) => sink.set(rel, content) });
+
+t("every service page's FAQ heading changes, though the addresses name no section", () => {
+  const files = servicePages(), written = new Map(), refused = [];
+  const pages = SLUGS.map((s) => `/services/${s}/`);
+  const done = S.applyTextSwaps(tedOrder("All service pages: change the heading", pages), files, "/tmp", tedOpts(written, refused, files));
+  assert.strictEqual(refused.length, 0, refused.map((r) => r.reason).join(" | "));
+  assert.strictEqual(written.size, 31);
+  assert.strictEqual(done[0].files.length, 31);
+  for (const f of files) assert.ok(f.content.includes(">FAQs<") && !f.content.includes("Frequently Asked Questions"));
+});
+t("before the fix: the same order read the addresses as places and refused", () => {
+  const files = servicePages(), written = new Map(), refused = [];
+  const order = tedOrder("All service pages", SLUGS.map((s) => `/services/${s}/`));
+  delete order.changes[0].placeFree; order.changes[0].everywhere = false;
+  S.applyTextSwaps(order, files, "/tmp", tedOpts(written, refused, files));
+  assert.strictEqual(written.size, 0);
+  assert.match(refused[0].reason, /none of them is in/);
+});
+t("'all service pages' over 60 copies still changes every one of them", () => {
+  const many = Array.from({ length: 70 }, (_, i) => ({ rel: `resources/portfolio/p${i}/elementor.json::doc`,
+    content: `<!--G99 f${i} title-->Frequently Asked Questions<!--/G99 f${i}-->` }));
+  const written = new Map(), refused = [];
+  S.applyTextSwaps(tedOrder("Change it on every service page", many.map((_, i) => `/p${i}/`)), many, "/tmp", tedOpts(written, refused, many));
+  assert.strictEqual(written.size, 70, refused.map((r) => r.reason).join(" | "));
+});
+t("one page and no 'all': the ceiling still holds", () => {
+  const one = [{ rel: "resources/pages/home/elementor.json::doc",
+    content: Array.from({ length: 70 }, (_, i) => `<!--G99 x${i} title-->Frequently Asked Questions<!--/G99 x${i}-->`).join("\n") }];
+  const written = new Map(), refused = [];
+  S.applyTextSwaps(tedOrder("Homepage: change the button", ["/"]), one, "/tmp", tedOpts(written, refused, one));
+  assert.strictEqual(written.size, 0);
+  assert.match(refused[0].reason, /too many to change blindly/);
+});
+
+t("a change planned on one page is repeated on each page's same view, and a shared block once", () => {
+  const files = SLUGS.slice(0, 5).map((s) => `resources/portfolio/${s}/elementor.json::style`).concat(["resources/templates/cta-1/elementor.json::doc"]);
+  const dirs = S.itemPageDirs(files);
+  assert.deepStrictEqual(dirs, SLUGS.slice(0, 5).map((s) => `resources/portfolio/${s}`), "templates are not pages");
+  const planned = [{ path: `${dirs[0]}/elementor.json::style`, op: "modify", instruction: "Make the FAQ heading bold" },
+    { path: "resources/templates/cta-1/elementor.json::doc", op: "modify", instruction: "…" }];
+  const out = S.spreadPlan(planned, dirs[0], dirs, new Set(files));
+  assert.deepStrictEqual(out.map((f) => f.path).sort(), files.slice().sort());
+  assert.ok(out.every((f) => f.instruction), "each page gets the instruction");
+});
+t("a page without that view is skipped, not invented", () => {
+  const files = ["resources/portfolio/a/elementor.json::style", "resources/portfolio/b/elementor.json::doc"];
+  const out = S.spreadPlan([{ path: "resources/portfolio/a/elementor.json::style", op: "modify" }], "resources/portfolio/a", S.itemPageDirs(files), new Set(files));
+  assert.deepStrictEqual(out.map((f) => f.path), ["resources/portfolio/a/elementor.json::style"]);
+});
+
+// TED 92841 (Beauty Co, 28 Oct): four menu changes made, then the check-the-work
+// retry re-planned "Gift Cards bigger" into the header's styles; that file had no
+// item, its failure threw, and the run ended with nothing on the site.
+console.log("\none failing file does not end the run (TED 92841)\n");
+
+t("a retry's failing file is skipped, so the first pass's changes still go out", () => {
+  assert.strictEqual(S.fileFailureOwner(undefined, { retry: true }, [{ n: 1 }]), "skip");
+  assert.strictEqual(S.fileFailureOwner(undefined, { retry: true }, null), "skip", "an email or Studio edit's retry too");
+});
+t("on a checklist run a file with no item is skipped; an item's file is that item's answer", () => {
+  assert.strictEqual(S.fileFailureOwner(undefined, {}, [{ n: 1 }]), "skip");
+  assert.strictEqual(S.fileFailureOwner({ n: 2 }, {}, [{ n: 2 }]), "item");
+});
+t("a plain one-plan edit still fails as it did", () => {
+  assert.strictEqual(S.fileFailureOwner(undefined, {}, null), "throw");
+});
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exitCode = fail ? 1 : 0;

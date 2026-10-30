@@ -56,13 +56,18 @@ const MENUS = { schema_version: 1, menus: [{ source_id: 12, slug: "main-menu", n
 ] }] };
 
 const HREL = "resources/templates/elementor-header-37/elementor.json";
-function site() {
+function site(withKit = true) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "style-"));
   const put = (rel, obj) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), JSON.stringify(obj, null, 4) + "\n"); };
   put(HREL, HEADER);
   put("resources/menus.json", MENUS);
   put("resources/site.json", { blogname: "Aesthetic Smile Studio" });
   put("resources/pages/home/elementor.json", { elements: [{ id: "aa11bb2", elType: "widget", widgetType: "heading", settings: { title: "Welcome" }, elements: [] }] });
+  if (withKit) {
+    put("resources/templates/default-kit/resource.json", { elementor_template_type: "kit", is_active_kit: true, title: "Default Kit" });
+    put("resources/templates/default-kit/elementor.json", { document_settings: { system_typography: [{ _id: "primary", title: "Primary",
+      typography_typography: "custom", typography_font_family: "Playfair Display", typography_font_size: { unit: "px", size: 28, sizes: [] }, typography_font_weight: "400" }] }, elements: [] });
+  }
   return dir;
 }
 const SREL = HREL + G.SEP + "style";
@@ -95,7 +100,8 @@ t("the menu widget names its items and says it has ONE style for all of them", (
   assert.match(v, /nav-menu "Home \/ About us \/ Dental Services \/ Facial Aesthetics \/ Contact" — ONE style for every item in it \(menu "main-menu"\); there is no setting for a single item/);
 });
 t("a setting taken from the site's globals says so", () => {
-  assert.match(G.readVirtual(site(), SREL), /uses the site's global typography_typography = typography primary/);
+  assert.match(G.readVirtual(site(), SREL), /uses the site's global typography_typography = the "Primary" text style \(Playfair Display, 28px, 400\)/);
+  assert.match(G.readVirtual(site(false), SREL), /uses the site's global typography_typography = typography primary/, "without a kit: the reference as before");
 });
 t("::style is only offered when asked for: the general file list is unchanged", () => {
   assert.deepStrictEqual(G.selectorsFor("elementor.json"), ["doc", "css"]);
@@ -147,14 +153,20 @@ t("a phone-only size is its own _mobile key", () => {
   assert.strictEqual(s.typography_font_size.size, 28);
   assert.strictEqual(s.typography_font_size_mobile.size, 20);
 });
-t("setting a key that used a site global drops the global for that key", () => {
+t("values a site global overrides are not shown, and the full view echoed back changes nothing", () => {
   const dir = site();
-  G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "c8078e9", (s) => ({ ...s, typography_typography: "custom", typography_font_weight: "600" })));
-  const s = widget(readHeader(dir), "c8078e9").settings;
-  assert.strictEqual(s.typography_font_weight, "600");
-  assert.ok(s.__globals__.typography_typography, "unchanged value: the global stays");
-  G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "c8078e9", (x) => ({ ...x, typography_typography: "classic" })));
-  assert.ok(!widget(readHeader(dir), "c8078e9").settings.__globals__.typography_typography, "changed: the global is dropped");
+  const v = G.readVirtual(dir, SREL);
+  const head = JSON.parse(v.match(/<!--G99 c8078e9 style-->([\s\S]*?)<!--\/G99 c8078e9-->/)[1]);
+  assert.ok(!("typography_font_size" in head) && !("typography_typography" in head), "the 28px under the Primary text style is not what shows");
+  assert.strictEqual(head.title_color, "#FFFFFF");
+  assert.throws(() => G.writeVirtual(dir, SREL, v), /every style came back as it was/);
+});
+t("a weight on an element on a site text style no longer lands under the global, where Elementor ignored it", () => {
+  // Was: weight 600 written, the global kept — so the page did not change at all.
+  const dir = site(false);
+  assert.throws(() => G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "c8078e9", (s) => ({ ...s, typography_font_weight: "600" }))),
+    /takes its text style from the site's "primary" setting/);
+  assert.strictEqual(widget(readHeader(dir), "c8078e9").settings.typography_font_weight, undefined, "nothing half-written");
 });
 t("custom CSS is refused here — one item of a shared-style menu is not hacked bigger", () => {
   const dir = site();
@@ -235,7 +247,7 @@ t("a done style change says the setting, from and to", () => {
 t("a style change records the element's own words; a menu has none", () => {
   const dir = site();
   const r = G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "c8078e9", (s) => ({ ...s, typography_font_weight: "700" })));
-  assert.deepStrictEqual(r.styled, [{ id: "c8078e9", key: "typography_font_weight", from: null, to: "700", text: "Aesthetic Smile Studio" }]);
+  assert.deepStrictEqual(r.styled.filter((x) => !/_typography$/.test(x.key)), [{ id: "c8078e9", key: "typography_font_weight", from: "400", to: "700", text: "Aesthetic Smile Studio" }]);
   const m = G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "deba7b8", (s) => ({ ...s, menu_typography_font_size: { unit: "px", size: 14, sizes: [] } })));
   assert.ok(!("text" in m.styled[0]), "no words on a nav menu");
 });
@@ -283,6 +295,153 @@ t("not done when the live menu is still in the old order", () => {
   const r = V.verifyItem(moveItem, null, snap(["Home", "About us", "Dental Services", "Facial Aesthetics", "Contact"]));
   assert.strictEqual(r.status, "not_done");
   assert.match(r.note, /still reads Home, About us/);
+});
+
+// TED 92837 (Beauty Co, 28 Oct): five homepage style items, none done. The
+// editor had to send the whole ::style view back; a homepage's view is longer
+// than a reply, so it was cut off before the changed element and "every style
+// came back as it was". Only changed markers come back now. Two more gaps sat
+// behind it: a value written over a site global that already held the same
+// stale value, and one value of a site text style ("make it bold") with the
+// style's own values not visible.
+console.log("\n6. style changes from the 28 Oct test (TED 92837)");
+
+const KIT_REL = "resources/templates/default-kit/";
+const KIT = { document_settings: {
+  system_colors: [{ _id: "primary", title: "Primary", color: "#7A7A7A" }],
+  system_typography: [{ _id: "secondary", title: "Secondary", typography_typography: "custom", typography_font_family: "Jost",
+    typography_font_size: { unit: "px", size: 24, sizes: [] }, typography_font_weight: "400", typography_line_height: { unit: "em", size: 1.2, sizes: [] } }],
+}, elements: [] };
+// A homepage the size of a real one: 400 headings, the two under test last.
+function bigHome(withKit = true) {
+  const dir = site();
+  const put = (rel, obj) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), JSON.stringify(obj, null, 4) + "\n"); };
+  const filler = Array.from({ length: 400 }, (_, i) => ({ id: `f${String(i).padStart(6, "0")}`, elType: "widget", widgetType: "heading", elements: [],
+    settings: { title: `Filler ${i}`, title_color: "#333333", typography_typography: "custom", typography_font_size: { unit: "px", size: 18, sizes: [] }, _margin: { unit: "px", top: "0", right: "0", bottom: "10", left: "0", isLinked: false } } }));
+  put("resources/pages/home/elementor.json", { elements: [{ id: "sec0001", elType: "container", settings: {}, elements: [...filler,
+    { id: "team001", elType: "widget", widgetType: "heading", elements: [], settings: { title: "Meet the Team", title_color: "#000000", __globals__: { title_color: "globals/colors?id=primary" } } },
+    { id: "arr0001", elType: "widget", widgetType: "heading", elements: [], settings: { title: "new arrivals", __globals__: { typography_typography: "globals/typography?id=secondary" } } },
+    { id: "app0001", elType: "widget", widgetType: "heading", elements: [], settings: { title: "Our Approach", __globals__: { typography_typography: "globals/typography?id=secondary" } } },
+  ] }] });
+  if (withKit) {
+    put(KIT_REL + "resource.json", { elementor_template_type: "kit", is_active_kit: true, title: "Default Kit" });
+    put(KIT_REL + "elementor.json", KIT);
+  }
+  return dir;
+}
+const HOME_REL = "resources/pages/home/elementor.json";
+const HOME = HOME_REL + G.SEP + "style";
+const readHome = (dir) => JSON.parse(fs.readFileSync(path.join(dir, HOME_REL), "utf8"));
+const only = (id, obj) => `<!--G99 ${id} style-->${JSON.stringify(obj)}<!--/G99 ${id}-->`;
+
+t("the view of a big homepage is far longer than a reply, so only changed markers are asked for", () => {
+  const v = G.readVirtual(bigHome(), HOME);
+  assert.ok(v.length > 64000, `view is ${v.length} chars — longer than a 16k-token reply`);
+  assert.match(v, /SEND BACK ONLY THE ELEMENTS YOU CHANGE/);
+});
+t("one changed marker, at the end of a 400-element page, is applied and nothing else moves", () => {
+  const dir = bigHome();
+  const before = readHome(dir);
+  const r = G.writeVirtual(dir, HOME, only("arr0001", { typography_font_size: { unit: "px", size: 30, sizes: [] } }));
+  assert.deepStrictEqual(r.changedIds, ["arr0001"]);
+  const after = readHome(dir);
+  const rest = (j) => { const c = JSON.parse(JSON.stringify(j)); c.elements[0].elements = c.elements[0].elements.filter((e) => e.id !== "arr0001"); return c; };
+  assert.deepStrictEqual(rest(after), rest(before), "the other 402 elements are untouched");
+});
+t("the same colour written over a site global is a change: the global comes off", () => {
+  const dir = bigHome();
+  const r = G.writeVirtual(dir, HOME, only("team001", { title_color: "#000000" }));
+  assert.strictEqual(r.updated, 1, "not 'every style came back as it was'");
+  const s = widget(readHome(dir), "team001").settings;
+  assert.strictEqual(s.title_color, "#000000");
+  assert.ok(!s.__globals__.title_color, "the global grey no longer wins");
+});
+t("the view names a global colour and text style with their values", () => {
+  const v = G.readVirtual(bigHome(), HOME);
+  assert.match(v, /title_color = the "Primary" colour #7A7A7A/);
+  assert.match(v, /typography_typography = the "Secondary" text style \(Jost, 24px, 400, line height 1\.2em\)/);
+});
+t("bold on one heading of a site text style keeps its font and size, and leaves the others on the style", () => {
+  const dir = bigHome();
+  const r = G.writeVirtual(dir, HOME, only("arr0001", { typography_font_weight: "700" }));
+  const s = widget(readHome(dir), "arr0001").settings;
+  assert.strictEqual(s.typography_typography, "custom");
+  assert.strictEqual(s.typography_font_family, "Jost");
+  assert.deepStrictEqual(s.typography_font_size, { unit: "px", size: 24, sizes: [] });
+  assert.deepStrictEqual(s.typography_line_height, { unit: "em", size: 1.2, sizes: [] });
+  assert.strictEqual(s.typography_font_weight, "700");
+  assert.ok(!s.__globals__.typography_typography, "off the shared text style");
+  assert.strictEqual(widget(readHome(dir), "app0001").settings.__globals__.typography_typography, "globals/typography?id=secondary", "Our Approach is not touched");
+  assert.ok(r.styled.some((x) => x.key === "typography_font_weight" && x.to === "700"));
+});
+t("a size given for phones only keeps the text style for the rest", () => {
+  const dir = bigHome();
+  G.writeVirtual(dir, HOME, only("arr0001", { typography_font_size_mobile: { unit: "px", size: 20, sizes: [] } }));
+  const s = widget(readHome(dir), "arr0001").settings;
+  assert.deepStrictEqual(s.typography_font_size, { unit: "px", size: 24, sizes: [] });
+  assert.deepStrictEqual(s.typography_font_size_mobile, { unit: "px", size: 20, sizes: [] });
+});
+t("without the site's kit, a text-style change says why instead of silently losing the font", () => {
+  const dir = bigHome(false);
+  assert.throws(() => G.writeVirtual(dir, HOME, only("arr0001", { typography_font_weight: "700" })), /takes its text style from the site's "secondary" setting/);
+});
+t("an element left exactly as it is still reads as nothing changed", () => {
+  const dir = bigHome();
+  assert.throws(() => G.writeVirtual(dir, HOME, only("f000001", { title_color: "#333333" })), /every style came back as it was/);
+});
+
+// TED 92866 (Beauty Co, 28 Oct): the "Meet the Team" photos were swapped, but that
+// section is set to hide on mobile. The browser never loads a lazy picture there,
+// so the check said "the picture does not load on mobile" and stopped the run.
+console.log("\n7. a picture in a section hidden on a screen (TED 92866)");
+
+const teamView = (file, { hidden = false, loaded = true } = {}) => ({ elements: [
+  { i: 0, tag: "div", id: "sec-team", ids: ["sec-team"], kind: "container", visible: !hidden, fold: "", style: { display: hidden ? "none" : "flex" }, box: { x: 0, y: 900, w: 400, h: hidden ? 0 : 500 } },
+  { i: 1, tag: "div", id: "img-team", ids: ["img-team", "sec-team"], kind: "widget", visible: !hidden && loaded, fold: "", style: { display: "block" }, box: { x: 0, y: 900, w: 400, h: 0 } },
+  { i: 2, tag: "img", id: "img-team", ids: ["img-team", "sec-team"], kind: "", visible: !hidden && loaded, fold: "", style: { display: "inline" },
+    img: { src: `/wp-content/uploads/${file}`, current: hidden ? "" : `/wp-content/uploads/${file}`, loaded: !hidden && loaded }, box: { x: 0, y: 900, w: 0, h: 0 } },
+] });
+const swapItem = { n: 2, kind: "image-swap", title: "Swap Our Philosophy and Meet the Team photos", imaged: [{ to: "philosophy-photo.webp" }], ids: { changed: ["img-team"] } };
+t("a picture not loaded on a screen where its section is hidden is not 'broken'", () => {
+  const before = { views: { desktop: teamView("team-photo.webp"), mobile: teamView("team-photo.webp", { hidden: true }) } };
+  const after = { views: { desktop: teamView("philosophy-photo.webp"), mobile: teamView("philosophy-photo.webp", { hidden: true }) } };
+  const r = V.verifyItem(swapItem, before, after);
+  assert.strictEqual(r.status, "done", r.note);
+});
+t("a picture that really fails to load on a screen it shows on is still caught", () => {
+  const after = { views: { desktop: teamView("philosophy-photo.webp", { loaded: false }), mobile: teamView("philosophy-photo.webp", { hidden: true }) } };
+  const r = V.verifyItem(swapItem, after, after);
+  assert.strictEqual(r.status, "not_done");
+  assert.match(r.note, /does not load on desktop/);
+});
+
+// "Put the two gift cards side by side" (Gig Harbor, TED 75578), "remove the
+// auto-scrolling, arrows only" (Optimize, TED 74021): settings of what is already
+// on the page. The browser check compared colours and fonts only, so a row that
+// became side by side read as "looks the same as before".
+console.log("\n8. layout and behaviour settings");
+
+const cards = (side) => ({ elements: [
+  { i: 0, tag: "div", id: "gc-row", ids: ["gc-row"], kind: "container", visible: true, fold: "", style: { color: "", background: "", fontSize: "16px", fontWeight: "400", fontFamily: "Jost", textAlign: "left", display: "flex" }, box: { x: 0, y: 500, w: 1200, h: side ? 400 : 800 } },
+  { i: 1, tag: "div", id: "gc-a", ids: ["gc-a", "gc-row"], kind: "widget", visible: true, fold: "", style: { display: "block" }, box: { x: 0, y: 500, w: side ? 600 : 1200, h: 400 } },
+  { i: 2, tag: "div", id: "gc-b", ids: ["gc-b", "gc-row"], kind: "widget", visible: true, fold: "", style: { display: "block" }, box: { x: side ? 600 : 0, y: side ? 500 : 900, w: side ? 600 : 1200, h: 400 } },
+] });
+const sideItem = { n: 1, kind: "style", title: "Put the two gift cards side by side", instruction: "Show the two gift card options side by side instead of stacked", ids: { changed: ["gc-row"] }, styled: [{ id: "gc-row", key: "flex_direction", from: "column", to: "row" }] };
+t("side by side is done when the cards now sit next to each other", () => {
+  const r = V.verifyItem(sideItem, { views: { desktop: cards(false) } }, { views: { desktop: cards(true) } });
+  assert.strictEqual(r.status, "done", r.note);
+});
+t("and not done when they still stack", () => {
+  const r = V.verifyItem(sideItem, { views: { desktop: cards(false) } }, { views: { desktop: cards(false) } });
+  assert.strictEqual(r.status, "not_done");
+});
+t("autoplay off is not judged from a still page", () => {
+  const item = { ...sideItem, title: "Remove the auto-scrolling", styled: [{ id: "gc-row", key: "autoplay", from: "yes", to: "no" }] };
+  const r = V.verifyItem(item, { views: { desktop: cards(false) } }, { views: { desktop: cards(false) } });
+  assert.strictEqual(r.status, "unsure");
+});
+t("the view tells the editor where these settings are", () => {
+  assert.match(G.readVirtual(site(), SREL), /flex_direction \(row = side by side, column =/);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

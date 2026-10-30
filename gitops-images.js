@@ -119,6 +119,7 @@ function header(file, refs, hasNew) {
     hasNew ? "                                              (<name>: lowercase-hyphen, e.g. dr-patel-headshot)" : null,
     "       SWAP <ref> <ref2>                      exchange two pictures on this page",
     "       IMAGE <ref> POSITION top|center|bottom  which part of the picture stays in view (\"heads are cut off\" = top)",
+    "       IMAGE <ref> ALT \"<words>\"               the picture's alt text (what a screen reader says), as the sender gave it",
     "",
     "     A ref is an id from the list, <id>.<n> for the nth picture of a gallery or slider.",
     "     Only ever place a photo listed under ATTACHED PHOTOS — never a screenshot, never a link.",
@@ -170,6 +171,7 @@ function parseCommands(text) {
     else if ((m = lineS.match(new RegExp(`^IMAGE\\s+${ref}\\s+USE\\s+media:([A-Za-z0-9._-]+)\\s*$`)))) cmds.push({ op: "MEDIA", ref: m[1], media: m[2], line: lineS });
     else if ((m = lineS.match(new RegExp(`^IMAGE\\s+${ref}\\s+USE\\s+(?:([a-z0-9_-]+):)?([A-Za-z0-9]+(?:[.:][A-Za-z0-9_]+)?)\\s*$`)))) cmds.push({ op: "USE", ref: m[1], from: m[2] || "", src: m[3], line: lineS });
     else if ((m = lineS.match(new RegExp(`^SWAP\\s+${ref}\\s+${ref}\\s*$`)))) cmds.push({ op: "SWAP", ref: m[1], ref2: m[2], line: lineS });
+    else if ((m = lineS.match(new RegExp(`^IMAGE\\s+${ref}\\s+ALT\\s+"([^"]{1,250})"\\s*$`)))) cmds.push({ op: "ALT", ref: m[1], alt: m[2], line: lineS });
     else if ((m = lineS.match(new RegExp(`^IMAGE\\s+${ref}\\s+POSITION\\s+(top|center|bottom)(?:\\s+(left|center|right))?\\s*$`, "i")))) cmds.push({ op: "POSITION", ref: m[1], v: m[2].toLowerCase(), h: (m[3] || "center").toLowerCase(), line: lineS });
     else bad.push(`"${lineS}": not a command this view understands`);
   }
@@ -268,6 +270,21 @@ function applyImages(doc, text, root, file) {
       const a = JSON.parse(JSON.stringify(img.ctl)), b = JSON.parse(JSON.stringify(other.ctl));
       setImage(img, b); setImage(other, a);
       report.changed.push({ ref: c.ref2, from: fileName(b), to: fileName(a) });
+    } else if (c.op === "ALT") {
+      // On the picture's control, and in its media record when it is one of the
+      // site's own (media:<name>), which is where the library's alt text lives.
+      if (String(img.ctl.alt || "") === c.alt) { report.unchanged = (report.unchanged || 0) + 1; continue; }
+      setImage(img, { ...JSON.parse(JSON.stringify(img.ctl)), alt: c.alt });
+      const mref = mediaRefOf(img.ctl);
+      const mjson = mref && path.join(mediaDir(root), `${mref}.json`);
+      if (mjson && fs.existsSync(mjson)) {
+        const rec = JSON.parse(fs.readFileSync(mjson, "utf8"));
+        rec.alt = c.alt;
+        fs.writeFileSync(mjson, JSON.stringify(rec, null, 4));
+      }
+      report.changed.push({ ref: c.ref, from: was, to: `alt "${c.alt}"`, alt: c.alt });
+      report.updated++;
+      continue;
     } else if (c.op === "POSITION") {
       const pos = `${c.v} ${c.h}`;
       if (img.kind === "control" && img.key.startsWith("background")) img.el.settings.background_position = pos;

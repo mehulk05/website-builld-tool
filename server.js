@@ -20,6 +20,8 @@ const IMAGES = require("./gitops-images");
 const HEAD_VERIFICATION = require("./lib/gitops/head-verification");
 // A new page asked for in a TED task, built from the site's own sections.
 const NEW_PAGE = require("./lib/ted/new-page");
+const ADD_ITEM = require("./lib/ted/add-item");
+const ATTACH = require("./lib/ted/attachments");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -3092,6 +3094,29 @@ function isLegacyOfficeFile(buf) {
 // sufficient for the well-formed, non-streamed archives every real DOCX writer produces; a bit 3
 // ("data descriptor", sizes unknown up front) entry is skipped rather than guessed at.
 function unzipEntry(buf, entryName) {
+  // The central directory first: it has every entry's real size, also for one
+  // written streamed (flag 8: sizes 0 in its local header). Word saves files that
+  // way; the scan below gave up on them, so a .docx a client attached in TED
+  // (BodySong, TED 86125) read as "no text".
+  try {
+    let eocd = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    if (eocd > -1) {
+      const count = buf.readUInt16LE(eocd + 10);
+      let p = buf.readUInt32LE(eocd + 16);
+      for (let k = 0; k < count && p + 46 <= buf.length && buf.readUInt32LE(p) === 0x02014b50; k++) {
+        const method = buf.readUInt16LE(p + 10), compSize = buf.readUInt32LE(p + 20);
+        const nameLen = buf.readUInt16LE(p + 28), extraLen = buf.readUInt16LE(p + 30), commentLen = buf.readUInt16LE(p + 32);
+        const local = buf.readUInt32LE(p + 42);
+        if (buf.toString("utf8", p + 46, p + 46 + nameLen) === entryName && buf.readUInt32LE(local) === 0x04034b50) {
+          const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+          const raw = buf.slice(start, start + compSize);
+          return method === 8 ? zlib.inflateRawSync(raw) : raw;
+        }
+        p += 46 + nameLen + extraLen + commentLen;
+      }
+    }
+  } catch (e) { /* fall through to the scan */ }
   let offset = 0;
   while (offset < buf.length - 4) {
     if (buf.readUInt32LE(offset) !== 0x04034b50) { offset++; continue; }
@@ -6971,7 +6996,10 @@ function tedSkip(message) { const e = new Error(message); e.ignore = true; retur
 // developer says PDF is not actually supported, so anything that is not an
 // image is skipped rather than half-handled on a promise that may not hold.
 const MEDIA_EXT = { "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
-async function tedTaskMedia(taskId) {
+// docs: when given, documents attached to the task (Word, PDF, text) are put in
+// it as { name, mime, buf }, read from the same list - it can hold videos, so it
+// is fetched once.
+async function tedTaskMedia(taskId, docs) {
   if (!TED_API_TOKEN) return [];
   let items;
   try { items = await tedFetchJson(`/api/tasks/${taskId}/media`); }
@@ -6984,6 +7012,11 @@ async function tedTaskMedia(taskId) {
     // contentType is trusted only as a fallback: the data: URI carries the type
     // the bytes were actually stored as.
     const mime = ((uri.match(/^data:([^;]+);base64,/) || [])[1] || String(m.contentType || "")).toLowerCase();
+    if (docs && ATTACH.isDocument(m.filename, mime)) {
+      const at = uri.indexOf(",");
+      if (at > -1) docs.push({ name: String(m.filename || m.id || "document"), mime, buf: Buffer.from(uri.slice(at + 1), "base64") });
+      continue;
+    }
     if (!/^image\//.test(mime)) { console.log(`ted media: skipping ${m.filename || m.id} on ${taskId} — ${mime || "unknown type"} is not an image`); continue; }
     const comma = uri.indexOf(",");
     const buf = comma > -1 ? Buffer.from(uri.slice(comma + 1), "base64") : Buffer.alloc(0);
@@ -7059,12 +7092,54 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
   }
   let text = req.text;
   const inline = req.images.length + req.imageUrls.length;
-  const attached = includeTaskMedia ? await tedTaskMedia(taskId) : [];
+  const taskDocs = [];
+  const attached = includeTaskMedia ? await tedTaskMedia(taskId, taskDocs) : [];
   attached.forEach((a, i) => media.push({ ...a, n: inline + i + 1 }));
   if (attached.length) {
     text += "\n\nFiles attached to the task: " + attached.map((a, i) => `[Screenshot ${inline + i + 1}] ${a.filename || ""}`.trim()).join(", ");
   }
-  return { instruction: text, media: media.sort((a, b) => a.n - b.n), links: req.links };
+  // "Use this photo: drive.google.com/file/d/…" — a Drive file shared by link is
+  // downloaded: a picture becomes an attached photo the publish step can use
+  // (it was "a picture behind a link, a person must download it"), a document is
+  // read with the others. One the tool cannot get stays named as unreadable.
+  const driveDone = [];
+  let next = media.length ? Math.max(...media.map((m) => m.n)) : 0;
+  for (const link of req.links.filter((l) => ATTACH.driveFileId(l)).slice(0, 12)) {
+    try {
+      const r = await fetch(ATTACH.driveDownloadUrl(ATTACH.driveFileId(link)), { redirect: "follow", signal: AbortSignal.timeout(30000) });
+      const mime = String(r.headers.get("content-type") || "").split(";")[0].toLowerCase();
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!r.ok || !buf.length || buf.length > 20e6) throw new Error(`HTTP ${r.status}, ${buf.length} bytes`);
+      if (/^image\/(jpeg|png|webp|gif)$/.test(mime) && next < TED_INTAKE.MAX_IMAGES) {
+        next++;
+        keep(next, mime, buf);
+        media[media.length - 1].filename = `Photo ${next} (from Google Drive)`;
+        text += `\n\n[Screenshot ${next}] is the photo downloaded from ${link} - it is a PHOTO the sender gave, not a screenshot.`;
+        driveDone.push(link);
+      } else if (ATTACH.isDocument(String(r.headers.get("content-disposition") || ""), mime)) {
+        const name = (String(r.headers.get("content-disposition") || "").match(/filename="?([^";]+)/) || [])[1] || `Drive document ${ATTACH.driveFileId(link)}`;
+        taskDocs.push({ name, mime, buf });
+        driveDone.push(link);
+      }
+    } catch (e) { console.warn(`ted ${taskId}: Drive file ${link} not downloaded — ${e.message}`); }
+  }
+  // "Update the content as per this document", "please check this Sheet": the
+  // words of attached documents and shared Google Docs, and a plain list of what
+  // could not be opened (Basecamp, Loom), so the reader asks instead of guessing.
+  let documents = { read: [], unreadable: [] };
+  try {
+    documents = await ATTACH.readDocuments({
+      chips: ATTACH.attachmentChips(html), files: taskDocs, links: req.links, base: TED_BASE, done: driveDone,
+      fetch: async (url) => {
+        const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(20000) });
+        return { ok: r.ok, status: r.status, type: String(r.headers.get("content-type") || ""), buf: Buffer.from(await r.arrayBuffer()) };
+      },
+      docx: extractDocxText, pdf: extractPdfText,
+    });
+    text += documents.text;
+    if (documents.read.length) console.log(`ted ${taskId}: read ${documents.read.length} document(s): ${documents.read.join(", ")}`);
+  } catch (e) { console.warn(`ted ${taskId}: documents not read — ${e.message}`); }
+  return { instruction: text, media: media.sort((a, b) => a.n - b.n), links: req.links, documents: { read: documents.read, unreadable: documents.unreadable } };
 }
 
 // Tells a sub-task why it cannot run. Keyed on the task and the reason, so TED
@@ -7722,6 +7797,38 @@ const TED_CLAUDE_TIMEOUT_MS = Number(process.env.TED_CLAUDE_TIMEOUT_MS) || 60000
 // A request like "on every service page, both locations" is dozens of pages.
 // Each is a model rewrite, so an item is capped, and the cap is said out loud.
 const TED_ITEM_MAX_FILES = Number(process.env.TED_ITEM_MAX_FILES || 12);
+// More pages than this in one item: planned on the first page, repeated on the
+// rest, up to TED_ITEM_MAX_PAGES pages.
+const TED_PLAN_SAMPLE_AFTER = Number(process.env.TED_PLAN_SAMPLE_AFTER || 3);
+const TED_ITEM_MAX_PAGES = Number(process.env.TED_ITEM_MAX_PAGES || 40);
+// Who answers for a file that failed to edit: its checklist item ("item"); no
+// one, so the file is skipped and the run goes on ("skip": a retry's file, or a
+// checklist run's file with no item); or the whole run ("throw": a plain edit).
+function fileFailureOwner(item, plan, tedItems) {
+  if (item) return "item";
+  return (plan && plan.retry) || tedItems ? "skip" : "throw";
+}
+
+// The page folders an item's files belong to ("resources/pages/botox"); shared
+// blocks under resources/templates are not pages.
+function itemPageDirs(files) {
+  return [...new Set((files || []).map((p) => GJ.realPath(p).replace(/\/(elementor|resource)\.json$/, ""))
+    .filter((d) => !/^resources\/templates\//.test(d) && d !== "resources"))];
+}
+// A plan made on the sample page, given to every page of the item: each planned
+// view of the sample page becomes the same view of each page that has it; a
+// shared block is planned once.
+function spreadPlan(planned, sampleDir, pageDirs, allowedFiles) {
+  const out = [];
+  for (const f of planned) {
+    if (!GJ.realPath(f.path).startsWith(sampleDir + "/")) { out.push(f); continue; }
+    for (const d of pageDirs) {
+      const twin = d + f.path.slice(sampleDir.length);
+      if (allowedFiles.has(twin)) out.push({ ...f, path: twin });
+    }
+  }
+  return out;
+}
 // Models that can be sent a picture. The editing model is text-only by
 // default; the checklist has already put what each screenshot shows into words.
 const SEES_IMAGES = /kimi|qwen3\.5|gemma4|glm-5\.3-flash|mistral-large|minimax-m3|gemini|^claude$/i;
@@ -7879,6 +7986,11 @@ function tedItemFiles(root, it, pages) {
       if (title.trim() && it.replaces && words(title) === words(it.replaces)) it.titleFile = t;
     }
     if (it.kind === "link") out.push(`${dir}/elementor.json::links`);
+    // The SEO title and meta description, and the pictures' alt text.
+    if (it.kind === "seo") {
+      if (fs.existsSync(path.join(root, dir, "seo.json"))) out.push(`${dir}/seo.json::seo`);
+      out.push(`${dir}/elementor.json::images`);
+    }
     if (it.kind === "image-swap" || (it.publish || []).length) {
       // The same service at the other location, or a page the request links to,
       // is where "use the same photos as…" pictures come from.
@@ -8083,7 +8195,24 @@ async function tedVisualCheck(job) {
       it.result.how = "page source + screen check";
     } catch (e) { it.result.note += ` (The screen check could not run: ${String(e.message).slice(0, 80)}.)`; }
   }
-  items = items.filter((i) => !i.headVerificationTag && !i.headVerificationRemovedTag && !i.newPageUrl);
+  // An SEO title, meta description or alt text: in the served HTML, not on screen.
+  for (const it of items.filter((i) => i.kind === "seo" && String(i.literal || "").trim())) {
+    const urls = tedItemUrls(P.liveUrl, [it]);
+    let found = 0, read = 0;
+    for (const u of urls) {
+      try {
+        const r = await fetch(u + (u.includes("?") ? "&" : "?") + "g99check=" + Date.now(), { signal: AbortSignal.timeout(20000) });
+        if (!r.ok) continue;
+        read++;
+        if (literalPresent(it.literal, await r.text())) found++;
+      } catch (e) { /* unreadable: unsure below */ }
+    }
+    it.result = !read ? { status: "unsure", note: "the page could not be read to check its SEO text", how: "page source" }
+      : found === read ? { status: "done", note: `checked in the page source: "${String(it.literal).slice(0, 80)}" is set${read > 1 ? ` on ${read} pages` : ""}`, how: "page source" }
+        : { status: "not_done", note: `"${String(it.literal).slice(0, 80)}" is not in the page source of ${read - found} of ${read} page(s)`, how: "page source" };
+    it.seoChecked = true;
+  }
+  items = items.filter((i) => !i.headVerificationTag && !i.headVerificationRemovedTag && !i.newPageUrl && !i.seoChecked);
   if (!items.length) return;
   if (browserCheckOn()) {
     try { items = await tedBrowserCheck(job, items); }
@@ -14861,7 +14990,7 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       if (found.length) { chosen = found; break; }
     }
     if (!chosen) return;
-    if (O.placeScope && !c.everywhere && chosen.reduce((n, x) => n + x.at.length, 0) > 1) {
+    if (O.placeScope && !c.everywhere && !c.placeFree && chosen.reduce((n, x) => n + x.at.length, 0) > 1) {
       const place = placeWords(c.where);
       if (place.length) {
         for (const x of chosen) x.at = x.at.filter((m) => inNamedPlace(x.f.content, m.start, place));
@@ -14961,7 +15090,7 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
     // guessed at and the change goes on to the planner. A "where" that names only
     // a page ("homepage") says nothing about which copy, so it narrows nothing,
     // and neither does an explicit "everywhere".
-    if (O.placeScope && !c.everywhere && chosen.reduce((n, x) => n + x.count, 0) > 1) {
+    if (O.placeScope && !c.everywhere && !c.placeFree && chosen.reduce((n, x) => n + x.count, 0) > 1) {
       const place = placeWords(c.where);
       if (place.length) {
         const all = chosen.reduce((n, x) => n + x.count, 0);
@@ -15247,8 +15376,14 @@ const CHECK_FIRST = [
   "Use it only for those reasons, never to skip a change this view can make. When part of the request fits and part does not, make the part that fits and leave the rest unchanged.",
 ].join("\n");
 async function editFileContent(op, path_, instruction, currentContent, planContext, ai, req) {
+  // ::style is answered with the changed markers only. The complete view of a
+  // homepage is longer than a reply can be: cut off before the changed element,
+  // it came back unchanged (TED 92837, 3 of 3 style items "came back as it was").
+  const onlyChanged = op === "modify" && /::style$/.test(String(path_));
   const p = [
-    (req && req.gitops)
+    onlyChanged
+      ? `You are editing the view ${path_} of a WordPress website stored as Elementor JSON. Output ONLY the markers of the elements you change — no markdown fences, no commentary.`
+      : (req && req.gitops)
       ? `You are rewriting the view ${path_} of a WordPress website stored as Elementor JSON. Output the COMPLETE final view — no markdown fences, no commentary.`
       : `You are ${op === "create" ? "creating" : "rewriting"} the file ${path_} in a WordPress theme. Output the COMPLETE final file content — no markdown fences, no commentary.`,
     (req && req.conventions) || THEME_CONVENTIONS,
@@ -15262,7 +15397,9 @@ async function editFileContent(op, path_, instruction, currentContent, planConte
     `\nDO THIS TO ${path_}:\n${instruction}`,
     (req && req.imageCount) ? `\n${req.imageCount} REFERENCE IMAGE(S) ARE ATTACHED — screenshots of the current site marked up (arrow, circle or box) to show which element the request means. Read them to locate the element. They are not artwork: do not add them to the page and do not reference their filenames.` : "",
     (req && req.checkFirst && op === "modify") ? CHECK_FIRST : "",
-    op === "modify"
+    onlyChanged
+      ? `\nReturn ONLY the elements you change: for each, its marker line <!--G99 <id> style-->{…}<!--/G99 <id>--> holding only the settings you change, in the same JSON form as the view. Do not send back elements you leave as they are. Change nothing nobody asked for.`
+      : op === "modify"
       // Spelled out because the plausible-sounding version of this failure is
       // the common one: asked to change one heading from 30 to 40, the model
       // also rewrote a nearby paragraph so the copy would agree. Nobody asked
@@ -15897,7 +16034,15 @@ async function runEditJob(job) {
           }
         }
         tedItems = tedItems.filter((i) => !i.result);
-        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), replaces: i.replaces, literal: i.literal, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
+        // "where" is the item's pages, not a place on the page: read as section names,
+        // the words of 31 service-page addresses ("services", "raleigh") matched no
+        // section, so "Frequently Asked Questions" → "FAQs" on every service page was
+        // refused and then could not be planned (TED 92867, 28 Oct). The swap is
+        // already held to the item's own files. A request for every copy on several
+        // pages ("all service pages") changes every copy on them.
+        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), placeFree: true,
+          everywhere: (i.pages || []).length > 1 && TED_WANTS_EVERY.test(`${i.quote || ""} ${i.instruction || ""}`),
+          replaces: i.replaces, literal: i.literal, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
         saveJobs();
@@ -16029,6 +16174,23 @@ async function runEditJob(job) {
     }
     // Declared before the new-section step below, which adds to gateDeclared.
     const gateOwners = new Map(), gateDeclared = new Map();
+    // "Add Kate Brown to the team, with this bio": a copy of a card the page
+    // already has, with the sender's words, made here in code (lib/ted/add-item.js).
+    // Its new elements are declared to the commit gate, which refuses ids it was
+    // not told about.
+    if (gitops && tedItems && !P.reviewPath && tedItems.some((i) => i.kind === "add-item" && i.action === "do")) {
+      jobStep(job, 2, "running", "Adding the new items from the page's own cards…");
+      const ai2 = await ADD_ITEM.applyTedItems(tmp, tedItems,
+        (parts, o) => aiCall(parts, { ...o, aiModel: job.aiModel || TED_EDIT_MODEL, ownAgentFallback: true }),
+        { log: (m) => console.log(`edit job ${job.draftId}: add item — ${m}`) });
+      ai2.swaps.forEach((s) => swaps.push(s));
+      ai2.handled.forEach((n) => headHandled.add(n));
+      for (const d of ai2.declared) {
+        const g = gateDeclared.get(d.rel) || gateDeclared.set(d.rel, { removed: new Set(), added: new Set() }).get(d.rel);
+        d.added.forEach((x) => g.added.add(x));
+      }
+      if (ai2.swaps.length) ({ manifest, source } = scanTheme());
+    }
     // A new section the Content Agent planned is placed here, in code, after its anchor section; only
     // its HTML is written by a model. The page editor is not asked to add it (it can hand the page back
     // unchanged). The section is made native Elementor after the gate (convertNewSections).
@@ -16138,8 +16300,14 @@ async function runEditJob(job) {
         k++;
         jobStep(job, 1, "running", `Planning ${k} of ${remaining.length}: ${it.title}`);
         const only = it.files ? new Set(it.files) : null;
-        const itemManifest = only ? manifest.filter((f) => only.has(f.path)) : manifest;
-        const itemSource = only ? source.filter((f) => only.has(f.rel)) : source;
+        // The same change on many pages ("all service pages"): planned on the first
+        // page, then the same instruction is given to each other page's matching
+        // view. One plan over 31 pages' files found nothing to change (TED 92867).
+        const pageDirs = itemPageDirs(it.files);
+        const sampleDir = pageDirs.length > TED_PLAN_SAMPLE_AFTER ? pageDirs[0] : null;
+        const inSample = (p) => !sampleDir || GJ.realPath(p).startsWith(sampleDir + "/") || !pageDirs.some((d) => GJ.realPath(p).startsWith(d + "/"));
+        const itemManifest = (only ? manifest.filter((f) => only.has(f.path)) : manifest).filter((f) => inSample(f.path));
+        const itemSource = (only ? source.filter((f) => only.has(f.rel)) : source).filter((f) => inSample(f.rel));
         const one = { changes: [ch], constraints: [], unclear: [] };
         const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}${sharedNote(it)}${await screensNote(job, it)}`;
         const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one), checkFirst: true };
@@ -16147,8 +16315,13 @@ async function runEditJob(job) {
           const p = await editPlan(itemManifest, { ...itemBrief,
             evidence: evidenceText(locateTerms(itemSource, requestTerms(itemPrompt, one))),
             outline: outlineText(itemSource.map((f) => ({ rel: f.rel, items: fileOutline(f.content) })).filter((o) => o.items.length)) }, ai);
-          const wanted = (p.files || []).filter((f) => f && f.path && allowed(f.path) && (!only || only.has(f.path)) && f.op !== "delete");
-          const files = wanted.slice(0, TED_ITEM_MAX_FILES);
+          let wanted = (p.files || []).filter((f) => f && f.path && allowed(f.path) && (!only || only.has(f.path)) && f.op !== "delete");
+          let cap = TED_ITEM_MAX_FILES;
+          if (sampleDir) {
+            wanted = spreadPlan(wanted, sampleDir, pageDirs, only);
+            cap = Math.max(cap, TED_ITEM_MAX_PAGES);
+          }
+          const files = wanted.slice(0, cap);
           if (!files.length) { it.result = { status: "not_done", note: "the tool could not work out which part of the page to change" }; continue; }
           if (wanted.length > files.length) it.capped = `done on the first ${files.length} of ${wanted.length} pages`;
           for (const f of files) plan.files.push({ ...f, item: it.n, brief: itemBrief });
@@ -16252,6 +16425,17 @@ async function runEditJob(job) {
           if (!it && P.source === "ted-content" && /nothing changed/i.test(String(e.message))) {
             (job.unchangedFiles = job.unchangedFiles || []).push(f.path.split("::")[0]);
             console.log(`edit job ${job.draftId}: ${f.path} already reads as asked — nothing to change`);
+            continue;
+          }
+          // A file the retry planned belongs to no one item. Its failure is the
+          // retry's, not the run's: the first pass's changes stay and go out, and
+          // the items it missed are reported as not done. Before, one such file
+          // ("Gift Cards bigger" in the header's styles) threw away four finished
+          // menu changes (TED 92841, 28 Oct). On a checklist run the same holds for
+          // any file without an item.
+          if (fileFailureOwner(it, pl, tedItems) === "skip") {
+            (job.fileFailures = job.fileFailures || []).push({ path: f.path, error: String(e.message).slice(0, 200) });
+            console.warn(`edit job ${job.draftId}: ${f.path} failed and was skipped (${pl.retry ? "retry" : "no item"}) —`, e.message);
             continue;
           }
           if (!it) throw e;
@@ -16363,7 +16547,7 @@ async function runEditJob(job) {
       if (check && check.missed && check.results.some((r) => r.done === false && !isChecked(r))) {
         jobStep(job, 3, "running", `${check.missed} of ${check.total} item(s) not done — trying once more…`);
         const again = check.results.filter((r) => r.done === false && !isChecked(r));
-        const retryWo = { changes: again.map((r) => ({ what: r.what, where: r.where, everywhere: !!(workOrder.changes[r.n - 1] || {}).everywhere, replaces: r.replaces, literal: r.literal })), constraints: workOrder.constraints, unclear: [] };
+        const retryWo = { changes: again.map((r) => ({ what: r.what, where: r.where, everywhere: !!(workOrder.changes[r.n - 1] || {}).everywhere, placeFree: !!(workOrder.changes[r.n - 1] || {}).placeFree, replaces: r.replaces, literal: r.literal })), constraints: workOrder.constraints, unclear: [] };
         const scan = scanTheme();     // the files as the first pass left them
         const retryBrief = {
           prompt: P.prompt, businessName: P.businessName, gitops, conventions,
@@ -16378,6 +16562,7 @@ async function runEditJob(job) {
           outline: outlineText(scan.source.map((f) => ({ rel: f.rel, items: fileOutline(f.content) })).filter((o) => o.items.length)),
         }, ai);
         plan2.files = (plan2.files || []).filter(f => f && f.path && allowed(f.path)).slice(0, 6);
+        plan2.retry = true;
         if (plan2.files.length) {
           await applyPlan(plan2, retryBrief);
           await runGate();
@@ -34610,7 +34795,7 @@ module.exports = {
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
-  applyTextSwaps, swapsText, EDIT_SWAP_MAX_HITS, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
+  applyTextSwaps, tedRequestFrom, swapsText, EDIT_SWAP_MAX_HITS, itemPageDirs, spreadPlan, TED_WANTS_EVERY, fileFailureOwner, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,
