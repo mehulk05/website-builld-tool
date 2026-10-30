@@ -390,5 +390,30 @@ t("an element left exactly as it is still reads as nothing changed", () => {
   assert.throws(() => G.writeVirtual(dir, HOME, only("f000001", { title_color: "#333333" })), /every style came back as it was/);
 });
 
+// TED 92866 (Beauty Co, 28 Oct): the "Meet the Team" photos were swapped, but that
+// section is set to hide on mobile. The browser never loads a lazy picture there,
+// so the check said "the picture does not load on mobile" and stopped the run.
+console.log("\n7. a picture in a section hidden on a screen (TED 92866)");
+
+const teamView = (file, { hidden = false, loaded = true } = {}) => ({ elements: [
+  { i: 0, tag: "div", id: "sec-team", ids: ["sec-team"], kind: "container", visible: !hidden, fold: "", style: { display: hidden ? "none" : "flex" }, box: { x: 0, y: 900, w: 400, h: hidden ? 0 : 500 } },
+  { i: 1, tag: "div", id: "img-team", ids: ["img-team", "sec-team"], kind: "widget", visible: !hidden && loaded, fold: "", style: { display: "block" }, box: { x: 0, y: 900, w: 400, h: 0 } },
+  { i: 2, tag: "img", id: "img-team", ids: ["img-team", "sec-team"], kind: "", visible: !hidden && loaded, fold: "", style: { display: "inline" },
+    img: { src: `/wp-content/uploads/${file}`, current: hidden ? "" : `/wp-content/uploads/${file}`, loaded: !hidden && loaded }, box: { x: 0, y: 900, w: 0, h: 0 } },
+] });
+const swapItem = { n: 2, kind: "image-swap", title: "Swap Our Philosophy and Meet the Team photos", imaged: [{ to: "philosophy-photo.webp" }], ids: { changed: ["img-team"] } };
+t("a picture not loaded on a screen where its section is hidden is not 'broken'", () => {
+  const before = { views: { desktop: teamView("team-photo.webp"), mobile: teamView("team-photo.webp", { hidden: true }) } };
+  const after = { views: { desktop: teamView("philosophy-photo.webp"), mobile: teamView("philosophy-photo.webp", { hidden: true }) } };
+  const r = V.verifyItem(swapItem, before, after);
+  assert.strictEqual(r.status, "done", r.note);
+});
+t("a picture that really fails to load on a screen it shows on is still caught", () => {
+  const after = { views: { desktop: teamView("philosophy-photo.webp", { loaded: false }), mobile: teamView("philosophy-photo.webp", { hidden: true }) } };
+  const r = V.verifyItem(swapItem, after, after);
+  assert.strictEqual(r.status, "not_done");
+  assert.match(r.note, /does not load on desktop/);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
