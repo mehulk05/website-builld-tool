@@ -20,6 +20,7 @@ const IMAGES = require("./gitops-images");
 const HEAD_VERIFICATION = require("./lib/gitops/head-verification");
 // A new page asked for in a TED task, built from the site's own sections.
 const NEW_PAGE = require("./lib/ted/new-page");
+const ADD_ITEM = require("./lib/ted/add-item");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -16077,6 +16078,23 @@ async function runEditJob(job) {
     }
     // Declared before the new-section step below, which adds to gateDeclared.
     const gateOwners = new Map(), gateDeclared = new Map();
+    // "Add Kate Brown to the team, with this bio": a copy of a card the page
+    // already has, with the sender's words, made here in code (lib/ted/add-item.js).
+    // Its new elements are declared to the commit gate, which refuses ids it was
+    // not told about.
+    if (gitops && tedItems && !P.reviewPath && tedItems.some((i) => i.kind === "add-item" && i.action === "do")) {
+      jobStep(job, 2, "running", "Adding the new items from the page's own cards…");
+      const ai2 = await ADD_ITEM.applyTedItems(tmp, tedItems,
+        (parts, o) => aiCall(parts, { ...o, aiModel: job.aiModel || TED_EDIT_MODEL, ownAgentFallback: true }),
+        { log: (m) => console.log(`edit job ${job.draftId}: add item — ${m}`) });
+      ai2.swaps.forEach((s) => swaps.push(s));
+      ai2.handled.forEach((n) => headHandled.add(n));
+      for (const d of ai2.declared) {
+        const g = gateDeclared.get(d.rel) || gateDeclared.set(d.rel, { removed: new Set(), added: new Set() }).get(d.rel);
+        d.added.forEach((x) => g.added.add(x));
+      }
+      if (ai2.swaps.length) ({ manifest, source } = scanTheme());
+    }
     // A new section the Content Agent planned is placed here, in code, after its anchor section; only
     // its HTML is written by a model. The page editor is not asked to add it (it can hand the page back
     // unchanged). The section is made native Elementor after the gate (convertNewSections).
