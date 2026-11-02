@@ -10429,8 +10429,20 @@ async function scanSweep() {
 // ---- Page coverage scan, shared by the Scan button and the after-build hook ----
 // One at a time per client. A row stuck in "running" from a restart stops
 // blocking after 15 minutes; a scan takes one to three.
+/**
+ * The GitHub repo TED has for this client. The scan page sends one only when its link carries ?repo=, so a scan
+ * opened from a plain link stored none and "Migrate blog" refused (Elevate, 2026-11-02).
+ */
+async function repoFromTed(key) {
+  const id = await HISTORY_DB.tedIdOfClient(key).catch(() => null);
+  const info = id ? await tedGetClientInfo(id).catch(() => null) : null;
+  const raw = String((info && info.githubRepo) || "").trim();
+  return parseRepoSlug(raw) || raw;
+}
+
 async function startCoverageScan({ liveUrl, betaUrl, repo, business }) {
   const key = HISTORY_DB.clientKey(betaUrl || liveUrl);
+  if (!repo) repo = await repoFromTed(key);
   const prev = await HISTORY_DB.latestScan(key);
   if (prev && prev.status === "running" && Date.now() - new Date(prev.created_at) < 15 * 60000) return { key, running: prev.id };
   const id = await HISTORY_DB.startScan({ clientKey: key, repo, liveUrl, betaUrl });
@@ -31431,6 +31443,7 @@ const server = http.createServer(async (req, res) => {
       const key = HISTORY_DB.clientKey(body.client || "");
       const scan = key ? await HISTORY_DB.latestScan(key) : null;
       if (!scan || scan.status !== "done") return json(res, 409, { error: "scan the site first — the blog posts come from the scan" });
+      if (!scan.repo) scan.repo = await repoFromTed(key);
       if (!scan.repo) return json(res, 409, { error: "this client has no GitHub repository on the scan — set it in TED and scan again" });
       const res0 = scan.result || {};
       const want = (res0.rows || []).filter((r) => r.kind === "blog" && r.source === "post" && (body.all || r.status !== "built"))
