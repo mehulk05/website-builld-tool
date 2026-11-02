@@ -29614,6 +29614,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/job" || p === "/job.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "job.html")));
     if (p === "/login" || p === "/login.html") return sendNoCache(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "login.html")));
     if (p === "/job.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "job.js")));
+    if (p === "/job-times.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "job-times.js")));
 
     if (p === "/api/onboarding" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");

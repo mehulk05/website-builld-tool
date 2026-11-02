@@ -1070,7 +1070,7 @@ function kpiStrip(j) {
     ${isAgentJob(j) ? tile("Changes", String(((agentBrief(j).plan || {}).changes || []).length), j.type === "content-plan" ? "in the plan" : "applied to the beta site") : tile("CRO score", `${before == null ? "—" : before} → ${after == null ? "—" : after}`,
       after != null ? (j.delta >= 0 ? `+${j.delta} after deploy` : `${j.delta} after deploy`) : before != null ? "after-audit pending" : "not audited")}
     ${tile("Warnings", String(w.list.length), w.list.length ? `across ${files} file${files === 1 ? "" : "s"}` : "none reported", w.list.length ? "warn" : "")}
-    ${tile("Time taken", mins == null ? "—" : mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`, `${jobCost(j)}${calls && !/Claude/.test(jobCost(j)) ? ` · ${calls} Claude call${calls === 1 ? "" : "s"}` : ""}`)}
+    ${(() => { const tk = window.JobTimes ? JobTimes.takenTile(j) : null; return tile("Time taken", tk ? tk.value : mins == null ? "—" : mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`, `${tk && tk.sub ? tk.sub + " · " : ""}${jobCost(j)}${calls && !/Claude/.test(jobCost(j)) ? ` · ${calls} Claude call${calls === 1 ? "" : "s"}` : ""}`); })()}
   </div>`;
 }
 
@@ -1174,7 +1174,7 @@ function render() {
             <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : j.type === "blog-migrate" ? (j.blog && j.blog.dryRun ? "Blog dry run — " : "Blog migration — ") + j.businessName : j.type === "product-migrate" ? (j.products && j.products.dryRun ? "Products dry run — " : "Product migration — ") + j.businessName : "Build " + j.businessName))}</h1>
             <span class="pill ${st.cls}">${esc(st.label)}</span>
           </div>
-          <div class="meta">${isAgentJob(j) ? "Content Agent" : TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · started ${esc(relTime(j.startedAt || j.createdAt))}${j.aiServedBy ? ` · AI: <b title="${esc(j.aiFallback || "")}">${esc(j.aiServedBy === "claude" ? "Claude" : j.aiServedBy === "gemini" ? "Gemini" : j.aiServedBy)}</b>${j.aiFallback ? " (fallback)" : ""}` : ""} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
+          <div class="meta">${isAgentJob(j) ? "Content Agent" : TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · ${esc(window.JobTimes ? JobTimes.headerTime(j, relTime) : "started " + relTime(j.startedAt || j.createdAt))}${j.aiServedBy ? ` · AI: <b title="${esc(j.aiFallback || "")}">${esc(j.aiServedBy === "claude" ? "Claude" : j.aiServedBy === "gemini" ? "Gemini" : j.aiServedBy)}</b>${j.aiFallback ? " (fallback)" : ""}` : ""} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
         </div>
       </div>
       <div class="acts">${actions(j)}</div>
