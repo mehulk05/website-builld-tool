@@ -12,13 +12,20 @@ ENV PORT=8793
 # client-controlled URLs). Re-pin to the fixed patch and hold it so later
 # layers or image rebuilds can't drift it back to an older 24.x.
 ARG NODE_VERSION=24.22.1
+# A floor, not an exact pin: a newer base image can already ship a later 24.x, and installing the pin over
+# it is a downgrade apt refuses (pipeline 262). Only install when the image's Node is older than NODE_VERSION.
 RUN set -eux; \
-    curl -fsSL https://deb.nodesource.com/setup_24.x | bash -; \
-    NODE_PKG_VERSION="$(apt-cache madison nodejs | awk -v v="$NODE_VERSION" '$3 ~ v {print $3; exit}')"; \
-    if [ -z "$NODE_PKG_VERSION" ]; then \
-      echo "nodejs ${NODE_VERSION} not found in the NodeSource repo" >&2; exit 1; \
+    CURRENT="$(node --version 2>/dev/null || true)"; CURRENT="${CURRENT#v}"; \
+    if dpkg --compare-versions "${CURRENT:-0}" lt "$NODE_VERSION"; then \
+      curl -fsSL https://deb.nodesource.com/setup_24.x | bash -; \
+      NODE_PKG_VERSION="$(apt-cache madison nodejs | awk -v v="$NODE_VERSION" '$3 ~ v {print $3; exit}')"; \
+      if [ -z "$NODE_PKG_VERSION" ]; then \
+        echo "nodejs ${NODE_VERSION} not found in the NodeSource repo" >&2; exit 1; \
+      fi; \
+      apt-get install -y --allow-change-held-packages "nodejs=${NODE_PKG_VERSION}"; \
+    else \
+      echo "Base image Node ${CURRENT} >= ${NODE_VERSION}; keeping it"; \
     fi; \
-    apt-get install -y --allow-change-held-packages "nodejs=${NODE_PKG_VERSION}"; \
     apt-mark hold nodejs; \
     node --version
 
