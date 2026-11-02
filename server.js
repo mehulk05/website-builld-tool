@@ -16206,7 +16206,7 @@ async function runEditJob(job) {
           // Native now (not after the gate), and declared: the commit gate refuses an element it was not told about.
           const real = placed.rel;
           const idsIn = () => { const out = new Set(); try { (function w(o) { for (const e of o || []) { if (e && e.id) out.add(String(e.id)); w(e && e.elements); } })(JSON.parse(fs.readFileSync(path.join(tmp, real), "utf8")).elements); } catch (e) { /* unreadable: none */ } return out; };
-          const shown = await run(`git show "HEAD:${real}"`, tmp);
+          const shown = await run(["git", "show", "HEAD:" + real], tmp);
           const headIds = new Set(); try { (function w(o) { for (const e of o || []) { if (e && e.id) headIds.add(String(e.id)); w(e && e.elements); } })(JSON.parse(shown.stdout).elements); } catch (e) { /* new file */ }
           const EA = require("./lib/gitops/elementor-agent");
           const ns = await NS.convertNewSections({ root: tmp, convert: true,
