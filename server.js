@@ -16023,6 +16023,11 @@ async function runEditJob(job) {
                 drift.code = "GIT_LIVE_DRIFT";
                 throw drift;
               }
+              // The files already read as asked and the live page does not show the
+              // old words: done before, not "not on this site" (TED 93957, Beauty Co
+              // retest: the header already said "Book Now" from the 28 Oct run).
+              it.result = { status: "already", note: ALREADY_NOTE(it) };
+              continue;
             }
             it.result = { status: "not_done", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""} in this site's files, so nothing was changed for it. The page may show a different site's content, or the wording may differ.` };
           }

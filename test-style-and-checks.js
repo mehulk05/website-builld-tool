@@ -440,6 +440,29 @@ t("autoplay off is not judged from a still page", () => {
   const r = V.verifyItem(item, { views: { desktop: cards(false) } }, { views: { desktop: cards(false) } });
   assert.strictEqual(r.status, "unsure");
 });
+// TED 93956 (Beauty Co retest, 30 Oct): "add 40px more space above the Client
+// Testimonials heading" was checked against the heading's FONT size ("16px on
+// tablet, not 40px"), and the false "not done" stopped a run whose three other
+// style changes were made.
+const testimonials = (gap) => ({ elements: [
+  { i: 0, tag: "div", id: "sec-t", ids: ["sec-t"], kind: "container", visible: true, fold: "", style: { display: "flex" }, box: { x: 0, y: 2000, w: 1200, h: 600 + gap } },
+  { i: 1, tag: "div", id: "h-t", ids: ["h-t", "sec-t"], kind: "widget", visible: true, fold: "", style: { color: "#222", background: "", fontSize: "16px", fontWeight: "400", fontFamily: "Jost", textAlign: "center", display: "block" }, box: { x: 0, y: 2000 + 20 + gap, w: 1200, h: 30 } },
+] });
+const gapItem = { n: 3, kind: "style", title: "Add 40px more space above 'Client Testimonials' heading", instruction: "Add 40px more space above the Client Testimonials heading", ids: { changed: ["h-t"] }, styled: [{ id: "h-t", key: "_margin", from: null, to: { unit: "px", top: "40", right: "0", bottom: "0", left: "0", isLinked: false } }] };
+t("40px more space above a heading is not read as a 40px font size", () => {
+  const r = V.verifyItem(gapItem, { views: { desktop: testimonials(0), tablet: testimonials(0) } }, { views: { desktop: testimonials(40), tablet: testimonials(40) } });
+  assert.strictEqual(r.status, "done", r.note);
+});
+t("and is not done when the heading sits where it did", () => {
+  const r = V.verifyItem(gapItem, { views: { desktop: testimonials(0) } }, { views: { desktop: testimonials(0) } });
+  assert.strictEqual(r.status, "not_done");
+});
+t("a text size is still checked as a size", () => {
+  const item = { ...gapItem, title: "Set the button text to 18px", instruction: "Make the button text 18px", styled: [{ id: "h-t", key: "typography_font_size", from: null, to: { unit: "px", size: 18, sizes: [] } }] };
+  const r = V.verifyItem(item, { views: { desktop: testimonials(0) } }, { views: { desktop: testimonials(0) } });
+  assert.strictEqual(r.status, "not_done");
+  assert.match(r.note, /16px on desktop, not 18px/);
+});
 t("the view tells the editor where these settings are", () => {
   assert.match(G.readVirtual(site(), SREL), /flex_direction \(row = side by side, column =/);
 });
