@@ -445,7 +445,6 @@ const TED_SHOT_MAX_BYTES = 400 * 1024;
 const MICROLINK_API_KEY = process.env.MICROLINK_API_KEY || "";
 if (!STITCH_KEYS.length) console.warn("⚠ STITCH_API_KEY not set — Stitch generation will fail. Add it to .env or the platform env vars.");
 else if (STITCH_KEYS.length > 1) console.log(`Stitch: ${STITCH_KEYS.length} keys pooled, will rotate on quota exhaustion`);
-if (!NOCODB_TOKEN) console.warn("⚠ NOCODB_TOKEN not set — the All Sites / Edit Sites website list will be empty until it's added to .env.");
 if (!GEMINI_KEYS.length) console.warn("⚠ GEMINI_KEYS not set — all AI features (CRO, prompt, bind, QC) will fail.");
 
 // Claude through the CLI: subscription capacity rather than metered keys.
@@ -5372,7 +5371,6 @@ function jobStep(job, i, status, detail) {
   if (sig === job._lastReportedSig) return;   // detail-only churn: nothing to report outward
   job._lastReportedSig = sig;
   postStatus(job);   // report each real step transition to G99 (fail-soft)
-  mirrorPool(job);   // and to the durable client pool (survives redeploys)
 }
 // Slack (or any incoming-webhook) notification — fail-soft, off when unset.
 function notify(text) {
@@ -9714,13 +9712,10 @@ function postStatus(job, attempt = 0) {
       }
     });
 }
-// ---- Durable client pool (NocoDB) --------------------------------------------
-// The problem this solves: our job state lives in memory + jobs.json, which sits on Render's
-// ephemeral disk — every redeploy wipes it, so there was no answer to "which clients have we
-// onboarded, and how many pages does each have?". NocoDB is external, free, already authenticated,
-// and readable outside this tool, so it is the pool. One row per client site, keyed by draft id,
-// upserted as the job progresses. Fail-soft: the pool is a record of work, never a gate on it.
-const NOCODB_BUILDS_TABLE = process.env.NOCODB_BUILDS_TABLE || "meeshvyt8q9x412";
+// ---- Client pool ---------------------------------------------------------------
+// "Which clients have we onboarded, and how many pages does each have?": live jobs, plus the runs
+// stored in the history database. It used to be mirrored to a NocoDB table; that token died on
+// 2026-10-26 and every row it held was also in the history database, so the mirror is gone.
 const POOL_TYPES = new Set(["build", "enrich", "services"]);   // edit/restore jobs aren't a client site
 // "pages" sat here for months and matched nothing: no job is ever created with that
 // type, so every service-pages run was dropped from the client pool and a client's
@@ -9732,22 +9727,6 @@ const POOL_STATUS_LABEL = {
   done: "Live", running: "Building", queued: "Queued",
   error: "Failed", cancelled: "Cancelled", interrupted: "Interrupted",
 };
-
-async function ncRecords(method, body, query = "") {
-  if (!NOCODB_TOKEN) throw new Error("NOCODB_TOKEN not set");
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15000);
-  let r;
-  try {
-    r = await fetch(`${NOCODB_BASE}/api/v2/tables/${NOCODB_BUILDS_TABLE}/records${query}`, {
-      method, signal: ctl.signal,
-      headers: { "xc-token": NOCODB_TOKEN, "accept": "application/json", "content-type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } finally { clearTimeout(timer); }
-  if (!r.ok) throw new Error(`NocoDB ${r.status}: ${(await r.text()).slice(0, 160)}`);
-  return r.json();
-}
 
 // Page progress comes from whichever source the job has: a live page plan (batched
 // builds), else the manifest totals it last wrote. Absent on older jobs — send nulls
@@ -9864,156 +9843,6 @@ async function regroupPoolByTedClient(bySite) {
     bySite.set(r.siteKey, { ...poolRowView(rest.record, r.siteKey), builds: rest.runs, countedBy: "unlinked" });
   }
 }
-
-// NocoDB throttles hard (a per-row GET+PATCH pass over 24 jobs was enough to earn a wall of
-// 429s), so writes are coalesced instead of immediate: jobs mark themselves dirty, and one
-// flush turns the whole batch into at most one bulk PATCH plus one bulk POST. Row ids are
-// cached from a single read, which removes the per-row lookup entirely.
-const POOL_DIRTY = new Map();          // site key -> latest job for that site
-const POOL_IDS = new Map();            // site key -> NocoDB row Id
-const POOL_BUILDS = new Map();         // site key -> runs counted so far
-const POOL_LAST = new Map();           // site key -> last job id written (to count new runs)
-let POOL_IDS_LOADED = false;
-let POOL_FLUSH_TIMER = null;
-let POOL_FLUSHING = false;
-
-function mirrorPool(job) {
-  if (!NOCODB_TOKEN || !job || !POOL_TYPES.has(job.type) || !job.draftId) return;
-  POOL_DIRTY.set(poolSiteKey(job), job);
-  const terminal = ["done", "error", "cancelled"].includes(job.status);
-  if (terminal) return void schedulePoolFlush(0);
-  schedulePoolFlush(4000);
-}
-
-function schedulePoolFlush(delay) {
-  if (POOL_FLUSH_TIMER) return;
-  POOL_FLUSH_TIMER = setTimeout(() => {
-    POOL_FLUSH_TIMER = null;
-    poolFlush().catch((e) => console.error("pool flush failed:", e.message));
-  }, delay);
-}
-
-// Retry the 429s rather than dropping the row — losing a terminal write is exactly the
-// data loss this pool exists to prevent.
-async function ncRetry(method, body, query = "", tries = 4) {
-  for (let i = 0; i < tries; i++) {
-    try { return await ncRecords(method, body, query); }
-    catch (e) {
-      const throttled = /\b429\b/.test(e.message);
-      if (!throttled || i === tries - 1) throw e;
-      await sleep(1500 * (i + 1));
-    }
-  }
-}
-
-async function poolLoadIds() {
-  const d = await ncRetry("GET", null, "?limit=1000&fields=Id,Site%20key,Draft%20key,Builds");
-  POOL_IDS.clear();
-  POOL_BUILDS.clear();
-  POOL_LAST.clear();
-  for (const r of d.list || []) {
-    const key = String(r["Site key"] || "");
-    if (!key) continue;
-    POOL_IDS.set(key, r.Id);
-    POOL_BUILDS.set(key, Number(r.Builds) || 0);
-    if (r["Draft key"]) POOL_LAST.set(key, String(r["Draft key"]));
-  }
-  POOL_IDS_LOADED = true;
-}
-
-async function poolFlush() {
-  if (POOL_FLUSHING || !POOL_DIRTY.size) return;
-  POOL_FLUSHING = true;
-  const batch = [...POOL_DIRTY.entries()];
-  POOL_DIRTY.clear();
-  try {
-    if (!POOL_IDS_LOADED) await poolLoadIds();
-    const updates = [];
-    const inserts = [];
-    for (const [key, job] of batch) {
-      const row = poolRow(job);
-      // Count a run only when the job id changes, so the repeated status writes of one
-      // build don't inflate the number.
-      if (POOL_LAST.get(key) !== row["Draft key"]) {
-        POOL_BUILDS.set(key, (POOL_BUILDS.get(key) || 0) + 1);
-        POOL_LAST.set(key, row["Draft key"]);
-      }
-      row.Builds = POOL_BUILDS.get(key) || 1;
-      const id = POOL_IDS.get(key);
-      if (id) updates.push({ Id: id, ...row });
-      else inserts.push(row);
-    }
-    if (updates.length) await ncRetry("PATCH", updates);
-    if (inserts.length) {
-      const created = await ncRetry("POST", inserts);
-      // Record the new ids so the next flush updates these rows instead of duplicating them.
-      (Array.isArray(created) ? created : []).forEach((r, i) => {
-        if (r && r.Id && inserts[i]) POOL_IDS.set(String(inserts[i]["Site key"]), r.Id);
-      });
-    }
-    // We are the writer, so we know exactly when the cached copy went stale.
-    poolCacheInvalidate();
-    console.log(`pool: flushed ${updates.length} update(s), ${inserts.length} insert(s)`);
-  } catch (e) {
-    // Put the batch back so the next flush retries it rather than silently losing history.
-    for (const [key, job] of batch) if (!POOL_DIRTY.has(key)) POOL_DIRTY.set(key, job);
-    console.error("pool flush error:", e.message);
-    schedulePoolFlush(20000);
-  } finally {
-    POOL_FLUSHING = false;
-    if (POOL_DIRTY.size) schedulePoolFlush(5000);
-  }
-}
-
-// The clients screen polls every ten seconds and each poll was a fresh
-// 500-row round trip to NocoDB — 0.7 to 1.9 seconds of somebody else's HTTP
-// latency, for data this process wrote itself and knows hasn't changed.
-//
-// So: cache it, and drop the cache the moment our own flush writes. Staleness
-// is bounded by edits made directly in NocoDB's UI, which is why the TTL is
-// short rather than absent.
-const POOL_CACHE_MS = 30000;
-let POOL_CACHE = null; // { at: number, rows: any[] }
-
-function poolCacheInvalidate() { POOL_CACHE = null; }
-
-/** poolList(), but at most once every POOL_CACHE_MS. */
-async function poolListCached() {
-  if (POOL_CACHE && Date.now() - POOL_CACHE.at < POOL_CACHE_MS) return POOL_CACHE.rows;
-  const rows = await poolList();
-  POOL_CACHE = { at: Date.now(), rows };
-  return rows;
-}
-
-async function poolList() {
-  const d = await ncRetry("GET", null, "?limit=500&sort=-Id");
-  return (d.list || []).map((r) => ({
-    siteKey: r["Site key"], builds: r.Builds || 1,
-    draftId: r["Draft key"] || r["Draft id"], client: r.Client, betaSite: r["Beta site"], repo: r.Repo,
-    theme: r.Theme, status: r.Status, step: r.Step,
-    existingPages: r["Existing pages"], pagesPlanned: r["Pages planned"],
-    pagesBuilt: r["Pages built"], pagesPending: r["Pages pending"], coveragePct: r["Coverage pct"],
-    prUrl: r["Last PR"], receivedAt: r["Received at"], finishedAt: r["Finished at"],
-    jobLink: r["Job link"], error: r.Error,
-  }));
-}
-
-// One-time backfill on boot: whatever jobs.json still holds gets pushed into the pool, so
-// the history we already have isn't lost the next time this disk is wiped. It rides the same
-// coalesced flush, so 60 jobs cost one bulk write, not 60 round-trips.
-function backfillPool() {
-  if (!NOCODB_TOKEN) return;
-  const jobs = [...JOBS.values()]
-    .filter((j) => POOL_TYPES.has(j.type) && j.draftId)
-    .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
-  if (!jobs.length) return;
-  // Keyed by site so the newest run wins — the pool holds one row per client, and the
-  // Builds counter picks up each distinct run as it goes past.
-  for (const job of jobs) POOL_DIRTY.set(poolSiteKey(job), job);
-  console.log(`pool: backfilling ${jobs.length} job(s) → ${POOL_DIRTY.size} client(s)`);
-  schedulePoolFlush(1000);
-}
-setTimeout(backfillPool, 2000);
 
 // ---- credentials smoke test -----------------------------------------------------
 // Clones a repo, appends one line to .g99/smoke-test.md, pushes a branch and opens a PR.
@@ -10238,7 +10067,6 @@ function enqueueJob(payload) {
   JOBS.set(id, job);
   JOB_QUEUE.push(id); saveJobs();
   postStatus(job);   // "queued" — G99 records that the build was accepted
-  mirrorPool(job);   // and the pool gets the client row the moment the form arrives
   processJobQueue();
   return { job, dedupe: false };
 }
@@ -12753,7 +12581,7 @@ async function retryThemeActivationTail(draftId) {
   // Reset step 6 (theme_activation_watch) onward so the UI shows them re-running
   // rather than still marked "error"/"done" from the previous attempt.
   for (let i = 6; i < job.steps.length; i++) job.steps[i] = { key: JOB_STEP_KEYS[i], label: JOB_STEPS[i], status: "pending", detail: "" };
-  postStatus(job); mirrorPool(job); saveJobs();
+  postStatus(job); saveJobs();
   try {
     await runThemeActivationTail(job, job.themeSlug, job.answers || {});
   } catch (e) {
@@ -12763,7 +12591,7 @@ async function retryThemeActivationTail(draftId) {
     notify(`❌ Beta site *${job.businessName}* retry failed: ${e.message}`);
   } finally {
     job.finishedAt = new Date().toISOString(); saveJobs(); COST_SINK = null;
-    postStatus(job); mirrorPool(job);
+    postStatus(job);
     JOB_RUNNING = false;
     processJobQueue();   // let any queued build proceed now that this one is done
   }
@@ -13606,7 +13434,6 @@ async function runJob(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   postStatus(job);   // "running"
-  mirrorPool(job);
   const P = job.payload;
   // Any build that starts for a client clears a Paused alert TED may still show for it — a
   // resumed one, but also a fresh build that replaced a paused one (webhook re-sent, Run again).
@@ -14659,7 +14486,6 @@ async function runJob(job) {
     try { await HISTORY.onJobFinish(job, GEN); } catch (e) { /* logged inside */ }
     if (job._releaseShared) { job._releaseShared(); job._releaseShared = null; }
     postStatus(job);   // terminal: done | error | cancelled (+ siteUrl/prUrl/scores)
-    mirrorPool(job);   // flushed immediately — this is the row that must survive a redeploy
   }
 }
 
@@ -16804,7 +16630,6 @@ async function runEditJob(job) {
     try { job.reportUrl = writeEditReport(job); } catch (e) { console.warn("edit report write failed:", e.message); }
     saveJobs(); COST_SINK = null;
     postStatus(job);   // terminal: done | error | cancelled (+ siteUrl/prUrl/scores)
-    mirrorPool(job);   // flushed immediately — this is the row that must survive a redeploy
   }
 }
 // Snapshot restore: put the theme tree back exactly as it was at one commit and
@@ -32023,13 +31848,13 @@ const server = http.createServer(async (req, res) => {
     if (p === "/coverage.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "coverage.js")));
 
     // The durable client pool: every onboarding that reached this tool, with its page
-    // progress. Read from NocoDB (survives redeploys), then overlaid with any job still
-    // live in memory so an in-flight build shows its true current step, not the last
-    // coalesced write.
+    // progress: the stored runs (survive redeploys), overlaid with any job still live in
+    // memory so an in-flight build shows its true current step.
     if (p === "/api/pool") {
-      let rows = [];
-      let poolError = null;
-      try { rows = await poolListCached(); } catch (e) { poolError = e.message; }
+      // The NocoDB pool table is gone (its token died 2026-10-26): client rows come from live jobs
+      // plus the stored runs in the history database (regroupPoolByTedClient).
+      const rows = [];
+      const poolError = null;
       const bySite = new Map(rows.map((r) => [String(r.siteKey), r]));
       // In-memory jobs are newer than the last coalesced write, so they win — but only the
       // most recent job per site, since the row represents the client, not the run.
@@ -32224,7 +32049,7 @@ const server = http.createServer(async (req, res) => {
       const page = Math.min(pages, Math.max(1, Number(u.searchParams.get("page")) || 1));
       return json(res, 200, {
         rows: matches.slice((page - 1) * per, page * per),
-        totals, jobStats, viewCounts, poolError, storedIn: poolError ? "memory only" : "NocoDB",
+        totals, jobStats, viewCounts, poolError, storedIn: "the history database",
         page, per, pages, total: all.length, matched: matches.length,
       });
     }
