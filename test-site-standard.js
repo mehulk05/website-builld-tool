@@ -202,7 +202,7 @@ t("a section two pages repeat becomes one saved template, placed with the Templa
   assert.strictEqual(String(r.wp_post_id), JSON.parse(files.get("resources/pages/home/elementor.json")).elements[1].elements[0].settings.template_id);
 });
 
-t("the push hook: kit written to the repo's active kit, pages on Default with the title hidden, site title set", () => {
+t("the push hook: kit written to the repo's active kit, pages on Default with the title hidden, site title left for a person", () => {
   const site = fs.mkdtempSync(path.join(os.tmpdir(), "g99-std-site-"));
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "g99-std-repo-"));
   fs.mkdirSync(path.join(site, "assets"), { recursive: true });
@@ -222,7 +222,9 @@ t("the push hook: kit written to the repo's active kit, pages on Default with th
   assert.strictEqual(d.document_settings.hide_title, "yes");
   assert.ok(!/@import/.test(d.document_settings.custom_css));
   assert.ok(d.elements[0].elements[0].settings.__globals__.typography_typography.startsWith("globals/typography?id="));
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(repo, "resources", "site.json"), "utf8")).blogname, "Embodied Relationships Counseling Center");
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(repo, "resources", "site.json"), "utf8")).blogname, "embodiedrelationshipscenter");
+  // A deploy that renames the site is refused ("Access denied"), so a note says what to set instead.
+  assert.ok(r.notes.some((n) => /set it to "Embodied Relationships Counseling Center" in WordPress/.test(n)), r.notes.join(" | "));
   assert.ok(files.has("resources/templates/g99-404/resource.json") && files.has("resources/pages/blog/resource.json"));
   assert.ok(r.notes.some((n) => /Site Kit/.test(n)), r.notes.join(" | "));
   fs.rmSync(site, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true });
