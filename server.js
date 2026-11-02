@@ -29566,7 +29566,7 @@ const server = http.createServer(async (req, res) => {
     // TED's "Build missing service pages" calls /api/services-remaining with the same webhook secret it
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
     // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status.
-    const tedServiceCall = ["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/ship", "/api/ted/queue"].includes(p) && !!process.env.WEBHOOK_SECRET
+    const tedServiceCall = ["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue"].includes(p) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
     if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo" && !tedServiceCall
       && (req.headers["x-admin-key"] || "") !== ADMIN) {
@@ -33003,6 +33003,21 @@ const server = http.createServer(async (req, res) => {
       const SP = require("./lib/site-plan");
       const similar = taken ? null : built.filter((sl) => !BASE_SLUGS.has(sl)).find((sl) => SP.sameThing(slug.replace(/-/g, " "), sl.replace(/-/g, " "))) || null;
       return json(res, 200, { slug, valid: true, taken, similar });
+    }
+    // TED's "Under which menu item?": the beta site's own menu, read from its home page (webhook secret, like above).
+    // Only items that link to a page: the ship puts the new link after that item (lib/gitops/page-links.js).
+    if (p === "/api/ted/build-page/menu") {
+      const base = String(u.searchParams.get("client") || "").trim().replace(/\/+$/, "");
+      if (!/^https?:\/\/[^/\s]+$/i.test(base)) return json(res, 400, { error: "client (the beta site URL) is required" });
+      try {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+        const r = await fetch(base + "/?menu=" + Date.now(), { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
+        clearTimeout(t);
+        if (!r.ok) return json(res, 200, { items: [], error: `the beta site answered ${r.status}` });
+        return json(res, 200, { items: require("./lib/gitops/page-links").menuItemsOf(await r.text()) });
+      } catch (e) {
+        return json(res, 200, { items: [], error: `the beta site could not be read (${e.message})` });
+      }
     }
     // Where a build TED started stands: the job's steps and its outcome (webhook secret, like the call above).
     // TED's "Ship" on a built page: push it (and its menu item) to the beta site. Webhook secret, like the calls above.
