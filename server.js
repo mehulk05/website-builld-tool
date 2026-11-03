@@ -22,6 +22,8 @@ const HEAD_VERIFICATION = require("./lib/gitops/head-verification");
 const NEW_PAGE = require("./lib/ted/new-page");
 const ADD_ITEM = require("./lib/ted/add-item");
 const ATTACH = require("./lib/ted/attachments");
+const SEO_FIELDS = require("./lib/ted/seo-fields");
+const LIVE_COPY = require("./lib/ted/live-copy");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -7372,7 +7374,7 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
     // reply path keys off that. The subtask id is what makes the outcome
     // comment land back where the request was made.
     source: "ted-subtask", requestedBy: r.task.reporterName || "TED",
-    tedSubtaskId: String(taskId), liveUrl: r.site.liveUrl || "",
+    tedSubtaskId: String(taskId), liveUrl: r.site.liveUrl || "", existingSiteUrl: r.site.existingSiteUrl || "",
     // For the checklist run: the title the sender gave, who to tag when a
     // person is needed, and every URL in the request.
     tedTaskTitle: r.task.title || "", tedAssignee: r.task.assignedToName || "", tedLinks: r.links || [],
@@ -7471,7 +7473,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     kind: target.kind, themeSlug: target.themeSlug, themePath: target.themePath, muPath: target.muPath,
     prompt: instruction, forceApproval: false, source: "ted-subtask", requestedBy: task.reporterName || "TED",
     tedSubtaskId: String(taskId), tedCommentId: String(commentId), tedFollowupContext: context,
-    liveUrl: site.liveUrl || "", tedTaskTitle: "Follow-up revision", tedAssignee: task.assignedToName || "",
+    liveUrl: site.liveUrl || "", existingSiteUrl: site.existingSiteUrl || "", tedTaskTitle: "Follow-up revision", tedAssignee: task.assignedToName || "",
     tedLinks: request.links || [], refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
   });
   if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job);
@@ -16031,6 +16033,14 @@ async function runEditJob(job) {
     // site's own sections, before the planner sees the other items. Its files
     // then go through the same safety gate, commit, deploy and live check.
     if (gitops && tedItems && !P.reviewPath && tedItems.some((i) => i.kind === "new-page")) {
+      // "Migrate this page from our live site": its words are read first, from the
+      // client's own live site only (lib/ted/live-copy.js, user decision 3 Nov).
+      if (tedItems.some((i) => i.kind === "new-page" && i.newPage && i.newPage.fromUrl)) {
+        jobStep(job, 2, "running", "Reading the pages to copy from the live site…");
+        const read = await LIVE_COPY.prepareItems(tedItems, { liveSite: P.existingSiteUrl,
+          fetch: async (u) => { const r = await fetch(u, { redirect: "follow", signal: AbortSignal.timeout(20000) }); return { ok: r.ok, status: r.status, text: await r.text() }; } });
+        console.log(`edit job ${job.draftId}: ${read} live page(s) read to copy`);
+      }
       jobStep(job, 2, "running", "Building the new page from the site's own sections…");
       const np = await NEW_PAGE.applyTedItems(tmp, tedItems,
         (parts, o) => aiCall(parts, { ...o, aiModel: job.aiModel || TED_EDIT_MODEL, ownAgentFallback: true }),
@@ -16041,6 +16051,14 @@ async function runEditJob(job) {
     }
     // Declared before the new-section step below, which adds to gateDeclared.
     const gateOwners = new Map(), gateDeclared = new Map();
+    // An SEO title or meta description with the words given: written in code, the
+    // page's seo.json made when it has none (lib/ted/seo-fields.js, TED 94710).
+    if (gitops && tedItems && !P.reviewPath && tedItems.some((i) => i.kind === "seo" && i.action === "do")) {
+      const sf = SEO_FIELDS.applyTedItems(tmp, tedItems, (it) => itemPageDirs(it.files));
+      sf.swaps.forEach((s) => swaps.push(s));
+      sf.handled.forEach((n) => headHandled.add(n));
+      if (sf.swaps.length) ({ manifest, source } = scanTheme());
+    }
     // "Add Kate Brown to the team, with this bio": a copy of a card the page
     // already has, with the sender's words, made here in code (lib/ted/add-item.js).
     // Its new elements are declared to the commit gate, which refuses ids it was

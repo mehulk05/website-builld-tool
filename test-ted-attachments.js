@@ -76,6 +76,13 @@ console.log("\nwhere the request is");
     assert.deepStrictEqual(r.unreadable.map((x) => x.what), ["a Basecamp to-do"]);
     assert.match(r.text, /THE TOOL COULD NOT OPEN: a Basecamp to-do \(https:\/\/3\.basecamp\.com/);
   });
+  await t("a Loom video is left to the assigned developer, not asked about (user, 3 Nov)", async () => {
+    const r = await A.readDocuments({ links: ["https://www.loom.com/share/8a8604104eab490ea5a8c5e08c20c847", "https://3.basecamp.com/4023059/buckets/1/todos/2"], fetch: async () => { throw new Error("no fetch"); } });
+    assert.match(r.text, /LOOM VIDEOS ARE NOT DONE BY THE TOOL: https:\/\/www\.loom\.com\/share\/8a86/);
+    assert.match(r.text, /action "person", owner "engineer", title "Changes shown in the Loom video"/);
+    assert.match(r.text, /THE TOOL COULD NOT OPEN: a Basecamp to-do/, "Basecamp is still asked for");
+    assert.ok(!/COULD NOT OPEN:[^.]*loom/i.test(r.text), "Loom is not in the ask-to-paste list");
+  });
   await t("a huge document is cut with a note, so the request still fits", async () => {
     const r = await A.readDocuments({ files: [{ name: "big.txt", mime: "text/plain", buf: Buffer.from("x".repeat(A.MAX_CHARS_EACH + 5000)) }], fetch: async () => null });
     assert.match(r.text, /\[… 5000 more characters not shown\]/);

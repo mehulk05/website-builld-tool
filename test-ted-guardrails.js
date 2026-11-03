@@ -187,6 +187,10 @@ t("a menu label is not a claim about reviews or prices", () => {
   assert.match(G.flagReason({ kind: "text", quote: "Add '5-star reviews from 400 patients' to the hero" }), /reviews/);
   assert.match(G.flagReason({ kind: "menu", quote: "Change the menu phone number to (919) 555-0100" }), /phone number/, "other flags still apply to menus");
 });
+t("a style or setting on the testimonials is not a claim either (TED 94709)", () => {
+  assert.strictEqual(G.flagReason({ kind: "style", quote: "Homepage: the Client Testimonials carousel should not move by itself. Turn off autoplay." }), null);
+  assert.match(G.flagReason({ kind: "text", quote: 'Testimonials: change the quote to "Best med spa in Raleigh, 5 stars"' }), /reviews|awards/, "new words about reviews are still flagged");
+});
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

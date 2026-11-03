@@ -93,5 +93,44 @@ t("an SEO item is not judged by what the page shows", () => {
   assert.strictEqual(V.verifyItem({ kind: "seo", literal: "Bright Eyes Medspa" }, snap, snap).status, "unsure");
 });
 
+// TED 94710 (Beauty Co combined test, 3 Nov): "About Us: set the SEO title to …"
+// ended as "could not work out which part of the page to change" - the page had
+// no seo.json yet. Now written in code, the file made when it is missing.
+console.log("\nSEO title on a page with no SEO file yet (TED 94710)");
+const SF = require("./lib/ted/seo-fields");
+t("the field is read from the request; alt text is left for the pictures", () => {
+  assert.strictEqual(SF.fieldOf({ title: "Set About Us page SEO title" }), "rank_math_title");
+  assert.strictEqual(SF.fieldOf({ quote: "Homepage: set the meta description to …" }), "rank_math_description");
+  assert.strictEqual(SF.fieldOf({ quote: "set the alt text of the Our Philosophy photo" }), null);
+});
+t("a missing seo.json is created with the title, in the shape a build writes", () => {
+  const dir = site();
+  fs.mkdirSync(path.join(dir, "resources/pages/about-us"), { recursive: true });
+  const item = { kind: "seo", action: "do", title: "Set About Us page SEO title", literal: "About Beauty Co | Med Spa in Raleigh, NC" };
+  const r = SF.applyTedItems(dir, [item], () => ["resources/pages/about-us"]);
+  assert.ok(r.handled.has(1));
+  assert.deepStrictEqual(read(dir, "resources/pages/about-us/seo.json"), { schema_version: 1, provider: "rank_math", fields: { rank_math_title: "About Beauty Co | Med Spa in Raleigh, NC" } });
+  assert.strictEqual(r.swaps[0].files[0].rel, "resources/pages/about-us/seo.json" + G.SEP + "seo");
+});
+t("an existing seo.json keeps its other fields", () => {
+  const dir = site();
+  SF.applyTedItems(dir, [{ kind: "seo", action: "do", title: "Homepage meta description", quote: "set the meta description", literal: "Raleigh med spa." }], () => ["resources/pages/home"]);
+  const f = read(dir, "resources/pages/home/seo.json").fields;
+  assert.strictEqual(f.rank_math_description, "Raleigh med spa.");
+  assert.strictEqual(f.rank_math_robots, "index,follow");
+  assert.strictEqual(f.rank_math_focus_keyword, "med spa");
+});
+t("words already there are 'already in place'; an over-long title is flagged", () => {
+  const dir = site();
+  const again = { kind: "seo", action: "do", title: "SEO title", literal: "Same" };
+  SF.applyTedItems(dir, [again], () => ["resources/pages/home"]);
+  const it2 = { kind: "seo", action: "do", title: "SEO title", literal: "Same" };
+  SF.applyTedItems(dir, [it2], () => ["resources/pages/home"]);
+  assert.strictEqual(it2.result.status, "already");
+  const long = { kind: "seo", action: "do", title: "SEO title", literal: "x".repeat(90) };
+  SF.applyTedItems(dir, [long], () => ["resources/pages/home"]);
+  assert.match(long.flag, /90 characters; Google shows about 70/);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
