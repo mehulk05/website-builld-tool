@@ -6458,6 +6458,8 @@ async function tedSiteFields(clientName, hubspotId) {
       // starts storing full URLs instead.
       githubRepo: parseRepoSlug(info.githubRepo) || String(info.githubRepo).trim(),
       betaSiteUrl: String(info.betaSiteUrl || "").trim(),
+      // The client's current public site (TED "Live Site"): pages are copied from it only.
+      liveSiteUrl: String(info.liveSiteUrl || "").trim(),
     };
   } catch (e) { return null; }
 }
@@ -6548,13 +6550,14 @@ async function withTedFields(site, hubspotId) {
   if (!ted) return site;
   const sameRepo = ted.githubRepo === site.githubRepo;
   const sameUrl = !ted.betaSiteUrl || ted.betaSiteUrl === site.liveUrl;
-  if (sameRepo && sameUrl) return site;                       // nothing to prefer
+  // TED's Live Site, when the site list has none (pages are copied from it, TED 94999).
+  if (sameRepo && sameUrl) return { ...site, existingSiteUrl: site.existingSiteUrl || ted.liveSiteUrl || "" };
   if (!(await tedRepoUsable(ted.githubRepo))) {
     console.warn(`ted: ignoring ${site.businessName} -> ${ted.githubRepo} (repository does not resolve) — keeping ${site.githubRepo || "no repo"} from ${site.resolvedFrom || "the site list"}`);
     return site;
   }
   console.log(`ted: ${site.businessName} resolved from TED client ${ted.clientId} (${ted.githubRepo}${ted.betaSiteUrl ? ", " + ted.betaSiteUrl : ""})`);
-  return { ...site, githubRepo: ted.githubRepo, liveUrl: ted.betaSiteUrl || site.liveUrl, tedClientId: ted.clientId, resolvedFrom: "ted" };
+  return { ...site, githubRepo: ted.githubRepo, liveUrl: ted.betaSiteUrl || site.liveUrl, existingSiteUrl: ted.liveSiteUrl || site.existingSiteUrl || "", tedClientId: ted.clientId, resolvedFrom: "ted" };
 }
 
 // One site for a TED client name, TED first and NocoDB behind it. The NocoDB
@@ -6582,7 +6585,7 @@ async function resolveClientSite(clientName, hubspotId) {
     console.log(`ted: ${clientName} is not in the site list — resolved entirely from TED client ${ted.clientId} (${ted.githubRepo})`);
     return {
       siteId: `ted-${ted.clientId}`, rowId: null, businessName: clientName,
-      liveUrl: ted.betaSiteUrl, existingSiteUrl: "", repoUrl: `https://github.com/${ted.githubRepo}`,
+      liveUrl: ted.betaSiteUrl, existingSiteUrl: ted.liveSiteUrl || "", repoUrl: `https://github.com/${ted.githubRepo}`,
       githubRepo: ted.githubRepo, tedClientId: ted.clientId, resolvedFrom: "ted",
     };
   }
