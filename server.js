@@ -22,6 +22,7 @@ const HEAD_VERIFICATION = require("./lib/gitops/head-verification");
 const NEW_PAGE = require("./lib/ted/new-page");
 const ADD_ITEM = require("./lib/ted/add-item");
 const ATTACH = require("./lib/ted/attachments");
+const SEO_FIELDS = require("./lib/ted/seo-fields");
 // TED requests: read properly, understood first, done item by item, reported per item.
 const TED_INTAKE = require("./lib/ted/intake");
 const TED_INV = require("./lib/ted/inventory");
@@ -16041,6 +16042,14 @@ async function runEditJob(job) {
     }
     // Declared before the new-section step below, which adds to gateDeclared.
     const gateOwners = new Map(), gateDeclared = new Map();
+    // An SEO title or meta description with the words given: written in code, the
+    // page's seo.json made when it has none (lib/ted/seo-fields.js, TED 94710).
+    if (gitops && tedItems && !P.reviewPath && tedItems.some((i) => i.kind === "seo" && i.action === "do")) {
+      const sf = SEO_FIELDS.applyTedItems(tmp, tedItems, (it) => itemPageDirs(it.files));
+      sf.swaps.forEach((s) => swaps.push(s));
+      sf.handled.forEach((n) => headHandled.add(n));
+      if (sf.swaps.length) ({ manifest, source } = scanTheme());
+    }
     // "Add Kate Brown to the team, with this bio": a copy of a card the page
     // already has, with the sender's words, made here in code (lib/ted/add-item.js).
     // Its new elements are declared to the commit gate, which refuses ids it was
