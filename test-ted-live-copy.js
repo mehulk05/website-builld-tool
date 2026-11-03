@@ -81,6 +81,14 @@ console.log("\nreading a live page");
     await LC.prepareItems([b], { liveSite: "https://agerejuvenation.com", fetch: async () => ({ ok: false, status: 404, text: "" }) });
     assert.match(b.reason, /HTTP 404/);
   });
+  await t("a Live Site saved without https:// is still the client's site", async () => {
+    assert.strictEqual(LC.hostOf("btyco.com"), "btyco.com");
+    assert.strictEqual(LC.hostOf("https://www.btyco.com/"), "btyco.com");
+    assert.strictEqual(LC.hostOf(""), "");
+    const it = item("https://btyco.com/services/skintyte-bbl-in-raleigh-nc/");
+    await LC.prepareItems([it], { liveSite: "btyco.com", fetch: fetchOk });
+    assert.strictEqual(it.action, "do");
+  });
   await t("a copied page makes no plan cards: its headings are not plans", () => {
     assert.deepStrictEqual(NP.planNames({ title: "BPC-157", keyTerms: ["What Is BPC-157?", "Benefits"], copiedFrom: "https://a.test/x/" }), []);
     assert.deepStrictEqual(NP.planNames({ title: "Membership", keyTerms: ["Basic", "Pro"] }), ["Basic", "Pro"], "a plans page is unchanged");
