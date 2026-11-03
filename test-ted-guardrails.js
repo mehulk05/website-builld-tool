@@ -93,6 +93,18 @@ t("a redirect or noindex", () => {
   const r = G.checkChange({ diff: fileDiff("p.json", [], ['"html":"<meta http-equiv=\\"refresh\\" content=\\"0;url=https://x.test\\">"', '"robots":"noindex"']), siteHosts: SITE });
   assert.ok(r.problems.some((p) => /redirect/.test(p)) && r.problems.some((p) => /hides pages from search engines/.test(p)), r.problems.join("; "));
 });
+// TED 94700 (Beauty Co retest, 3 Nov): a copied team card brought its button's
+// link, and every Elementor link has "nofollow": "" - stopped as hiding pages.
+t("a link's own nofollow setting is not a page hidden from search", () => {
+  const card = ['"link": {', '    "url": "{{SITE_URL}}/contact-us/",', '    "is_external": "",', '    "nofollow": "",', '    "custom_attributes": ""', "},",
+    '"editor": "<a href=\\"/contact-us/\\" rel=\\"nofollow\\">Book</a>"'];
+  const r = G.checkChange({ diff: fileDiff("resources/pages/about-us/elementor.json", [], card), siteHosts: SITE });
+  assert.ok(!r.problems.some((p) => /hides pages/.test(p)), r.problems.join("; "));
+  const robots = G.checkChange({ diff: fileDiff("resources/pages/about-us/seo.json", [], ['"rank_math_robots": "noindex,nofollow"']), siteHosts: SITE });
+  assert.ok(robots.problems.some((p) => /hides pages/.test(p)), "a robots noindex is still stopped");
+  const meta = G.checkChange({ diff: fileDiff("p.json", [], ['"html":"<meta name=\\"robots\\" content=\\"nofollow\\">"']), siteHosts: SITE });
+  assert.ok(meta.problems.some((p) => /hides pages/.test(p)), "a robots nofollow tag is still stopped");
+});
 t("a link to another website: unless the request names it, or it is the site's own", () => {
   const plus = ['"url":"https://evil.example.com/x"', '"url":"https://calendly.com/glow"', '"url":"https://btyco.gogroth.com/about/"', '"url":"{{SITE_URL}}/contact/"', '"image":{"url":"https://cdn.other.com/a.jpg"}'];
   const r = G.checkChange({ diff: fileDiff("p.json", ['"url":"https://btyco.gogroth.com/old/"'], plus), request: "link Book Now to https://calendly.com/glow", siteHosts: SITE });
