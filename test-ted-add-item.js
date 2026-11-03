@@ -103,6 +103,21 @@ console.log("\nadding a card with the sender's words");
     assert.ok(all({ elements: [car.elements[2]] }).some((e) => e.widgetType === "image"), "with its photo slot");
     assert.strictEqual(all(doc).find((e) => e.id === "kain").settings.title, "Kai Ramirez");
   });
+  // TED 94698 (Beauty Co retest, 3 Nov): no slide id in the outline, so the model
+  // answered "none". Now the words' ids are enough.
+  await t("no card id: the card is found from the word fields named", () => {
+    const doc = carouselPage();
+    ADD.applyAnswer(doc, { ...jordan, after: "kain" });
+    const car = all(doc).find((e) => e.id === "car");
+    assert.strictEqual(car.elements.length, 3);
+    assert.strictEqual(car.settings.carousel_items.length, 3);
+    assert.deepStrictEqual(all({ elements: [car.elements[2]] }).map((e) => e.settings.title).filter(Boolean), ["Jordan Lee", "Aesthetic Nurse Injector"]);
+  });
+  await t("the model is told a missing card id is no reason to give up", () => {
+    const p = ADD.prompt({ title: "Add Jordan Lee", quote: "", instruction: "" }, "", "");
+    assert.match(p, /leave "copy" out/);
+    assert.match(p, /A missing card id is never a reason for "none"/);
+  });
   await t("a bio the sender did not give is left empty, not Kai's", () => {
     const doc = teamPage();
     ADD.applyAnswer(doc, { copy: "cb", after: "cb", words: [{ id: "cbn", key: "title", text: "Jordan Lee" }, { id: "cbt", key: "editor", text: "<p>Aesthetic Nurse Injector</p>" }, { id: "cbb", key: "editor", text: "" }], keep: [{ id: "cbk", key: "text" }] });

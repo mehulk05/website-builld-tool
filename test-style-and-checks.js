@@ -463,6 +463,13 @@ t("a text size is still checked as a size", () => {
   assert.strictEqual(r.status, "not_done");
   assert.match(r.note, /16px on desktop, not 18px/);
 });
+t("a margin change is said in sides and pixels, not 'margin set → set' (TED 94697)", () => {
+  const m = (top) => ({ unit: "px", top: String(top), right: "0", bottom: "0", left: "0", isLinked: false });
+  const html = R.outcomeComment({ items: [{ n: 1, title: "Add 30px more space above 'Our Gallery' heading", kind: "style", action: "do", pages: ["/"], result: { status: "done", how: "diff" },
+    styled: [{ id: "g1", key: "_margin", from: m(40), to: m(70), text: "Our Gallery" }] }] }, { jobId: "edit-9" });
+  assert.match(html, /margin top 40px → top 70px: &quot;Our Gallery&quot;/);
+  assert.ok(!/set → set/.test(html));
+});
 t("the view tells the editor where these settings are", () => {
   assert.match(G.readVirtual(site(), SREL), /flex_direction \(row = side by side, column =/);
 });
