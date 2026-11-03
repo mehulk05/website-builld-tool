@@ -470,6 +470,13 @@ t("a margin change is said in sides and pixels, not 'margin set → set' (TED 94
   assert.match(html, /margin top 40px → top 70px: &quot;Our Gallery&quot;/);
   assert.ok(!/set → set/.test(html));
 });
+t("a switch is said as on or off, never left blank (TED 94709)", () => {
+  const html = R.outcomeComment({ items: [{ n: 1, title: "Stop the testimonials carousel from auto-scrolling", kind: "style", action: "do", pages: ["/"], result: { status: "done", how: "diff" },
+    styled: [{ id: "c1", key: "autoplay", from: null, to: "" }, { id: "c1", key: "arrows", from: null, to: "yes" }] }] }, { jobId: "edit-10" });
+  assert.match(html, /autoplay set to off/);
+  assert.match(html, /arrows set to on/);
+  assert.ok(!/set to \(/.test(html));
+});
 t("the view tells the editor where these settings are", () => {
   assert.match(G.readVirtual(site(), SREL), /flex_direction \(row = side by side, column =/);
 });
