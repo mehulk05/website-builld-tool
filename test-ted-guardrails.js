@@ -105,6 +105,17 @@ t("a link's own nofollow setting is not a page hidden from search", () => {
   const meta = G.checkChange({ diff: fileDiff("p.json", [], ['"html":"<meta name=\\"robots\\" content=\\"nofollow\\">"']), siteHosts: SITE });
   assert.ok(meta.problems.some((p) => /hides pages/.test(p)), "a robots nofollow tag is still stopped");
 });
+// TED 94701 (3 Nov): still stopped after that fix - a word in the copied card.
+// An Elementor file cannot hide a page except through a robots <meta> tag.
+t("an Elementor page file is stopped only for a robots meta tag, and the stop names the line", () => {
+  const words = ['"editor": "<p>Kai writes about noindex and nofollow for our blog robots page</p>"', '"_css_classes": "no-index-card"'];
+  const r = G.checkChange({ diff: fileDiff("resources/pages/about-us/elementor.json", [], words), siteHosts: SITE });
+  assert.ok(!r.problems.some((p) => /hides pages/.test(p)), r.problems.join("; "));
+  const tag = G.checkChange({ diff: fileDiff("resources/pages/about-us/elementor.json", [], ['"html": "<meta name=\\"robots\\" content=\\"noindex\\">"']), siteHosts: SITE });
+  const p = tag.problems.find((x) => /hides pages/.test(x));
+  assert.ok(p, "a robots meta tag in an HTML widget is still stopped");
+  assert.match(p, /about-us\/elementor\.json: "html": "<meta name="robots" content="noindex">/);
+});
 t("a link to another website: unless the request names it, or it is the site's own", () => {
   const plus = ['"url":"https://evil.example.com/x"', '"url":"https://calendly.com/glow"', '"url":"https://btyco.gogroth.com/about/"', '"url":"{{SITE_URL}}/contact/"', '"image":{"url":"https://cdn.other.com/a.jpg"}'];
   const r = G.checkChange({ diff: fileDiff("p.json", ['"url":"https://btyco.gogroth.com/old/"'], plus), request: "link Book Now to https://calendly.com/glow", siteHosts: SITE });
