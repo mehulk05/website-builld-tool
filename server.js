@@ -10609,12 +10609,14 @@ function designAgent() {
     onReport: async (job, outcome) => {
       const P = job.payload || {};
       if (outcome.status === "preview") {
-        const failed = outcome.pages.filter((x) => !x.ok && !x.unchanged).length;
+        const failed = outcome.pages.filter((x) => !x.ok && !x.unchanged && !x.needsApproval).length;
+        const asks = outcome.pages.filter((x) => x.needsApproval).length;
         const done = outcome.pages.filter((x) => x.ok).length;
         const built = job.type === "build-pages";
         await remind({ clientKey: P.clientKey, kind: "restyle_ready", ref: job.draftId,
           title: built ? "New pages are ready to preview" : "New design is ready to preview",
           message: `${done} page${done === 1 ? "" : "s"} ${built ? "built" : "restyled"}`
+            + (asks ? `, ${asks} with changed words waiting for a choice of design` : "")
             + (failed ? `, ${failed} kept on the old design` : "") + ". Check it, then ship.",
           link: outcome.previewUrl, meta: { jobId: job.draftId, version: outcome.version } });
         if (built && P.autoShip && done > 0) {
@@ -10661,7 +10663,9 @@ async function tedDesignCallback(ted, job, outcome) {
     const steps = (job.steps || []).map((s) => ({ label: s.label, status: s.status, detail: s.detail || "" }));
     await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: outcome.status, jobId: job.draftId, previewUrl: preview,
-        pages: outcome.pages, brandGuide: outcome.brandGuide || null, steps, message: outcome.message || "" }) });
+        // A page waiting for a choice links both designs; TED opens them from its own site.
+        pages: (outcome.pages || []).map((x) => (x.needsApproval
+          ? { ...x, oldUrl: G99_TOOL_PUBLIC_URL + x.oldUrl, newUrl: G99_TOOL_PUBLIC_URL + x.newUrl } : x)), brandGuide: outcome.brandGuide || null, steps, message: outcome.message || "" }) });
   } catch (e) { console.warn(`design-agent: TED callback for ${job.draftId} failed:`, e.message); }
 }
 
@@ -10762,7 +10766,13 @@ async function finishPageShip(ship) {
   saveJobs();
 }
 
-function queueRestyleShip(src, { slugs, overwriteRevised = false } = {}) {
+/** The pages a restyle ships: every page that passed, and each one waiting for a choice whose new design was picked. */
+function shippedPagesOf(restyle, useNew) {
+  const pick = new Set((useNew || []).map(String));
+  return ((restyle && restyle.pages) || []).filter((x) => x.ok || (x.needsApproval && pick.has(x.slug)));
+}
+
+function queueRestyleShip(src, { slugs, overwriteRevised = false, useNew } = {}) {
   const inFlight = [...JOBS.values()].find((j) => j.type === "restyle-ship" && j.payload
     && j.payload.restyleJobId === src.draftId && (j.status === "queued" || j.status === "running"));
   if (inFlight) return inFlight;
@@ -10783,7 +10793,8 @@ function queueRestyleShip(src, { slugs, overwriteRevised = false } = {}) {
   }
   const job = { type: "restyle-ship", draftId: `restyle-ship-${Date.now()}`, businessName: src.businessName,
     status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
-    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted, menuAdd, slugs: Array.isArray(slugs) && slugs.length ? slugs.map(String) : undefined, overwriteRevised: overwriteRevised || undefined },
+    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted, menuAdd, slugs: Array.isArray(slugs) && slugs.length ? slugs.map(String) : undefined, overwriteRevised: overwriteRevised || undefined,
+      useNew: Array.isArray(useNew) && useNew.length ? useNew.map(String) : undefined },
     error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
   // The restyle's own page shows this ship (shipOf), so "done" there never reads as "live".
   src.shipJobId = job.draftId;
@@ -11225,13 +11236,14 @@ async function runRestyleShip(job) {
       : JOBS.get(P.restyleJobId) || await HISTORY_DB.readJobRun(P.restyleJobId);
     if (!src || !src.restyle) throw new Error(`restyle ${P.restyleJobId} has no preview to ship`);
     job._shipSrc = { key: src.payload.clientKey, designJobId: src.restyle.designJobId || null,
-      slugs: src.restyle.pages.filter((x) => x.ok && !x.unchanged && !x.brandGuide).map((x) => x.slug) };
+      slugs: shippedPagesOf(src.restyle, P.useNew).filter((x) => !x.unchanged && !x.brandGuide).map((x) => x.slug) };
     const key = src.payload.clientKey;
     const siteDir = path.join(GEN, "exports", job.draftId, "site");
     fs.mkdirSync(siteDir, { recursive: true });
     const pages = [];
-    for (const pg of src.restyle.pages.filter((x) => x.ok && (!P.slugs || P.slugs.includes(x.slug)))) {
-      let html = await HISTORY_DB.readPage(key, src.restyle.version, pg.slug);
+    for (const pg of shippedPagesOf(src.restyle, P.useNew).filter((x) => !P.slugs || P.slugs.includes(x.slug))) {
+      // A page whose new design was picked over its changed words is in the restyle's candidate version.
+      let html = await HISTORY_DB.readPage(key, pg.needsApproval ? src.restyle.candidateVersion : src.restyle.version, pg.slug);
       if (!html) continue;
       const file = pg.slug === "home" ? "index.html" : `${pg.slug}.html`;
       // An exact copy of the client's approved design keeps its own scripts (quiz, tabs) on WordPress:
@@ -11361,6 +11373,18 @@ async function runRestyleShip(job) {
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Preview-vs-live check failed: ${String(e.message || e).slice(0, 200)}`]; }
     job.status = "done";
     if (P.restyleJobId) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
+    // A page shipped in the design a person picked over its changed words: store it as the site's latest
+    // copy (the restyle's version kept the old one), so the next restyle reads what is really there.
+    const picked = pages.filter((x) => (src.restyle.pages.find((y) => y.slug === x.slug) || {}).needsApproval);
+    if (picked.length) {
+      try {
+        const gen = await HISTORY_DB.startGeneration({ clientId: await HISTORY_DB.clientIdOf(key), engine: "restyle-choice", jobDraftId: job.draftId });
+        if (gen) {
+          for (const x of picked) await HISTORY_DB.savePage(gen.id, x.slug, fs.readFileSync(path.join(siteDir, x.file), "utf8"));
+          await HISTORY_DB.finishGeneration(gen.id, { status: "done", brand: { engine: "restyle-choice" } });
+        }
+      } catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `The chosen pages were not stored in history: ${String(e.message || e).slice(0, 200)}`]; }
+    }
   } catch (e) {
     job.status = "error"; job.error = String(e.message || e);
     jobStep(job, STEP, "error", job.error);
@@ -31345,7 +31369,8 @@ const server = http.createServer(async (req, res) => {
       const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
       if (!src || !["restyle", "build-pages"].includes(src.type) || !src.restyle) return json(res, 404, { error: "no finished restyle or page build with that id" });
       // `pages`: ship only these of the restyle's pages (e.g. one page to check a fix); default every page.
-      const job = queueRestyleShip(src, { slugs: body.pages, overwriteRevised: body.overwriteRevised === true });
+      // `useNew`: pages whose words changed in the rebuild, shipped in the new design anyway (a person chose it).
+      const job = queueRestyleShip(src, { slugs: body.pages, overwriteRevised: body.overwriteRevised === true, useNew: body.useNew });
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
     }
     // @TED Design Agent, Approve: TED says "request N is approved". Like ted-design below, the
@@ -31365,7 +31390,9 @@ const server = http.createServer(async (req, res) => {
         if (!src || !["restyle", "build-pages"].includes(src.type) || !src.restyle) return json(res, 404, { error: `request ${requestId} has no finished restyle to ship` });
         const ted = src.payload && src.payload.ted;
         if (!ted || Number(ted.requestId) !== requestId) return json(res, 409, { error: `restyle ${src.draftId} does not belong to request ${requestId}` });
-        const job = queueRestyleShip(src);
+        // TED records the person's choice for each page whose words changed: "new" ships its rebuild.
+        const choices = work.textChoices || {};
+        const job = queueRestyleShip(src, { useNew: Object.keys(choices).filter((s) => choices[s] === "new") });
         return json(res, 202, { ok: true, jobId: job.draftId });
       } catch (e) {
         console.warn(`ted-ship webhook: request ${requestId}: ${e.message}`);

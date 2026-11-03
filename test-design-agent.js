@@ -7,7 +7,7 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
-const { createDesignAgent, wordsOf, textDifference, liveAsMarkdown, PER_CALL } = require("./lib/design-agent");
+const { createDesignAgent, wordsOf, textDifference, wordDiff, liveAsMarkdown, PER_CALL } = require("./lib/design-agent");
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => {
@@ -27,13 +27,23 @@ const STORED = [
 const restyled = (html) => html.replace(/#6b4f3a/g, "#c0392b").replace("<main>", '<main class="red">');
 
 function fakeDb() {
-  const saved = { pages: {}, designs: [], generation: null };
+  // `pages`: the restyle's own version; `byEngine`: every version stored, by engine (restyle-candidate).
+  const saved = { pages: {}, designs: [], generation: null, byEngine: {} };
+  let n = 0, engineOf = {};
   return {
     saved,
     latestPages: async () => STORED.map((p) => ({ ...p })),
     clientIdOf: async () => 5,
-    startGeneration: async () => (saved.generation = { id: 77, version: 28 }),
-    savePage: async (gen, slug, html) => { saved.pages[slug] = html; },
+    startGeneration: async ({ engine }) => {
+      const g = { id: 77 + n, version: 28 + n }; n++;
+      engineOf[g.id] = engine; saved.byEngine[engine] = { version: g.version, pages: {} };
+      if (engine !== "restyle-candidate") saved.generation = g;
+      return g;
+    },
+    savePage: async (gen, slug, html) => {
+      saved.byEngine[engineOf[gen]].pages[slug] = html;
+      if (engineOf[gen] !== "restyle-candidate") saved.pages[slug] = html;
+    },
     finishGeneration: async () => {},
     saveDesign: async (d) => { saved.designs.push(d); return 1; },
     latestDesign: async () => null,
@@ -106,6 +116,13 @@ function mockupDir() {
     const d = textDifference("<p>Our team cares.</p>", "<p>Our team really cares.</p>");
     assert.ok(/after word 2/.test(d) && /really/.test(d), d);
   });
+  await t("punctuation added around a word is not a text change (Drip Docx: 18 → 18+, quotes on a review)", () => {
+    assert.strictEqual(textDifference("<p>18 YEARS IN MEDICINE</p>", "<p>18+ YEARS IN MEDICINE</p>"), "");
+    assert.strictEqual(textDifference("<p>In their words Lorem ipsum dolor sit amet, consectetur. Sed do</p>",
+      "<p>In their words \"Lorem ipsum dolor sit amet, consectetur.\" \"Sed do</p>"), "");
+    assert.ok(/really/.test(textDifference("<p>18 years</p>", "<p>18 really years</p>")), "an added word is still caught");
+    assert.ok(textDifference("<p>18 years</p>", "<p>20 years</p>"), "a changed number is still caught");
+  });
   await t("a dropped sentence is caught", () => {
     assert.ok(textDifference("<p>One. Two.</p>", "<p>One.</p>"));
   });
@@ -141,16 +158,32 @@ function mockupDir() {
     assert.ok(retry, "a retry call was made");
     assert.ok(job.restyle.pages.every((p) => p.ok), JSON.stringify(job.restyle.pages));
   });
-  await t("a page that changes its text twice keeps its old design and is named", async () => {
+  await t("a page that changes its text twice waits for a choice: both designs kept, the change shown", async () => {
     const db = fakeDb(), claude = fakeClaude({ breakText: ["about"], breakTwice: ["about"] });
     const a = agent(db, claude, []);
     const job = a.newRestyleJob({ clientKey: "k", mockupDir: mockupDir() });
     await a.runRestyleJob(job);
     assert.strictEqual(job.status, "done");
     const about = job.restyle.pages.find((p) => p.slug === "about");
-    assert.strictEqual(about.ok, false);
+    assert.strictEqual(about.ok, false, "not shipped until someone picks the new design");
+    assert.strictEqual(about.needsApproval, true);
     assert.ok(/really/.test(about.reason));
-    assert.ok(!/#c0392b/.test(db.saved.pages.about), "about stays on the old design in the preview");
+    assert.ok(!/#c0392b/.test(db.saved.pages.about), "the preview (and the site's latest copy) keeps the old about page");
+    const cand = db.saved.byEngine["restyle-candidate"];
+    assert.ok(cand && /#c0392b/.test(cand.pages.about), "the rebuild is stored, not thrown away");
+    assert.strictEqual(job.restyle.candidateVersion, cand.version);
+    assert.ok(cand.version < job.restyle.version, "the candidate is older, so the site's latest pages stay the real ones");
+    assert.strictEqual(about.oldUrl, `/preview/k/v${job.restyle.version}/about/`);
+    assert.strictEqual(about.newUrl, `/preview/k/v${cand.version}/about/`);
+    assert.ok(about.diff.some((d) => d.op === "+" && /really/.test(d.text)), JSON.stringify(about.diff));
+    assert.ok(job.restyle.pages.find((p) => p.slug === "home").ok, "the other pages pass as before");
+  });
+  await t("word diff: added and removed words, context cut short, punctuation ignored", () => {
+    const d = wordDiff("<p>Our team of nurses cares for you every single day and night. Book a visit today with Dr Smith.</p>",
+      "<p>Our team of nurses really cares for you every single day and night. Book a visit now with Dr Smith.</p>", 3);
+    assert.deepStrictEqual(d.filter((x) => x.op !== "=").map((x) => x.op + x.text), ["+really", "-today", "+now"]);
+    assert.ok(d.some((x) => x.op === "=" && x.text.includes("…")), "a long unchanged run is shortened");
+    assert.deepStrictEqual(wordDiff("<p>18 YEARS</p>", "<p>18+ YEARS</p>").filter((x) => x.op !== "="), []);
   });
   await t("no mockup and no words is refused before any Claude call", async () => {
     const db = fakeDb(), claude = fakeClaude();
