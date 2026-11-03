@@ -7359,6 +7359,13 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
     && String(j.payload.tedSubtaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
   if (running) return { dedupe: true, jobId: running.draftId, businessName: r.site.businessName };
+  // The client's Live Site, by the sub-task's own TED client id when the site
+  // lookup (by name) brought none - "live website is not set in TED" twice while
+  // TED had it (TED 94999, 95003, Beauty Co, 3 Nov).
+  if (!r.site.existingSiteUrl && r.task.clientId) {
+    try { const info = await tedGetClientInfo(r.task.clientId); r.site.existingSiteUrl = String((info && info.liveSiteUrl) || "").trim(); }
+    catch (e) { console.warn(`ted ${taskId}: live site not read for client ${r.task.clientId} — ${e.message}`); }
+  }
   const target = await resolveEditTarget(r.site);
   if (dryRun) {
     return { dryRun: true, taskId, parentId: r.task.parentId, businessName: r.site.businessName,
@@ -16042,7 +16049,7 @@ async function runEditJob(job) {
         jobStep(job, 2, "running", "Reading the pages to copy from the live site…");
         const read = await LIVE_COPY.prepareItems(tedItems, { liveSite: P.existingSiteUrl,
           fetch: async (u) => { const r = await fetch(u, { redirect: "follow", signal: AbortSignal.timeout(20000) }); return { ok: r.ok, status: r.status, text: await r.text() }; } });
-        console.log(`edit job ${job.draftId}: ${read} live page(s) read to copy`);
+        console.log(`edit job ${job.draftId}: ${read} live page(s) read to copy from ${P.existingSiteUrl || "(no Live Site)"}`);
       }
       jobStep(job, 2, "running", "Building the new page from the site's own sections…");
       const np = await NEW_PAGE.applyTedItems(tmp, tedItems,
