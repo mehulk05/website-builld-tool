@@ -1,0 +1,142 @@
+[
+  {
+    "id": "faq-answer-update",
+    "type": "B3 FAQ answer, pointed by its question",
+    "title": "Membership FAQ",
+    "request": "https://btyco.gogroth.com/membership/\n\nFrequently asked questions\n\nUnder \"Do I get priority booking as a member?\" update the answer to\n\nMembers receive priority pricing on services, products and discounts. We book on a first-come, first-served basis for every patient, so we recommend scheduling your next visit before you leave the clinic.",
+    "expect": [
+      {
+        "file": "resources/pages/membership/elementor.json",
+        "block": "Members receive priority pricing on services, products and discounts. We book on a first-come, first-served basis for every patient, so we recommend scheduling your next visit before you leave the clinic.",
+        "lacks": [
+          "we do not prioritize booking or hold appointments"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/membership/elementor.json"
+    ]
+  },
+  {
+    "id": "faq-phrase-in-answer",
+    "type": "A4 phrase inside one FAQ answer",
+    "title": "Membership FAQ",
+    "request": "https://btyco.gogroth.com/membership/\n\nUnder “What can I use my membership money on?”, replace “monthly draft” with “monthly deposit.”",
+    "expect": [
+      {
+        "file": "resources/pages/membership/elementor.json",
+        "has": [
+          "Your $200 monthly deposit is designated towards your Beauty Collective Facial",
+          "Gift cards of any kind cannot be used on your monthly membership draft"
+        ],
+        "lacks": [
+          "Your $200 monthly draft"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/membership/elementor.json"
+    ]
+  },
+  {
+    "id": "remove-word",
+    "type": "A5 remove one word",
+    "title": "Membership page",
+    "request": "https://btyco.gogroth.com/membership/\n\nOn the Beauty Collective perks, please remove the word complimentary",
+    "expect": [
+      {
+        "file": "resources/pages/membership/elementor.json",
+        "has": [
+          "Demaplane with Collective Facial"
+        ],
+        "lacks": [
+          "Complimentary Demaplane"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/membership/elementor.json"
+    ]
+  },
+  {
+    "id": "gallery-text-three-copies",
+    "type": "A7 one text shown as desktop/tablet/phone copies",
+    "title": "Homepage",
+    "request": "Homepage, under OUR GALLERY please update the content to\n\nSee real results from real Beauty Co patients. Browse our gallery to explore what thoughtful, natural-looking aesthetic care can do for you.",
+    "expect": [
+      {
+        "file": "resources/pages/home/elementor.json",
+        "block": "See real results from real Beauty Co patients. Browse our gallery to explore what thoughtful, natural-looking aesthetic care can do for you.",
+        "count": 3,
+        "lacks": [
+          "Browse our gallery for a closer look"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/home/elementor.json"
+    ]
+  },
+  {
+    "id": "two-paragraph-replace",
+    "type": "A2 replace a 2-paragraph block, pointed by section",
+    "title": "Homepage",
+    "request": "https://btyco.gogroth.com/ Under OUR APPROACH, update to:\n\nAt Beauty Co, our goal is simple: help you look and feel your best with results that respect your natural features. We focus on non-invasive treatments and pair advanced technology with individual clinical care.\n\nOur Raleigh clinic offers a full range of aesthetic and wellness services, and our team is committed to lasting results that leave you looking refreshed, never overdone.",
+    "expect": [
+      {
+        "file": "resources/pages/home/elementor.json",
+        "block": "At Beauty Co, our goal is simple: help you look and feel your best with results that respect your natural features. We focus on non-invasive treatments and pair advanced technology with individual clinical care. Our Raleigh clinic offers a full range of aesthetic and wellness services, and our team is committed to lasting results that leave you looking refreshed, never overdone.",
+        "lacks": [
+          "National Trainer for Allergan",
+          "Located in the heart of Raleigh"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/home/elementor.json"
+    ]
+  },
+  {
+    "id": "heading-and-description",
+    "type": "A3 heading + its description in one ask",
+    "title": "About Us",
+    "request": "https://btyco.gogroth.com/about-us/\n\nPlease rename the heading A Refreshing New Approach To Anti-Aging Treatments to\n\nA Fresh Approach to Looking Your Best\n\nthen also update the description to\n\nWe help patients feel confident in their everyday lives through safe, effective treatments with lasting results, guided by providers who take the time to listen.",
+    "expect": [
+      {
+        "file": "resources/pages/about-us/elementor.json",
+        "block": "We help patients feel confident in their everyday lives through safe, effective treatments with lasting results, guided by providers who take the time to listen.",
+        "has": [
+          "A Fresh Approach to Looking Your Best"
+        ],
+        "lacks": [
+          "A Refreshing New Approach To Anti-Aging Treatments",
+          "We seek to empower our patients"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/about-us/elementor.json"
+    ]
+  },
+  {
+    "id": "underline-link-words",
+    "type": "C3 underline words in a paragraph and link them",
+    "title": "Homepage links",
+    "request": "Homepage, under Aesthetics Meets Whole-Body Wellness\n\nPlease underline these words and add hyperlink\n\nhormone replacement therapy - https://btyco.gogroth.com/wellness/",
+    "expect": [
+      {
+        "file": "resources/pages/home/elementor.json",
+        "has": [
+          "Our clinically guided wellness programs, including hormone replacement therapy, medical weight loss"
+        ],
+        "rawMatch": [
+          "<a [^>]*href=\"(?:https://btyco\\.gogroth\\.com|\\{\\{SITE_URL\\}\\})/wellness/?\"[^>]*>(?:\\s*<[^>]+>)*\\s*hormone replacement therapy",
+          "(?:<u>|text-decoration:\\s*underline)[^<]{0,40}(?:<[^>]+>\\s*)*hormone replacement therapy"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/home/elementor.json"
+    ]
+  }
+]

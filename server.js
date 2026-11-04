@@ -45,6 +45,8 @@ const TED_VISUAL = require("./lib/ted/visual");
 // Screen wording found through inline tags and entities (TED 86140).
 const LOOSE = require("./lib/ted/loose-text");
 const PLACEHOLDER = require("./lib/ted/placeholder");
+const COPIES = require("./lib/ted/copies");
+const NEAR_TEXT = require("./lib/ted/near-text");
 const BROWSER = require("./lib/browser/inspector");
 const BROWSER_VERIFY = require("./lib/browser/verify");
 const BROWSER_SPOTS = require("./lib/browser/spots");
@@ -15607,6 +15609,16 @@ async function verifyWork(workOrder, diff, ai, request, reviewer = reviewChanges
   } else if (judged.length) {
     for (const r of judged) { r.done = false; r.how = "no lines changed"; }
   }
+  // "Underline these words": a link or a change without the underline is not it.
+  workOrder.changes.forEach((c, i) => {
+    const r = results[i];
+    if (!c.underline || r.done !== true) return;
+    const raw = changes.filter((x) => x.sign === "+").map((x) => (x.full || x.text).replace(/\\(["\\/])/g, "$1")).join("\n");
+    if (!/<u>|text-decoration:\s*underline/i.test(raw)) {
+      r.done = false; r.how = "not underlined";
+      r.evidence = `${r.evidence ? r.evidence + " - but " : ""}the words were not underlined`;
+    }
+  });
   const missed = results.filter((r) => r.done === false);
   return { results, missed: missed.length, total: results.length, done: results.filter((r) => r.done === true).length };
 }
@@ -15939,6 +15951,16 @@ async function runEditJob(job) {
               it.result = { status: "already", note: ALREADY_NOTE(it) };
               continue;
             }
+            // A quote with a slip of a letter ("intial" for "initial"): the one
+            // sentence on the page that is that close is the one meant, and the
+            // reply says which words were used (lib/ted/near-text.js).
+            const near = NEAR_TEXT.find(it.replaces, mine.map((f) => f.content));
+            if (near) {
+              const note = `The quoted words were not on the page exactly, so the closest match was changed: "${near.slice(0, 120)}".`;
+              it.flag = it.flag ? `${it.flag} ${note}` : note;
+              it.replaces = near;
+              continue;
+            }
             it.result = { status: "not_done", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""} in this site's files, so nothing was changed for it. The page may show a different site's content, or the wording may differ.` };
           }
         }
@@ -15969,7 +15991,7 @@ async function runEditJob(job) {
         // pages ("all service pages") changes every copy on them.
         workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), placeFree: true,
           everywhere: (i.pages || []).length > 1 && TED_WANTS_EVERY.test(`${i.quote || ""} ${i.instruction || ""}`),
-          replaces: i.replaces, literal: i.literal, whole: !!i.whole, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
+          replaces: i.replaces, literal: i.literal, whole: !!i.whole, underline: !!i.underline, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
         saveJobs();
@@ -16327,10 +16349,31 @@ async function runEditJob(job) {
         // output doesn't reliably include one, which fails CI on a style issue unrelated to the
         // actual edit.
         if (/\.php$/i.test(f.path)) content = content.replace(/\s*$/, "\n");
+        const owner = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+        // The desktop, tablet and phone copies of one text change together, unless
+        // the request is for some screens only (lib/ted/copies.js).
+        // "Underline these words and add hyperlink": the editor made the link and
+        // left the underline out even when told (test bank, 4 Nov), so it is added
+        // here, to the linked words only, where the edit did not underline them.
+        if (owner && owner.underline && /::links$/.test(f.path)) {
+          content = String(content).replace(/^(\s*(?:[-*]\s+)?LINK\s+WORDS\s+"[^"]+"\s+IN\s+\S+\s+TO\s+\S+(?:\s+(?:IN\s+)?(?:NEW|SAME)\s+TAB)?)\s*$/gm, (m, a) => (/UNDERLINE\s*$/.test(m) ? m : `${a} UNDERLINE`));
+        }
+        if (owner && owner.underline && /::doc$/.test(f.path)) {
+          for (const w of [owner.literal, owner.replaces].map((x) => String(x || "").replace(/<[^>]+>/g, "").trim()).filter((x) => x && x.length <= 120)) {
+            const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+            content = content.replace(new RegExp(`(<a\\b[^>]*>)(\\s*)(${esc})(\\s*)(</a>)`, "gi"), "$1$2<u>$3</u>$4$5");
+          }
+        }
+        if (gitops && cur && /::doc$/.test(f.path) && !(owner && (owner.devices || []).length)) {
+          const cs = COPIES.sync(cur, content);
+          if (cs.synced.length) {
+            content = cs.view;
+            console.log(`edit job ${job.draftId}: ${cs.synced.length} other copy(ies) of the changed text updated too in ${f.path}`);
+          }
+        }
         const wrote = srcWrite(f.path, content);
         // A removal names what it took out, so the outcome can say it in words
         // and a person can see at a glance it was the right block.
-        const owner = f.item && tedItems && tedItems.find((i) => i.n === f.item);
         const real = GJ.realPath(f.path);
         if (owner) (gateOwners.get(real) || gateOwners.set(real, new Set()).get(real)).add(owner);
         if (owner) owner.wrote = (owner.wrote || 0) + 1;
@@ -16528,6 +16571,18 @@ async function runEditJob(job) {
         if (!it) continue;
         it.verificationIndex = r2.n;
         if (!it.result) it.result = TED_VERIFICATION.initialResult(r2);
+      }
+      // A removal is judged by the page, not by the attempt: "remove every mention
+      // of IV Hydration" left no mention on three pages, made by later steps of the
+      // same run, while the items still said "could not change" (test bank, 4 Nov).
+      for (const it of tedItems) {
+        if (it.action !== "do" || it.literal || !it.replaces || !it.result || it.result.status !== "not_done") continue;
+        const rels = [...new Set((it.files || []).map((p) => GJ.realPath(p)).filter((p) => /\.json$/.test(p)))];
+        if (!rels.length) continue;
+        const has = (t) => readableJson(t).replace(/<[^>]+>/g, " ").toLowerCase().includes(it.replaces.toLowerCase());
+        const now = rels.map((rel) => { try { return fs.readFileSync(path.join(tmp, rel), "utf8"); } catch (_) { return ""; } });
+        const was = await Promise.all(rels.map(async (rel) => (await run(["git", "--no-pager", "show", `HEAD:${rel}`], tmp)).stdout || ""));
+        if (was.some(has) && !now.some(has)) it.result = { status: "done", how: "diff", note: `"${it.replaces}" is no longer on ${(it.pages || []).slice(0, 3).join(", ") || "the page"}` };
       }
       for (const it of tedItems) {
         if (it.headVerificationTag && fs.existsSync(path.join(tmp, ...HEAD_VERIFICATION.SNIPPET_PATH.split("/")))) {
@@ -34759,6 +34814,8 @@ module.exports = {
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
   applyTextSwaps, tedRequestFrom, swapsText, EDIT_SWAP_MAX_HITS, itemPageDirs, spreadPlan, TED_WANTS_EVERY, fileFailureOwner, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
+  // A whole run on a local copy of a site (test-bank/edit-run.js, EDIT_LOCAL_REPO).
+  newEditJob, runEditJob,
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,

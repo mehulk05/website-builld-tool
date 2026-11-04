@@ -1,0 +1,121 @@
+[
+  {
+    "id": "95015-run3-footer-whole",
+    "type": "A6 placeholder, first words quoted, replace whole",
+    "title": "AI changes",
+    "setup": [
+      {
+        "file": "resources/templates/footer/elementor.json",
+        "find": "\"editor\": \"<article id=\\\"comment-48368\\\" class=\\\"cmt\\\"><div class=\\\"cbody\\\"><div class=\\\"cb\\\"><div class=\\\"ctext\\\"><p>At Beauty Co, we combine advanced technology with hands-on clinical expertise to achieve outcomes that are visible, lasting, and built around you. Our team of skilled providers offers a comprehensive range of treatments across injectables, skincare, laser therapies, and functional wellness, all aligned with your individual goals.</p></div></div></div></article><article id=\\\"comment-45409\\\" class=\\\"cmt\\\"></article>\"",
+        "replace": "\"editor\": \"<p>Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.<\\/p>\""
+      }
+    ],
+    "request": "@TED Revision Agent One last thing, on the website footer, it shows a Lorem ipsum dolor sit amet dummy text, please replace that whole content to\n\nAt Beauty Co, we combine advanced technology with hands-on clinical expertise to achieve outcomes that are visible, lasting, and built around you. Our team of skilled providers offers a comprehensive range of treatments across injectables, skincare, laser therapies, and functional wellness, all aligned with your individual goals.",
+    "expect": [
+      {
+        "file": "resources/templates/footer/elementor.json",
+        "block": "At Beauty Co, we combine advanced technology with hands-on clinical expertise to achieve outcomes that are visible, lasting, and built around you. Our team of skilled providers offers a comprehensive range of treatments across injectables, skincare, laser therapies, and functional wellness, all aligned with your individual goals.",
+        "lacks": [
+          "consectetur",
+          "dolore magna"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/templates/footer/elementor.json"
+    ]
+  },
+  {
+    "id": "95015-run4-footer-leftover",
+    "type": "A2 long old text quoted (>400 chars)",
+    "title": "AI changes",
+    "setup": [
+      {
+        "file": "resources/templates/footer/elementor.json",
+        "find": "\"editor\": \"<article id=\\\"comment-48368\\\" class=\\\"cmt\\\"><div class=\\\"cbody\\\"><div class=\\\"cb\\\"><div class=\\\"ctext\\\"><p>At Beauty Co, we combine advanced technology with hands-on clinical expertise to achieve outcomes that are visible, lasting, and built around you. Our team of skilled providers offers a comprehensive range of treatments across injectables, skincare, laser therapies, and functional wellness, all aligned with your individual goals.</p></div></div></div></article><article id=\\\"comment-45409\\\" class=\\\"cmt\\\"></article>\"",
+        "replace": "\"editor\": \"<p>At Beauty Co, we combine advanced technology with hands-on clinical expertise to achieve outcomes that are visible, lasting, and built around you. Our team of skilled providers offers a comprehensive range of treatments across injectables, skincare, laser therapies, and functional wellness, all aligned with your individual goals., consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.<\\/p>\""
+      }
+    ],
+    "request": "@TED Revision Agent on the website footer , please replace this text:\nAt Beauty Co, we combine advanced technology with hands-on clinical expertise to achieve outcomes that are visible, lasting, and built around you. Our team of skilled providers offers a comprehensive range of treatments across injectables, skincare, laser therapies, and functional wellness, all aligned with your individual goals., consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\n\nto this text:\n\nAt Beauty Co, we combine advanced technology with hands-on clinical expertise to achieve outcomes that are visible, lasting, and built around you. Our team of skilled providers offers a comprehensive range of treatments across injectables, skincare, laser therapies, and functional wellness, all aligned with your individual goals.",
+    "expect": [
+      {
+        "file": "resources/templates/footer/elementor.json",
+        "block": "At Beauty Co, we combine advanced technology with hands-on clinical expertise to achieve outcomes that are visible, lasting, and built around you. Our team of skilled providers offers a comprehensive range of treatments across injectables, skincare, laser therapies, and functional wellness, all aligned with your individual goals.",
+        "lacks": [
+          "consectetur",
+          "dolore magna"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/templates/footer/elementor.json"
+    ]
+  },
+  {
+    "id": "contact-connect-placeholder",
+    "type": "A6 placeholder, old text not quoted",
+    "title": "Contact page text",
+    "request": "On the Contact Us page, under CONNECT WITH US, please replace the dummy text with:\n\nWe would love to hear from you. Call, visit or book online and our team will get back to you within one business day.",
+    "expect": [
+      {
+        "file": "resources/pages/contact-us/elementor.json",
+        "block": "We would love to hear from you. Call, visit or book online and our team will get back to you within one business day.",
+        "lacks": [
+          "Lorem ipsum"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/contact-us/elementor.json"
+    ]
+  },
+  {
+    "id": "about-first-description",
+    "type": "A2 replace a paragraph, pointed, 500 chars",
+    "title": "About Us copy",
+    "request": "https://btyco.gogroth.com/about-us/\n\nPlease update the first description to\n\nAt Beauty Co, our mission is to provide women and men in Raleigh with thoughtful, results-driven aesthetic care. Our goal is to help every patient look refreshed and feel confident through personalized, provider-guided treatment plans. We believe every visit deserves an honest conversation, a careful assessment and a plan tailored to your goals. Our team is attentive and easy to reach, and we are here to support you every step of the way, from your first consultation to your follow-up.",
+    "expect": [
+      {
+        "file": "resources/pages/about-us/elementor.json",
+        "block": "At Beauty Co, our mission is to provide women and men in Raleigh with thoughtful, results-driven aesthetic care. Our goal is to help every patient look refreshed and feel confident through personalized, provider-guided treatment plans. We believe every visit deserves an honest conversation, a careful assessment and a plan tailored to your goals. Our team is attentive and easy to reach, and we are here to support you every step of the way, from your first consultation to your follow-up.",
+        "lacks": [
+          "We seek to empower our patients"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/about-us/elementor.json"
+    ]
+  },
+  {
+    "id": "contact-hours-run1",
+    "type": "A1 multi-line hours, pointed",
+    "title": "AI changes",
+    "setup": [
+      {
+        "file": "resources/pages/contact-us/elementor.json",
+        "find": "Mon - Thu 9:00 AM - 6:00 PM<br>\\nFri 9:00 AM - 5:00 PM<br>\\nSat 10:00 AM - 4:00 PM<br>\\nSun Closed",
+        "replace": "Mon - Fri 9:00 AM - 5:00 PM<br> Sat - Sun Closed"
+      }
+    ],
+    "request": "On this page https://btyco.gogroth.com/contact-us/ please update the working hours to say\n\nMon - Thu 9:00 AM - 6:00 PM\n\nFri 9:00 AM - 5:00 PM\n\nSat 10:00 AM - 4:00 PM\n\nSun Closed",
+    "expect": [
+      {
+        "file": "resources/pages/contact-us/elementor.json",
+        "has": [
+          "Mon - Thu 9:00 AM - 6:00 PM",
+          "Fri 9:00 AM - 5:00 PM",
+          "Sat 10:00 AM - 4:00 PM",
+          "Sun Closed"
+        ],
+        "lacks": [
+          "Mon - Fri 9:00 AM - 5:00 PM",
+          "Sat - Sun Closed"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/contact-us/elementor.json"
+    ]
+  }
+]

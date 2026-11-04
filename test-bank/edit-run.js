@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+// The RESULT stage of the test bank: a real request runs through the real edit
+// pipeline (understand -> swaps -> plan -> write -> checks) on a local copy of a
+// real site, and then the site's files are checked against what should be there.
+//
+// The understanding stage (run.js) grades the checklist a model writes. It never
+// looked at the site afterwards, so TED 95015 - "replace that whole content",
+// reported "Completed" twice with Lorem still in the footer - could not show up
+// in it. This stage grades the outcome AND whether the tool told the truth.
+//
+//   node test-bank/edit-run.js --site <dir> [--case id,id] [--cases test-bank/edit-cases]
+//
+// <dir> is a git checkout of a GitOps site (resources/site.json), committed. Each
+// case resets it, applies its "setup", runs, and is graded from the files. Nothing
+// is pushed: EDIT_LOCAL_REPO stops a run after the files are written, and every
+// key that reaches TED, GitHub or a database is blanked before the server loads.
+//
+// Verdicts:  PASS          the files are right and the tool said so
+//            HONEST-MISS   the files are not right and the tool said so
+//            FALSE-DONE    the tool said done, the files are not right   <- the worst
+//            FALSE-MISS    the files are right, the tool said not done
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+
+function args(argv) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i].startsWith("--")) out[argv[i].slice(2)] = argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : true;
+    else out._.push(argv[i]);
+  }
+  return out;
+}
+const A = args(process.argv.slice(2));
+if (!A.site) { console.error("usage: node test-bank/edit-run.js --site <git checkout of a GitOps site> [--case a,b]"); process.exit(2); }
+const SITE = path.resolve(A.site);
+const CASES = path.resolve(A.cases || path.join(__dirname, "edit-cases"));
+const OUT = path.join(__dirname, "results", `edit-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+
+// Before server.js loads: nothing may leave this machine.
+Object.assign(process.env, {
+  EDIT_LOCAL_REPO: SITE, JOBS_FILE: path.join(OUT, "jobs.json"),
+  TED_API_TOKEN: "", TED_AUTH_HEADER: "", TED_SUBTASK_POLL_MS: "0", TED_SCREENSHOTS: "", TED_LOGIN_URL: "",
+  GH_TOKEN: "", GH_APP_ID: "", GH_APP_INSTALLATION_ID: "", NOCODB_TOKEN: "", BUILDTOOL_DATABASE_URL: "",
+  G99_STATUS_CALLBACK_URL: "", EMAIL_WEBHOOK_SECRET: "", REVIEW_LIVE: "", TED_BROWSER_CHECK: "off",
+  TED_EDIT_MODEL: process.env.TED_EDIT_MODEL || "claude", TED_UNDERSTAND_MODEL: process.env.TED_UNDERSTAND_MODEL || "claude",
+  CLAUDE_USE_AMBIENT: process.env.CLAUDE_USE_AMBIENT || "1", CLAUDE_TIMEOUT_MS: process.env.CLAUDE_TIMEOUT_MS || "600000",
+});
+fs.mkdirSync(OUT, { recursive: true });
+const S = require("../server.js");
+const GJ = require("../gitops-json");
+
+const git = (...a) => execFileSync("git", ["-c", "core.longpaths=true", "-c", "core.autocrlf=false", ...a], { cwd: SITE, encoding: "utf8", maxBuffer: 64 << 20 });
+const BASE = git("rev-parse", "HEAD").trim();
+
+// What a visitor reads in a file: JSON escapes undone, tags dropped, spaces folded.
+const words = (s) => String(s || "")
+  .replace(/\\u([0-9a-f]{4})/gi, (m, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\(["\\/])/g, "$1").replace(/\\[nrt]/g, " ")
+  .replace(/<\/?(?:a|span|strong|b|em|i|u|sup|sub|mark|small)\b[^>]*>/gi, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/&#0?39;|&rsquo;|&#8217;/g, "'")
+  .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
+const readWords = (rel) => { const f = path.join(SITE, rel); return fs.existsSync(f) ? words(fs.readFileSync(f, "utf8")) : ""; };
+
+// One expectation -> null (met) or why not.
+function check(e) {
+  const text = readWords(e.file);
+  for (const s of e.has || []) if (!text.includes(words(s))) return `${e.file}: missing "${words(s).slice(0, 80)}"`;
+  for (const s of e.lacks || []) if (text.includes(words(s))) return `${e.file}: still has "${words(s).slice(0, 80)}"`;
+  // Markup, not words: a link's address, an underline. JSON escapes undone only.
+  const raw = fs.existsSync(path.join(SITE, e.file)) ? fs.readFileSync(path.join(SITE, e.file), "utf8").replace(/\\(["\\/])/g, "$1") : "";
+  for (const s of e.rawHas || []) if (!raw.includes(s)) return `${e.file}: markup missing ${s.slice(0, 100)}`;
+  for (const s of e.rawMatch || []) if (!new RegExp(s, "i").test(raw)) return `${e.file}: markup does not match /${s.slice(0, 100)}/`;
+  // A block must read exactly this: the new words, and nothing left of the old.
+  if (e.block) {
+    const view = GJ.readVirtual(SITE, `${e.file}${GJ.SEP}doc`) || "";
+    const blocks = [...view.matchAll(/<!--G99 (\S+) (\S+)-->([\s\S]*?)<!--\/G99 \1-->/g)].map((m) => words(m[3]));
+    const want = words(e.block);
+    // "count": copies of one text (desktop, tablet, phone) must all read it.
+    const got = blocks.filter((b) => b === want).length;
+    if (got && got < (e.count || 1)) return `${e.file}: only ${got} of ${e.count} copies read "${want.slice(0, 60)}…"`;
+    if (!got) {
+      const near = blocks.find((b) => b.includes(want.slice(0, 40))) || "";
+      return `${e.file}: no block reads exactly "${want.slice(0, 60)}…"${near ? ` (closest: "${near.slice(0, 160)}")` : ""}`;
+    }
+  }
+  return null;
+}
+
+(async () => {
+  const only = A.case ? new Set(String(A.case).split(",")) : null;
+  const cases = fs.readdirSync(CASES).filter((f) => f.endsWith(".json")).sort()
+    .map((f) => JSON.parse(fs.readFileSync(path.join(CASES, f), "utf8")))
+    .flatMap((c) => (Array.isArray(c) ? c : [c])).filter((c) => !only || only.has(c.id));
+  const rows = [];
+  for (const c of cases) {
+    git("reset", "-q", "--hard", BASE); git("clean", "-qfd");
+    for (const s of c.setup || []) {
+      const f = path.join(SITE, s.file);
+      const before = fs.readFileSync(f, "utf8");
+      if (!before.includes(s.find)) throw new Error(`${c.id}: setup text not found in ${s.file}`);
+      fs.writeFileSync(f, before.split(s.find).join(s.replace));
+    }
+    if ((c.setup || []).length) git("-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qam", `setup ${c.id}`);
+    const t0 = Date.now();
+    const job = S.newEditJob({
+      jobId: `bank-${c.id}-${t0}`, siteId: "bank", businessName: c.business || "Midtown Skin DBA, Beauty Co",
+      githubRepo: "", kind: "gitops", themeSlug: "", themePath: "resources", muPath: "",
+      prompt: c.request, source: "ted-subtask", requestedBy: "Test Bank", tedTaskTitle: c.title || "AI changes",
+      liveUrl: c.liveUrl || "https://btyco.gogroth.com", refImages: [],
+    });
+    S.JOBS.set(job.draftId, job);
+    let crashed = "";
+    try { await S.runEditJob(job); } catch (e) { crashed = e.message; }
+    const secs = Math.round((Date.now() - t0) / 1000);
+    const items = ((job.tedChecklist || {}).items || []).map((i) => ({ n: i.n, title: i.title, action: i.action, kind: i.kind, whole: i.whole, replaces: (i.replaces || "").slice(0, 120), literal: (i.literal || "").slice(0, 120), result: i.result || null }));
+    const doItems = items.filter((i) => i.action === "do");
+    const claimsDone = !crashed && !job.error && doItems.length > 0 && doItems.every((i) => i.result && ["done", "already"].includes(i.result.status));
+    const misses = (c.expect || []).map(check).filter(Boolean);
+    const changed = git("diff", "--name-only", "HEAD").split("\n").filter(Boolean);
+    const stray = c.onlyFiles ? changed.filter((f) => !c.onlyFiles.includes(f)) : [];
+    if (stray.length) misses.push(`changed files it should not have: ${stray.join(", ")}`);
+    const right = !misses.length;
+    const verdict = right && claimsDone ? "PASS" : right ? "FALSE-MISS" : claimsDone ? "FALSE-DONE" : "HONEST-MISS";
+    const row = { id: c.id, type: c.type, verdict, secs, misses, claimsDone, crashed: crashed || job.error || "", changed, items, swaps: job.textSwaps, verification: job.verification };
+    rows.push(row);
+    fs.writeFileSync(path.join(OUT, `${c.id}.json`), JSON.stringify({ case: c, row, diff: git("diff", "HEAD").slice(0, 200000) }, null, 2));
+    console.log(`${verdict.padEnd(11)} ${c.id.padEnd(34)} ${String(secs).padStart(4)}s  ${misses[0] || ""}${row.crashed ? `  [${String(row.crashed).slice(0, 120)}]` : ""}`);
+  }
+  git("reset", "-q", "--hard", BASE); git("clean", "-qfd");
+  const count = (v) => rows.filter((r) => r.verdict === v).length;
+  const md = [`# Result stage — ${new Date().toISOString()}`, "", `Site: ${SITE} @ ${BASE.slice(0, 7)}`, "",
+    `PASS ${count("PASS")} · HONEST-MISS ${count("HONEST-MISS")} · FALSE-DONE ${count("FALSE-DONE")} · FALSE-MISS ${count("FALSE-MISS")} · of ${rows.length}`, "",
+    "| Case | Type | Verdict | Secs | Why |", "|---|---|---|---|---|",
+    ...rows.map((r) => `| ${r.id} | ${r.type || ""} | ${r.verdict} | ${r.secs} | ${(r.misses[0] || r.crashed || "").replace(/\|/g, "/").slice(0, 200)} |`)].join("\n");
+  fs.writeFileSync(path.join(OUT, "report.md"), md + "\n");
+  console.log(`\n${md.split("\n")[4]}\nreport: ${path.join(OUT, "report.md")}`);
+  process.exit(0);
+})().catch((e) => { console.error(e.stack || e.message); process.exit(1); });

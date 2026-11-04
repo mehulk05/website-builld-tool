@@ -163,6 +163,65 @@ const snap = (text) => {
     assert.ok(/logo or business name/.test(G.flagReason({ kind: "text", quote: "update the business name to Beauty Co Raleigh", title: "Update business name", instruction: "" })));
   });
 
+  // Found by the result stage (test-bank/edit-run.js) on the Beauty Co site, 4 Nov.
+  const C = require("./lib/ted/copies");
+  console.log("6. quoted site words are not instructions");
+  await t("'replace \"monthly draft\" with \"monthly deposit\"' is not setting a page to draft", () => {
+    assert.strictEqual(G.blockedReason({ kind: "text", quote: "Under \u201cWhat can I use my membership money on?\u201d, replace \u201cmonthly draft\u201d with \u201cmonthly deposit.\u201d",
+      title: 'Change "monthly draft" to "monthly deposit" in membership FAQ', replaces: "monthly draft", literal: "monthly deposit",
+      instruction: 'In its answer text change the words "monthly draft" to "monthly deposit".' }), null);
+  });
+  await t("setting a page to draft is still refused", () => {
+    assert.ok(/Hiding pages/.test(G.blockedReason({ kind: "section", quote: "please set the training page to draft", title: "Draft the training page", instruction: "Set /training/ to draft" })));
+  });
+
+  console.log("7. every copy of one text changes");
+  const GAL = "Real patients. Real results. Browse our gallery for a closer look at what care looks like.";
+  const view = (a, b, c) => block("g1", "editor", `<p>${a}</p>`) + block("g2", "editor", `<p>${b}</p>`) + block("g3", "editor", `<p>${c}</p>`) + block("b1", "text", "Book Now");
+  await t("one copy changed -> the other two follow", () => {
+    const r = C.sync(view(GAL, GAL, GAL), view("See real results.", GAL, GAL));
+    assert.strictEqual(r.synced.length, 2);
+    assert.strictEqual(r.view, view("See real results.", "See real results.", "See real results."));
+  });
+  await t("a copy the edit changed itself, or a different text, is left alone", () => {
+    const r = C.sync(view(GAL, GAL, "Other words entirely, long enough to count."), view("See real results.", "Mine.", "Other words entirely, long enough to count."));
+    assert.strictEqual(r.synced.length, 0);
+  });
+  await t("short labels that repeat on purpose are left alone", () => {
+    const v = block("b1", "text", "Book Now") + block("b2", "text", "Book Now");
+    assert.strictEqual(C.sync(v, block("b1", "text", "Book Today") + block("b2", "text", "Book Now")).synced.length, 0);
+  });
+
+  console.log("8. underline is part of the ask");
+  await t("'underline these words and add hyperlink' marks the item, adds it to the instruction", () => {
+    const cl = U.normalize({ items: [{ quote: "Please underline these words and add hyperlink hormone replacement therapy - https://btyco.gogroth.com/wellness/", title: "Link HRT", kind: "link", action: "do", pages: ["/"], replaces: "hormone replacement therapy", literal: "hormone replacement therapy", instruction: "Link the words." }] }, PAGES);
+    assert.strictEqual(cl.items[0].underline, true);
+    assert.ok(/<u>/.test(cl.items[0].instruction));
+  });
+  await t("diff check: a link without the underline is not done", async () => {
+    const wo = { changes: [{ what: "Link HRT", where: "/", replaces: "including hormone replacement therapy, medical", literal: "including <a href=\"/wellness/\">hormone replacement therapy</a>, medical", underline: true }], constraints: [], unclear: [] };
+    const diff = ["diff --git a/h.json b/h.json", "--- a/h.json", "+++ b/h.json", "@@ -1,1 +1,1 @@",
+      `-    "editor": "Our programs, including hormone replacement therapy, medical weight loss.",`,
+      `+    "editor": "Our programs, including <a href=\\"/wellness/\\">hormone replacement therapy</a>, medical weight loss.",`].join("\n");
+    const v = await S.verifyWork(wo, diff, {}, "");
+    assert.strictEqual(v.results[0].done, false, JSON.stringify(v.results[0]));
+    assert.ok(/not underlined/.test(v.results[0].evidence));
+  });
+
+  console.log("9. a quote with a typo finds the one sentence meant");
+  const N = require("./lib/ted/near-text");
+  await t("'intial' finds 'initial', without the page's comma", () => {
+    assert.strictEqual(N.find("Become a Beauty Collective member for a $200 intial fee", ["<p>Become a Beauty Collective member for a $200 initial fee, followed by deposits</p>"]),
+      "Become a Beauty Collective member for a $200 initial fee");
+  });
+  await t("two different close sentences, or a short quote, find nothing", () => {
+    assert.strictEqual(N.find("Become a Beauty Collective member for a $200 intial fee", ["<p>Become a Beauty Collective member for a $200 initial fee</p><p>Become a Beauty Collective member for a $300 initial fee</p>"]), null);
+    assert.strictEqual(N.find("Book Nwo", ["<p>Book Now</p>"]), null);
+  });
+  await t("the same sentence in two copies is one match", () => {
+    assert.ok(N.find("Become a Beauty Collective member for a $200 intial fee", ["<p>Become a Beauty Collective member for a $200 initial fee</p>", "<p>Become a Beauty Collective member for a $200 initial fee</p>"]));
+  });
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

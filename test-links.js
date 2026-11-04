@@ -85,6 +85,13 @@ t("list rows and links inside text", () => {
   assert.strictEqual(byId(j.elements, "t1").settings.editor, '<p>Read about <a href="/financing/">financing</a> and Botox treatments.</p>');
 });
 
+t("LINK WORDS naming the button next door lands on the paragraph with the words; UNDERLINE wraps them (test bank, 4 Nov)", () => {
+  const root = site();
+  run(root, 'LINK WORDS "Botox treatments" IN b3 TO {{SITE_URL}}/botox/ UNDERLINE');
+  assert.strictEqual(byId(read(root).elements, "t1").settings.editor,
+    '<p>Read about <a href="/financing/" target="_blank">financing</a> and <a href="{{SITE_URL}}/botox/"><u>Botox treatments</u></a>.</p>');
+});
+
 t("LINK WORDS turns words in a paragraph into a link; UNLINK keeps the words", () => {
   const root = site();
   run(root, 'LINK WORDS "Botox treatments" IN t1 TO {{SITE_URL}}/botox/');
