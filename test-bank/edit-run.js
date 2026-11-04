@@ -84,6 +84,26 @@ function check(e) {
       return `${e.file}: no block reads exactly "${want.slice(0, 60)}…"${near ? ` (closest: "${near.slice(0, 160)}")` : ""}`;
     }
   }
+  // Words in this order, within the block that holds the first of them (or the file).
+  if (e.order) {
+    const view = GJ.readVirtual(SITE, `${e.file}${GJ.SEP}doc`);
+    const scope = view ? ([...view.matchAll(/<!--G99 (\S+) (\S+)-->([\s\S]*?)<!--\/G99 \1-->/g)].map((m) => words(m[3])).find((b) => e.order.every((o) => b.includes(words(o)))) || text) : text;
+    let at = -1;
+    for (const o of e.order) {
+      const i = scope.indexOf(words(o), at + 1);
+      if (i < 0 || i < at) return `${e.file}: "${o}" is not in the asked order (${e.order.join(" > ")})`;
+      at = i;
+    }
+  }
+  // A menu's children in this order (resources/menus.json, by menu_order).
+  if (e.menuOrder) {
+    const m = JSON.parse(fs.readFileSync(path.join(SITE, e.file), "utf8"));
+    const items = m.menus.flatMap((x) => x.items).filter((i) => e.menuOrder.includes(i.title));
+    const got = items.sort((a, b) => a.menu_order - b.menu_order).map((i) => i.title);
+    if (got.join("|") !== e.menuOrder.join("|")) return `${e.file}: menu order is ${got.join(" > ")}, asked ${e.menuOrder.join(" > ")}`;
+  }
+  // The same FAQ question twice is a duplicate, not an addition.
+  for (const s of e.once || []) if (text.split(words(s)).length - 1 !== 1) return `${e.file}: "${s.slice(0, 60)}" shows ${text.split(words(s)).length - 1} times, wanted once`;
   return null;
 }
 

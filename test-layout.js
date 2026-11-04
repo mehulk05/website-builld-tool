@@ -196,6 +196,17 @@ t("an accordion's questions and answers move, go and duplicate together", () => 
   assert.throws(() => run(root, "COPY sculptra-in-west-des-moines-ia:bb1 INTO acc1 LAST", "layout@sculptra-in-west-des-moines-ia"), /cannot go inside an accordion/);
 });
 
+t("REMOVE <accordion> ITEM <n> CONTAINING \"<question>\" takes one FAQ out, question and answer (test bank, 4 Nov)", () => {
+  const root = richPage();
+  run(root, 'REMOVE acc1 ITEM 1 CONTAINING "Question 2"');
+  assert.deepStrictEqual(acc(root).settings.items.map((i) => i.item_title), ["Question 1", "Question 3"]);
+  assert.deepStrictEqual(acc(root).elements.map((e) => e.id), ["an1", "an3"]);
+  // The number off by one, the words right: the row that holds the words goes.
+  run(root, 'REMOVE acc1 ITEM 0 CONTAINING "Question 3"');
+  assert.deepStrictEqual(acc(root).settings.items.map((i) => i.item_title), ["Question 1"]);
+  assert.throws(() => run(root, 'REMOVE acc1 ITEM 0 CONTAINING "No such question"'), /no single item/);
+});
+
 t("an accordion already out of step is left for a person", () => {
   const root = richPage();
   const j = read(root);

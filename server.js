@@ -47,6 +47,7 @@ const LOOSE = require("./lib/ted/loose-text");
 const PLACEHOLDER = require("./lib/ted/placeholder");
 const COPIES = require("./lib/ted/copies");
 const NEAR_TEXT = require("./lib/ted/near-text");
+const SECTION_PLACE = require("./lib/ted/section-place");
 const BROWSER = require("./lib/browser/inspector");
 const BROWSER_VERIFY = require("./lib/browser/verify");
 const BROWSER_SPOTS = require("./lib/browser/spots");
@@ -14622,6 +14623,7 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - A path ending "::images" is every picture on a page — image widgets, section backgrounds, image boxes, slider and gallery items — with the file each shows, pictures on related pages it may borrow, and ATTACHED PHOTOS the sender asked to publish. Use it — never ::doc — to swap a picture, reuse one from another page or the media library, exchange two, publish an attached photo (with a lowercase-hyphen name and real alt text), or keep heads in view (POSITION top). Return the view with IMAGE / SWAP commands added at the end, exactly as its header shows. Never place a screenshot or a picture from a link.
 - A path ending "::links" is every link on a page (and every button, image or card that could have one) with where it goes; "resources/site.json::links" is the same for the WHOLE SITE, grouped by target. Use them — never ::doc — to change where something points, make an image or card clickable, open in the same or a new tab, remove a link, turn words in a paragraph into a link, or re-point every link to one target at once ("all Book Now buttons" → the site-wide view, one RELINK command). You do not rewrite the list: return the view with LINK / UNLINK / TAB / RELINK / LINK WORDS commands added at the end, exactly as its header shows. Write this site's own pages as {{SITE_URL}}/<path>/.
 - A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
+- ORDER OF LINES INSIDE ONE BLOCK. When the things to put in order are lines inside ONE block — links in an "html" block, list lines in one text field — there is nothing to move in ::layout: rewrite that block in ::doc with the very same lines (markup, links, classes) in the new order. Only separate elements are moved in ::layout.
 - SCREENS. A work-order line "ONLY ON THESE SCREENS" limits the change to phones, tablets or desktops; every other screen must look exactly as before. In ::doc a "shows on:" line above a block says where that copy is visible. Phone-only wording: change the copy that shows on mobile only. Phone-only style, size or spacing: set the setting's _mobile key in ::style (tablet: its _tablet key); only when ::style is not offered, add a rule to the page's ::css inside "@media (max-width: <mobile breakpoint>px)" aimed at ".elementor-element-<id>" (tablet: between the mobile and tablet breakpoints; desktop: above the tablet breakpoint). Phone-only show/hide: HIDE/SHOW in ::layout. If the only copy of wording that must differ by screen shows on every screen, change nothing for it and say why.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
 - Do not touch image URLs, element ids, class names or the site's palette unless the request is explicitly about them.`;
@@ -16342,6 +16344,24 @@ async function runEditJob(job) {
         if (checked) {
           const it = tedItems.find((i) => i.n === f.item);
           if (it) it.checked = (it.checked || []).concat(checked[1].replace(/\s+/g, " ").trim().slice(0, 600));
+          // "Put these services in this order": the names were lines inside ONE
+          // html block, so ::layout had nothing to move and said so (test bank,
+          // 4 Nov). The same page's ::doc can reorder those lines; tried once.
+          const doc = f.path.replace(/::layout$/, "::doc");
+          if (it && gitops && /::layout$/.test(f.path) && /\b(?:re-?order|order|arrange|sequence|first|last)\b/i.test(`${it.quote || ""} ${it.instruction || ""}`)
+            && srcExists(doc) && !pl.files.some((x) => x.path === doc && x.item === f.item)) {
+            pl.files.push({ op: "modify", path: doc, item: f.item, brief: f.brief,
+              instruction: `${f.instruction || ""}\n\nThe things to put in order are lines inside ONE block of this page (links or list lines in an "html" or text block), not separate elements. Rewrite that block with the very same lines — same markup, links and classes — in the asked order. Change nothing else.` });
+          }
+          // The other way round: "delete this FAQ" refused in ::doc because the
+          // question and its answer are separate elements (test bank, 4 Nov).
+          // Removing elements is ::layout's job; tried once.
+          const lay = f.path.replace(/::doc$/, "::layout");
+          if (it && gitops && /::doc$/.test(f.path) && /\b(?:delete|remove|take (?:out|off)|get rid of)\b/i.test(`${it.quote || ""} ${it.instruction || ""}`)
+            && srcExists(lay) && !pl.files.some((x) => x.path === lay && x.item === f.item)) {
+            pl.files.push({ op: "modify", path: lay, item: f.item, brief: f.brief,
+              instruction: `${f.instruction || ""}\n\nRemove it in this structure view: the element(s) that hold it — for an FAQ, its question row AND the element holding its answer. Leave everything else exactly as it is.` });
+          }
           continue;
         }
         if (!content || (/\.php$/i.test(f.path) && !content.includes("<?php") && cur.includes("<?php"))) throw new Error("AI returned empty/invalid content for " + f.path);
@@ -16350,6 +16370,23 @@ async function runEditJob(job) {
         // actual edit.
         if (/\.php$/i.test(f.path)) content = content.replace(/\s*$/, "\n");
         const owner = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+        // "Under OUR APPROACH, update to …": the changed text must sit under that
+        // heading. A paragraph under another heading was changed and reported done
+        // (test bank, 4 Nov). Not written; tried once more with the heading named.
+        if (gitops && cur && owner && /::doc$/.test(f.path)) {
+          const where = SECTION_PLACE.named(owner.quote);
+          const off = where ? SECTION_PLACE.misplaced(cur, content, where) : null;
+          if (off) {
+            console.warn(`edit job ${job.draftId}: ${f.path} changed text under "${off.heading}", not under "${where}" — not written`);
+            if (!f.placeRetry) {
+              pl.files.push({ ...f, placeRetry: true,
+                instruction: `${f.instruction || ""}\n\nThe text to change is the one directly BELOW the heading "${where}" on this page — not the text under "${off.heading}". Change only that block.` });
+            } else {
+              owner.result = { status: "not_done", note: `the text under "${where}" could not be found to change — the edit went under "${off.heading}" instead, so nothing was written` };
+            }
+            continue;
+          }
+        }
         // The desktop, tablet and phone copies of one text change together, unless
         // the request is for some screens only (lib/ted/copies.js).
         // "Underline these words and add hyperlink": the editor made the link and

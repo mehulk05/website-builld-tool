@@ -166,6 +166,11 @@ const snap = (text) => {
   // Found by the result stage (test-bank/edit-run.js) on the Beauty Co site, 4 Nov.
   const C = require("./lib/ted/copies");
   console.log("6. quoted site words are not instructions");
+  await t("moving the FAQ \"Are there any terms and conditions?\" is not editing the terms", () => {
+    assert.strictEqual(G.blockedReason({ kind: "section", pages: ["/membership/"], quote: 'On the FAQ section, please move "Are there any terms and conditions?" to be the first question.',
+      title: "Move terms and conditions FAQ to the top", instruction: 'move the FAQ item whose question reads "Are there any terms and conditions?" so it becomes the first question' }), null);
+    assert.ok(/legal/i.test(G.blockedReason({ kind: "text", pages: ["/membership/"], quote: "please rewrite our terms and conditions to allow refunds", title: "Rewrite terms", instruction: "Rewrite the terms and conditions" })));
+  });
   await t("'replace \"monthly draft\" with \"monthly deposit\"' is not setting a page to draft", () => {
     assert.strictEqual(G.blockedReason({ kind: "text", quote: "Under \u201cWhat can I use my membership money on?\u201d, replace \u201cmonthly draft\u201d with \u201cmonthly deposit.\u201d",
       title: 'Change "monthly draft" to "monthly deposit" in membership FAQ', replaces: "monthly draft", literal: "monthly deposit",
@@ -206,6 +211,20 @@ const snap = (text) => {
     const v = await S.verifyWork(wo, diff, {}, "");
     assert.strictEqual(v.results[0].done, false, JSON.stringify(v.results[0]));
     assert.ok(/not underlined/.test(v.results[0].evidence));
+  });
+
+  console.log("9b. the changed text sits under the heading the sender named");
+  const SP = require("./lib/ted/section-place");
+  await t("section names from real wording; pages are not sections", () => {
+    assert.strictEqual(SP.named("https://btyco.gogroth.com/ Under OUR APPROACH, update to:"), "OUR APPROACH");
+    assert.strictEqual(SP.named("On the Contact Us page, under CONNECT WITH US, please replace the dummy text with:"), "CONNECT WITH US");
+    assert.strictEqual(SP.named("on the homepage please add"), "");
+  });
+  await t("a paragraph under another heading is misplaced; the one under it is not", () => {
+    const v = block("h1", "title", "Precision. Artistry. Results.") + block("p1", "editor", "<p>our approach to care</p>") + block("h2", "title", "Our Approach") + block("h3", "title", "Your Clinic") + block("p2", "editor", "<p>Our mission</p>");
+    assert.deepStrictEqual(SP.misplaced(v, v.replace("our approach to care", "NEW"), "OUR APPROACH"), { heading: "Precision. Artistry. Results." });
+    assert.strictEqual(SP.misplaced(v, v.replace("Our mission", "NEW"), "OUR APPROACH"), null);
+    assert.strictEqual(SP.misplaced(v, v.replace("Our mission", "NEW"), "NOT A HEADING HERE"), null);
   });
 
   console.log("9. a quote with a typo finds the one sentence meant");

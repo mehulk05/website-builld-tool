@@ -113,6 +113,7 @@ function header(rel, refs) {
     "",
     "       MOVE <id> BEFORE <id>        MOVE <id> AFTER <id>        MOVE <id> INTO <id> FIRST|LAST",
     "       REMOVE <id> CONTAINING \"<words inside it>\" NOT \"<neighbouring heading>; <another>\"",
+    "       REMOVE <accordion/tabs id> ITEM <n> CONTAINING \"<its question>\"   (one FAQ/tab: its title AND content; n as in the ::doc keys, items.<n>)",
     "                                    (both checked: CONTAINING proves it is the right element, NOT that it",
     "                                    is not one level too high — e.g. a whole team instead of one card)",
     "       DUPLICATE <id>               (the copy goes right after it; or add BEFORE|AFTER <id> / INTO <id> FIRST|LAST)",
@@ -163,6 +164,11 @@ function parseCommands(text) {
     let m;
     const pos = (m, i) => (m[i] ? { rel: m[i], target: m[i + 1] } : m[i + 2] ? { rel: m[i + 3] === "FIRST" ? "FIRST" : "LAST", target: m[i + 2], into: true } : m[i + 4] ? { end: true } : null);
     if ((m = line.match(new RegExp(`^MOVE\\s+${id}${where}\\s*$`)))) cmds.push({ op: "MOVE", id: m[1], at: pos(m, 2), line });
+    // "REMOVE <accordion> ITEM 3 CONTAINING "<its question>"" - one FAQ row by its
+    // place, as the ::doc keys number it (items.3), proven by its words (test bank, 4 Nov).
+    else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}\\s+ITEM\\s+(\\d+)\\s+CONTAINING\\s+"([^"]+)"\\s*$`)))) {
+      cmds.push({ op: "REMOVE", itemOf: m[1], index: Number(m[2]), itemWords: m[3], id: m[1], contains: "", absent: [], line });
+    }
     else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}(?:\\s+CONTAINING\\s+"([^"]+)")?(?:\\s+NOT\\s+"([^"]+)")?\\s*$`)))) {
       cmds.push({ op: "REMOVE", id: m[1], contains: m[2] || "", absent: (m[3] || "").split(";").map((s) => s.trim()).filter(Boolean), line });
     }
@@ -443,6 +449,23 @@ function applyLayout(doc, text, root, file) {
     if (!exists(at.target)) problems.push(`${c.line}: there is no element ${at.target} on this page`);
     else if (at.into && !isContainer(locate(elements, at.target).el)) problems.push(`${c.line}: ${at.target} is a widget — only a section or container can hold other elements`);
   };
+  // REMOVE <widget> ITEM <n>: the row whose question or answer holds the words
+  // (the numbered one when it does, else the one other row that does), as the
+  // REMOVE of that row's own element - which takes its title row with it.
+  for (const c of cmds) {
+    if (!c.itemOf) continue;
+    const w = locate(elements, c.itemOf);
+    const key = w && pairedKey(w.el);
+    if (!key) { problems.push(`${c.line}: ${c.itemOf} is not an accordion, tab set or carousel`); continue; }
+    const kids = w.el.elements || [], rows = w.el.settings[key] || [];
+    const want = c.itemWords.toLowerCase().replace(/\s+/g, " ").trim();
+    const holds = (i) => [JSON.stringify(rows[i] || {}), visibleText(kids[i] || {}).join(" ")].join(" ").toLowerCase().replace(/\s+/g, " ").includes(want);
+    const any = kids.map((_, i) => i).filter(holds);
+    const i = holds(c.index) ? c.index : any.length === 1 ? any[0] : -1;
+    if (i < 0 || !kids[i]) { problems.push(`${c.line}: no single item of ${c.itemOf} holds "${c.itemWords}"`); continue; }
+    c.id = String(kids[i].id);
+    c.contains = visibleText(kids[i]).join(" ").slice(0, 40) || c.itemWords;
+  }
   for (const c of cmds) {
     if (["MOVE", "REMOVE", "DUPLICATE", "REPLACE", "HIDE", "SHOW"].includes(c.op) && !exists(c.id)) { problems.push(`${c.line}: there is no element ${c.id} on this page`); continue; }
     const here = c.op === "COPY" ? null : locate(elements, c.id);
