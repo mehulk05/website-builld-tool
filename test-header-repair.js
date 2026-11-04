@@ -206,7 +206,9 @@ test("the header template is already the design's → it is kept and pages drop 
 });
 
 test("no menu given → the site's own menus.json stays as it was", async () => {
-  const dir = withTemplates(repo([["home", [el("Hero")], "elementor_header_footer"]]), [["g99-header", [OLD_HEADER()]], ["g99-footer", [FOOTER()]]]);
+  // Pages enough for applyChrome to build a menu of its own (the Drip Docx dry run: 6 top items became 3).
+  const dir = withTemplates(repo([["home", [el("Hero")], "elementor_header_footer"], ["about", [el("Story")], "elementor_header_footer"],
+    ["contact", [el("Form")], "elementor_header_footer"], ["services", [el("Grid")], "elementor_header_footer"]]), [["g99-header", [OLD_HEADER()]], ["g99-footer", [FOOTER()]]]);
   const menus = JSON.stringify({ menus: [{ items: [{ title: "About" }, { title: "Services" }, { title: "Botox", parent_source_id: "x" }] }] });
   fs.writeFileSync(path.join(dir, "resources/menus.json"), menus);
   await HR.repairChrome({ repoDir: dir, menu: [], designHtml: DESIGN, call: agentGives(NEW_HEADER()) });
