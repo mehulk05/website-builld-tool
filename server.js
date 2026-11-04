@@ -11267,7 +11267,7 @@ async function runRestyleShip(job) {
     // Off with RESTYLE_SITE_STANDARD=off.
     const standard = (process.env.RESTYLE_SITE_STANDARD || "on").toLowerCase() !== "off" && !P.wave;
     const designDir = await restyleDesignDir(src);
-    let prep = null, live = null, renames = {}, logo = null;
+    let prep = null, live = null, renames = {}, logo = null, tedPhone = null;
     if (standard) {
       const LU = require("./lib/gitops/liveUrls"), RP = require("./lib/gitops/restylePrep");
       let form = null;
@@ -11285,6 +11285,7 @@ async function runRestyleShip(job) {
       // The live site: its menu becomes the header's, and a page that replaces a live page takes its URL.
       try {
         const info = src.payload.tedClientId ? await tedGetClientInfo(src.payload.tedClientId) : null;
+        tedPhone = info && info.contactPhone;
         const liveSite = info && String(info.liveSiteUrl || "").trim();
         if (liveSite) {
           live = await LU.readLiveSite(liveSite);
@@ -11298,6 +11299,10 @@ async function runRestyleShip(job) {
       prep = RP.prepareRestylePages(siteDir, pages, { copies: src.payload.copies || [], form, renames, logo,
         businessName: String(job.businessName || "").replace(/\s+[-–|]\s+.*$/, ""), liveLinks: (live && live.links) || [] });
       if (prep.notes.length) jobStep(job, STEP, "running", `Prepared: ${prep.notes.join(" · ")}`);
+      // The live site's phone over the mockup's; placeholder text reported (restylePrep useSiteFacts).
+      const facts = RP.useSiteFacts(siteDir, pages, live, tedPhone);
+      if (facts.notes.length) jobStep(job, STEP, "running", `Site facts: ${facts.notes.join(" · ")}`);
+      if (facts.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...facts.warnings];
       job.siteStandard = { prepared: prep.notes, form: form ? { businessId: form.businessId, formId: form.formId, newsletterFormId: form.newsletterFormId } : null,
         liveSite: live ? live.origin : null, urls: Object.fromEntries(Object.entries(renames).map(([k, v]) => [k, v.path])) };
     }
