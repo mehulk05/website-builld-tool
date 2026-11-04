@@ -44,6 +44,7 @@ const TED_ESTIMATE_DEFAULT = {
 const TED_VISUAL = require("./lib/ted/visual");
 // Screen wording found through inline tags and entities (TED 86140).
 const LOOSE = require("./lib/ted/loose-text");
+const PLACEHOLDER = require("./lib/ted/placeholder");
 const BROWSER = require("./lib/browser/inspector");
 const BROWSER_VERIFY = require("./lib/browser/verify");
 const BROWSER_SPOTS = require("./lib/browser/spots");
@@ -14940,7 +14941,9 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       }
       if (found.length) { chosen = found; break; }   // first tier that has it wins
     }
-    if (!chosen && O.loose) return looseSwap(c, i, searchGroups, ceiling, oneWord);
+    // A whole block is only widened from an exact hit inside a ::doc field; the
+    // planner, which has the instruction, takes every other case.
+    if (!chosen && O.loose && !c.whole) return looseSwap(c, i, searchGroups, ceiling, oneWord);
     if (!chosen) return;                              // not here: the planner may still try
 
     // "Change the heading 'Shadow Days' to …" names one element. When the words
@@ -15037,14 +15040,32 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       }
     }
 
-    const touched = [];
-    for (const { f, form, at, count } of chosen) {
+    // "Replace that whole content" with only its first words quoted: the span to
+    // replace is the whole field the words sit in, not the words. TED 95015 swapped
+    // "Lorem ipsum dolor sit amet" alone and left the rest of the paragraph on the
+    // site. Every copy must be a field of a sane size, or none is touched and the
+    // planner takes it.
+    const spans = new Map();
+    for (const { f, form, at } of chosen) {
+      const targets = onlyIndex ? [at[onlyIndex - 1]].filter((x) => x != null) : at;
+      spans.set(f, targets.map((k) => (c.whole ? fieldSpan(f.content, k, form.length) : { start: k, end: k + form.length })));
+    }
+    if (c.whole) {
+      const all = [...spans.values()].flat();
+      const cap = Math.max(1500, 4 * c.literal.length);
+      if (!all.length || all.some((sp) => !sp || sp.end - sp.start > cap)) return;
+    }
+    const touched = [], wholeOld = [];
+    for (const { f, count } of chosen) {
       // Right to left, so earlier offsets stay valid as the string changes. By
       // position on every path now: a blind split/join would also rewrite the
       // occurrences filtered out above.
       let s = f.content;
-      const targets = onlyIndex ? [at[onlyIndex - 1]].filter((x) => x != null) : at;
-      for (let k = targets.length - 1; k >= 0; k--) s = s.slice(0, targets[k]) + c.literal + s.slice(targets[k] + form.length);
+      const targets = spans.get(f);
+      for (let k = targets.length - 1; k >= 0; k--) {
+        if (c.whole) wholeOld.unshift(s.slice(targets[k].start, targets[k].end));
+        s = s.slice(0, targets[k].start) + c.literal + s.slice(targets[k].end);
+      }
       f.content = s;
       // `write` lets a caller decide what "save this file" means. A GitOps site
       // has no file to save: the swap lands inside an Elementor JSON node, and
@@ -15053,9 +15074,28 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       else fs.writeFileSync(path.join(rootAbs, f.rel), f.content);
       touched.push({ rel: f.rel, count });
     }
-    if (touched.length) done.push({ n: i + 1, what: c.what, replaces: c.replaces, literal: c.literal, files: touched });
+    // A widened swap reports the words it really took out, so the job page and the
+    // PR show the whole old paragraph rather than its first five words.
+    if (touched.length) done.push({ n: i + 1, what: c.what, replaces: c.whole ? plainHtml(wholeOld[0] || c.replaces) : c.replaces, literal: c.literal, files: touched, ...(c.whole ? { whole: true } : {}) });
   });
   return done;
+}
+// The text of the ::doc field that holds the words at `k` (its own wrapping tags
+// such as <p>…</p> kept), as { start, end }, or null when they are not inside one
+// field. Fields are flat: <!--G99 <id> <key>-->text<!--/G99 <id>-->.
+function fieldSpan(content, k, len) {
+  const open = content.lastIndexOf("<!--G99 ", k);
+  if (open < 0) return null;
+  const head = content.indexOf("-->", open);
+  const end = content.indexOf("<!--/G99 ", k);
+  if (head < 0 || head > k || end < 0 || end < k + len) return null;
+  if (content.lastIndexOf("<!--/G99 ", k) > open) return null;    // k sits between two blocks
+  let a = head + 3, b = end;
+  for (let m; (m = content.slice(a, b).match(/^\s*<[^>]+>/));) a += m[0].length;
+  for (let m; (m = content.slice(a, b).match(/<[^>]+>\s*$/));) b -= m[0].length;
+  while (a < b && /\s/.test(content[a])) a++;
+  while (b > a && /\s/.test(content[b - 1])) b--;
+  return a <= k && b >= k + len ? { start: a, end: b } : null;
 }
 // Every offset of `form` in `content`, left to right, not overlapping — the
 // same occurrences split/join would replace.
@@ -15533,6 +15573,14 @@ async function verifyWork(workOrder, diff, ai, request, reviewer = reviewChanges
       r.done = literalPresent(r.replaces, removed);
       if (r.done) r.evidence = "removed: " + r.replaces;
     }
+    // New words in, old words out, and template filler still in the same field:
+    // not done (TED 95015, "…your individual goals.bore et dolore magna aliqua…").
+    if (r.done && r.literal) {
+      const left = changes.filter((c) => c.sign === "+").map((c) => readableJson(c.full || c.text))
+        .filter((l) => l.length < 20000 && literalPresent(r.literal, l))
+        .map((l) => PLACEHOLDER.leftover(l, r.literal)).find(Boolean);
+      if (left) { r.done = false; r.how = "placeholder left"; r.evidence = `the new words went in, but placeholder text is still next to them: "${left}"`; }
+    }
   }
   const judged = results.filter((r) => r.done === null);
   if (judged.length && changes.length) {
@@ -15921,7 +15969,7 @@ async function runEditJob(job) {
         // pages ("all service pages") changes every copy on them.
         workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), placeFree: true,
           everywhere: (i.pages || []).length > 1 && TED_WANTS_EVERY.test(`${i.quote || ""} ${i.instruction || ""}`),
-          replaces: i.replaces, literal: i.literal, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
+          replaces: i.replaces, literal: i.literal, whole: !!i.whole, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
         saveJobs();
