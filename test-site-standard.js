@@ -202,6 +202,30 @@ t("a section two pages repeat becomes one saved template, placed with the Templa
   assert.strictEqual(String(r.wp_post_id), JSON.parse(files.get("resources/pages/home/elementor.json")).elements[1].elements[0].settings.template_id);
 });
 
+t("saved sections never share an id with the repo's templates (Drip Docx: four sections on 990910)", () => {
+  const band = '<section class="band"><h2>Therapists, train with us</h2><p>Six weekends in Lafayette for clinicians who want embodied work.</p></section>';
+  const sources = { home: `<body><main>${band}</main></body>`, about: `<body><main>${band}</main></body>` };
+  const conv = () => JSON.stringify({ elements: [{ id: "b", elType: "container", settings: {}, elements: [heading("y", "Therapists, train with us", "#000", 40),
+    { id: "z", elType: "widget", widgetType: "text-editor", settings: { editor: "<p>Six weekends in Lafayette for clinicians who want embodied work.</p>" }, elements: [] }] }] });
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "ss-ids-"));
+  for (const [slug, id] of [["g99-section-old111", 990910], ["g99-section-old222", 990911]]) {
+    fs.mkdirSync(path.join(repoDir, "resources", "templates", slug), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "resources", "templates", slug, "resource.json"), JSON.stringify({ slug, wp_post_id: id }));
+  }
+  const files = new Map([["resources/pages/home/elementor.json", conv()], ["resources/pages/about/elementor.json", conv()]]);
+  SS.savedSections(files, sources, { topLevelChunks, repoDir });
+  const tpl = [...files.keys()].find((k) => /templates\/g99-section-.*\/resource\.json$/.test(k));
+  const id = JSON.parse(files.get(tpl)).wp_post_id;
+  assert.ok(![990910, 990911].includes(id), `took a used id: ${id}`);
+  // The same section on the next push keeps the id it has.
+  const slug = tpl.split("/")[2];
+  fs.mkdirSync(path.join(repoDir, "resources", "templates", slug), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, "resources", "templates", slug, "resource.json"), files.get(tpl));
+  const again = new Map([["resources/pages/home/elementor.json", conv()], ["resources/pages/about/elementor.json", conv()]]);
+  SS.savedSections(again, sources, { topLevelChunks, repoDir });
+  assert.strictEqual(JSON.parse(again.get(tpl)).wp_post_id, id);
+});
+
 t("the push hook: kit written to the repo's active kit, pages on Default with the title hidden, site title left for a person", () => {
   const site = fs.mkdtempSync(path.join(os.tmpdir(), "g99-std-site-"));
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "g99-std-repo-"));

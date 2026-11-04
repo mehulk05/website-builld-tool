@@ -11274,7 +11274,7 @@ async function runRestyleShip(job) {
     // Off with RESTYLE_SITE_STANDARD=off.
     const standard = (process.env.RESTYLE_SITE_STANDARD || "on").toLowerCase() !== "off" && !P.wave;
     const designDir = await restyleDesignDir(src);
-    let prep = null, live = null, renames = {}, logo = null;
+    let prep = null, live = null, renames = {}, logo = null, tedPhone = null;
     if (standard) {
       const LU = require("./lib/gitops/liveUrls"), RP = require("./lib/gitops/restylePrep");
       let form = null;
@@ -11292,6 +11292,7 @@ async function runRestyleShip(job) {
       // The live site: its menu becomes the header's, and a page that replaces a live page takes its URL.
       try {
         const info = src.payload.tedClientId ? await tedGetClientInfo(src.payload.tedClientId) : null;
+        tedPhone = info && info.contactPhone;
         const liveSite = info && String(info.liveSiteUrl || "").trim();
         if (liveSite) {
           live = await LU.readLiveSite(liveSite);
@@ -11305,6 +11306,10 @@ async function runRestyleShip(job) {
       prep = RP.prepareRestylePages(siteDir, pages, { copies: src.payload.copies || [], form, renames, logo,
         businessName: String(job.businessName || "").replace(/\s+[-–|]\s+.*$/, ""), liveLinks: (live && live.links) || [] });
       if (prep.notes.length) jobStep(job, STEP, "running", `Prepared: ${prep.notes.join(" · ")}`);
+      // The live site's phone over the mockup's; placeholder text reported (restylePrep useSiteFacts).
+      const facts = RP.useSiteFacts(siteDir, pages, live, tedPhone);
+      if (facts.notes.length) jobStep(job, STEP, "running", `Site facts: ${facts.notes.join(" · ")}`);
+      if (facts.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...facts.warnings];
       job.siteStandard = { prepared: prep.notes, form: form ? { businessId: form.businessId, formId: form.formId, newsletterFormId: form.newsletterFormId } : null,
         liveSite: live ? live.origin : null, urls: Object.fromEntries(Object.entries(renames).map(([k, v]) => [k, v.path])) };
     }
@@ -13415,11 +13420,11 @@ async function convertSiteToElementor(job, o = {}) {
     .filter((p) => !(o.skip || []).includes(p.slug));
   let done = 0;
   jobStep(job, step, "running", `Converting ${pages.length} page(s) to native Elementor widgets…`);
-  // Every page at once (up to 8). The old cap of 3 made the 4th page wait a whole conversion: on
-  // 2026-10-02 contact waited ~6 min, and six service pages ran as two rounds of ~10 min. Measured
-  // that day with 3 agents running: 24% of the task's 3 GB and under 25% CPU — the agents wait on
-  // the API, not the box. ELEMENTOR_AGENT_CONCURRENCY turns it down if the API starts refusing.
-  const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 8);
+  // Three agents at once. Eight ran out of memory: Drip Docx, restyle-ship-1793703868779 (2026-11-03),
+  // eight pages at once took the task from 10% to 89% of its 3 GB in six minutes and ECS killed it
+  // (exit 137) mid-ship. Three measured 24% (2026-10-02) - slower, but it finishes.
+  // ELEMENTOR_AGENT_CONCURRENCY sets it per environment.
+  const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 3);
   const results = await convertPages(pages, {
     limit,
     siteDir,
