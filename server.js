@@ -10442,7 +10442,10 @@ function retryInterruptedBuild(job) {
 // (lib/cut-off-note.js says which runs). Once per run: the key makes a repeat a no-op.
 const CUT_OFF = require("./lib/cut-off-note");
 function tellTedCutOff(job) {
-  const note = CUT_OFF.cutOffNote(job);
+  // This server's build says whether a new version went live during the run, or the
+  // same one just restarted (most likely out of memory) - TED 22823 was told "a deploy" when
+  // nothing had been deployed.
+  const note = CUT_OFF.cutOffNote(job, new Date(), { builtAt: BUILD_INFO.builtAt });
   if (!note) return;
   tedSayAsAi(note.taskId, note.html, note.key, { rawHtml: true })
     .catch((e) => console.warn(`job runs: could not tell TED ${note.taskId} that ${job.draftId} was cut off: ${e.message}`));
@@ -10453,7 +10456,7 @@ function tellTedCutOff(job) {
 // "quiet for ORPHAN_QUIET_MS", because the old task of a slow deploy can keep a run's row fresh
 // past both boot passes and then die - SmileCraft 2026-10-23 sat at "Running 0%" for 31 minutes.
 async function healInterruptedRuns(since = PROCESS_STARTED, { scans = true } = {}) {
-  const healed = await HISTORY_DB.interruptStaleRuns([...JOBS.keys()], since, "cut off by a restart of the tool (a deploy) - start it again");
+  const healed = await HISTORY_DB.interruptStaleRuns([...JOBS.keys()], since, "cut off by a restart of the tool (a new version going live, or the server running out of memory) - start it again");
   for (const job of healed) {
     console.warn(`job runs: ${job.draftId} (${job.type}) was cut off by a server restart — marked interrupted`);
     if (retryInterruptedBuild(job)) continue;
@@ -28980,7 +28983,10 @@ async function runPerformPrJob(job) {
       // opens there: blog posts and products on one template are sampled. Report only.
       try {
         const plan = QA_PAGES.sampleTemplatePages(tmp, GP.publishedDocs(tmp));
-        job.responsiveCheck = await checkResponsive(plan.docs, P.liveUrl, { sampled: plan.sampled });
+        // One page at a time (PRE_RELEASE_RESPONSIVE_CONCURRENCY): at 3 at once btyco's 105 pages
+        // peaked at ~1.5 GB and the 3 GB server restarted mid-check twice (TED 22823, 2026-11-04).
+        job.responsiveCheck = await checkResponsive(plan.docs, P.liveUrl, { sampled: plan.sampled,
+          concurrency: Math.max(1, Number(process.env.PRE_RELEASE_RESPONSIVE_CONCURRENCY) || 1) });
         const its = job.responsiveCheck.items || [];
         const rf = its.filter((i) => i.level <= 2).map((i) => prFinding("responsive", i.level === 1 ? "high" : "medium",
           ((i.at || [])[0] || {}).url || "(site-wide)", String(i.name).slice(0, 220), { fix: "proposed" }));

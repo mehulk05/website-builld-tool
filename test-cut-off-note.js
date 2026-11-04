@@ -34,6 +34,20 @@ t("no note: test runs, other job types, no TED task, nothing at all", () => {
   assert.strictEqual(cutOffNote({ type: "perform-pr", draftId: "y", payload: { tedTaskId: "abc" } }), null);
   assert.strictEqual(cutOffNote(null), null);
 });
+t("cause: a new version only when this server was built after the run started (TED 22823)", () => {
+  const job = (startedAt) => ({ type: "perform-pr", draftId: "perform-pr-1793775278611", startedAt, payload: { tedTaskId: "22824" } });
+  const BUILT = "2026-11-03T12:12:45Z";   // build 275, live all of 4 Nov
+  const same = cutOffNote(job("2026-11-04T06:54:38.619Z"), AT, { builtAt: BUILT });
+  assert.strictEqual(same.cause, "restart");
+  assert.ok(/restarted on its own/.test(same.html) && /ran out of memory/.test(same.html) && !/new version was put live\)/.test(same.html), same.html);
+  const dep = cutOffNote(job("2026-11-03T12:00:00Z"), AT, { builtAt: BUILT });
+  assert.strictEqual(dep.cause, "deploy");
+  assert.ok(/a new version was put live/.test(dep.html), dep.html);
+  assert.strictEqual(cutOffNote(job("2026-11-03T12:20:00Z"), AT, { builtAt: BUILT }).cause, "unknown");
+  const none = cutOffNote(job(null), AT);
+  assert.strictEqual(none.cause, "unknown");
+  assert.ok(/the build tool restarted while it was running/.test(none.html), none.html);
+});
 t("the run id is escaped into the note", () => {
   const n = cutOffNote({ type: "onboarding-qa", draftId: "a<b>", payload: { tedTaskId: "5" } }, AT);
   assert.ok(n.html.includes("a&lt;b&gt;") && !n.html.includes("a<b>"));
