@@ -13408,11 +13408,11 @@ async function convertSiteToElementor(job, o = {}) {
     .filter((p) => !(o.skip || []).includes(p.slug));
   let done = 0;
   jobStep(job, step, "running", `Converting ${pages.length} page(s) to native Elementor widgets…`);
-  // Every page at once (up to 8). The old cap of 3 made the 4th page wait a whole conversion: on
-  // 2026-10-02 contact waited ~6 min, and six service pages ran as two rounds of ~10 min. Measured
-  // that day with 3 agents running: 24% of the task's 3 GB and under 25% CPU — the agents wait on
-  // the API, not the box. ELEMENTOR_AGENT_CONCURRENCY turns it down if the API starts refusing.
-  const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 8);
+  // Three agents at once. Eight ran out of memory: Drip Docx, restyle-ship-1793703868779 (2026-11-03),
+  // eight pages at once took the task from 10% to 89% of its 3 GB in six minutes and ECS killed it
+  // (exit 137) mid-ship. Three measured 24% (2026-10-02) - slower, but it finishes.
+  // ELEMENTOR_AGENT_CONCURRENCY sets it per environment.
+  const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 3);
   const results = await convertPages(pages, {
     limit,
     siteDir,
