@@ -7677,6 +7677,9 @@ async function tedAutomationRuns(limit = 60) {
         error: j.error || null, step: (j.steps || [])[j.currentStep] ? j.steps[j.currentStep].label : "",
         undoUrl: j.undoUrl || "", undo: tedUndoState(j.draftId, pool), result: tedRunResult(j), prUrl: j.prUrl || "",
         answerOf: P.tedAnswerOf || null, answers: P.tedAnswers || null, answerRun: tedAnswerRun(j.draftId, pool),
+        stepNo: (Number(j.currentStep) || 0) + 1, stepTotal: (j.steps || []).length,
+        // The pages the run changed (or was asked to), so the page can link straight to them.
+        pages: [...new Set(((j.tedChecklist && j.tedChecklist.items) || []).filter((i) => i.action === "do").flatMap((i) => i.pages || []))].filter((x) => typeof x === "string" && x.startsWith("/")).slice(0, 5),
       };
     });
 }
