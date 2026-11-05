@@ -1,0 +1,30 @@
+[
+  {
+    "id": "old-text-with-typo",
+    "type": "A4 tricky: the quoted old words have a typo",
+    "title": "Membership copy",
+    "request": "https://btyco.gogroth.com/membership/\n\nPlease replace \"Become a Beauty Collective member for a $200 intial fee\" with \"Join the Beauty Collective for a one-time $200 enrollment fee\"",
+    "expect": [{ "file": "resources/pages/membership/elementor.json", "has": ["Join the Beauty Collective for a one-time $200 enrollment fee, followed by $200 monthly deposits"], "lacks": ["Become a Beauty Collective member for a $200 initial fee"] }],
+    "onlyFiles": ["resources/pages/membership/elementor.json"]
+  },
+  {
+    "id": "add-sentence-keep-paragraph",
+    "type": "A9 tricky: ADD a sentence, the paragraph must stay",
+    "title": "Membership copy",
+    "request": "https://btyco.gogroth.com/membership/\n\nAt the end of the first paragraph please add this sentence:\n\nMembership can be cancelled at any time with 30 days notice.",
+    "expect": [{ "file": "resources/pages/membership/elementor.json", "has": ["Become a Beauty Collective member for a $200 initial fee", "for healthy, glowing skin year-round.", "Membership can be cancelled at any time with 30 days notice."] }],
+    "onlyFiles": ["resources/pages/membership/elementor.json"]
+  },
+  {
+    "id": "remove-topic-site-wide",
+    "type": "A10 remove a topic throughout the site (pages, menu; deleting pages is a person's)",
+    "title": "Remove IV Hydration",
+    "request": "Remove IV Hydration\n\nPlease completely remove the IV Hydration section and any references to IV Hydration throughout the beta site. This is not a service offered at Beauty Co.",
+    "expect": [
+      { "file": "resources/pages/home/elementor.json", "lacks": ["IV Hydration"] },
+      { "file": "resources/pages/wellness/elementor.json", "lacks": ["IV Hydration"] },
+      { "file": "resources/pages/treatments/elementor.json", "lacks": ["IV Hydration"] },
+      { "file": "resources/menus.json", "lacks": ["IV Hydration"] }
+    ]
+  }
+]

@@ -113,9 +113,11 @@ function header(rel, refs) {
     "",
     "       MOVE <id> BEFORE <id>        MOVE <id> AFTER <id>        MOVE <id> INTO <id> FIRST|LAST",
     "       REMOVE <id> CONTAINING \"<words inside it>\" NOT \"<neighbouring heading>; <another>\"",
+    "       REMOVE <accordion/tabs id> ITEM <n> CONTAINING \"<its question>\"   (one FAQ/tab: its title AND content; n as in the ::doc keys, items.<n>)",
     "                                    (both checked: CONTAINING proves it is the right element, NOT that it",
     "                                    is not one level too high — e.g. a whole team instead of one card)",
     "       DUPLICATE <id>               (the copy goes right after it; or add BEFORE|AFTER <id> / INTO <id> FIRST|LAST)",
+    "       DUPLICATE <button id> [BEFORE|AFTER <id>] TEXT \"<words>\" LINK <url>   (a NEW BUTTON, styled like that one)",
     refs.length ? "       COPY <page>:<id> BEFORE|AFTER <id>      COPY <page>:<id> INTO <id> FIRST|LAST" : null,
     refs.length ? "       COPY <page>:<id> AT END                 (the end of the page - the only place on a page with no sections yet)" : null,
     refs.length ? "       REPLACE <id> WITH <page>:<id>           (swap a section for the other page's version — ITS WORDS TOO)" : null,
@@ -163,10 +165,17 @@ function parseCommands(text) {
     let m;
     const pos = (m, i) => (m[i] ? { rel: m[i], target: m[i + 1] } : m[i + 2] ? { rel: m[i + 3] === "FIRST" ? "FIRST" : "LAST", target: m[i + 2], into: true } : m[i + 4] ? { end: true } : null);
     if ((m = line.match(new RegExp(`^MOVE\\s+${id}${where}\\s*$`)))) cmds.push({ op: "MOVE", id: m[1], at: pos(m, 2), line });
+    // "REMOVE <accordion> ITEM 3 CONTAINING "<its question>"" - one FAQ row by its
+    // place, as the ::doc keys number it (items.3), proven by its words (test bank, 4 Nov).
+    else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}\\s+ITEM\\s+(\\d+)\\s+CONTAINING\\s+"([^"]+)"\\s*$`)))) {
+      cmds.push({ op: "REMOVE", itemOf: m[1], index: Number(m[2]), itemWords: m[3], id: m[1], contains: "", absent: [], line });
+    }
     else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}(?:\\s+CONTAINING\\s+"([^"]+)")?(?:\\s+NOT\\s+"([^"]+)")?\\s*$`)))) {
       cmds.push({ op: "REMOVE", id: m[1], contains: m[2] || "", absent: (m[3] || "").split(";").map((s) => s.trim()).filter(Boolean), line });
     }
-    else if ((m = line.match(new RegExp(`^DUPLICATE\\s+${id}(?:${where})?\\s*$`)))) cmds.push({ op: "DUPLICATE", id: m[1], at: pos(m, 2), line });
+    // TEXT/LINK: a new button made from an existing one, so it keeps the section's
+    // look ("add a button KNOW MORE ABOUT US → /about-us/", test bank 4 Nov).
+    else if ((m = line.match(new RegExp(`^DUPLICATE\\s+${id}(?:${where})?(?:\\s+TEXT\\s+"([^"]+)")?(?:\\s+LINK\\s+(\\S+))?\\s*$`)))) cmds.push({ op: "DUPLICATE", id: m[1], at: pos(m, 2), text: m[7], link: m[8], line });
     else if ((m = line.match(new RegExp(`^COPY\\s+${ref}${where}\\s*$`)))) cmds.push({ op: "COPY", from: m[1] || "", id: m[2], at: pos(m, 3), line });
     else if ((m = line.match(new RegExp(`^REPLACE\\s+${id}\\s+WITH\\s+${ref}(\\s+KEEP\\s+TEXT)?\\s*$`)))) cmds.push({ op: "REPLACE", id: m[1], from: m[2] || "", src: m[3], keepText: !!m[4], line });
     else if ((m = line.match(/^(HIDE|SHOW)\s+([A-Za-z0-9]+)\s+ON\s+([a-z, ]+)$/i))) {
@@ -443,6 +452,23 @@ function applyLayout(doc, text, root, file) {
     if (!exists(at.target)) problems.push(`${c.line}: there is no element ${at.target} on this page`);
     else if (at.into && !isContainer(locate(elements, at.target).el)) problems.push(`${c.line}: ${at.target} is a widget — only a section or container can hold other elements`);
   };
+  // REMOVE <widget> ITEM <n>: the row whose question or answer holds the words
+  // (the numbered one when it does, else the one other row that does), as the
+  // REMOVE of that row's own element - which takes its title row with it.
+  for (const c of cmds) {
+    if (!c.itemOf) continue;
+    const w = locate(elements, c.itemOf);
+    const key = w && pairedKey(w.el);
+    if (!key) { problems.push(`${c.line}: ${c.itemOf} is not an accordion, tab set or carousel`); continue; }
+    const kids = w.el.elements || [], rows = w.el.settings[key] || [];
+    const want = c.itemWords.toLowerCase().replace(/\s+/g, " ").trim();
+    const holds = (i) => [JSON.stringify(rows[i] || {}), visibleText(kids[i] || {}).join(" ")].join(" ").toLowerCase().replace(/\s+/g, " ").includes(want);
+    const any = kids.map((_, i) => i).filter(holds);
+    const i = holds(c.index) ? c.index : any.length === 1 ? any[0] : -1;
+    if (i < 0 || !kids[i]) { problems.push(`${c.line}: no single item of ${c.itemOf} holds "${c.itemWords}"`); continue; }
+    c.id = String(kids[i].id);
+    c.contains = visibleText(kids[i]).join(" ").slice(0, 40) || c.itemWords;
+  }
   for (const c of cmds) {
     if (["MOVE", "REMOVE", "DUPLICATE", "REPLACE", "HIDE", "SHOW"].includes(c.op) && !exists(c.id)) { problems.push(`${c.line}: there is no element ${c.id} on this page`); continue; }
     const here = c.op === "COPY" ? null : locate(elements, c.id);
@@ -462,6 +488,7 @@ function applyLayout(doc, text, root, file) {
     if (c.op === "DUPLICATE") {
       checkAt(c, c.at);
       if (pairedKey(here.parent) || pairedKey(targetParent(c.at))) pairedMove(here.parent, c.at ? targetParent(c.at) : here.parent);
+      if ((c.text || c.link) && here.el.widgetType !== "button") problems.push(`${c.line}: TEXT and LINK are for copying a button — ${c.id} is a ${here.el.widgetType || here.el.elType}`);
     }
     if (c.op === "REMOVE") {
       const said = visibleText(here.el).join(" ").toLowerCase().replace(/s+/g, " ");
@@ -530,6 +557,11 @@ function applyLayout(doc, text, root, file) {
       const key = pairedKey(cur.parent);
       const map = new Map();
       const copy = cloneFresh(cur.el, taken, map);
+      if (c.text) copy.settings.text = c.text;
+      if (c.link) {
+        copy.settings.link = { ...(copy.settings.link || {}), url: c.link, is_external: "", nofollow: "" };
+        if (copy.settings.__dynamic__ && copy.settings.__dynamic__.link) delete copy.settings.__dynamic__.link;
+      }
       place(elements, copy, c.at, cur);
       if (key) {
         const row = JSON.parse(JSON.stringify(cur.parent.settings[key][cur.i]));

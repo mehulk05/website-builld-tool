@@ -550,7 +550,8 @@ function menuView(j, file) {
       if (typeof it.title !== "string") continue;
       const id = `${menu.slug}-${it.source_id}`;
       const parent = byId.get(it.parent_source_id);
-      lines.push((parent ? `  (under "${parent.title}") ` : "") + OPEN(id, "title") + it.title + CLOSE(id) + "  link: " + OPEN(id, "url") + (it.url || "") + CLOSE(id));
+      lines.push((parent ? `  (under "${parent.title}") ` : "") + OPEN(id, "title") + it.title + CLOSE(id) + "  link: " + OPEN(id, "url") + (it.url || "") + CLOSE(id)
+        + "  opens in: " + OPEN(id, "tab") + (it.target === "_blank" ? "new tab" : "same tab") + CLOSE(id));
     }
     if (lines.length > 1) blocks.push(lines.join("\n"));
   }
@@ -560,6 +561,7 @@ function menuView(j, file) {
     `     Only what is inside a G99 marker is saved; everything else here is a note.`,
     `     - Rename an item: change the text inside its title marker.`,
     `     - Relink an item: change the text inside its url marker. Use {{SITE_URL}}/path/ for a page on this site, or a full https:// URL for another site.`,
+    `     - Open an item in a new tab (or the same tab): change the text inside its tab marker to "new tab" (or "same tab").`,
     `     - Remove an item: replace its title with ${REMOVE}. Items that were under it move up one level.`,
     `     - Move an item: move its whole line to where it should be. The order of the lines IS the menu's order, so the first`,
     `       line of a menu is its first item. An item stays under the item it was under; only its place among its neighbours changes.`,
@@ -642,6 +644,11 @@ function applyMenu(j, content, file) {
         Object.assign(hit.it, { url, type: "custom", object: "custom", object_git_id: "", object_slug: "" });
         changed++;
       }
+    } else if (key === "tab") {
+      // "Make the Shop link open in a new tab" (test bank, 4 Nov): the view had
+      // no way to say it, so the editor went to the site links and found nothing.
+      const target = /\bnew\b/i.test(v) ? "_blank" : /\bsame\b/i.test(v) ? "" : null;
+      if (target !== null && target !== String(hit.it.target || "")) { hit.it.target = target; changed++; }
     }
   }
   for (const { menu, it } of removed) {
