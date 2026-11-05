@@ -46,7 +46,46 @@
   td.result ul.open { color: var(--warn-ink); }
   td.links a { display: block; }
   td.undo { text-align: right; white-space: nowrap; }
-  @media (max-width: 720px) { .wrap { padding: 20px 16px 70px; } }
+  /* Phone: the form stacks, and each run becomes a card (client + status on top,
+     then TED link, request, result, started, and Job / PR / Undo along the bottom). */
+  @media (max-width: 720px) {
+    .wrap { padding: 20px max(16px, env(safe-area-inset-right, 0px)) 70px max(16px, env(safe-area-inset-left, 0px)); gap: 16px; }
+    .page-h h1 { font-size: 24px; }
+    /* The shared top bar: a two-word title pushed the profile button off the screen. */
+    .g99head .ttl { min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card.pad { padding: 16px; }
+    .run-row { flex-direction: column; }
+    .run-row input { min-width: 0; width: 100%; font-size: 16px; padding: 11px 12px; }
+    .run-row .btn { width: 100%; justify-content: center; min-height: 44px; }
+    .card-h { flex-wrap: wrap; }
+    .card-h .right { margin-left: 0; flex-basis: 100%; }
+    .tbl { overflow: visible; }
+    table { min-width: 0; }
+    thead { display: none; }
+    tbody, tr { display: block; }
+    tr { display: grid; grid-template-columns: 1fr auto; grid-template-areas:
+      "client status" "ted ted" "req req" "result result" "started started" "links undo";
+      gap: 8px 12px; padding: 14px 0; border-bottom: 1px solid var(--line-2); }
+    tr:last-child { border-bottom: 0; }
+    td { padding: 0; border: 0; max-width: none; min-width: 0; }
+    td.c-client { grid-area: client; font-size: 14px; }
+    td.c-status { grid-area: status; text-align: right; }
+    td.c-status .sub { text-align: right; }
+    td.c-ted { grid-area: ted; }
+    td.req { grid-area: req; max-width: none; overflow-wrap: anywhere; }
+    td.result { grid-area: result; max-width: none; min-width: 0; }
+    td.c-started { grid-area: started; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+    td.c-started .sub { display: inline; margin: 0; }
+    td.result:not(:empty)::before, td.c-started::before { display: block; flex-basis: 100%; font-family: var(--sans);
+      font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+    td.result:not(:empty)::before { content: "Result"; }
+    td.c-started::before { content: "Started"; }
+    td.links { grid-area: links; display: flex; gap: 16px; align-items: center; }
+    td.links a { display: inline-flex; align-items: center; min-height: 36px; }
+    td.undo { grid-area: undo; align-self: center; }
+    td.undo .btn { min-height: 36px; }
+    td.empty { grid-column: 1 / -1; padding: 20px 0; }
+  }
 </style>
 <link rel="stylesheet" href="/dark.css?v=3">
 </head>

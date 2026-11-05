@@ -47,12 +47,12 @@
         const [label, cls] = PILL[x.status] || [x.status, ""];
         const tedUrl = TED + x.taskId + (x.commentId ? "?tab=details&comment=" + x.commentId : "");
         return `<tr>
-          <td><b>${esc(x.businessName)}</b>${x.betaUrl ? `<a class="sub mono" href="${esc(x.betaUrl)}" target="_blank" rel="noopener">${esc(x.betaUrl.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</a>` : ""}</td>
-          <td><a class="mono" href="${esc(tedUrl)}" target="_blank" rel="noopener">${esc(x.taskId)}${x.commentId ? " · c" + esc(x.commentId) : ""} ↗</a></td>
+          <td class="c-client"><b>${esc(x.businessName)}</b>${x.betaUrl ? `<a class="sub mono" href="${esc(x.betaUrl)}" target="_blank" rel="noopener">${esc(x.betaUrl.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</a>` : ""}</td>
+          <td class="c-ted"><a class="mono" href="${esc(tedUrl)}" target="_blank" rel="noopener">${esc(x.taskId)}${x.commentId ? " · c" + esc(x.commentId) : ""} ↗</a></td>
           <td class="req">${x.title ? `<b>${esc(x.title)}</b>` : ""}${esc(x.request)}${x.error ? `<div class="err">${esc(x.error)}</div>` : ""}</td>
-          <td><span class="pill ${cls}">${esc(label)}</span>${["running", "queued"].includes(x.status) && x.step ? `<span class="sub">${esc(x.step)}</span>` : ""}</td>
+          <td class="c-status"><span class="pill ${cls}">${esc(label)}</span>${["running", "queued"].includes(x.status) && x.step ? `<span class="sub">${esc(x.step)}</span>` : ""}</td>
           <td class="result">${resultCell(x)}</td>
-          <td class="mono">${esc(when(x.createdAt))}<span class="sub">${esc(took(x))}</span><span class="sub">${x.manual ? esc((x.by || "Someone") + " · manual") : "Auto · TED"}</span></td>
+          <td class="mono c-started">${esc(when(x.createdAt))}<span class="sub">${esc(took(x))}</span><span class="sub">${x.manual ? esc((x.by || "Someone") + " · manual") : "Auto · TED"}</span></td>
           <td class="links"><a href="/job?id=${encodeURIComponent(x.jobId)}">Job</a>${x.prUrl ? `<a href="${esc(x.prUrl)}" target="_blank" rel="noopener">PR</a>` : ""}</td>
           <td class="undo">${undoCell(x)}</td>
         </tr>`;
