@@ -29,7 +29,7 @@
   .msg.bad { background: var(--bad-soft); color: var(--bad-ink); }
   .msg.info { background: var(--accent-soft); color: var(--accent); }
   .tbl { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 860px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 1000px; }
   th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
     padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   td { padding: 12px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
@@ -39,6 +39,13 @@
   .mono { font-family: var(--mono); font-size: 12px; }
   a { color: var(--accent); font-weight: 600; text-decoration: none; } a:hover { text-decoration: underline; }
   .err { color: var(--bad-ink); font-size: 12.5px; margin-top: 4px; }
+  td.result { min-width: 200px; max-width: 280px; font-size: 12.5px; }
+  td.result .res { font-variant-numeric: tabular-nums; }
+  td.result ul { margin: 4px 0 0; padding-left: 16px; line-height: 1.4; }
+  td.result ul.ok { color: var(--good-ink); }
+  td.result ul.open { color: var(--warn-ink); }
+  td.links a { display: block; }
+  td.undo { text-align: right; white-space: nowrap; }
   @media (max-width: 720px) { .wrap { padding: 20px 16px 70px; } }
 </style>
 <link rel="stylesheet" href="/dark.css?v=3">
@@ -54,7 +61,7 @@
 
   <div class="card pad">
     <div class="card-h"><h2>Run a TED task</h2></div>
-    <div class="hint">Any task works: a parent task, a sub-task, or one comment (a link with <span class="mono">comment=</span>). The result is posted on the TED task.</div>
+    <div class="hint">Any task works: a parent task, a sub-task, or one comment (a link with <span class="mono">comment=</span>). Nothing is posted in TED: the result and the Undo button are here.</div>
     <form class="run-row" id="runForm">
       <label for="link" class="vh">TED task or comment link</label>
       <input id="link" type="text" autocomplete="off" placeholder="https://ted.growth99.com/dashboard/tasks/12345?tab=details&amp;comment=67890">
@@ -66,8 +73,8 @@
   <div class="card pad">
     <div class="card-h"><h2>Runs</h2><span class="pill" id="count">0</span><span class="right hint" id="updated"></span></div>
     <div class="tbl"><table>
-      <thead><tr><th>Client</th><th>TED</th><th>Request</th><th>Status</th><th>Started</th><th>Beta site</th><th>Job</th></tr></thead>
-      <tbody id="rows"><tr><td colspan="7" class="empty"><span class="spin"></span>Loading runs…</td></tr></tbody>
+      <thead><tr><th>Client</th><th>TED</th><th>Request</th><th>Status</th><th>Result</th><th>Started</th><th>Links</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="8" class="empty"><span class="spin"></span>Loading runs…</td></tr></tbody>
     </table></div>
   </div>
 </main>

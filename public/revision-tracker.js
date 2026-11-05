@@ -1,15 +1,16 @@
 // Run Automation page (/revision-tracker). Paste a TED link, run it, watch the runs.
+// A run started here posts nothing in TED: its result and its Undo live on this page.
 (function () {
   const TED = "https://ted.growth99.com/dashboard/tasks/";
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const PILL = { queued: ["Queued", "accent"], running: ["Running", "accent"], done: ["Done", "good"], completed: ["Done", "good"],
     failed: ["Failed", "bad"], error: ["Failed", "bad"], cancelled: ["Cancelled", ""], paused: ["Paused", "warn"], resuming: ["Running", "accent"] };
+  const UNDO = { undoing: ["Undoing…", "accent"], undone: ["Undone", ""], failed: ["Undo failed", "bad"], cancelled: ["Undo cancelled", ""] };
 
   function when(iso) {
     if (!iso) return "";
-    const d = new Date(iso);
-    return d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    return new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   }
   function took(r) {
     if (!r.startedAt) return "";
@@ -18,6 +19,22 @@
     return (r.finishedAt ? "took " : "running ") + m + " min";
   }
   function showMsg(kind, html) { const m = $("msg"); m.className = "msg " + kind; m.innerHTML = html; m.hidden = false; }
+
+  function resultCell(x) {
+    const r = x.result;
+    if (!r) return x.status === "done" ? `<span class="hint">Done</span>` : "";
+    const list = (arr, cls) => arr.length ? `<ul class="${cls}">${arr.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+    return `<b class="res">${r.done} / ${r.total}</b>${list(r.doneTitles || [], "ok")}${list(r.open || [], "open")}`;
+  }
+  function undoCell(x) {
+    if (x.undo) {
+      const [label, cls] = UNDO[x.undo.status] || [x.undo.status, ""];
+      return `<span class="pill ${cls}">${esc(label)}</span>${x.undo.error ? `<div class="err">${esc(x.undo.error)}</div>` : ""}`
+        + (x.undo.status === "failed" && x.undoUrl ? `<a class="btn sm" href="${esc(x.undoUrl)}" target="_blank" rel="noopener">Try again</a>` : "");
+    }
+    if (x.undoUrl) return `<a class="btn sm" href="${esc(x.undoUrl)}" target="_blank" rel="noopener" title="Opens a confirm page. Nothing is posted in TED.">Undo</a>`;
+    return "";
+  }
 
   async function load() {
     try {
@@ -30,15 +47,16 @@
         const [label, cls] = PILL[x.status] || [x.status, ""];
         const tedUrl = TED + x.taskId + (x.commentId ? "?tab=details&comment=" + x.commentId : "");
         return `<tr>
-          <td><b>${esc(x.businessName)}</b></td>
+          <td><b>${esc(x.businessName)}</b>${x.betaUrl ? `<a class="sub mono" href="${esc(x.betaUrl)}" target="_blank" rel="noopener">${esc(x.betaUrl.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</a>` : ""}</td>
           <td><a class="mono" href="${esc(tedUrl)}" target="_blank" rel="noopener">${esc(x.taskId)}${x.commentId ? " · c" + esc(x.commentId) : ""} ↗</a></td>
           <td class="req">${x.title ? `<b>${esc(x.title)}</b>` : ""}${esc(x.request)}${x.error ? `<div class="err">${esc(x.error)}</div>` : ""}</td>
-          <td><span class="pill ${cls}">${esc(label)}</span>${x.status === "running" && x.step ? `<span class="sub">${esc(x.step)}</span>` : ""}</td>
+          <td><span class="pill ${cls}">${esc(label)}</span>${["running", "queued"].includes(x.status) && x.step ? `<span class="sub">${esc(x.step)}</span>` : ""}</td>
+          <td class="result">${resultCell(x)}</td>
           <td class="mono">${esc(when(x.createdAt))}<span class="sub">${esc(took(x))}</span><span class="sub">${x.manual ? esc((x.by || "Someone") + " · manual") : "Auto · TED"}</span></td>
-          <td>${x.betaUrl ? `<a class="mono" href="${esc(x.betaUrl)}" target="_blank" rel="noopener">${esc(x.betaUrl.replace(/^https?:\/\//, ""))}</a>` : ""}</td>
-          <td><a href="/job?id=${encodeURIComponent(x.jobId)}">Open</a></td>
+          <td class="links"><a href="/job?id=${encodeURIComponent(x.jobId)}">Job</a>${x.prUrl ? `<a href="${esc(x.prUrl)}" target="_blank" rel="noopener">PR</a>` : ""}</td>
+          <td class="undo">${undoCell(x)}</td>
         </tr>`;
-      }).join("") : `<tr><td colspan="7" class="empty">No runs yet. Paste a TED link above to start one.</td></tr>`;
+      }).join("") : `<tr><td colspan="8" class="empty">No runs yet. Paste a TED link above to start one.</td></tr>`;
     } catch (e) {
       $("updated").textContent = "Could not load runs: " + e.message;
     }
@@ -68,6 +86,8 @@
     }
   });
 
+  // Refresh at once when the tab comes back into view: a hidden tab's timer is slowed down.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
   load();
   setInterval(load, 10000);
 })();
