@@ -444,13 +444,14 @@ function serve(routes) {
       const out = await handBackLog({ ...base(), prUrl: null, error: "theme not found" });
       assert.match(out, /62716 left open - the run stopped before finishing \(theme not found\)/);
     });
-    await t("the responsive check is pre-release check 14 (16 with WooCommerce), with Onboarding QA's report", () => {
+    await t("Responsive is not a pre-release check any more (13, 15 with WooCommerce); an older run's Responsive report still renders", () => {
+      // 2026-11-05: it runs once, in Onboarding QA (TED 22823 - it took the server down in pre-release).
       const keys = S.PRE_RELEASE_CHECKLIST.filter((i) => !i.woo).map((i) => i.key);
-      assert.strictEqual(keys.length, 14);
-      assert.strictEqual(keys[13], "responsive");
-      assert.strictEqual(S.PRE_RELEASE_CHECKLIST.length, 16);
-      const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "responsive");
-      assert.strictEqual(item.title, "Responsive - Phone, Tablet & Desktop Layout Check");
+      assert.strictEqual(keys.length, 13);
+      assert.ok(!keys.includes("responsive"));
+      assert.strictEqual(S.PRE_RELEASE_CHECKLIST.length, 15);
+      // The report of a run made before the change (its record still has the check).
+      const item = { key: "responsive", title: "Responsive - Phone, Tablet & Desktop Layout Check", labels: ["Responsive"], slugs: ["responsive"], what: "", verify: "" };
       const job = { payload: { liveUrl: "https://prodteam.gogroth.com" }, draftId: "perform-pr-9",
         prTasks: [{ label: "Responsive", status: "fail", detail: "" }],
         prFindings: [{ task: "responsive", severity: "high", page: "https://prodteam.gogroth.com/", message: "Page scrolls sideways on phones" }],

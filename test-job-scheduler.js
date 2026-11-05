@@ -40,13 +40,13 @@ t("an edit on a local checkout, and a dry SEO run, stay alone", () => {
 t("pre-release, QA and an edit on three repos start together beside a build", () => {
   const b = job("build", { repo: "g/a", payload: { tedClientId: 1 } });
   const q = [job("pre-release", { payload: { githubRepo: "g/b" } }), job("onboarding-qa", { payload: { githubRepo: "g/c" } }), job("edit", { payload: { githubRepo: "g/d" } })];
-  const { start, waits } = startAll(q, run(b), ctx({ MAX_PARALLEL_JOBS: "4", JOB_MEMORY_BUDGET_MB: "3000" }));
+  const { start, waits } = startAll(q, run(b), ctx({ MAX_PARALLEL_JOBS: "4", JOB_MEMORY_BUDGET_MB: "3200" }));
   assert.deepStrictEqual(start.map((j) => j.type), ["pre-release", "onboarding-qa", "edit"]);
   assert.strictEqual(waits.size, 0);
-  // With the 2600 MB default the fourth (350 + 900 + 500 + 700 = 2450, + 300) waits for memory.
+  // With the 2600 MB default QA (350 + 900 + 500 = 1750, + 1100) waits for memory; the light edit still fits.
   const d = startAll(q, run(b), ctx({ MAX_PARALLEL_JOBS: "4" }));
-  assert.strictEqual(d.start.length, 2);
-  assert.match(d.waits.get(q[2]), /^waiting for memory/);
+  assert.deepStrictEqual(d.start.map((j) => j.type), ["pre-release", "edit"]);
+  assert.match(d.waits.get(q[1]), /^waiting for memory/);
 });
 t("MAX_PARALLEL_JOBS caps the lane (default 3) and says so", () => {
   const q = [1, 2, 3, 4].map((i) => job("edit", { payload: { githubRepo: "g/r" + i } }));
@@ -108,9 +108,9 @@ t("memory guard: a job that would not fit waits with the numbers, the first job 
   const qa = job("onboarding-qa", { payload: { githubRepo: "g/q" } });
   assert.ok(S.canStart(job("build", { payload: { tedClientId: 1 } }), "build", [], ctx({ JOB_MEMORY_BUDGET_MB: "10" }, 9999)).ok);
   const v = S.canStart(qa, "build", run(job("build", { repo: "g/b" })), ctx(env));
-  // 300 base + 900 build = 1200 in use, + 700 for QA > 1500
+  // 300 base + 900 build = 1200 in use, + 1100 for QA > 1500
   assert.strictEqual(v.kind, "memory");
-  assert.match(v.reason, /^waiting for memory: ~1200 MB in use \+ ~700 MB for this job > 1500 MB budget/);
+  assert.match(v.reason, /^waiting for memory: ~1200 MB in use \+ ~1100 MB for this job > 1500 MB budget/);
   assert.ok(S.canStart(job("edit", { payload: { githubRepo: "g/e" } }), "build", run(job("build", { repo: "g/b" })), ctx(env)).ok, "a light edit still fits");
 });
 t("memory guard reads the measured usage when it is higher than the estimates", () => {
