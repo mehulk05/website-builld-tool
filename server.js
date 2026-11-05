@@ -44,6 +44,10 @@ const TED_ESTIMATE_DEFAULT = {
 const TED_VISUAL = require("./lib/ted/visual");
 // Screen wording found through inline tags and entities (TED 86140).
 const LOOSE = require("./lib/ted/loose-text");
+const PLACEHOLDER = require("./lib/ted/placeholder");
+const COPIES = require("./lib/ted/copies");
+const NEAR_TEXT = require("./lib/ted/near-text");
+const SECTION_PLACE = require("./lib/ted/section-place");
 const BROWSER = require("./lib/browser/inspector");
 const BROWSER_VERIFY = require("./lib/browser/verify");
 const BROWSER_SPOTS = require("./lib/browser/spots");
@@ -8029,6 +8033,10 @@ function tedItemFiles(root, it, pages) {
   // "Route every Book Now button to…", "all links to the old site": one command
   // over the whole site instead of one model call per page against a file cap.
   if (it.kind === "link" && ((it.pages || []).length >= 4 || /\b(all|every|throughout|site-?wide|across|anywhere)\b/i.test(`${it.quote} ${it.instruction}`))) {
+    // Over many pages the site view is the whole job: handed every page's views
+    // too (90+ for "revert all booking buttons"), the planner gave up with "could
+    // not work out which part of the page to change" (test bank, 4 Nov).
+    if ((it.pages || []).length >= 4 && GJ.existsVirtual(root, "resources/site.json::links")) return ["resources/site.json::links"];
     out.unshift("resources/site.json::links");
   }
   return [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
@@ -14621,12 +14629,14 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - Inside a block whose key is "html" you are editing raw page HTML — headers, footers, sections and their inline styles all live there. Any other key is one Elementor field: plain text or light inline HTML only.
 - A path ending "::style" is the Elementor STYLE settings of every element on a page or template (the header and footer too) — font, size, weight, colour, spacing, alignment — one JSON object per element, exactly what Elementor's Style tab holds. Use it — not ::css — for a style change: change the element's own setting. A widget marked "ONE style for every item" (a menu, an icon list) has no setting for a single item. Never fake a style in the words (a <span style> or <font> in a label, heading or paragraph): how text looks is a Style setting.
 - A path ending "::css" is that page's stylesheet, only for a rule no Style setting can express. Never use it to make one item of a "ONE style for every item" widget look different, or to work around a setting ::style does not have.
-- "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link, in menu order — its header says how to rename, relink, remove ([[REMOVE]]), add, or MOVE an item (move its line: the order of the lines is the menu's order).
+- "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label, link and new-tab setting, in menu order — its header says how to rename, relink, open in a new tab, remove ([[REMOVE]]), add, or MOVE an item (move its line: the order of the lines is the menu's order). A MENU item is never changed in ::links.
+- To ADD A BUTTON: in ::layout, DUPLICATE an existing button of that section (or the nearest one) with the new words and link on the copy: DUPLICATE <button id> AFTER <id> TEXT "<the button's words>" LINK <url>. Never fake a button with an html block.
 - To ADD a section to a page, insert one new block using the literal id "new" and key "html", positioned after the block it should follow.
 - To ADD an item to a list that already has rows (an FAQ/accordion, tabs, an icon list), add blocks for the NEXT row number with the same keys the existing rows use, right after the last row - e.g. after <!--G99 a1b2c3 faq.2.title--> and faq.2.content, add <!--G99 a1b2c3 faq.3.title-->new question<!--/G99 a1b2c3--> and <!--G99 a1b2c3 faq.3.content-->new answer<!--/G99 a1b2c3-->. The new row copies the last row's look. This is the one marker you may create; never renumber or remove existing rows.
 - A path ending "::images" is every picture on a page — image widgets, section backgrounds, image boxes, slider and gallery items — with the file each shows, pictures on related pages it may borrow, and ATTACHED PHOTOS the sender asked to publish. Use it — never ::doc — to swap a picture, reuse one from another page or the media library, exchange two, publish an attached photo (with a lowercase-hyphen name and real alt text), or keep heads in view (POSITION top). Return the view with IMAGE / SWAP commands added at the end, exactly as its header shows. Never place a screenshot or a picture from a link.
 - A path ending "::links" is every link on a page (and every button, image or card that could have one) with where it goes; "resources/site.json::links" is the same for the WHOLE SITE, grouped by target. Use them — never ::doc — to change where something points, make an image or card clickable, open in the same or a new tab, remove a link, turn words in a paragraph into a link, or re-point every link to one target at once ("all Book Now buttons" → the site-wide view, one RELINK command). You do not rewrite the list: return the view with LINK / UNLINK / TAB / RELINK / LINK WORDS commands added at the end, exactly as its header shows. Write this site's own pages as {{SITE_URL}}/<path>/.
 - A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
+- ORDER OF LINES INSIDE ONE BLOCK. When the things to put in order are lines inside ONE block — links in an "html" block, list lines in one text field — there is nothing to move in ::layout: rewrite that block in ::doc with the very same lines (markup, links, classes) in the new order. Only separate elements are moved in ::layout.
 - SCREENS. A work-order line "ONLY ON THESE SCREENS" limits the change to phones, tablets or desktops; every other screen must look exactly as before. In ::doc a "shows on:" line above a block says where that copy is visible. Phone-only wording: change the copy that shows on mobile only. Phone-only style, size or spacing: set the setting's _mobile key in ::style (tablet: its _tablet key); only when ::style is not offered, add a rule to the page's ::css inside "@media (max-width: <mobile breakpoint>px)" aimed at ".elementor-element-<id>" (tablet: between the mobile and tablet breakpoints; desktop: above the tablet breakpoint). Phone-only show/hide: HIDE/SHOW in ::layout. If the only copy of wording that must differ by screen shows on every screen, change nothing for it and say why.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
 - Do not touch image URLs, element ids, class names or the site's palette unless the request is explicitly about them.`;
@@ -14948,7 +14958,9 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       }
       if (found.length) { chosen = found; break; }   // first tier that has it wins
     }
-    if (!chosen && O.loose) return looseSwap(c, i, searchGroups, ceiling, oneWord);
+    // A whole block is only widened from an exact hit inside a ::doc field; the
+    // planner, which has the instruction, takes every other case.
+    if (!chosen && O.loose && !c.whole) return looseSwap(c, i, searchGroups, ceiling, oneWord);
     if (!chosen) return;                              // not here: the planner may still try
 
     // "Change the heading 'Shadow Days' to …" names one element. When the words
@@ -15045,14 +15057,32 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       }
     }
 
-    const touched = [];
-    for (const { f, form, at, count } of chosen) {
+    // "Replace that whole content" with only its first words quoted: the span to
+    // replace is the whole field the words sit in, not the words. TED 95015 swapped
+    // "Lorem ipsum dolor sit amet" alone and left the rest of the paragraph on the
+    // site. Every copy must be a field of a sane size, or none is touched and the
+    // planner takes it.
+    const spans = new Map();
+    for (const { f, form, at } of chosen) {
+      const targets = onlyIndex ? [at[onlyIndex - 1]].filter((x) => x != null) : at;
+      spans.set(f, targets.map((k) => (c.whole ? fieldSpan(f.content, k, form.length) : { start: k, end: k + form.length })));
+    }
+    if (c.whole) {
+      const all = [...spans.values()].flat();
+      const cap = Math.max(1500, 4 * c.literal.length);
+      if (!all.length || all.some((sp) => !sp || sp.end - sp.start > cap)) return;
+    }
+    const touched = [], wholeOld = [];
+    for (const { f, count } of chosen) {
       // Right to left, so earlier offsets stay valid as the string changes. By
       // position on every path now: a blind split/join would also rewrite the
       // occurrences filtered out above.
       let s = f.content;
-      const targets = onlyIndex ? [at[onlyIndex - 1]].filter((x) => x != null) : at;
-      for (let k = targets.length - 1; k >= 0; k--) s = s.slice(0, targets[k]) + c.literal + s.slice(targets[k] + form.length);
+      const targets = spans.get(f);
+      for (let k = targets.length - 1; k >= 0; k--) {
+        if (c.whole) wholeOld.unshift(s.slice(targets[k].start, targets[k].end));
+        s = s.slice(0, targets[k].start) + c.literal + s.slice(targets[k].end);
+      }
       f.content = s;
       // `write` lets a caller decide what "save this file" means. A GitOps site
       // has no file to save: the swap lands inside an Elementor JSON node, and
@@ -15061,9 +15091,28 @@ function applyTextSwaps(workOrder, files, rootAbs, opts) {
       else fs.writeFileSync(path.join(rootAbs, f.rel), f.content);
       touched.push({ rel: f.rel, count });
     }
-    if (touched.length) done.push({ n: i + 1, what: c.what, replaces: c.replaces, literal: c.literal, files: touched });
+    // A widened swap reports the words it really took out, so the job page and the
+    // PR show the whole old paragraph rather than its first five words.
+    if (touched.length) done.push({ n: i + 1, what: c.what, replaces: c.whole ? plainHtml(wholeOld[0] || c.replaces) : c.replaces, literal: c.literal, files: touched, ...(c.whole ? { whole: true } : {}) });
   });
   return done;
+}
+// The text of the ::doc field that holds the words at `k` (its own wrapping tags
+// such as <p>…</p> kept), as { start, end }, or null when they are not inside one
+// field. Fields are flat: <!--G99 <id> <key>-->text<!--/G99 <id>-->.
+function fieldSpan(content, k, len) {
+  const open = content.lastIndexOf("<!--G99 ", k);
+  if (open < 0) return null;
+  const head = content.indexOf("-->", open);
+  const end = content.indexOf("<!--/G99 ", k);
+  if (head < 0 || head > k || end < 0 || end < k + len) return null;
+  if (content.lastIndexOf("<!--/G99 ", k) > open) return null;    // k sits between two blocks
+  let a = head + 3, b = end;
+  for (let m; (m = content.slice(a, b).match(/^\s*<[^>]+>/));) a += m[0].length;
+  for (let m; (m = content.slice(a, b).match(/<[^>]+>\s*$/));) b -= m[0].length;
+  while (a < b && /\s/.test(content[a])) a++;
+  while (b > a && /\s/.test(content[b - 1])) b--;
+  return a <= k && b >= k + len ? { start: a, end: b } : null;
 }
 // Every offset of `form` in `content`, left to right, not overlapping — the
 // same occurrences split/join would replace.
@@ -15541,6 +15590,14 @@ async function verifyWork(workOrder, diff, ai, request, reviewer = reviewChanges
       r.done = literalPresent(r.replaces, removed);
       if (r.done) r.evidence = "removed: " + r.replaces;
     }
+    // New words in, old words out, and template filler still in the same field:
+    // not done (TED 95015, "…your individual goals.bore et dolore magna aliqua…").
+    if (r.done && r.literal) {
+      const left = changes.filter((c) => c.sign === "+").map((c) => readableJson(c.full || c.text))
+        .filter((l) => l.length < 20000 && literalPresent(r.literal, l))
+        .map((l) => PLACEHOLDER.leftover(l, r.literal)).find(Boolean);
+      if (left) { r.done = false; r.how = "placeholder left"; r.evidence = `the new words went in, but placeholder text is still next to them: "${left}"`; }
+    }
   }
   const judged = results.filter((r) => r.done === null);
   if (judged.length && changes.length) {
@@ -15567,6 +15624,16 @@ async function verifyWork(workOrder, diff, ai, request, reviewer = reviewChanges
   } else if (judged.length) {
     for (const r of judged) { r.done = false; r.how = "no lines changed"; }
   }
+  // "Underline these words": a link or a change without the underline is not it.
+  workOrder.changes.forEach((c, i) => {
+    const r = results[i];
+    if (!c.underline || r.done !== true) return;
+    const raw = changes.filter((x) => x.sign === "+").map((x) => (x.full || x.text).replace(/\\(["\\/])/g, "$1")).join("\n");
+    if (!/<u>|text-decoration:\s*underline/i.test(raw)) {
+      r.done = false; r.how = "not underlined";
+      r.evidence = `${r.evidence ? r.evidence + " - but " : ""}the words were not underlined`;
+    }
+  });
   const missed = results.filter((r) => r.done === false);
   return { results, missed: missed.length, total: results.length, done: results.filter((r) => r.done === true).length };
 }
@@ -15899,6 +15966,16 @@ async function runEditJob(job) {
               it.result = { status: "already", note: ALREADY_NOTE(it) };
               continue;
             }
+            // A quote with a slip of a letter ("intial" for "initial"): the one
+            // sentence on the page that is that close is the one meant, and the
+            // reply says which words were used (lib/ted/near-text.js).
+            const near = NEAR_TEXT.find(it.replaces, mine.map((f) => f.content));
+            if (near) {
+              const note = `The quoted words were not on the page exactly, so the closest match was changed: "${near.slice(0, 120)}".`;
+              it.flag = it.flag ? `${it.flag} ${note}` : note;
+              it.replaces = near;
+              continue;
+            }
             it.result = { status: "not_done", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""} in this site's files, so nothing was changed for it. The page may show a different site's content, or the wording may differ.` };
           }
         }
@@ -15929,7 +16006,7 @@ async function runEditJob(job) {
         // pages ("all service pages") changes every copy on them.
         workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), placeFree: true,
           everywhere: (i.pages || []).length > 1 && TED_WANTS_EVERY.test(`${i.quote || ""} ${i.instruction || ""}`),
-          replaces: i.replaces, literal: i.literal, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
+          replaces: i.replaces, literal: i.literal, whole: !!i.whole, underline: !!i.underline, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
         saveJobs();
@@ -16263,6 +16340,10 @@ async function runEditJob(job) {
       const planContext = pl.files.map(f => `${f.op} ${f.path}`).join("\n");
       for (const f of pl.files) {
         try {
+        // A plan that names the raw JSON of a file that has an editing view
+        // ("resources/menus.json") edits through the view: rewritten raw, the menu
+        // lines moved but their menu_order stayed, so nothing moved (test bank, 4 Nov).
+        if (gitops && f.op === "modify" && /\.json$/.test(f.path) && srcExists(`${f.path}::doc`)) f.path = `${f.path}::doc`;
         if (f.op === "delete") {
           // On a GitOps site "delete" would mean removing a page, a post or a
           // product from the site's desired state, and the deployer would then
@@ -16280,6 +16361,24 @@ async function runEditJob(job) {
         if (checked) {
           const it = tedItems.find((i) => i.n === f.item);
           if (it) it.checked = (it.checked || []).concat(checked[1].replace(/\s+/g, " ").trim().slice(0, 600));
+          // "Put these services in this order": the names were lines inside ONE
+          // html block, so ::layout had nothing to move and said so (test bank,
+          // 4 Nov). The same page's ::doc can reorder those lines; tried once.
+          const doc = f.path.replace(/::layout$/, "::doc");
+          if (it && gitops && /::layout$/.test(f.path) && /\b(?:re-?order|order|arrange|sequence|first|last)\b/i.test(`${it.quote || ""} ${it.instruction || ""}`)
+            && srcExists(doc) && !pl.files.some((x) => x.path === doc && x.item === f.item)) {
+            pl.files.push({ op: "modify", path: doc, item: f.item, brief: f.brief,
+              instruction: `${f.instruction || ""}\n\nThe things to put in order are lines inside ONE block of this page (links or list lines in an "html" or text block), not separate elements. Rewrite that block with the very same lines — same markup, links and classes — in the asked order. Change nothing else.` });
+          }
+          // The other way round: "delete this FAQ" refused in ::doc because the
+          // question and its answer are separate elements (test bank, 4 Nov).
+          // Removing elements is ::layout's job; tried once.
+          const lay = f.path.replace(/::doc$/, "::layout");
+          if (it && gitops && /::doc$/.test(f.path) && /\b(?:delete|remove|take (?:out|off)|get rid of)\b/i.test(`${it.quote || ""} ${it.instruction || ""}`)
+            && srcExists(lay) && !pl.files.some((x) => x.path === lay && x.item === f.item)) {
+            pl.files.push({ op: "modify", path: lay, item: f.item, brief: f.brief,
+              instruction: `${f.instruction || ""}\n\nRemove it in this structure view: the element(s) that hold it — for an FAQ, its question row AND the element holding its answer. Leave everything else exactly as it is.` });
+          }
           continue;
         }
         if (!content || (/\.php$/i.test(f.path) && !content.includes("<?php") && cur.includes("<?php"))) throw new Error("AI returned empty/invalid content for " + f.path);
@@ -16287,10 +16386,55 @@ async function runEditJob(job) {
         // output doesn't reliably include one, which fails CI on a style issue unrelated to the
         // actual edit.
         if (/\.php$/i.test(f.path)) content = content.replace(/\s*$/, "\n");
+        const owner = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+        // "Under OUR APPROACH, update to …": the changed text must sit under that
+        // heading. A paragraph under another heading was changed and reported done
+        // (test bank, 4 Nov). Not written; tried once more with the heading named.
+        if (gitops && cur && owner && /::doc$/.test(f.path)) {
+          const where = SECTION_PLACE.named(owner.quote);
+          const off = where ? SECTION_PLACE.misplaced(cur, content, where) : null;
+          if (off) {
+            console.warn(`edit job ${job.draftId}: ${f.path} changed text under "${off.heading}", not under "${where}" — not written`);
+            if (!f.placeRetry) {
+              pl.files.push({ ...f, placeRetry: true,
+                instruction: `${f.instruction || ""}\n\nThe text to change is the one directly BELOW the heading "${where}" on this page — not the text under "${off.heading}". Change only that block.` });
+            } else {
+              owner.result = { status: "not_done", note: `the text under "${where}" could not be found to change — the edit went under "${off.heading}" instead, so nothing was written` };
+            }
+            continue;
+          }
+        }
+        // The desktop, tablet and phone copies of one text change together, unless
+        // the request is for some screens only (lib/ted/copies.js).
+        // "Underline these words and add hyperlink": the editor made the link and
+        // left the underline out even when told (test bank, 4 Nov), so it is added
+        // here, to the linked words only, where the edit did not underline them.
+        if (owner && owner.underline && /::links$/.test(f.path)) {
+          content = String(content).replace(/^(\s*(?:[-*]\s+)?LINK\s+WORDS\s+"[^"]+"\s+IN\s+\S+\s+TO\s+\S+(?:\s+(?:IN\s+)?(?:NEW|SAME)\s+TAB)?)\s*$/gm, (m, a) => (/UNDERLINE\s*$/.test(m) ? m : `${a} UNDERLINE`));
+        }
+        if (owner && owner.underline && /::doc$/.test(f.path)) {
+          for (const w of [owner.literal, owner.replaces].map((x) => String(x || "").replace(/<[^>]+>/g, "").trim()).filter((x) => x && x.length <= 120)) {
+            const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+            content = content.replace(new RegExp(`(<a\\b[^>]*>)(\\s*)(${esc})(\\s*)(</a>)`, "gi"), "$1$2<u>$3</u>$4$5");
+          }
+        }
+        if (gitops && cur && /::links$/.test(f.path) && !/^resources\/site\.json/.test(f.path) && !(owner && (owner.devices || []).length)) {
+          const ls = COPIES.syncLinks(cur, content);
+          if (ls.added.length) {
+            content = ls.content;
+            console.log(`edit job ${job.draftId}: the same link given to ${ls.added.length} other copy(ies) of the button in ${f.path}`);
+          }
+        }
+        if (gitops && cur && /::doc$/.test(f.path) && !(owner && (owner.devices || []).length)) {
+          const cs = COPIES.sync(cur, content);
+          if (cs.synced.length) {
+            content = cs.view;
+            console.log(`edit job ${job.draftId}: ${cs.synced.length} other copy(ies) of the changed text updated too in ${f.path}`);
+          }
+        }
         const wrote = srcWrite(f.path, content);
         // A removal names what it took out, so the outcome can say it in words
         // and a person can see at a glance it was the right block.
-        const owner = f.item && tedItems && tedItems.find((i) => i.n === f.item);
         const real = GJ.realPath(f.path);
         if (owner) (gateOwners.get(real) || gateOwners.set(real, new Set()).get(real)).add(owner);
         if (owner) owner.wrote = (owner.wrote || 0) + 1;
@@ -16488,6 +16632,18 @@ async function runEditJob(job) {
         if (!it) continue;
         it.verificationIndex = r2.n;
         if (!it.result) it.result = TED_VERIFICATION.initialResult(r2);
+      }
+      // A removal is judged by the page, not by the attempt: "remove every mention
+      // of IV Hydration" left no mention on three pages, made by later steps of the
+      // same run, while the items still said "could not change" (test bank, 4 Nov).
+      for (const it of tedItems) {
+        if (it.action !== "do" || it.literal || !it.replaces || !it.result || it.result.status !== "not_done") continue;
+        const rels = [...new Set((it.files || []).map((p) => GJ.realPath(p)).filter((p) => /\.json$/.test(p)))];
+        if (!rels.length) continue;
+        const has = (t) => readableJson(t).replace(/<[^>]+>/g, " ").toLowerCase().includes(it.replaces.toLowerCase());
+        const now = rels.map((rel) => { try { return fs.readFileSync(path.join(tmp, rel), "utf8"); } catch (_) { return ""; } });
+        const was = await Promise.all(rels.map(async (rel) => (await run(["git", "--no-pager", "show", `HEAD:${rel}`], tmp)).stdout || ""));
+        if (was.some(has) && !now.some(has)) it.result = { status: "done", how: "diff", note: `"${it.replaces}" is no longer on ${(it.pages || []).slice(0, 3).join(", ") || "the page"}` };
       }
       for (const it of tedItems) {
         if (it.headVerificationTag && fs.existsSync(path.join(tmp, ...HEAD_VERIFICATION.SNIPPET_PATH.split("/")))) {
@@ -34722,6 +34878,8 @@ module.exports = {
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
   applyTextSwaps, tedRequestFrom, swapsText, EDIT_SWAP_MAX_HITS, itemPageDirs, spreadPlan, TED_WANTS_EVERY, fileFailureOwner, literalPresent, requestedOriginalPresent, alreadyInPlace, looseAlready, gitLiveDrift, liveVerificationMisses, editFailureCopy, hasPageTitleWidget, readableJson,sharedOnlyCopies, removalSharedOnly, checkSiteConnection, siteConnectionOf, setUnsetFrontPage, tedBrowserCheck, tedItemUrls, renderedPage, verifyWork,
   // The per-item edit path, driven directly by the test bank's edit stage.
+  // A whole run on a local copy of a site (test-bank/edit-run.js, EDIT_LOCAL_REPO).
+  newEditJob, runEditJob,
   editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
   undoByJsonMerge,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,

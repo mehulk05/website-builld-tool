@@ -85,6 +85,25 @@ t("list rows and links inside text", () => {
   assert.strictEqual(byId(j.elements, "t1").settings.editor, '<p>Read about <a href="/financing/">financing</a> and Botox treatments.</p>');
 });
 
+t("LINK WORDS naming the button next door lands on the paragraph with the words; UNDERLINE wraps them (test bank, 4 Nov)", () => {
+  const root = site();
+  run(root, 'LINK WORDS "Botox treatments" IN b3 TO {{SITE_URL}}/botox/ UNDERLINE');
+  assert.strictEqual(byId(read(root).elements, "t1").settings.editor,
+    '<p>Read about <a href="/financing/" target="_blank">financing</a> and <a href="{{SITE_URL}}/botox/"><u>Botox treatments</u></a>.</p>');
+});
+
+t("a button linked only through __dynamic__ shows its target and RELINK LABEL changes it (test bank, 4 Nov)", () => {
+  const root = site();
+  const j = read(root);
+  j.elements[0].elements.push(w("bx", "button", { text: "Explore Treatments", __dynamic__: { link: pageTag } }));
+  fs.writeFileSync(path.join(root, H), JSON.stringify(j, null, 4));
+  assert.match(GJ.readVirtual(root, `${H}::links`), /\[bx\] button "Explore Treatments" → page "About"/);
+  run(root, 'RELINK LABEL "Explore Treatments" TO {{SITE_URL}}/treatments/');
+  const bx = byId(read(root).elements, "bx");
+  assert.strictEqual(bx.settings.link.url, "{{SITE_URL}}/treatments/");
+  assert.ok(!(bx.settings.__dynamic__ || {}).link);
+});
+
 t("LINK WORDS turns words in a paragraph into a link; UNLINK keeps the words", () => {
   const root = site();
   run(root, 'LINK WORDS "Botox treatments" IN t1 TO {{SITE_URL}}/botox/');

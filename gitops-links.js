@@ -106,7 +106,11 @@ function collectLinks(doc) {
     if (el.id) {
       // The element's own link controls.
       let own = false;
-      for (const [k, v] of Object.entries(s)) {
+      // A link can live in __dynamic__ alone, with no plain "link" setting at all
+      // (Beauty Co's hero "Explore Treatments" buttons): read those keys too, or the
+      // button shows as "(no link)" and RELINK LABEL finds nothing (test bank, 4 Nov).
+      const keys = [...new Set([...Object.keys(s), ...Object.keys(dyn)])];
+      for (const [k, v] of keys.map((k) => [k, s[k]])) {
         if (!/link$/i.test(k) || k === "link_to") continue;
         if (isObj(v) && "url" in v || dyn[k]) {
           own = true;
@@ -185,7 +189,7 @@ function header(file, site) {
     site ? null : "       LINK <ref> TO <url> [NEW TAB|SAME TAB]      set where one item goes (also makes an image or card clickable)",
     site ? null : "       UNLINK <ref>                                 remove a link, keep the words",
     site ? null : "       TAB <ref> NEW|SAME                           open in a new tab or the same tab",
-    site ? null : "       LINK WORDS \"<exact words>\" IN <id> TO <url>  turn words inside a paragraph into a link",
+    site ? null : "       LINK WORDS \"<exact words>\" IN <id> TO <url> [UNDERLINE]  turn words inside a paragraph into a link (UNDERLINE when the sender asks for it)",
     "       RELINK FROM <old url> TO <new url> [NEW TAB|SAME TAB]   every link to that target" + (site ? " on every page" : " on this page"),
     "       RELINK LABEL \"<button text>\" TO <url> [NEW TAB|SAME TAB]   every button/link with that text" + (site ? " on every page" : ""),
     "",
@@ -258,7 +262,7 @@ function parseCommands(text, site) {
     if (!verb || !["LINK", "UNLINK", "TAB", "RELINK"].includes(verb)) continue;
     let m;
     const tab = (x) => (x ? x === "NEW" : undefined);
-    if (!site && (m = line.match(new RegExp(`^LINK\\s+WORDS\\s+"([^"]+)"\\s+IN\\s+([A-Za-z0-9]+)\\s+TO\\s+${url}${TAB_RE}\\s*$`)))) cmds.push({ op: "WORDS", words: m[1], id: m[2], url: m[3], newTab: tab(m[4]), line });
+    if (!site && (m = line.match(new RegExp(`^LINK\\s+WORDS\\s+"([^"]+)"\\s+IN\\s+([A-Za-z0-9]+)\\s+TO\\s+${url}${TAB_RE}(\\s+UNDERLINE)?\\s*$`)))) cmds.push({ op: "WORDS", words: m[1], id: m[2], url: m[3], newTab: tab(m[4]), underline: !!m[5], line });
     else if (!site && (m = line.match(new RegExp(`^LINK\\s+${ref}\\s+TO\\s+${url}${TAB_RE}\\s*$`)))) cmds.push({ op: "LINK", ref: m[1], url: m[2], newTab: tab(m[3]), line });
     else if (!site && (m = line.match(new RegExp(`^UNLINK\\s+${ref}\\s*$`)))) cmds.push({ op: "UNLINK", ref: m[1], line });
     else if (!site && (m = line.match(new RegExp(`^TAB\\s+${ref}\\s+(NEW|SAME)\\s*$`)))) cmds.push({ op: "TAB", ref: m[1], newTab: m[2] === "NEW", line });
@@ -351,6 +355,14 @@ function applyToDoc(doc, cmds, file, lenient) {
     if (c.url !== undefined && !normalizeUrl(c.url)) problems.push(`${c.line}: "${c.url}" is not a link (a page as {{SITE_URL}}/path/, https://…, #anchor, tel: or mailto:)`);
     if (c.op === "RELINK" && !normalizeUrl(c.from) && !/^\S+$/.test(c.from)) problems.push(`${c.line}: "${c.from}" is not a link`);
   }
+  // A model can name the element next door (the paragraph's button, test bank
+  // 4 Nov). When the words are in exactly one element's text, it is that one.
+  for (const c of cmds) {
+    if (c.op !== "WORDS" || wordsIn(findById(doc.elements, c.id), c.words)) continue;
+    const all = [];
+    (function walk(els) { for (const e of els || []) { if (e.id && wordsIn(e, c.words)) all.push(String(e.id)); walk(e.elements); } })(doc.elements);
+    if (all.length === 1) c.id = all[0];
+  }
   let links = collectLinks(doc);
   if (!lenient) {
     for (const c of cmds) {
@@ -382,7 +394,7 @@ function applyToDoc(doc, cmds, file, lenient) {
       const at = unlinkedIndex(el.settings[f], c.words);
       const src = el.settings[f];
       const target = c.newTab ? ' target="_blank" rel="noopener"' : "";
-      el.settings[f] = src.slice(0, at) + `<a href="${url}"${target}>` + src.slice(at, at + c.words.length) + "</a>" + src.slice(at + c.words.length);
+      el.settings[f] = src.slice(0, at) + `<a href="${url}"${target}>` + (c.underline ? `<u>${src.slice(at, at + c.words.length)}</u>` : src.slice(at, at + c.words.length)) + "</a>" + src.slice(at + c.words.length);
       report.changed.push({ ref: c.id, label: `"${c.words}"`, from: "(no link)", to: url });
       report.updated++;
       continue;
@@ -402,6 +414,9 @@ function applyToDoc(doc, cmds, file, lenient) {
 // The first place the words appear in HTML text, not inside a tag and not
 // already inside a link. Matched exactly, case included: a link on the wrong
 // "Botox" is a wrong link.
+function wordsIn(el, words) {
+  return !!el && TEXT_FIELDS.some((k) => typeof (el.settings || {})[k] === "string" && unlinkedIndex(el.settings[k], words) >= 0);
+}
 function unlinkedIndex(html, words) {
   const s = String(html);
   let from = 0;

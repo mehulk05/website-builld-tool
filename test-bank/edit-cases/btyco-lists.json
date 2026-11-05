@@ -1,0 +1,61 @@
+[
+  {
+    "id": "faq-add-three",
+    "type": "B1 add several FAQs (question + long answer)",
+    "title": "Membership FAQ",
+    "request": "https://btyco.gogroth.com/membership/\n\nFAQS please add more\n\nCan I pause my membership?\nYes. You can pause your membership for up to two months a year. Your wallet balance stays with you and your perks start again when your membership resumes.\n\nCan I share my membership with a family member?\nMemberships are for one person, but you can use your wallet balance to buy gift cards or products for friends and family.\n\nHow do I cancel?\nYou can cancel at any time with 30 days notice. Any money left in your wallet stays yours to spend at Beauty Co.",
+    "expect": [{ "file": "resources/pages/membership/elementor.json",
+      "has": ["Can I pause my membership?", "You can pause your membership for up to two months a year.", "Can I share my membership with a family member?", "Memberships are for one person", "How do I cancel?", "You can cancel at any time with 30 days notice.", "Do I get priority booking as a member?", "Are there any terms and conditions?"],
+      "once": ["Can I pause my membership?", "How do I cancel?"] }],
+    "onlyFiles": ["resources/pages/membership/elementor.json"]
+  },
+  {
+    "id": "faq-delete-one",
+    "type": "B2 delete one FAQ, named by its question",
+    "title": "Membership FAQ",
+    "request": "https://btyco.gogroth.com/membership/\n\nPlease delete this faq\n\nDo I get priority booking as a member?",
+    "expect": [{ "file": "resources/pages/membership/elementor.json",
+      "lacks": ["Do I get priority booking as a member?", "we do not prioritize booking or hold appointments"],
+      "has": ["What can I use my membership money on?", "Are there any terms and conditions?", "Gift cards of any kind cannot be used"] }],
+    "onlyFiles": ["resources/pages/membership/elementor.json"]
+  },
+  {
+    "id": "faq-move-to-top",
+    "type": "B4 re-order: one FAQ to the top",
+    "title": "Membership FAQ",
+    "request": "https://btyco.gogroth.com/membership/\n\nOn the FAQ section, please move \"Are there any terms and conditions?\" to be the first question.",
+    "expect": [{ "file": "resources/pages/membership/elementor.json",
+      "order": ["Are there any terms and conditions?", "What can I use my membership money on?", "Can I use my BeautyCo gift card to purchase the membership?"],
+      "has": ["Upon joining the Beauty Collective, you will sign a membership contract"] }],
+    "onlyFiles": ["resources/pages/membership/elementor.json"]
+  },
+  {
+    "id": "menu-rename-three",
+    "type": "B5 rename several dropdown items",
+    "title": "Menu",
+    "request": "On the dropdown:\nPlease rename the service to\n\nMedical Weight Loss Program -> Medical Weight Loss\nMoxi® Laser Skin Rejuvenation -> Moxi® Laser\nHydraFacial® Face Treatment -> HydraFacial® Facial",
+    "expect": [{ "file": "resources/menus.json", "has": ["\"title\": \"Medical Weight Loss\"", "\"title\": \"Moxi® Laser\"", "\"title\": \"HydraFacial® Facial\""], "lacks": ["\"title\": \"Medical Weight Loss Program\"", "\"title\": \"Moxi® Laser Skin Rejuvenation\"", "\"title\": \"HydraFacial® Face Treatment\""] }],
+    "onlyFiles": ["resources/menus.json"]
+  },
+  {
+    "id": "menu-and-page-order",
+    "type": "B4 put services in a given order on the page AND in the dropdown",
+    "title": "Services order",
+    "request": "Then please put the Wellness services in order on the HOMEPAGE (Our Expertise section) and on the DROPDOWN menu\n\nVitamin Injections\n\nMedical Weight Loss Program\n\nHormone Replacement Therapy\n\nIV Hydration Therapy",
+    "expect": [
+      { "file": "resources/menus.json", "menuOrder": ["Vitamin Injections", "Medical Weight Loss Program", "Hormone Replacement Therapy", "IV Hydration Therapy"] },
+      { "file": "resources/pages/home/elementor.json", "order": ["Vitamin Injections", "Medical Weight Loss", "Hormone Replacement Therapy", "IV Hydration"] }
+    ],
+    "onlyFiles": ["resources/menus.json", "resources/pages/home/elementor.json"]
+  },
+  {
+    "id": "testimonial-add",
+    "type": "B7 add a testimonial (text + name)",
+    "title": "Homepage testimonials",
+    "request": "Homepage, client testimonials section, please add:\n\nFinding a provider that actually listens to your concerns is rare. The care here is exceptional and I finally feel like myself again.\n\nMadeline R.",
+    "expect": [{ "file": "resources/pages/home/elementor.json",
+      "has": ["Finding a provider that actually listens to your concerns is rare. The care here is exceptional and I finally feel like myself again.", "Madeline R.", "Beauty Co is such a lovely place", "-Scottie Black"],
+      "once": ["Finding a provider that actually listens to your concerns is rare."] }],
+    "onlyFiles": ["resources/pages/home/elementor.json"]
+  }
+]
