@@ -45,6 +45,17 @@
   td.result ul.ok { color: var(--good-ink); }
   td.result ul.open { color: var(--warn-ink); }
   td.links a { display: block; }
+  tr.child td { background: var(--surface-2); }
+  tr.child td.c-client { padding-left: 22px; }
+  ul.qa { margin: 4px 0 0; padding-left: 16px; }
+  ul.qa li span { display: block; color: var(--muted); font-size: 12px; }
+  form.answers { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2);
+    display: flex; flex-direction: column; gap: 8px; }
+  form.answers .qhead { font-weight: 700; color: var(--warn-ink); font-size: 12px; }
+  form.answers .q { display: flex; flex-direction: column; gap: 4px; color: var(--ink); }
+  form.answers textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; padding: 7px 9px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--ink); resize: vertical; }
+  form.answers .btn { align-self: flex-start; }
   td.undo { text-align: right; white-space: nowrap; }
   /* Phone: the form stacks, and each run becomes a card (client + status on top,
      then TED link, request, result, started, and Job / PR / Undo along the bottom). */
@@ -85,6 +96,11 @@
     td.undo { grid-area: undo; align-self: center; }
     td.undo .btn { min-height: 36px; }
     td.empty { grid-column: 1 / -1; padding: 20px 0; }
+    tr.child { padding-left: 14px; border-left: 3px solid var(--line); }
+    tr.child td { background: none; }
+    tr.child td.c-client { padding-left: 0; }
+    form.answers textarea { font-size: 16px; }
+    form.answers .btn { align-self: stretch; justify-content: center; min-height: 44px; }
   }
 </style>
 <link rel="stylesheet" href="/dark.css?v=3">
