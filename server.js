@@ -17423,7 +17423,9 @@ function writeGenericJobReport(job) {
 // already-built theme) revenue-first individual service pages + a public brand
 // guide, mimicking the reference site's per-service structure. Reuses the edit
 // job's clone → write → PR → CI → merge rails. Fail-soft: never touches the beta.
-const MAX_SERVICE_PAGES = 10;
+// Raised from 10: dripdocx listed 15 services and lost every one past the 10th (The Perfect Derma
+// Peel was 11th). These are services the client asked for, so they are all built.
+const MAX_SERVICE_PAGES = 30;
 const BASE_SLUGS = new Set(["home", "services", "about", "contact", "branding", "seo", "brand-guide", "team"]);
 function slugify(s) {
   return String(s || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
@@ -17475,6 +17477,37 @@ function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
   const wanted = all.filter((x) => (only ? only.has(x.slug) && !(opts.onlyNew && built(x)) : !built(x)));
   const services = wanted.slice(0, cap);
   return { services, total: ordered.length - rejected.length, remaining: wanted.length, truncated: wanted.length > cap, all, rejected };
+}
+// Words that say what kind of page it is, not which treatment; two names sharing only these are different services.
+const GENERIC_SERVICE_WORDS = new Set(["the", "and", "of", "for", "in", "a", "therapy", "therapie", "treatment", "service",
+  "injection", "medical", "weight", "los", "loss", "shot", "page", "new"]);
+function liveServiceTokens(s) {
+  return String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ")
+    .map((t) => t.replace(/s$/, "")).filter((t) => t && !/^[0-9]+$/.test(t) && !GENERIC_SERVICE_WORDS.has(t));
+}
+/** A live treatment page's name from its path: "/the-perfect-derma-peel" -> "The Perfect Derma Peel". */
+function liveServiceName(path) {
+  const words = String(path).split("/").filter(Boolean).join(" ").replace(/-?[0-9]+$/, "").split(/[-_\s]+/).filter(Boolean);
+  return words.map((w) => (/^glp$/i.test(w) ? "GLP" : w.charAt(0).toUpperCase() + w.slice(1))).join(" ").replace(/^GLP 1(?= |$)/, "GLP-1").trim();
+}
+/**
+ * Treatment pages on the client's live site that no onboarding service covers (hubs like "/skin-services"
+ * and near-copies like "/iv-therapy-1" left out). Reported only, never built on their own: the client may
+ * not want them, so a designer picks them in TED (Mehul, 2026-11-05).
+ */
+function liveOnlyServices(livePaths, onboardingNames) {
+  const taken = (onboardingNames || []).map((n) => new Set(liveServiceTokens(n)));
+  const out = []; const seen = new Set();
+  for (const p of livePaths || []) {
+    const last = String(p).split("/").filter(Boolean).pop() || "";
+    if (/services?$/i.test(last)) continue;
+    const name = liveServiceName(p); const toks = liveServiceTokens(name);
+    if (!name || !toks.length) continue;
+    const key = toks.join(" ");
+    if (seen.has(key) || taken.some((t) => toks.some((x) => t.has(x)))) continue;
+    seen.add(key); taken.push(new Set(toks)); out.push({ name, path: p });
+  }
+  return out;
 }
 /** A service name, not a sentence, a list or a pasted brochure. */
 function plausibleServiceName(name) {
@@ -19125,11 +19158,15 @@ async function runEnrichJob(job) {
 
     // 2 — plan services + reference structure
     jobStep(job, 1, "running", "Selecting services…");
-    const { services, total, truncated } = selectServices(A);
+    const { services, total, truncated, all } = selectServices(A);
     let ref = { count: 0, localSeo: false };
     try { ref = await discoverServicePages(P.referenceWebsite); } catch (e) { /* fail-soft */ }
+    // Live-site treatments the answers do not list: reported for a designer to pick, not built.
+    let liveOnly = [];
+    try { liveOnly = liveOnlyServices(((await discoverServicePages(P.existingWebsite)).pages || []).map((p) => p.path), (all || []).map((x) => x.name)); } catch (e) { /* fail-soft */ }
+    if (liveOnly.length) log_srv(`on the live site, not in the onboarding answers (not built): ${liveOnly.map((x) => x.name).join(", ")}`);
     job.servicePages = services;
-    job.enrichPlan = { services: services.map((s) => s.slug), total, truncated, refCount: ref.count };
+    job.enrichPlan = { services: services.map((s) => s.slug), total, truncated, refCount: ref.count, liveOnly };
     if (truncated) log_srv(`services truncated: ${total} → ${MAX_SERVICE_PAGES}`);
     jobStep(job, 1, "done", `${services.length} service page(s)${truncated ? ` (capped from ${total})` : ""} + brand guide${ref.count ? ` · ref has ${ref.count}` : ""}`);
     pushSubtaskStep(job, "enrich_plan_brand", "done", { parentTemplateKey: "content.create",
@@ -34853,6 +34890,7 @@ if (require.main === module) {
 // against a stub product-service without running a real build.
 module.exports = {
   sh,
+  selectServices, liveOnlyServices, liveServiceName, MAX_SERVICE_PAGES,
   tedSubtaskIdFromPayload,
   seoEnhance, audit, sharpenStitchImages, injectCanonicalNav, qcStitchImages, fixImages,
   JOBS, postStatus, jobStatusSnapshot, saveJobs, loadJobs, emitAudit, enqueuePerformPrJob,
