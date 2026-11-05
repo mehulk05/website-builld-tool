@@ -11321,6 +11321,7 @@ async function runRestyleShip(job) {
       const facts = RP.useSiteFacts(siteDir, pages, live, tedPhone);
       if (facts.notes.length) jobStep(job, STEP, "running", `Site facts: ${facts.notes.join(" · ")}`);
       if (facts.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...facts.warnings];
+      job._g99Form = form;
       job.siteStandard = { prepared: prep.notes, form: form ? { businessId: form.businessId, formId: form.formId, newsletterFormId: form.newsletterFormId } : null,
         liveSite: live ? live.origin : null, urls: Object.fromEntries(Object.entries(renames).map(([k, v]) => [k, v.path])) };
     }
@@ -11332,7 +11333,11 @@ async function runRestyleShip(job) {
       const menu = live && live.menu && live.menu.length ? require("./lib/gitops/liveUrls").betaMenu(live) : prep.menu;
       fs.writeFileSync(path.join(siteDir, "assets", require("./lib/gitops/siteStandard").MARK), JSON.stringify({
         pages, businessName: job.businessName || "", menu, menuFrom: live && live.menu && live.menu.length ? live.origin : "the redesigned header",
-        renames, stickyBar: prep.stickyBar, logo, form: job.siteStandard.form }, null, 2));
+        renames, stickyBar: prep.stickyBar, logo, form: job.siteStandard.form,
+        // For the audit fixes after the push's standard pass (lib/gitops/auditFixes.js): the site's phone and the
+        // Growth99 form's embed, for a contact page that has no form.
+        phone: tedPhone ? require("./lib/gitops/sitePhone").digitsOf(tedPhone) : null,
+        formEmbed: job._g99Form && job._g99Form.embedHtml ? { embedHtml: job._g99Form.embedHtml, formName: job._g99Form.formName, formId: job._g99Form.formId, businessId: job._g99Form.businessId } : null }, null, 2));
       prep.menu = menu;
     }
     // Native Elementor widgets, as the main build ships (convertSiteToElementor): the Claude agent
