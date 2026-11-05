@@ -41,12 +41,32 @@ const SUBS = {
 };
 const calls = [];
 let nextId = 700;
+// Since 2026-11-05: the main pre-release task's history and comments, the client's task
+// list (/api/tasks/all?client=NAME) and the tasks the run creates.
+const HISTORY = {};
+const COMMENTS = {};
+const CREATED = [];
 const ted = http.createServer(async (req, res) => {
   let body = ""; for await (const c of req) body += c;
   calls.push({ method: req.method, url: req.url, body });
   const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
   let m;
   if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)$/))) return TASKS[m[1]] ? send(200, TASKS[m[1]]) : send(404, { error: "no" });
+  if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)\/history/))) return send(200, { items: HISTORY[m[1]] || [] });
+  if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)\/comments$/))) return send(200, COMMENTS[m[1]] || []);
+  if (req.method === "POST" && (m = req.url.match(/^\/api\/tasks\/(\d+)\/comments/))) {
+    (COMMENTS[m[1]] = COMMENTS[m[1]] || []).push({ id: "c" + (nextId++), text: (JSON.parse(body || "{}").text || "") });
+    return send(200, { ok: true });
+  }
+  if (req.method === "GET" && /^\/api\/tasks\/all\?/.test(req.url)) {
+    const client = new URL("http://x" + req.url).searchParams.get("client");
+    return send(200, { items: Object.values(TASKS).filter((t) => t.clientName === client), hasNext: false });
+  }
+  if (req.method === "POST" && req.url === "/api/tasks" && !JSON.parse(body || "{}").parentId) {
+    const id = String(nextId++);
+    CREATED.push({ id, ...JSON.parse(body) });
+    return send(200, { id });
+  }
   if (req.method === "GET" && (m = req.url.match(/^\/api\/tasks\/(\d+)\/subtasks/))) return send(200, SUBS[m[1]] || []);
   if (req.method === "GET" && (m = req.url.match(/^\/api\/clients\/(\d+)\/workflow/))) return send(200, WORKFLOWS[m[1]] || { steps: [] });
   if (req.method === "GET" && /^\/api\/clients(?:\?|$)/.test(req.url)) return send(200, [{ id: 2264, name: "Beauty Co", isTest: false }]);
@@ -61,7 +81,8 @@ t("the title decides: only a title starting 'QA Onboarding' starts a run", async
   for (const s of ["Onboarding QA", "Pre-Release: QA", "QA: Responsive - Phone", "Complete QA pre-release testing", "Onboarding", "QA Onboardings", "New QA Onboarding"]) assert.ok(!S.ONBOARDING_QA_TITLE.test(s), s);
 });
 t("refused, without a run: a subtask, a task not assigned to AI, a task with another title", async () => {
-  for (const [id, re] of [["502", /subtask/], ["501", /not assigned to AI/], ["503", /not an Onboarding QA task/]]) {
+  // 503 is the main pre-release task: since 2026-11-05 it starts QA, but only once Completed.
+  for (const [id, re] of [["502", /subtask/], ["501", /not assigned to AI/], ["503", /Onboarding QA starts when it is Completed/]]) {
     await assert.rejects(S.startOnboardingQaFromTed(id), (e) => e.ignore && re.test(e.message), id);
   }
 });
@@ -151,6 +172,102 @@ t("subtasks: the existing 'QA: Responsive ...' is reused, the other checks are c
   assert.strictEqual(created.length, 4, JSON.stringify(calls.slice(before).map((c) => c.method + " " + c.url)));
   assert.ok(created.some((c) => /QA: Readability &(amp;)? Visibility/.test(c.body)), "the fifth check gets its own subtask");
   assert.ok(created.every((c) => /QA: /.test(c.body)), "titled 'QA: <check>'");
+});
+
+// ---- pre-release development marked Completed starts QA (user, 2026-11-05) ----
+const MAIN = "Complete website pre-release development";
+const done = (id) => [{ id: "h-" + id, fieldName: "status", oldValue: "In Progress", newValue: "Completed", timestamp: "2026-11-05T10:00:00Z" }];
+t("pre-release development Completed, client with no QA Onboarding task: one is made for the client and the run (with the phone videos) starts on it", async () => {
+  TASKS["9001"] = { id: "9001", title: MAIN, status: "Completed", clientId: "4444", clientName: "Glow Clinic", parentId: null, automation: { templateKey: "release.pre_dev" } };
+  HISTORY["9001"] = done("9001");
+  const r = await S.startOnboardingQaFromTed("9001");
+  assert.ok(r.created && r.qaTaskId && /^onboarding-qa-\d+$/.test(r.jobId), JSON.stringify(r));
+  assert.strictEqual(CREATED.length, 1);
+  const c = CREATED[0];
+  assert.strictEqual(c.title, "QA Onboarding");
+  assert.strictEqual(c.status, "In Progress");
+  assert.strictEqual(String(c.clientId), "4444");
+  assert.strictEqual(c.aiAssigned, true);
+  assert.ok(/Obtain beta site release approval/.test(c.description), "the new task says where the client's details are read");
+  const P = S.JOBS.get(r.jobId).payload;
+  assert.deepStrictEqual([P.tedTaskId, P.tedClientId, P.videos, P.preReleaseTaskId, P.changeId], [r.qaTaskId, "4444", true, "9001", "h-9001"]);
+  const note = (COMMENTS["9001"] || []).map((x) => x.text).join(" ");
+  assert.ok(note.includes(S.qaAfterMark("h-9001")) && note.includes("/dashboard/tasks/" + r.qaTaskId), note);
+});
+t("the same move to Completed again (the other webhook, or an edit) creates nothing and starts nothing new", async () => {
+  const before = CREATED.length;
+  let r = null;
+  try { r = await S.startOnboardingQaFromTed("9001"); } catch (e) { assert.ok(e.ignore && /already started for this move/.test(e.message), e.message); }
+  if (r) assert.ok(r.dedupe, JSON.stringify(r));
+  assert.strictEqual(CREATED.length, before);
+});
+t("two events for the same move at the same moment make one QA task, not two", async () => {
+  TASKS["9005"] = { id: "9005", title: MAIN, status: "Completed", clientId: "7777", clientName: "Twin Events Spa", parentId: null };
+  HISTORY["9005"] = done("9005");
+  const before = CREATED.length;
+  const [a, b] = await Promise.all([S.startOnboardingQaFromTed("9005"), S.startOnboardingQaFromTed("9005")]);
+  assert.strictEqual(CREATED.length, before + 1, JSON.stringify([a, b]));
+  assert.ok(a.dedupe || b.dedupe, JSON.stringify([a, b]));
+});
+t("a client that has QA Onboarding tasks: nothing is made, the newest one is used", async () => {
+  TASKS["9002"] = { id: "9002", title: MAIN, status: "Completed", clientId: "5555", clientName: "Shine Spa", parentId: null };
+  TASKS["9010"] = { id: "9010", title: "QA Onboarding", clientId: "5555", clientName: "Shine Spa", parentId: null, aiAssigned: true };
+  TASKS["9012"] = { id: "9012", title: "QA Onboarding 2", clientId: "5555", clientName: "Shine Spa", parentId: null, aiAssigned: true };
+  TASKS["9013"] = { id: "9013", title: "QA Onboarding", clientId: "5556", clientName: "Shine Spa", parentId: null, aiAssigned: true };   // another client, same name
+  HISTORY["9002"] = done("9002");
+  const before = CREATED.length;
+  const r = await S.startOnboardingQaFromTed("9002");
+  assert.strictEqual(CREATED.length, before);
+  assert.deepStrictEqual([r.qaTaskId, r.created], ["9012", false]);
+});
+t("refused: pre-release development not Completed; a test run never makes a QA task", async () => {
+  TASKS["9003"] = { id: "9003", title: MAIN, status: "In Progress", clientId: "6666", clientName: "Calm Clinic", parentId: null };
+  await assert.rejects(S.startOnboardingQaFromTed("9003"), (e) => e.ignore && /is In Progress - Onboarding QA starts when it is Completed/.test(e.message));
+  TASKS["9003"].status = "Completed";
+  HISTORY["9003"] = done("9003");
+  const before = CREATED.length;
+  await assert.rejects(S.startOnboardingQaFromTed("9003", { dryRun: true }), (e) => e.ignore && /a test run does not create one/.test(e.message));
+  assert.strictEqual(CREATED.length, before);
+});
+t("re-running by hand: a QA task moved to In Progress runs once pre-release development is Completed, even with a sub-task still open", async () => {
+  SUBS["62716"][1].status = "In Progress";
+  TASKS["62716"] = { id: "62716", title: MAIN, status: "Completed", clientId: "2264", clientName: "Beauty Co", parentId: null };
+  try {
+    const r = await S.startOnboardingQaFromTed("505", { dryRun: true });
+    assert.ok(/^onboarding-qa-dry-/.test(r.jobId) || r.dedupe, JSON.stringify(r));
+  } finally { SUBS["62716"][1].status = "Completed"; delete TASKS["62716"]; }
+});
+t("TED's events for the main pre-release task: only its move to Completed", () => {
+  assert.strictEqual(S.qaAfterWebhookSkip({ event: "TASK_UPDATED", data: { changedFields: ["status"], status: "Completed" } }), "");
+  assert.ok(/moved to In Progress/.test(S.qaAfterWebhookSkip({ data: { changedFields: ["status"], status: "In Progress" } })));
+  assert.ok(/only dueDate changed/.test(S.qaAfterWebhookSkip({ data: { changedFields: ["dueDate"] } })));
+  assert.ok(S.isPreReleaseMain({ id: 1, title: MAIN }) && S.isPreReleaseMain({ id: 1, title: "x", automation: { templateKey: "release.pre_dev" } }));
+  assert.ok(!S.isPreReleaseMain({ id: 1, title: MAIN, parentId: 9 }) && !S.isPreReleaseMain({ id: 1, title: "QA Onboarding" }));
+});
+t("pre-release Business Details: a wrong phone used everywhere fails against the release approval task, and the report says what was confirmed", () => {
+  const entry = (shown) => ({ shown, how: new Set(["text"]), at: new Map([["Header", "https://b.example/"], ["Home", "https://b.example/"]]), near: new Map(), count: 2 });
+  const values = { names: new Map([["beauty co", entry("Beauty Co")]]), titleNames: new Map(), staging: new Map(),
+    phones: new Map([["9195550100", entry("(919) 555-0100")]]), emails: new Map([["hello@btyco.com", entry("hello@btyco.com")]]), addresses: new Map() };
+  const ident = { expectedName: "Beauty Co", values, counts: { page: 1 }, pagesChecked: 1 };
+  assert.deepStrictEqual(S.identityFindings(ident).contact, [], "on its own, one number everywhere passes - the old blind spot");
+  const info = require("./lib/qa/intake").parseClientInfo("<p>Contact Number: (984) 222-0026</p><p>Email Address: hello@btyco.com</p>");
+  ident.confirmed = { taskId: "62712", given: info.given, ...require("./lib/confirmed-details").compareConfirmed(values, info.fields) };
+  const texts = S.identityFindings(ident).contact.map((f) => f.text || f.message || f.what || JSON.stringify(f));
+  assert.ok(texts.some((x) => /confirmed phone number \(984\) 222-0026 is not on the site/.test(x)), texts.join(" | "));
+  const rep = S.identityItemReport({ identityCheck: ident, payload: { liveUrl: "https://b.example" }, draftId: "perform-pr-1", startedAt: new Date().toISOString() },
+    S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "identity"), "fail");
+  assert.ok(rep.text.includes('Confirmed: (984) 222-0026 (from the "Obtain beta site release approval" task)'), rep.text.slice(0, 1500));
+  assert.ok(rep.text.includes("Action: Use the confirmed number everywhere"), rep.text.slice(0, 1500));
+  assert.ok(/Confirmed: hello@btyco.com[^\n]*\n[^\n]*matches/.test(rep.text) || rep.text.includes("On the site: matches."), rep.text.slice(0, 1500));
+  assert.ok(rep.text.includes("Address") && /not written in the "Obtain beta site release approval" task - Needs Verification/.test(rep.text), rep.text.slice(0, 1500));
+});
+t("pre-release has 13 checks (15 on a shop): Responsive is Onboarding QA's now", () => {
+  assert.ok(!S.PRE_RELEASE_CHECKLIST.some((i) => i.key === "responsive"));
+  assert.strictEqual(S.PRE_RELEASE_CHECKLIST.filter((i) => !i.woo).length, 13);
+  assert.strictEqual(S.PRE_RELEASE_CHECKLIST.length, 15);
+  assert.ok(S.ONBOARDING_QA_CHECKLIST.some((i) => i.key === "responsive" && /phone-view videos/.test(i.verify)));
+  assert.ok(S.ONBOARDING_QA_STEPS.includes("Phone-view videos"));
+  assert.strictEqual(S.QA_CONCURRENCY(), 1, "QA opens one page at a time unless QA_BROWSER_CONCURRENCY says otherwise");
 });
 
 (async () => {

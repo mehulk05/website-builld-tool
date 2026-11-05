@@ -7495,6 +7495,195 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   return { jobId: job.draftId, taskId, businessName: site.businessName };
 }
 
+// Run Automation page (/revision-tracker): a person pastes any TED task or
+// comment link and runs it. None of the webhook's gates apply here - a parent
+// task, "Assign to AI", the revision-cycle parent, the @TED Revision Agent tag -
+// because a person chose to run it. Any task works: parent, sub-task or a task
+// with no parent, as long as it asks for a website change. With a comment id,
+// that one comment is the request; without one, the task title, description
+// and people's comments are. Beta site only, like every edit run. Errors carry
+// .status 422 and a plain message the page shows as it is.
+async function startTedManualRun(taskId, commentId, { by = "" } = {}) {
+  const fail = (m) => Object.assign(new Error(m), { status: 422 });
+  let task;
+  try { task = await tedFetchJson("/api/tasks/" + encodeURIComponent(taskId)); }
+  catch (e) { throw fail("Could not read task " + taskId + " in TED (" + e.message + "). Check the link, or that the tool can see the task."); }
+  if (!task || !task.id) throw fail("Could not read task " + taskId + " in TED.");
+  const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
+    && String(j.payload.tedSubtaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
+  if (running) return { dedupe: true, jobId: running.draftId, taskId, businessName: running.businessName };
+  const parent = task.parentId ? await tedFetchJson("/api/tasks/" + task.parentId).catch(() => null) : null;
+  const usable = (n) => n && String(n).trim() && String(n).trim() !== "[]";
+  const clientName = usable(task.clientName) ? task.clientName : (parent && usable(parent.clientName) ? parent.clientName : "");
+  if (!clientName) throw fail("Task " + taskId + " has no client in TED. Add the client, then run again.");
+  const comments = await tedTaskComments(taskId);
+  let request;
+  if (commentId) {
+    const c = comments.find((x) => x.id === String(commentId));
+    if (!c) throw fail("Comment " + commentId + " is not on task " + taskId + ".");
+    if (c.aiGenerated || c.text.includes(TED_AUTOMATION_MARK)) throw fail("Comment " + commentId + " was posted by the automation. Pick a comment written by a person.");
+    request = await tedRequestFrom(taskId, { title: "", description: c.html }, [], { includeTaskMedia: false });
+  } else {
+    if (!String(task.description || "").trim() && !commentsFromPeople(comments).length) {
+      throw fail("Task " + taskId + " has no description or comments yet. Add the change in TED, then run again.");
+    }
+    request = await tedRequestFrom(taskId, task, commentsFromPeople(comments));
+  }
+  if (!String(request.instruction || "").trim()) throw fail("Nothing to act on in that " + (commentId ? "comment" : "task") + ".");
+  let site;
+  try { site = await resolveClientSite(clientName, task.hubspotId || (parent && parent.hubspotId) || ""); }
+  catch (e) { throw fail(clientName + ": " + e.message); }
+  if (!site.existingSiteUrl && task.clientId) {
+    try { const info = await tedGetClientInfo(task.clientId); site.existingSiteUrl = String((info && info.liveSiteUrl) || "").trim(); }
+    catch (e) { console.warn("ted manual " + taskId + ": live site not read for client " + task.clientId + " - " + e.message); }
+  }
+  const target = await resolveEditTarget(site);
+  const job = enqueueEditJob({
+    jobId: "edit-" + Date.now(),
+    siteId: site.siteId, businessName: site.businessName, githubRepo: site.githubRepo,
+    kind: target.kind, themeSlug: target.themeSlug, themePath: target.themePath, muPath: target.muPath,
+    prompt: request.instruction, forceApproval: false,
+    source: "ted-subtask", requestedBy: by || task.reporterName || "TED",
+    tedSubtaskId: String(taskId), tedCommentId: commentId ? String(commentId) : undefined,
+    tedManual: true, tedManualBy: by || "",
+    liveUrl: site.liveUrl || "", existingSiteUrl: site.existingSiteUrl || "",
+    tedTaskTitle: commentId ? "Comment " + commentId + " on " + (task.title || "task " + taskId) : (task.title || ""),
+    tedAssignee: task.assignedToName || "", tedLinks: request.links || [],
+    refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
+  });
+  if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job).catch(() => {});
+  // No TED comments for a run started from this page (user, 5 Nov 2026): no picked-up,
+  // no result, no undo link. The page shows the run, its result and an Undo button.
+  notify("▶️ Run Automation: TED " + taskId + (commentId ? " comment " + commentId : "") + " → *" + site.businessName + "*" + (by ? " (by " + by + ")" : "") + ": " + request.instruction.slice(0, 140));
+  return { jobId: job.draftId, taskId, commentId: commentId || null, businessName: site.businessName, instruction: request.instruction };
+}
+
+// The undo link the TED result comment would have carried, kept on the run for
+// the page's Undo button instead. quiet: the undo posts nothing in TED either.
+function tedManualUndoUrl(job, outcome) {
+  const P = job.payload || {};
+  const prNum = (outcome.ok || job.deployedSha) && job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
+  if (!prNum || !P.githubRepo) return "";
+  try {
+    return G99_TOOL_PUBLIC_URL + "/undo?t=" + mintUndoToken({
+      src: "edit", repo: P.githubRepo, pr: prNum, taskId: "", quiet: true,
+      siteId: P.siteId, themeSlug: P.themeSlug, reviewer: P.requestedBy,
+      siteKind: P.kind, themePath: P.themePath, muPath: P.muPath,
+      summary: job.editSummary || P.prompt, jobId: job.draftId,
+    });
+  } catch (e) { console.warn("undo link not minted for " + job.draftId + ":", e.message); return ""; }
+}
+// The newest undo started for a run: undoing, undone, failed or cancelled.
+// Every run the Run Automation page needs: memory first (it is current), the
+// history database behind it (it survives a deploy - memory starts empty).
+async function tedAutomationPool(limit = 60) {
+  const byId = new Map();
+  if (HISTORY_DB.enabled()) {
+    try { for (const j of await HISTORY_DB.tedAutomationRecords(limit)) if (j && j.draftId) byId.set(j.draftId, j); }
+    catch (e) { console.warn("run automation: stored runs not read:", e.message); }
+  }
+  for (const j of JOBS.values()) if (j && j.draftId) byId.set(j.draftId, j);
+  return [...byId.values()];
+}
+function tedUndoState(jobId, pool = [...JOBS.values()]) {
+  const u = pool.filter((x) => x.type === "restore" && x.payload && x.payload.undo && x.payload.undoOfJob === jobId)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+  if (!u) return null;
+  const status = u.status === "done" ? "undone" : u.status === "error" ? "failed" : u.status === "cancelled" ? "cancelled" : "undoing";
+  return { status, error: u.error || null, jobId: u.draftId };
+}
+// What the run did, item by item - what the TED result comment would have said.
+function tedRunResult(j) {
+  const items = (j.tedChecklist && j.tedChecklist.items) || [];
+  if (!items.length) return null;
+  const st = (i) => (i.result && i.result.status) || "";
+  const doing = items.filter((i) => i.action === "do");
+  const done = doing.filter((i) => ["done", "already"].includes(st(i)));
+  const questions = items.filter((i) => i.action === "question").map((i, n) => ({ n, q: String(i.question || i.title).slice(0, 300) }));
+  const open = [
+    ...doing.filter((i) => !["done", "already"].includes(st(i))).map((i) => i.title + (i.result && i.result.note ? " - " + i.result.note : "")),
+    ...items.filter((i) => i.action === "person").map((i) => i.title + (i.reason ? " - " + i.reason : "") + " (needs a person)"),
+  ];
+  return {
+    done: done.length, total: done.length + open.length + questions.length, questions,
+    doneTitles: done.slice(0, 8).map((i) => String(i.title + (st(i) === "already" ? " (already in place)" : "")).slice(0, 160)),
+    open: open.slice(0, 8).map((x) => String(x).slice(0, 200)),
+  };
+}
+
+// The newest run started from answers to this run's questions.
+function tedAnswerRun(jobId, pool = [...JOBS.values()]) {
+  const a = pool.filter((x) => x.type === "edit" && x.payload && x.payload.tedAnswerOf === jobId)
+    .sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)))[0];
+  return a ? { jobId: a.draftId, status: a.status } : null;
+}
+// Answers typed on the Run Automation page to the questions a run asked. A new
+// run on the same task, posting nothing in TED: the original request with the
+// questions and answers added; what the first run already did goes in as
+// reference, and anything it changed is found "already in place", not done twice.
+async function startTedAnswerRun(parentId, answers, { by = "" } = {}) {
+  const fail = (m) => Object.assign(new Error(m), { status: 422 });
+  const id = String(parentId || "");
+  const parent = JOBS.get(id) || (HISTORY_DB.enabled() ? await HISTORY_DB.readJobRun(id).catch(() => null) : null);
+  if (!parent || parent.type !== "edit" || !parent.payload || !parent.payload.tedManual) throw fail("That run was not started from this page, or it is no longer in the list.");
+  if (["queued", "running", "resuming"].includes(parent.status)) throw fail("That run is still going. Answer once it has finished.");
+  const res = tedRunResult(parent);
+  const qs = (res && res.questions) || [];
+  if (!qs.length) throw fail("That run asked no questions.");
+  const given = qs.map((q) => ({ q: q.q, a: String(((answers || []).find((x) => Number(x && x.n) === q.n) || {}).a || "").trim().slice(0, 1000) }));
+  if (given.some((x) => !x.a)) throw fail("Answer every question before sending.");
+  const prior = tedAnswerRun(parent.draftId, await tedAutomationPool(200));
+  if (prior && !["error", "cancelled"].includes(prior.status)) throw fail("These questions were already answered. The run with the answers is listed under this one.");
+  const P = parent.payload;
+  const busy = [...JOBS.values()].find((j) => j.type === "edit" && j.payload && String(j.payload.tedSubtaskId) === String(P.tedSubtaskId)
+    && ["queued", "running", "resuming"].includes(j.status));
+  if (busy) throw fail("A run for task " + P.tedSubtaskId + " is already going. Wait for it to finish.");
+  const qa = given.map((x) => "- Question: " + x.q + "\n  Answer: " + x.a).join("\n");
+  const prompt = P.prompt + "\n\nANSWERS FROM THE TEAM to the questions asked about this request (they settle those questions; act on them):\n" + qa;
+  const context = [P.tedFollowupContext || "",
+    res.doneTitles.length ? "Already done by the previous run on this task (do not do these again): " + res.doneTitles.join("; ") : ""].filter(Boolean).join("\n");
+  const job = enqueueEditJob({
+    jobId: "edit-" + Date.now(),
+    siteId: P.siteId, businessName: P.businessName, githubRepo: P.githubRepo,
+    kind: P.kind, themeSlug: P.themeSlug, themePath: P.themePath, muPath: P.muPath,
+    prompt, forceApproval: false, source: "ted-subtask", requestedBy: by || P.requestedBy || "TED",
+    tedSubtaskId: P.tedSubtaskId, tedCommentId: P.tedCommentId, tedFollowupContext: context || undefined,
+    tedManual: true, tedManualBy: by || "", tedAnswerOf: parent.draftId, tedAnswers: given,
+    liveUrl: P.liveUrl || "", existingSiteUrl: P.existingSiteUrl || "",
+    tedTaskTitle: P.tedTaskTitle || "", tedAssignee: P.tedAssignee || "", tedLinks: P.tedLinks || [],
+    refImages: P.refImages || [],
+  });
+  if (HISTORY_DB.enabled()) HISTORY_DB.saveJobRun(job).catch(() => {});
+  notify("▶️ Run Automation: answers for " + parent.draftId + " (TED " + P.tedSubtaskId + ") → *" + job.businessName + "*" + (by ? " (by " + by + ")" : ""));
+  return { jobId: job.draftId, taskId: P.tedSubtaskId, businessName: job.businessName };
+}
+
+// The runs the Run Automation page lists: every edit run tied to a TED task,
+// newest first - started from the page, by the webhook, or by a follow-up comment.
+async function tedAutomationRuns(limit = 60) {
+  const pool = await tedAutomationPool(limit);
+  return pool
+    .filter((j) => j.type === "edit" && j.payload && j.payload.tedSubtaskId)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, limit)
+    .map((j) => {
+      const P = j.payload || {};
+      return {
+        jobId: j.draftId, status: j.status, businessName: j.businessName || P.businessName || "",
+        taskId: String(P.tedSubtaskId), commentId: P.tedCommentId || null,
+        manual: !!P.tedManual, by: P.tedManualBy || "", title: P.tedTaskTitle || "",
+        request: String(P.prompt || "").slice(0, 400), betaUrl: P.liveUrl || "",
+        createdAt: j.createdAt || null, startedAt: j.startedAt || null, finishedAt: j.finishedAt || null,
+        error: j.error || null, step: (j.steps || [])[j.currentStep] ? j.steps[j.currentStep].label : "",
+        undoUrl: j.undoUrl || "", undo: tedUndoState(j.draftId, pool), result: tedRunResult(j), prUrl: j.prUrl || "",
+        answerOf: P.tedAnswerOf || null, answers: P.tedAnswers || null, answerRun: tedAnswerRun(j.draftId, pool),
+        stepNo: (Number(j.currentStep) || 0) + 1, stepTotal: (j.steps || []).length,
+        // The pages the run changed (or was asked to), so the page can link straight to them.
+        pages: [...new Set(((j.tedChecklist && j.tedChecklist.items) || []).filter((i) => i.action === "do").flatMap((i) => i.pages || []))].filter((x) => typeof x === "string" && x.startsWith("/")).slice(0, 5),
+      };
+    });
+}
+
 // Which TED event types have arrived this process, for the log: an event type
 // TED is not subscribed to is simply never seen.
 const TED_WEBHOOK_EVENTS_SEEN = new Set();
@@ -8332,6 +8521,9 @@ async function tedPostChecklistOutcome(job, outcome) {
 
 function tedPostOutcome(job, outcome) {
   const P = (job && job.payload) || {};
+  // A Run Automation page run posts nothing in TED (user, 5 Nov 2026). The page
+  // shows the result, and its Undo button carries the link the comment would have.
+  if (P.tedManual) { job.undoUrl = tedManualUndoUrl(job, outcome); saveJobs(); return; }
   // Only runs that were announced in TED get an outcome there: one that arrived
   // by email, one started from a TED subtask, or a content-review correction
   // made through a link this tool posted on a task — each is a request waiting
@@ -8546,7 +8738,7 @@ function verifyTedSsoTicket(token) {
 // Verifies a TED SSO ticket: base64url(JSON {email,name,photo,exp}) + "." + HMAC-SHA256 of that JSON
 // string, signed with TED_SSO_SECRET (must equal TED backend's build.tool.sso.secret). Returns the
 // claims on success, or null on any failure — expired, bad signature, malformed, or secret unset.
-function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pagePath, src, siteKind, themePath, muPath, summary, jobId }) {
+function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pagePath, src, siteKind, themePath, muPath, summary, jobId, quiet }) {
   if (!REVIEW_SECRET) throw new Error("REVIEW_SECRET not set — cannot mint undo links");
   const body = Buffer.from(JSON.stringify({
     v: 1, kind: "undo", repo, pr: String(pr), taskId: String(taskId || ""),
@@ -8557,6 +8749,7 @@ function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pa
     ...(muPath ? { muPath } : {}),
     ...(summary ? { summary: String(summary).slice(0, 140) } : {}),
     ...(jobId ? { jobId: String(jobId) } : {}),
+    ...(quiet ? { quiet: true } : {}),
   })).toString("base64url");
   return `${body}.${reviewSign(body)}`;
 }
@@ -10195,13 +10388,34 @@ async function runTestSleepJob(job) {
   await sleep(Math.min(10 * 60e3, Number((job.payload || {}).ms) || 20000));
   job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs();
 }
+// After a ship, record which of the client's pages are on the beta site (content registry `presence`):
+// a shipped page is marked seen, so if someone deletes it later the next check marks it removed and
+// TED is told. Waits for the deploy to land; never fails the job.
+const PRESENCE_AFTER = new Set(["restyle-ship", "build-pages"]);
+const PRESENCE_DELAY_MS = Number(process.env.PRESENCE_CHECK_DELAY_MS) || 3 * 60 * 1000;
+function schedulePresenceCheck(job) {
+  const url = job.liveUrl || (job.payload && (job.payload.liveUrl || job.payload.betaUrl));
+  if (!url || !HISTORY_DB.enabled()) return;
+  const t = setTimeout(async () => {
+    try {
+      const key = HISTORY_DB.clientKey(url);
+      if (!key || !(await HISTORY_DB.clientIdOf(key))) return;
+      const r = await HISTORY_DB.registry.presence(key, fetchLiveHtml);
+      log_srv(`presence after ${job.type} ${job.draftId} on ${key}: ${r.seen.length} seen, ${r.removed.length} removed, ${r.back.length} back, ${r.notLive.length} not live yet`);
+    } catch (e) { log_srv(`presence check after ${job.draftId} failed: ${e.message}`); }
+  }, PRESENCE_DELAY_MS);
+  if (t.unref) t.unref();
+}
 async function runQueued(id, lane) {
   const job = JOBS.get(id);
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
   const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
-  try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
+  try {
+    await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job));
+    if (job && job.status === "done" && PRESENCE_AFTER.has(job.type)) schedulePresenceCheck(job);
+  }
   catch (e) {
     console.error("job runner crashed:", e);
     // A throw before the runner's own try (refuseTeamRepo, a bad scope) used to leave the job
@@ -10439,6 +10653,16 @@ function retryInterruptedBuild(job) {
     enabled: (process.env.RESTART_RETRY || "on").toLowerCase() !== "off",
   });
   if (!payload) return false;
+  if (job.type === "onboarding-qa") {
+    // Carries on where the cut run stopped (lib/restart-retry.js), on the same QA task.
+    const nj = enqueueOnboardingQaJob(payload);
+    const done = (payload.resume && payload.resume.done) || [];
+    console.log(`job runs: ${job.draftId} (onboarding-qa, ${job.businessName}) was cut off by a restart — carrying on as ${nj.draftId}, ${done.length} part(s) already posted`);
+    const t = String(payload.tedTaskId || "");
+    if (t) tedSayAsAi(t, qaAsciiHtml(`<p><strong>Onboarding QA was cut off by a restart of the build tool and has started again on its own.</strong> ${done.length ? `The ${done.length} part(s) already posted are kept; only the rest run again.` : "Nothing had been posted yet, so it runs in full."}</p><p>Run ${esc(nj.draftId)} carries on from ${esc(job.draftId)}.</p>`),
+      `onboarding-qa:${t}:resumed:${job.draftId}`, { rawHtml: true }).catch(() => {});
+    return true;
+  }
   const { job: nj, dedupe } = job.type === "services" ? { job: enqueueServicesJob(payload), dedupe: false } : enqueueJob(payload);
   if (dedupe) return false;
   console.log(`job runs: ${job.draftId} (${job.businessName}) was cut off by a deploy — started again (${payload.restartRetries}/${RESTART_RETRY.RESTART_RETRY_LIMIT})`);
@@ -17141,7 +17365,7 @@ async function runRestoreJob(job) {
     // A Studio edit's undo answers on the subtask its outcome went to — or, for
     // an email run that had none, on the shared revisions task (taskId null),
     // which is where that outcome and its link were posted.
-    if (P.undo && P.undoSrc === "edit") {
+    if (P.undo && P.undoSrc === "edit" && !P.undoQuiet) {
       tedComment([
         job.deployUnconfirmed
           ? `Change undone, deploy not confirmed - ${P.businessName}`
@@ -17176,7 +17400,7 @@ async function runRestoreJob(job) {
       notify(`❌ ${P.undo ? "Undo" : "Restore"} failed for *${job.businessName}*: ${e.message}`);
       // A refused undo is the reviewer's answer, not just an ops log line — they
       // are the one waiting to hear whether the wording went back.
-      if (P.undo && P.undoSrc === "edit") {
+      if (P.undo && P.undoSrc === "edit" && !P.undoQuiet) {
         tedComment([
           `Change could not be undone - ${P.businessName}`,
           P.undoOfJob ? `Studio job: ${P.undoOfJob}` : "",
@@ -17428,7 +17652,9 @@ function writeGenericJobReport(job) {
 // already-built theme) revenue-first individual service pages + a public brand
 // guide, mimicking the reference site's per-service structure. Reuses the edit
 // job's clone → write → PR → CI → merge rails. Fail-soft: never touches the beta.
-const MAX_SERVICE_PAGES = 10;
+// Raised from 10: dripdocx listed 15 services and lost every one past the 10th (The Perfect Derma
+// Peel was 11th). These are services the client asked for, so they are all built.
+const MAX_SERVICE_PAGES = 30;
 const BASE_SLUGS = new Set(["home", "services", "about", "contact", "branding", "seo", "brand-guide", "team"]);
 function slugify(s) {
   return String(s || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
@@ -17480,6 +17706,37 @@ function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
   const wanted = all.filter((x) => (only ? only.has(x.slug) && !(opts.onlyNew && built(x)) : !built(x)));
   const services = wanted.slice(0, cap);
   return { services, total: ordered.length - rejected.length, remaining: wanted.length, truncated: wanted.length > cap, all, rejected };
+}
+// Words that say what kind of page it is, not which treatment; two names sharing only these are different services.
+const GENERIC_SERVICE_WORDS = new Set(["the", "and", "of", "for", "in", "a", "therapy", "therapie", "treatment", "service",
+  "injection", "medical", "weight", "los", "loss", "shot", "page", "new"]);
+function liveServiceTokens(s) {
+  return String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ")
+    .map((t) => t.replace(/s$/, "")).filter((t) => t && !/^[0-9]+$/.test(t) && !GENERIC_SERVICE_WORDS.has(t));
+}
+/** A live treatment page's name from its path: "/the-perfect-derma-peel" -> "The Perfect Derma Peel". */
+function liveServiceName(path) {
+  const words = String(path).split("/").filter(Boolean).join(" ").replace(/-?[0-9]+$/, "").split(/[-_\s]+/).filter(Boolean);
+  return words.map((w) => (/^glp$/i.test(w) ? "GLP" : w.charAt(0).toUpperCase() + w.slice(1))).join(" ").replace(/^GLP 1(?= |$)/, "GLP-1").trim();
+}
+/**
+ * Treatment pages on the client's live site that no onboarding service covers (hubs like "/skin-services"
+ * and near-copies like "/iv-therapy-1" left out). Reported only, never built on their own: the client may
+ * not want them, so a designer picks them in TED (Mehul, 2026-11-05).
+ */
+function liveOnlyServices(livePaths, onboardingNames) {
+  const taken = (onboardingNames || []).map((n) => new Set(liveServiceTokens(n)));
+  const out = []; const seen = new Set();
+  for (const p of livePaths || []) {
+    const last = String(p).split("/").filter(Boolean).pop() || "";
+    if (/services?$/i.test(last)) continue;
+    const name = liveServiceName(p); const toks = liveServiceTokens(name);
+    if (!name || !toks.length) continue;
+    const key = toks.join(" ");
+    if (seen.has(key) || taken.some((t) => toks.some((x) => t.has(x)))) continue;
+    seen.add(key); taken.push(new Set(toks)); out.push({ name, path: p });
+  }
+  return out;
 }
 /** A service name, not a sentence, a list or a pasted brochure. */
 function plausibleServiceName(name) {
@@ -19130,11 +19387,15 @@ async function runEnrichJob(job) {
 
     // 2 — plan services + reference structure
     jobStep(job, 1, "running", "Selecting services…");
-    const { services, total, truncated } = selectServices(A);
+    const { services, total, truncated, all } = selectServices(A);
     let ref = { count: 0, localSeo: false };
     try { ref = await discoverServicePages(P.referenceWebsite); } catch (e) { /* fail-soft */ }
+    // Live-site treatments the answers do not list: reported for a designer to pick, not built.
+    let liveOnly = [];
+    try { liveOnly = liveOnlyServices(((await discoverServicePages(P.existingWebsite)).pages || []).map((p) => p.path), (all || []).map((x) => x.name)); } catch (e) { /* fail-soft */ }
+    if (liveOnly.length) log_srv(`on the live site, not in the onboarding answers (not built): ${liveOnly.map((x) => x.name).join(", ")}`);
     job.servicePages = services;
-    job.enrichPlan = { services: services.map((s) => s.slug), total, truncated, refCount: ref.count };
+    job.enrichPlan = { services: services.map((s) => s.slug), total, truncated, refCount: ref.count, liveOnly };
     if (truncated) log_srv(`services truncated: ${total} → ${MAX_SERVICE_PAGES}`);
     jobStep(job, 1, "done", `${services.length} service page(s)${truncated ? ` (capped from ${total})` : ""} + brand guide${ref.count ? ` · ref has ${ref.count}` : ""}`);
     pushSubtaskStep(job, "enrich_plan_brand", "done", { parentTemplateKey: "content.create",
@@ -21305,7 +21566,7 @@ const PRE_RELEASE_CHECKLIST = [
     labels: ["Internal links"], slugs: ["internal-links"] },
   { key: "identity", title: "Business Details - Name, Phone, Email & Address Check", formerTitles: ["Business Name & Contact Details", "Business Name, Phone, Email & Address"],
     task: "Check the business name, phone number, email and address are the same everywhere on the site.",
-    verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products, plus the parts shown on every page - header, footer, menus and pop-ups, the Call Now button and the business details sent to Google (Rank Math). The business name should match the client name in TED everywhere, including the browser title. The site should show one phone number, one email and one address. No staging address (gogroth.com) should be printed. The comment lists each value with every page it appears on and the words around it, so it is easy to find.",
+    verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products, plus the parts shown on every page - header, footer, menus and pop-ups, the Call Now button and the business details sent to Google (Rank Math). The business name should match the client name in TED everywhere, including the browser title. The site should show one phone number, one email and one address. They are compared with the client's confirmed phone, email and address, written in the description of the \"Obtain beta site release approval\" task as \"Contact Number: ...\", \"Email Address: ...\" and \"Business Address: ...\" lines; a detail not written there is listed as Needs Verification. No staging address (gogroth.com) should be printed. The comment lists each value with every page it appears on and the words around it, so it is easy to find.",
     fix: "Nothing is changed automatically. A person decides which spelling, phone number, email or address is right and updates the pages that show a different one, following the Action under each item.",
     labels: ["Business name", "Contact details"], slugs: ["business-name", "contact-details"] },
   { key: "cta", title: "CTA Section - Website & Service Pages Check", formerTitles: ["CTA on Every Page"],
@@ -21353,14 +21614,9 @@ const PRE_RELEASE_CHECKLIST = [
     verify: "Google PageSpeed Insights scores for phones and computers - Performance, Accessibility, Best Practices and SEO - with links to both reports. Passed when phone performance is 70 or more and every other score is 90 or more; SEO is not judged on the beta site, which is hidden from Google until launch. The four areas the SOP asks a developer to review are listed: large images, third-party scripts, render-blocking resources, and other issues a developer can fix.",
     fix: "Nothing is changed automatically. A developer fixes what the platform allows and notes in the task anything that cannot be fixed (a client requirement, a third-party service).",
     labels: ["PageSpeed"], slugs: ["pagespeed"] },
-  // The Onboarding QA responsive check, run as a pre-release check too (user,
-  // 2026-10-13): same measuring, same report, same screenshots. Its sub-task is
-  // also where the phone-view videos land once the release task is Completed.
-  { key: "responsive", title: "Responsive - Phone, Tablet & Desktop Layout Check",
-    task: "Check that every page looks right and works on phones, tablets and computers.",
-    verify: "Every website page and service page on the beta site - and a few blog posts and products, which share one template - is opened in a real browser at five screen sizes: phones 380 and 440 px, tablet 768 px, laptop 1320 px and desktop 1440 px. It flags a page that scrolls sideways, words sticking out of their box (off-centre, under the floating buttons or onto the next item), words on top of other words, text smaller than 12 px on phones, links and buttons too small to tap, a header that does not stay on screen, a phone menu that is missing, does not open or misses links, and headings shown on computers but not on phones. Each item has a screenshot with the problem outlined in red. It is the same check as Onboarding QA.",
-    fix: "Nothing is changed automatically. A developer fixes each item listed, following its Action.",
-    labels: ["Responsive"], slugs: ["responsive"] },
+  // Responsive was the 14th check from 2026-10-13 to 2026-11-05. It is Onboarding QA's
+  // now (with the phone-view videos): a real browser at five sizes was the one heavy
+  // check here, and it kept taking the server down on big sites (TED 22823).
   // WooCommerce sites only (`woo`): created once the run has seen the repository
   // is a shop (GP.wooState), and never on a site without one.
   { key: "woo-store", woo: true, title: "WooCommerce - Store, Tax, Shipping & Payments Check",
@@ -21384,7 +21640,7 @@ const PRE_RELEASE_CHECKLIST = [
 const ONBOARDING_QA_CHECKLIST = [
   { key: "responsive", title: "Responsive - Phone, Tablet & Computer Layout Check",
     task: "Check every page of the site looks right on phones, tablets and computers, at every common screen size.",
-    verify: "Every page is opened in a real browser and measured at ten screen widths: phones down to 320 px, tablets, computers up to 1,920 px, and one pixel either side of each of the site's own layout breakpoints (where layouts most often break). At each width: the page must not scroll sideways; no words may be cut off or sit on top of other words; on phones, text is at least 12 px and links and buttons at least 24 x 24 px (or spaced apart); the header stays on screen while scrolling. Headings shown on a computer but hidden on a phone are listed for a person to confirm. The phone menu is opened once per header design and must reach every link of the computer menu. Problems in the shared header, footer or a template are listed once. Each item names its screenshot, attached to this task, with the problem outlined in red.",
+    verify: "Every page is opened in a real browser and measured at ten screen widths: phones down to 320 px, tablets, computers up to 1,920 px, and one pixel either side of each of the site's own layout breakpoints (where layouts most often break). At each width: the page must not scroll sideways; no words may be cut off or sit on top of other words; on phones, text is at least 12 px and links and buttons at least 24 x 24 px (or spaced apart); the header stays on screen while scrolling. Headings shown on a computer but hidden on a phone are listed for a person to confirm. The phone menu is opened once per header design and must reach every link of the computer menu. Problems in the shared header, footer or a template are listed once. Each item names its screenshot, attached to this task, with the problem outlined in red. The phone-view videos of every website page (a phone-sized screen, scrolled top to bottom) are attached to this task too.",
     fix: "Nothing is changed automatically. A person fixes each item in Elementor's matching device view, following its Action." },
   { key: "images", title: "Images & Videos - Right Picture, Watermark, Blur, Stretch, Crop & Video Check",
     task: "Check every picture and video on the site looks right and belongs where it is, on a computer and on a phone.",
@@ -21395,9 +21651,9 @@ const ONBOARDING_QA_CHECKLIST = [
     verify: "Every page is opened in a real browser on a computer and on a phone. Nothing is ever sent: the check stops every outgoing form request inside the browser. Checked: 1) the Growth99 contact form loads, shows on both screens, fits its box (no cut-off fields), and refuses an empty submission with error messages; 2) every page carries the Growth99 business ID and script, all the same business, and the form belongs to that business; 3) the floating buttons show on both screens, and their settings allow both the beta and the live domain (a domain not on the list shows no buttons), with Book Now going to the confirmed booking link; 4) chatbot and virtual consultation are switched on (or listed for a person to confirm); 5) every accordion and tab opens its content, every slider's arrow moves it, every pop-up link opens its pop-up and the pop-up closes. Shared header, footer and template parts are tried once.",
     fix: "Nothing is changed automatically. A person fixes each item listed, following its Action - form and floating-button settings are in the Growth99 app." },
   { key: "client-info", title: "Client Info Match - Phone, Email, Address, Booking, Social, Services, Brand & CTA Check",
-    task: "Check the site uses the client details written in the Onboarding QA task description.",
-    verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products, plus the header, footer, pop-ups and Call Now button. It is compared with the task description: 1) the phone number and email are the confirmed ones, and no other number or email appears; 2) the confirmed address is on the site; 3) every Book / Schedule / Appointment button goes to the confirmed booking link; 4) social icons go to the client's own accounts; 5) every confirmed service has its own page, and every service page is a confirmed service; 6) brand names are written exactly as the trademark rules say (for example Botox®); 7) booking, call and contact buttons use the approved CTA wording. A detail missing from the task description is listed under Needs Verification instead of being guessed.",
-    fix: "Nothing is changed automatically. A person updates each item listed, following its Action. To check a missing detail, add it to the task description as 'Label: value' and run the QA again." },
+    task: "Check the site uses the client details written in the description of the \"Obtain beta site release approval\" task (the same details pre-release reads).",
+    verify: "Every page a visitor can open on the beta site is read: website pages, service pages, blog posts and products, plus the header, footer, pop-ups and Call Now button. It is compared with the client details in the release approval task: 1) the phone number and email are the confirmed ones, and no other number or email appears; 2) the confirmed address is on the site; 3) every Book / Schedule / Appointment button goes to the confirmed booking link; 4) social icons go to the client's own accounts; 5) every confirmed service has its own page, and every service page is a confirmed service; 6) brand names are written exactly as the trademark rules say (for example Botox®); 7) booking, call and contact buttons use the approved CTA wording. A detail missing from the task description is listed under Needs Verification instead of being guessed.",
+    fix: "Nothing is changed automatically. A person updates each item listed, following its Action. To check a missing detail, add it to the \"Obtain beta site release approval\" task description as 'Label: value' and run the QA again." },
   { key: "readability", title: "Readability & Visibility - Text Contrast, Text on Pictures, Faces, Hidden Pictures & Small Text Check",
     task: "Check every piece of text can be read and every picture can be seen, on a computer and on a phone.",
     verify: "Every page is opened in a real browser on a computer (1440 px) and a phone (380 px). The colour of every piece of text is measured against the pixels actually behind it - a plain colour, a picture, an overlay or a gradient - using the web accessibility rule (WCAG 2.2): at least 4.5:1, or 3:1 for large text; logos are exempt. Text over a picture is also measured on its worst part. Pictures that cannot be seen are listed: hidden under an overlay of 85% or more, covered by a solid box, shrunk to nothing, faded out, or never loaded. Text smaller than 12 px on computers and tablets is listed (phones are the Responsive check's), and reading text under 14 px is listed to verify. AI looks at each picture that has text on it and says whether the text or a button covers a person's face, and whether a person's head is cut off at the picture's edge on that screen (not repeated when the Images & Videos check already lists it). Text on a background video is listed for a person to check, as the video is not played. Each item shows a screenshot with the text outlined in red.",
@@ -22392,6 +22648,8 @@ function identityFindings(ident) {
     if (ident.values[kind].size > 1) contact.push(prFinding("contact-details", "high", "(site-wide)", `${ident.values[kind].size} different ${label} appear on the site`, { fix: "proposed" }));
   }
   if (!ident.values.phones.size) contact.push(prFinding("contact-details", "high", "(site-wide)", "No phone number found anywhere on the site", { fix: "proposed" }));
+  // Against the confirmed details in the release approval task (lib/confirmed-details.js).
+  for (const f of ((ident.confirmed && ident.confirmed.findings) || [])) contact.push(prFinding("contact-details", f.severity, "(site-wide)", f.text, { fix: "proposed" }));
   return { name, contact };
 }
 
@@ -22713,6 +22971,7 @@ async function checkClickableContact(docs, betaUrl, getPage) {
 // (user, 2026-10-06: QA skips what pre-release covers). Figma is used by the
 // Responsive check, not here.
 const QA_INTAKE = require("./lib/qa/intake");
+const CONFIRMED = require("./lib/confirmed-details");
 // The theme check's BOOKING_HOSTS, plus systems it does not list (Aesthetic Record's app.
 // domain is what prodteam links to).
 const QA_MORE_BOOKING_HOSTS = /(^|\.)(aestheticrecord\.com|blvd\.app|booker\.com|phorest\.com|meevo\.com|schedulicity\.com|setmore\.com|simplybook\.me|as\.me)$/i;
@@ -26836,8 +27095,11 @@ function identityItemReport(job, item, verdict) {
       : "Action: None - the name is spelled the same way everywhere.");
     blocks.push({ name: "Business name", lines: L });
   }
+  // The confirmed details (release approval task), when the run read them.
+  const conf = id.confirmed || null;
   for (const [kind, label, noun] of [["phones", "Phone number", "number"], ["emails", "Email", "email"], ["addresses", "Address", "address"]]) {
     const list = byUse(id.values[kind] || new Map());
+    const row = conf && (conf.rows || []).find((r) => r.kind === kind);
     let L;
     if (!list.length) L = kind === "phones" ? ["None found on the site.", "Action: Add the business phone number - visitors have no way to call."] : [`No ${noun} found on the site.`, "Action: None, unless the site should show one."];
     else if (list.length === 1) L = [`${list[0].shown} - the only ${noun} on the site, used in ${spread(list[0])}.`, "Action: None."];
@@ -26845,6 +27107,11 @@ function identityItemReport(job, item, verdict) {
       L = [`Most used: ${list[0].shown} - ${spread(list[0])}`];
       for (const o of list.slice(1)) L.push(`Different: ${o.shown} - ${spread(o)}:`, ...places(o).map((p) => `  ${p}`));
       L.push(`Action: Confirm which ${noun} is right and update the pages that show a different one.`);
+    }
+    if (row) {
+      // What the client confirmed comes first; a mismatch changes the Action.
+      L = [...CONFIRMED.confirmedLines(row), ...L];
+      if (row.status === "missing") L[L.length - 1] = `Action: Use the confirmed ${noun} everywhere${list.length ? ` and replace the ${noun === "address" ? "other addresses" : `other ${noun}s`} listed` : ""}.`;
     }
     blocks.push({ name: label, lines: L });
   }
@@ -28111,7 +28378,10 @@ const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs 
 // description, Assign to AI ticked. No TED template key - the title is the key.
 const ONBOARDING_QA_TITLE = /^\s*qa\s+onboarding\b/i;
 const ONBOARDING_QA_STEPS = ["Read the task and the client", "Check the beta site", "Read the site's pages",
-  "Responsive", "Images & Videos", "Forms & Interactive", "Client Info Match", "Readability & Visibility", "Post the index"];
+  "Responsive", "Images & Videos", "Forms & Interactive", "Client Info Match", "Readability & Visibility", "Phone-view videos", "Post the index"];
+// Pages open in the browser one at a time (QA_BROWSER_CONCURRENCY): at three at once
+// btyco's Responsive check alone peaked at ~1.5 GB of a 3 GB server (TED 22823).
+const QA_CONCURRENCY = () => Math.max(1, Number(process.env.QA_BROWSER_CONCURRENCY) || 1);
 SIDE_LANE_TYPES.add("onboarding-qa");
 function newOnboardingQaJob(payload) {
   return {
@@ -28128,7 +28398,8 @@ function enqueueOnboardingQaJob(payload) {
   JOBS.set(job.draftId, job);
   JOB_QUEUE.push(job.draftId);
   saveJobs();
-  tedRunPickedUp(job);
+  // A run carrying on after a restart says so itself (retryInterruptedBuild).
+  if (!payload.resume) tedRunPickedUp(job);
   processJobQueue();
   return job;
 }
@@ -28173,6 +28444,14 @@ async function runOnboardingQaJob(job) {
   const only = new Set((P.only || []).map(String));
   const items = ONBOARDING_QA_CHECKLIST.filter((i) => !only.size || only.has(i.key));
   const say = (html, key) => (P.dryRun || !taskId ? Promise.resolve(false) : tedSayAsAi(taskId, qaAsciiHtml(html), `onboarding-qa:${taskId}:${key}:${job.draftId}`, { rawHtml: true }).catch(() => false));
+  // Started again after a restart cut the run before it (lib/restart-retry.js): the
+  // checks it already posted are kept, not run twice.
+  const resume = P.resume || null;
+  if (resume) {
+    job.qa = { ...(resume.qa || {}) };
+    job.qaSubtasks = { ...(resume.qaSubtasks || {}) };
+  }
+  const resumed = new Set((resume && resume.done) || []);
   try {
     // 1. The task, its client, and the details written in its description.
     jobStep(job, 0, "running", `TED task ${taskId}`);
@@ -28186,9 +28465,12 @@ async function runOnboardingQaJob(job) {
     if (P.betaUrl) site.liveUrl = String(P.betaUrl);
     if (P.githubRepo) site.githubRepo = String(P.githubRepo);
     job.businessName = site.businessName;
-    const info = QA_INTAKE.parseClientInfo(task && task.description);
-    job.qa.intake = { given: info.given, missing: info.missing, fromPage: info.fromPage };
-    jobStep(job, 0, "done", `${site.businessName} - beta ${site.liveUrl}; ${info.given.length}/${QA_INTAKE.FIELDS.length} details in the description`);
+    // The client's details: written once in the release approval task (user, 2026-11-05);
+    // this task's own description fills in anything that one does not say.
+    const approval = await tedReleaseApprovalInfo(clientId).catch((e) => { console.warn(`onboarding-qa: release approval task not read (${e.message})`); return null; });
+    const info = QA_INTAKE.mergeClientInfo([approval && { from: "release approval", info: approval.info }, { from: "QA task", info: QA_INTAKE.parseClientInfo(task && task.description) }]);
+    job.qa.intake = { given: info.given, missing: info.missing, fromPage: info.fromPage, from: info.from, approvalTaskId: approval ? approval.taskId : null };
+    jobStep(job, 0, "done", `${site.businessName} - beta ${site.liveUrl}; ${info.given.length}/${QA_INTAKE.FIELDS.length} client details${approval ? ` (release approval task ${approval.taskId})` : ""}`);
     job.siteFacts = { repo: site.githubRepo || "", host: site.liveUrl ? TED_RUN_NOTES.hostOf(site.liveUrl) : "" };
     if (!site.liveUrl) {
       const e = new Error(`TED client ${clientId} has no beta site URL`);
@@ -28225,17 +28507,19 @@ async function runOnboardingQaJob(job) {
     // Pictures Images & Videos found cut off (a head or face): Readability does not list them again.
     let croppedAlready = [];
     const remember = (c) => { croppedAlready = (c.items || []).filter((i) => i.area === "crop" && i.src).map((i) => i.src); return c; };
+    const concurrency = QA_CONCURRENCY();
     const RUN = {
-      responsive: { step: 3, prop: "responsiveCheck", go: () => checkResponsive(plan.docs, site.liveUrl, { sampled: plan.sampled, onProgress: progress(3) }), report: responsiveItemReport, verdict: responsiveVerdict },
-      images: { step: 4, prop: "mediaCheck", go: async () => remember(await checkMedia(docs, site.liveUrl, { clientName: info.fields.name || site.businessName, onProgress: progress(4), onVisionProgress: (n, t) => { if (n === t || n % 60 < 6) jobStep(job, 4, "running", `AI looked at ${n}/${t} pictures`); } })), report: mediaItemReport, verdict: mediaVerdict },
-      forms: { step: 5, prop: "formsCheck", go: () => checkFormsInteractive(plan.docs, site.liveUrl, { root: tmp, allDocs: docs, sampled: plan.sampled, liveUrl: site.existingSiteUrl, booking: info.fields.booking, businessId: info.fields.businessId, onProgress: progress(5) }), report: formsItemReport, verdict: formsVerdict },
+      responsive: { step: 3, prop: "responsiveCheck", go: () => checkResponsive(plan.docs, site.liveUrl, { sampled: plan.sampled, concurrency, onProgress: progress(3) }), report: responsiveItemReport, verdict: responsiveVerdict },
+      images: { step: 4, prop: "mediaCheck", go: async () => remember(await checkMedia(docs, site.liveUrl, { clientName: info.fields.name || site.businessName, concurrency, onProgress: progress(4), onVisionProgress: (n, t) => { if (n === t || n % 60 < 6) jobStep(job, 4, "running", `AI looked at ${n}/${t} pictures`); } })), report: mediaItemReport, verdict: mediaVerdict },
+      forms: { step: 5, prop: "formsCheck", go: () => checkFormsInteractive(plan.docs, site.liveUrl, { root: tmp, allDocs: docs, sampled: plan.sampled, liveUrl: site.existingSiteUrl, booking: info.fields.booking, businessId: info.fields.businessId, concurrency, onProgress: progress(5) }), report: formsItemReport, verdict: formsVerdict },
       "client-info": { step: 6, prop: "clientInfoCheck", go: () => checkClientInfo(docs, site.liveUrl, info, { tedClientName: site.businessName }), report: clientInfoItemReport, verdict: clientInfoVerdict },
-      readability: { step: 7, prop: "readabilityCheck", go: () => checkReadability(plan.docs, site.liveUrl, { sampled: plan.sampled, croppedAlready, onProgress: progress(7), onVisionProgress: (n, t) => { if (n === t) jobStep(job, 7, "running", `AI looked at ${n} pictures with text on them`); } }), report: readabilityItemReport, verdict: readabilityVerdict },
+      readability: { step: 7, prop: "readabilityCheck", go: () => checkReadability(plan.docs, site.liveUrl, { sampled: plan.sampled, croppedAlready, concurrency, onProgress: progress(7), onVisionProgress: (n, t) => { if (n === t) jobStep(job, 7, "running", `AI looked at ${n} pictures with text on them`); } }), report: readabilityItemReport, verdict: readabilityVerdict },
     };
     for (const item of ONBOARDING_QA_CHECKLIST) {
       const R = RUN[item.key];
       if (!R) continue;
       if (!items.includes(item)) { jobStep(job, R.step, "skipped", "not in this run"); continue; }
+      if (resumed.has(item.key)) { jobStep(job, R.step, "done", "posted by the run before the restart"); continue; }
       jobStep(job, R.step, "running", "");
       try {
         const c = await R.go();
@@ -28261,17 +28545,38 @@ async function runOnboardingQaJob(job) {
       saveJobs();
     }
 
-    // 9. The index on the task: one line per check, linked to its subtask.
-    jobStep(job, 8, "running", "");
+    // 9. Phone-view videos (moved here from pre-release, 2026-11-05): every WordPress
+    // Page on a phone-sized screen, top to bottom, attached to the Responsive sub-task.
+    const wantVideos = P.videos !== false && items.some((i) => i.key === "responsive");
+    if (!wantVideos) jobStep(job, 8, "skipped", "not in this run");
+    else if (resumed.has("videos")) jobStep(job, 8, "done", "attached by the run before the restart");
+    else {
+      try {
+        job.qa.videos = await qaPhoneVideos(job, tmp, site, docs, { dryRun: !!P.dryRun, limit: P.videoLimit });
+      } catch (e) {
+        job.qa.videos = { error: String(e.message || e).slice(0, 300) };
+        jobStep(job, 8, "error", String(e.message || e).slice(0, 160));
+      }
+      saveJobs();
+    }
+
+    // 10. The index on the task: one line per check, linked to its subtask.
+    jobStep(job, 9, "running", "");
     const rows = items.map((i) => {
       const q = job.qa[i.key] || {}, sub = (job.qaSubtasks || {})[i.key];
       const counts = q.error ? `could not run (${q.error})` : `${q.must || 0} must fix, ${q.should || 0} should fix, ${q.verify || 0} to verify`;
       return `<li><strong>${esc(i.title)}</strong>: ${esc(VERDICT_WORDS[q.verdict] || q.verdict || "Not checked")} - ${esc(counts)}${sub ? ` - <a href="${tedTaskLink(sub)}">${tedTaskLink(sub)}</a>` : ""}</li>`;
     }).join("");
     const missing = (info.missing || []).filter((k) => k !== "figma").map((k) => info.labels[k]);
+    const vid = job.qa.videos;
+    const videoLine = wantVideos && vid ? `<p>Phone-view videos: ${vid.error ? `could not be made (${esc(vid.error)})` : `${vid.attached || 0} of ${vid.total || 0} page(s) attached to the Responsive sub-task`}.</p>` : "";
+    // QA runs once pre-release development is marked Completed, even with sub-tasks
+    // still open (user, 2026-11-05): those are named here instead of holding QA back.
+    const openPre = (await qaPreReleaseState(clientId).catch(() => ({ open: [] }))).open || [];
+    const openLine = openPre.length ? `<p>Pre-release sub-tasks still open (${openPre.length}): ${esc(openPre.map((s) => s.title).join("; "))}.</p>` : "";
     // noIndex: a re-run of some checks leaves the task's index to whoever posts the full one.
-    if (!P.noIndex) await say(`<p><strong>Onboarding QA for ${esc(site.businessName)} - ${esc(site.liveUrl)}</strong></p><p>${docs.length} pages checked. Report only: nothing on the site was changed. Each check's full report is on its subtask.</p><ul>${rows}</ul>${missing.length ? `<p>Details missing from this task's description (listed as Needs Verification): ${esc(missing.join(", "))}.</p>` : ""}<p>Run ${esc(job.draftId)}. [automated: Growth99 Studio]</p>`, "index");
-    jobStep(job, 8, "done", P.dryRun ? "test run - nothing posted" : P.noIndex ? "index not posted (re-run of some checks)" : "posted");
+    if (!P.noIndex) await say(`<p><strong>Onboarding QA for ${esc(site.businessName)} - ${esc(site.liveUrl)}</strong></p><p>${docs.length} pages checked. Report only: nothing on the site was changed. Each check's full report is on its subtask.</p><ul>${rows}</ul>${videoLine}${openLine}${missing.length ? `<p>Client details not written in the "Obtain beta site release approval" task's description (listed as Needs Verification): ${esc(missing.join(", "))}.</p>` : ""}<p>Run ${esc(job.draftId)}. [automated: Growth99 Studio]</p>`, "index");
+    jobStep(job, 9, "done", P.dryRun ? "test run - nothing posted" : P.noIndex ? "index not posted (re-run of some checks)" : "posted");
     job.status = "done";
   } catch (e) {
     job.status = e && e.cancelled ? "cancelled" : "error";
@@ -28297,6 +28602,42 @@ async function runOnboardingQaJob(job) {
 // are attached to that same sub-task. TED's "Subtask Activity" webhook under
 // release.pre_dev sends the edit (tested 2026-10-13 on Beauty Co Test 85727).
 const PHONE_VIDEO = require("./lib/qa/phone-video");
+
+// Onboarding QA's phone-view videos (step 8): every WordPress Page (not blog posts,
+// services or products), home first, recorded on a phone-sized screen top to bottom
+// and attached to the run's Responsive sub-task, with one comment listing them.
+// A test run keeps them under generated/onboarding-qa/<job>/videos and posts nothing.
+async function qaPhoneVideos(job, root, site, docs, { dryRun = false, limit } = {}) {
+  const origin = String(site.liveUrl || "").replace(/\/+$/, "");
+  let pages = (docs || []).filter((d) => d.kind === "page").sort((a, b) => (a.path === "/" ? -1 : b.path === "/" ? 1 : 0));
+  if (limit) pages = pages.slice(0, Number(limit));
+  if (!pages.length) { jobStep(job, 8, "skipped", "the site has no published pages"); return { total: 0, attached: 0 }; }
+  const sub = (job.qaSubtasks || {}).responsive;
+  const outDir = path.join(GEN, "onboarding-qa", job.draftId, "videos");
+  jobStep(job, 8, "running", `0/${pages.length}`);
+  const videos = await PHONE_VIDEO.recordPhoneVideos(pages.map((d) => ({ url: origin + d.path, label: d.name, path: d.path })), outDir,
+    { onProgress: (n, t) => { jobStep(job, 8, "running", `${n}/${t}`); saveJobs(); } });
+  const ok = videos.filter((v) => v.file && !v.tooLarge);
+  for (const v of ok) {
+    if (dryRun || !sub) continue;
+    const buf = fs.readFileSync(path.join(outDir, v.file));
+    const r = await tedUploadTaskMedia(sub, `data:video/webm;base64,${buf.toString("base64")}`, v.file).catch((e) => ({ ok: false, error: e.message }));
+    v.attached = !!r.ok;
+    if (!r.ok) v.error = `not attached: ${r.error}`;
+  }
+  const attached = videos.filter((v) => v.attached).length;
+  if (!dryRun && sub) {
+    const mb = (b) => `${(b / 1048576).toFixed(1)} MB`;
+    const line = (v) => `<li><strong>${esc(decodeTitle(v.label))}</strong> - <a href="${esc(v.url)}">${esc(v.url)}</a> - ${v.attached ? `${esc(v.file)} (${mb(v.bytes)}${v.reached === false ? ", stopped before the bottom - the page is very long" : ""})`
+      : v.tooLarge ? `recorded, but ${mb(v.bytes)} is over TED's limit - not attached` : esc(v.error || "not recorded")}</li>`;
+    await tedAiComment(sub, qaAsciiHtml(`<p><strong>Phone-view videos: ${attached} of ${videos.length} page(s) attached to this task</strong></p><p>${esc(PHONE_VIDEO.PHONE.name)}-sized screen, ${PHONE_VIDEO.PHONE.width} x ${PHONE_VIDEO.PHONE.height}, each page from the top to the bottom. Find them in this task's files.</p><ul>${videos.map(line).join("")}</ul><p>Run ${esc(job.draftId)}.</p>`),
+      `onboarding-qa:${sub}:videos:${job.draftId}`, { rawHtml: true }).catch(() => {});
+    // The files are on the TED task now; the server's disk is not where they live.
+    fs.rm(outDir, { recursive: true, force: true }, () => {});
+  }
+  jobStep(job, 8, "done", dryRun ? `test run - ${ok.length} of ${pages.length} recorded, kept on the server` : !sub ? `${ok.length} recorded, no Responsive sub-task to attach them to` : `${attached} of ${pages.length} attached`);
+  return { total: pages.length, recorded: ok.length, attached };
+}
 const PRE_RELEASE_VIDEO_TITLE = /^\s*pre-release:\s*responsive\b/i;
 // The main pre-release task ("Complete website pre-release development").
 const PRE_RELEASE_PARENT_TITLE = /\bpre-?release\s+development\b/i;
@@ -28315,7 +28656,10 @@ const videoMark = (changeId) => `[videos for status change ${changeId}]`;
 function videoWebhookSkip(body) {
   const b = body && typeof body === "object" ? body : {};
   const evTitle = [b.data, b.trigger, b.task, b.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle || o.subtaskTitle : "").find(Boolean);
-  if (evTitle && !PRE_RELEASE_VIDEO_TITLE.test(String(evTitle)) && !PRE_RELEASE_PARENT_TITLE.test(String(evTitle))) return `"${String(evTitle).slice(0, 80)}" is not the Responsive sub-task`;
+  // The old "Pre-Release: Responsive" sub-task no longer records anything: the videos
+  // are Onboarding QA's, which the main pre-release task marked Completed starts.
+  if (evTitle && PRE_RELEASE_VIDEO_TITLE.test(String(evTitle))) return "the phone-view videos are recorded by Onboarding QA now - it starts when the main pre-release task is marked Completed";
+  if (evTitle && !PRE_RELEASE_PARENT_TITLE.test(String(evTitle))) return `"${String(evTitle).slice(0, 80)}" is not the main pre-release task`;
   const ev = qaEventFacts(b);
   if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return `only ${ev.changed.join(", ") || "nothing"} changed`;
   if (ev.status && !/^completed$/i.test(ev.status)) return `moved to ${ev.status}, not Completed`;
@@ -28461,16 +28805,122 @@ const QA_PRERELEASE_KEYS = ["release.pre_dev", "beta_site.release_approval"];
 async function qaPreReleaseState(clientId) {
   const wf = await tedFetchJson(`/api/clients/${encodeURIComponent(clientId)}/workflow`);
   const subs = [];
+  let mainCompleted = false;
   for (const key of QA_PRERELEASE_KEYS) {
     const step = (wf && wf.steps || []).find((s) => s && s.templateKey === key);
     if (!step || !step.taskId) continue;
+    if (key === "release.pre_dev") {
+      const main = await tedFetchJson(`/api/tasks/${step.taskId}`).catch(() => null);
+      mainCompleted = !!main && /^completed$/i.test(String(main.status || "").trim());
+    }
     const list = await tedFetchJson(`/api/tasks/${step.taskId}/subtasks`);
     for (const s of (Array.isArray(list) ? list : (list && (list.data || list.items)) || [])) {
       if (!/^\s*pre-release:/i.test(String(s.title || ""))) continue;
       subs.push({ id: String(s.id), title: String(s.title).replace(/^\s*pre-release:\s*/i, ""), status: String(s.status || "").trim() });
     }
   }
-  return { total: subs.length, open: subs.filter((s) => !/^completed$/i.test(s.status)) };
+  return { total: subs.length, open: subs.filter((s) => !/^completed$/i.test(s.status)), mainCompleted };
+}
+
+// The client's confirmed details are written ONCE, in the description of "Obtain beta
+// site release approval" (beta_site.release_approval), and read by both pre-release and
+// Onboarding QA (user, 2026-11-05). null when the client has no such task.
+async function tedReleaseApprovalInfo(clientId) {
+  if (!clientId) return null;
+  const wf = await tedFetchJson(`/api/clients/${encodeURIComponent(clientId)}/workflow`);
+  const step = ((wf && wf.steps) || []).find((s) => s && s.templateKey === "beta_site.release_approval");
+  if (!step || !step.taskId) return null;
+  const t = await tedFetchJson(`/api/tasks/${step.taskId}`);
+  return { taskId: String(step.taskId), info: QA_INTAKE.parseClientInfo(t && t.description) };
+}
+
+// ---- Onboarding QA starts when pre-release is done (user, 2026-11-05) -------------
+// The developers finish the pre-release work and mark "Complete website pre-release
+// development" (release.pre_dev) Completed - TED also completes it by itself when its
+// last sub-task is completed. That starts Onboarding QA: the client's "QA Onboarding"
+// task is found, or created when the client has none (most do not), and the run
+// makes its own sub-tasks and records the phone-view videos. Moving the QA Onboarding
+// task to Not Started and to In Progress again still runs it again by hand.
+const isPreReleaseMain = (task) => !!task && !task.parentId
+  && ((task.automation && task.automation.templateKey === "release.pre_dev") || PRE_RELEASE_PARENT_TITLE.test(String(task.title || "")));
+const qaAfterMark = (changeId) => `[onboarding qa for status change ${changeId}]`;
+const QA_AFTER_PENDING = new Map();   // pre-release task id -> its start in flight (two hooks hear the same move)
+
+// The client's newest top-level "QA Onboarding ..." task, or null. Read by client
+// name across every page of its task list (TED ignores a clientId filter there), and
+// kept to this client id: two clients can share a name.
+async function tedFindQaTask(clientId, clientName) {
+  if (!clientName) return null;
+  const found = [];
+  for (let page = 1; page <= 20; page++) {
+    const d = await tedFetchJson(`/api/tasks/all?pageSize=100&page=${page}&client=${encodeURIComponent(clientName)}`);
+    const items = (d && d.items) || [];
+    found.push(...items.filter((t) => t && !t.parentId && ONBOARDING_QA_TITLE.test(String(t.title || ""))
+      && (!clientId || !t.clientId || String(t.clientId) === String(clientId))));
+    if (!d || !d.hasNext || !items.length) break;
+  }
+  return found.sort((a, b) => Number(b.id) - Number(a.id))[0] || null;
+}
+
+// A new "QA Onboarding" task for the client, In Progress (this run is starting) and
+// assigned to AI, so moving it back to In Progress later runs QA again.
+async function tedCreateQaTask({ clientId, clientName, preReleaseTaskId }) {
+  const description = `<p>Created by Growth99 Studio when "Complete website pre-release development" (task ${esc(preReleaseTaskId)}) was marked Completed.</p>`
+    + `<p>Onboarding QA checks the beta site in a real browser on phones, tablets and computers. Its checks are this task's sub-tasks; the phone-view videos are on the Responsive sub-task.</p>`
+    + `<p>The client's details (business name, phone, email, address, booking link, social links, services, brand names, approved CTA, Growth99 business ID) are read from the description of the "Obtain beta site release approval" task. To run QA again, move this task to Not Started and then to In Progress.</p>`;
+  const created = await tedFetchJson("/api/tasks", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "QA Onboarding", status: "In Progress", clientId: Number(clientId) || clientId, ...(clientName ? { clientName } : {}),
+      departmentName: "Onboarding Engineering", startDate: new Date().toISOString().slice(0, 10), aiAssigned: true, description: tedAscii(description) }),
+  });
+  if (!created || !created.id) return null;
+  // The department has been dropped on create before; this keeps it on the right board.
+  await tedFetchJson(`/api/tasks/${created.id}`, { method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ departmentName: "Onboarding Engineering" }) }).catch(() => {});
+  console.log(`onboarding-qa: created QA Onboarding task ${created.id} for ${clientName || "client " + clientId}`);
+  return created;
+}
+
+// task: the main pre-release task, as TED returns it. Once per move to Completed.
+async function startQaAfterPreRelease(task, opts = {}) {
+  const fail = (m) => { const e = new Error(m); e.ignore = true; throw e; };
+  if (!isPreReleaseMain(task)) fail("not the main pre-release task");
+  const key = String(task.id);
+  if (QA_AFTER_PENDING.has(key)) { const r = await QA_AFTER_PENDING.get(key).catch(() => null); return { dedupe: true, ...(r || {}) }; }
+  const p = (async () => {
+    if (!opts.force && !/^completed$/i.test(String(task.status || "").trim())) fail(`the main pre-release task is ${task.status || "without a status"} - Onboarding QA starts when it is Completed`);
+    const clientId = String(task.clientId || "");
+    const clientName = task.clientName && String(task.clientName) !== "[]" ? String(task.clientName) : "";
+    if (!clientId) fail(`task ${task.id} has no client`);
+    const busy = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedClientId) === clientId && (j.status === "queued" || j.status === "running"));
+    if (busy) return { dedupe: true, jobId: busy.draftId };
+    // An edit to a Completed task sends the same event again: the start comment carries the move's id.
+    const change = await tedLastCompleted(task.id).catch(() => null);
+    if (!opts.force) {
+      if (!change) fail("TED's history shows no move to Completed");
+      const said = (await tedTaskComments(task.id).catch(() => [])).some((c) => String(c.text || "").includes(qaAfterMark(change.id)));
+      if (said) fail("Onboarding QA was already started for this move to Completed - move the QA Onboarding task to Not Started and In Progress to run it again");
+    }
+    let qa = await tedFindQaTask(clientId, clientName);
+    let created = false;
+    if (!qa) {
+      if (opts.dryRun) fail("the client has no QA Onboarding task, and a test run does not create one");
+      qa = await tedCreateQaTask({ clientId, clientName, preReleaseTaskId: task.id });
+      if (!qa) throw new Error("the QA Onboarding task could not be created in TED");
+      created = true;
+    }
+    const job = enqueueOnboardingQaJob({ jobId: (opts.dryRun ? "onboarding-qa-dry-" : "onboarding-qa-") + Date.now(), tedTaskId: String(qa.id),
+      tedClientId: clientId, businessName: clientName, dryRun: !!opts.dryRun, videos: true,
+      preReleaseTaskId: String(task.id), changeId: change ? String(change.id) : "" });
+    if (!opts.dryRun) {
+      await tedSayAsAi(String(task.id), qaAsciiHtml(`<p><strong>Onboarding QA has started</strong> on the QA Onboarding task${created ? " (created for this client)" : ""}: <a href="${tedTaskLink(qa.id)}">${tedTaskLink(qa.id)}</a></p>`
+        + `<p>It checks the beta site in a real browser on phones, tablets and computers, and records the phone-view videos. The results go on that task's sub-tasks.</p><p>${esc(qaAfterMark(change ? change.id : job.draftId))}</p>`),
+        `qa-after-pre-release:${task.id}:${change ? change.id : job.draftId}`, { rawHtml: true }).catch(() => {});
+    }
+    return { jobId: job.draftId, qaTaskId: String(qa.id), created };
+  })();
+  QA_AFTER_PENDING.set(key, p);
+  try { return await p; } finally { QA_AFTER_PENDING.delete(key); }
 }
 
 // How a QA run is asked for in TED (2026-10-08, found on the live TED): "Assign to
@@ -28498,6 +28948,13 @@ function qaWebhookSkip(body) {
   if (ev.status && !QA_START_STATUS.test(ev.status)) return `moved to ${ev.status} - QA starts when the task is moved to In Progress`;
   return "";
 }
+// The same for the main pre-release task: only its move to Completed starts QA.
+function qaAfterWebhookSkip(body) {
+  const ev = qaEventFacts(body);
+  if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return `only ${ev.changed.join(", ") || "nothing"} changed - Onboarding QA starts when pre-release development is marked Completed`;
+  if (ev.status && !/^completed$/i.test(ev.status)) return `moved to ${ev.status} - Onboarding QA starts when pre-release development is marked Completed`;
+  return "";
+}
 
 // From a TED event: is this an Onboarding QA task, assigned to AI, not already running?
 async function startOnboardingQaFromTed(taskId, opts = {}) {
@@ -28506,6 +28963,9 @@ async function startOnboardingQaFromTed(taskId, opts = {}) {
   if (busy) return { dedupe: true, jobId: busy.draftId };
   const task = await tedFetchJson(`/api/tasks/${taskId}`);
   if (!task || !task.id) { const e = new Error(`task ${taskId} could not be read`); e.ignore = true; throw e; }
+  // The main pre-release task marked Completed: pre-release is done, QA starts (and
+  // makes the client's QA Onboarding task when it has none). See startQaAfterPreRelease.
+  if (isPreReleaseMain(task)) return startQaAfterPreRelease(task, opts);
   // A subtask first: the QA run's own "QA: ..." subtasks must never start a run.
   if (task.parentId) { const e = new Error("a subtask, not the Onboarding QA task itself"); e.ignore = true; throw e; }
   if (!ONBOARDING_QA_TITLE.test(String(task.title || ""))) { const e = new Error(`"${task.title}" is not an Onboarding QA task`); e.ignore = true; throw e; }
@@ -28519,7 +28979,9 @@ async function startOnboardingQaFromTed(taskId, opts = {}) {
   // Not before pre-release is done. A manual run (force) is for testing and skips this.
   if (!opts.force) {
     const pre = await qaPreReleaseState(String(task.clientId || ""));
-    if (!pre.total || pre.open.length) {
+    // Done when the developers marked the main pre-release task Completed, or when
+    // every pre-release sub-task is (user, 2026-11-05).
+    if (!pre.mainCompleted && (!pre.total || pre.open.length)) {
       const why = !pre.total ? "pre-release has not run for this client yet"
         : `${pre.open.length} of ${pre.total} Pre-Release tasks are not Completed`;
       const list = pre.open.map((s) => `<li>${esc(s.title)} - ${esc(s.status || "no status")}</li>`).join("");
@@ -29041,6 +29503,13 @@ async function runPerformPrJob(job) {
     if (gitops && wants("identity")) {
       // Report only, read off the rendered pages (see checkIdentity).
       job.identityCheck = await checkIdentity(GP.publishedDocs(tmp), P.liveUrl, contentName);
+      // ...and against the client's confirmed details, written in the release approval
+      // task's description (user, 2026-11-05). Not written there: Needs Verification.
+      const clientId = String(P.tedClientId || String(P.siteId || "").replace(/^ted-/, "") || "");
+      const approval = await tedReleaseApprovalInfo(clientId).catch((e) => { console.warn(`pre-release: release approval task not read (${e.message})`); return null; });
+      if (approval) {
+        job.identityCheck.confirmed = { taskId: approval.taskId, given: approval.info.given, ...CONFIRMED.compareConfirmed(job.identityCheck.values, approval.info.fields) };
+      }
       const idF = identityFindings(job.identityCheck);
       task("Business name", idF.name.length ? "fail" : "pass", idF.name.length ? `${idF.name.length} issue(s)` : `"${contentName}" used consistently`, idF.name);
       task("Contact details", idF.contact.length ? "fail" : "pass", idF.contact.length ? `${idF.contact.length} issue(s)` : "phone, email and address agree across the site", idF.contact);
@@ -29139,25 +29608,10 @@ async function runPerformPrJob(job) {
         }
       }
     }
-    if (gitops && wants("responsive")) {
-      // The Onboarding QA responsive check (lib/qa/responsive), on the same pages it
-      // opens there: blog posts and products on one template are sampled. Report only.
-      try {
-        const plan = QA_PAGES.sampleTemplatePages(tmp, GP.publishedDocs(tmp));
-        // One page at a time (PRE_RELEASE_RESPONSIVE_CONCURRENCY): at 3 at once btyco's 105 pages
-        // peaked at ~1.5 GB and the 3 GB server restarted mid-check twice (TED 22823, 2026-11-04).
-        job.responsiveCheck = await checkResponsive(plan.docs, P.liveUrl, { sampled: plan.sampled,
-          concurrency: Math.max(1, Number(process.env.PRE_RELEASE_RESPONSIVE_CONCURRENCY) || 1) });
-        const its = job.responsiveCheck.items || [];
-        const rf = its.filter((i) => i.level <= 2).map((i) => prFinding("responsive", i.level === 1 ? "high" : "medium",
-          ((i.at || [])[0] || {}).url || "(site-wide)", String(i.name).slice(0, 220), { fix: "proposed" }));
-        const n = (l) => its.filter((i) => i.level === l).length;
-        task("Responsive", rf.length ? "fail" : "pass", `${job.responsiveCheck.pagesChecked || 0} page(s) at five screen sizes: ${n(1)} must fix, ${n(2)} should fix, ${n(3)} to verify`, rf);
-      } catch (e) {
-        console.warn(`pre-release: responsive check failed (${e.message})`);
-        task("Responsive", "skipped", `could not run: ${String(e.message || e).slice(0, 160)}`, []);
-      }
-    }
+    // Responsive is not a pre-release check any more (user, 2026-11-05): it opened every
+    // page in a real browser at five sizes, and on btyco (TED 22823) it took the 3 GB
+    // server down five times, so no pre-release report was ever posted. It runs once,
+    // in Onboarding QA, which opens the pages in a browser anyway.
     if (gitops && wants("notfound")) {
       // What wrong links show, read off the live site (see checkNotFound). Report only.
       job.notFoundCheck = await checkNotFound(P.liveUrl);
@@ -30237,7 +30691,7 @@ const server = http.createServer(async (req, res) => {
       // Set TED_PERFORM_PR_APPROVAL=on where a person really is watching for the PR.
       const gateMerge = (process.env.TED_PERFORM_PR_APPROVAL || "off").toLowerCase() !== "off";
       const job = enqueuePerformPrJob({
-        jobId: "perform-pr-" + Date.now(), siteId: site.siteId,
+        jobId: "perform-pr-" + Date.now(), siteId: site.siteId, tedClientId: String(site.tedClientId || tedId || ""),
         businessName: site.businessName, githubRepo: site.githubRepo,
         themeSlug: target.themeSlug, themePath: target.themePath,
         muPath: target.muPath, liveUrl: site.liveUrl,
@@ -30342,7 +30796,7 @@ const server = http.createServer(async (req, res) => {
         // Where the result is reported, and who to name when reporting it.
         tedTaskId: d.taskId || "", requestedBy: d.reviewer || (d.src === "edit" ? "TED" : "Content Team"),
         reviewPath: d.path || "/", liveUrl: (site && site.liveUrl) || "",
-        undoSrc: d.src || "review", undoOfJob: d.jobId || "", undoSummary: d.summary || "",
+        undoSrc: d.src || "review", undoOfJob: d.jobId || "", undoSummary: d.summary || "", undoQuiet: !!d.quiet,
       });
       console.log(`undo: ${d.repo}#${d.pr} (${String(pr.mergeCommitSha).slice(0, 7)}) queued as ${job.draftId}`);
       return page("Undoing that change now",
@@ -30425,11 +30879,13 @@ const server = http.createServer(async (req, res) => {
       // the task, a title that is not "QA Onboarding ..." is turned away here,
       // without a TED call - TED allows the tool 120 calls a minute.
       const evTitle = [body.data, body.trigger, body.task, body.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle : "").find(Boolean);
-      if (evTitle && !ONBOARDING_QA_TITLE.test(String(evTitle))) return answer(200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA Onboarding task` });
+      // "Complete website pre-release development" marked Completed starts QA too (startQaAfterPreRelease).
+      const preReleaseDone = !!evTitle && PRE_RELEASE_PARENT_TITLE.test(String(evTitle));
+      if (evTitle && !preReleaseDone && !ONBOARDING_QA_TITLE.test(String(evTitle))) return answer(200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA Onboarding task` });
       // The request is moving the task to In Progress (see QA_START_STATUS). A change
       // to anything else - title, description, dates - is not one; neither is a move
       // to another status. Turned away here when the event says so, without a TED call.
-      const why = qaWebhookSkip(body);
+      const why = preReleaseDone ? qaAfterWebhookSkip(body) : qaWebhookSkip(body);
       if (why) return answer(200, { ignored: true, taskId, reason: why });
       try {
         const out = await startOnboardingQaFromTed(taskId, { dryRun: !!body.dryRun, requireInProgress: true });
@@ -30455,12 +30911,15 @@ const server = http.createServer(async (req, res) => {
       // Turned away without a TED call when the event says enough (videoWebhookSkip).
       const why = videoWebhookSkip(body);
       if (why) return answer(200, { ignored: true, taskId, reason: why });
+      // Since 2026-11-05 the main pre-release task marked Completed starts Onboarding QA,
+      // which records the phone-view videos itself (startQaAfterPreRelease). A sub-task
+      // read here is turned away there ("a subtask, not the Onboarding QA task itself").
       try {
-        const out = await startPreReleaseVideosFromTed(taskId, { dryRun: !!body.dryRun });
+        const out = await startOnboardingQaFromTed(taskId, { dryRun: !!body.dryRun });
         return answer(202, { accepted: true, taskId, ...out });
       } catch (e) {
         if (e && e.ignore) return answer(200, { ignored: true, taskId, reason: e.message });
-        return answer(502, { taskId, error: `could not start the phone videos for ${taskId}: ${e.message}` });
+        return answer(502, { taskId, error: `could not start Onboarding QA for ${taskId}: ${e.message}` });
       }
     }
     // What the TED webhooks were answered (noteWebhook): ?hook=pre-release-videos | onboarding-qa.
@@ -30832,6 +31291,33 @@ const server = http.createServer(async (req, res) => {
         cost: { gemini: 0, stitch: 0 }, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
       JOBS.set(id, job); JOB_QUEUE.push(id); saveJobs(); processJobQueue();
       return json(res, 200, { id, status: job.status, waitReason: job.waitReason || null });
+    }
+    if (p === "/api/revision-tracker/answer" && req.method === "POST") {
+      let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      try {
+        return json(res, 202, await startTedAnswerRun(b.jobId, Array.isArray(b.answers) ? b.answers : [], { by: String(b.by || "").slice(0, 80) }));
+      } catch (e) {
+        if (e && e.status === 422) return json(res, 422, { error: e.message });
+        console.warn("run automation answers " + b.jobId + ":", e && e.message);
+        return json(res, 502, { error: "Could not start: " + (e && e.message) });
+      }
+    }
+    if (p === "/api/revision-tracker/runs" && req.method === "GET") {
+      return json(res, 200, { runs: await tedAutomationRuns() });
+    }
+    if (p === "/api/revision-tracker/run" && req.method === "POST") {
+      let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      const link = require("./lib/ted/run-link").parseTedRunLink(b.link);
+      if (link.error) return json(res, 422, { error: link.error });
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set on this server, so TED cannot be read." });
+      try {
+        const out = await startTedManualRun(link.taskId, link.commentId, { by: String(b.by || "").slice(0, 80) });
+        return json(res, out.dedupe ? 200 : 202, out);
+      } catch (e) {
+        if (e && e.status === 422) return json(res, 422, { error: e.message });
+        console.warn("run automation " + link.taskId + ":", e && e.message);
+        return json(res, 502, { error: "Could not start: " + (e && e.message) });
+      }
     }
     if (p === "/api/jobs") {
       const per = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
@@ -31412,7 +31898,8 @@ const server = http.createServer(async (req, res) => {
         const act = String(ask.action);
         let m;
         if (act === "start") m = (await TM.start({ clientKey: key, tedClientId: clientId, by: ask.requestedBy || "", source: "ted",
-          phase: String(ask.phase || "theme"), business: String(ask.business || "") })).migration;
+          phase: String(ask.phase || "theme"), business: String(ask.business || ""),
+          slugs: Array.isArray(ask.slugs) && ask.slugs.length ? ask.slugs.map(String) : null })).migration;
         else if (!cur) throw new Error("this site has no migration to " + act);
         else if (act === "pause") m = await TM.pause(cur.id);
         else if (act === "resume") m = await TM.resume(cur.id);
@@ -33420,6 +33907,9 @@ const server = http.createServer(async (req, res) => {
     if (p === "/sites.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "sites.js")));
 
     if (p === "/jobs" || p === "/jobs.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "jobs.html")));
+    // Run Automation (hidden: not in the menu). See startTedManualRun.
+    if (p === "/revision-tracker" || p === "/revision-tracker.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "revision-tracker.html")));
+    if (p === "/revision-tracker.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "revision-tracker.js")));
     if (p === "/revisions" || p === "/revisions.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "revisions.html")));
     if (p === "/revisions.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "revisions.js")));
 
@@ -34858,6 +35348,7 @@ if (require.main === module) {
 // against a stub product-service without running a real build.
 module.exports = {
   sh,
+  selectServices, liveOnlyServices, liveServiceName, MAX_SERVICE_PAGES,
   tedSubtaskIdFromPayload,
   seoEnhance, audit, sharpenStitchImages, injectCanonicalNav, qcStitchImages, fixImages,
   JOBS, postStatus, jobStatusSnapshot, saveJobs, loadJobs, emitAudit, enqueuePerformPrJob,
@@ -34899,7 +35390,7 @@ module.exports = {
   editReportHtml, writeEditReport, genericJobReportHtml, writeGenericJobReport,
   detectAttachmentKind, unzipEntry, extractDocxText, extractPdfText, isLegacyOfficeFile,
   PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport, scopedKeys, CHECK_KEY_BY_LABEL,
-  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, checkReadability, readabilityItemReport, readabilityVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, qaEventFacts, qaWebhookSkip, QA_START_STATUS, createOnboardingQaSubtasks, runOnboardingQaJob,
+  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, checkReadability, readabilityItemReport, readabilityVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, qaEventFacts, qaWebhookSkip, qaAfterWebhookSkip, startQaAfterPreRelease, tedFindQaTask, isPreReleaseMain, qaAfterMark, tedReleaseApprovalInfo, qaPreReleaseState, QA_CONCURRENCY, ONBOARDING_QA_STEPS, QA_START_STATUS, createOnboardingQaSubtasks, runOnboardingQaJob,
   srcRead, srcWrite, findingsGitopsFavicon, fixGitops404, fixGitopsCallNow, fixGitopsBlogSidebar,
   gitopsFixImages, gitopsImageTargets, gitopsRewriteImages, webpUnderBudget,
   PRE_RELEASE_AUTOFIX, gitopsGroomLocalMedia, localMediaRefs, gitopsOptimiseImages, gitopsRepointExternal, encodeImageForSop, settleImageFindings,
