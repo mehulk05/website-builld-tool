@@ -13664,7 +13664,9 @@ async function convertSiteToElementor(job, o = {}) {
   // eight pages at once took the task from 10% to 89% of its 3 GB in six minutes and ECS killed it
   // (exit 137) mid-ship. Three measured 24% (2026-10-02) - slower, but it finishes.
   // ELEMENTOR_AGENT_CONCURRENCY sets it per environment.
-  const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 3);
+  // One at a time since 2026-11-05: two agents still ran the 3 GB task out of memory (exit 137) and
+  // ECS env cannot be changed from here. Raise it again once the [memory] log shows what holds the rest.
+  const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 1);
   // What holds the memory while the agents run, every 30s (lib/memory-snapshot.js): ECS killed
   // the tool twice on 2026-11-05 with two agents, which measured far below the 3 GB limit.
   const stopMemLog = require("./lib/memory-snapshot").watch((m) => console.log(`[memory ${job.draftId}] ${m}`), 30000);
