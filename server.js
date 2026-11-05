@@ -10195,13 +10195,34 @@ async function runTestSleepJob(job) {
   await sleep(Math.min(10 * 60e3, Number((job.payload || {}).ms) || 20000));
   job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs();
 }
+// After a ship, record which of the client's pages are on the beta site (content registry `presence`):
+// a shipped page is marked seen, so if someone deletes it later the next check marks it removed and
+// TED is told. Waits for the deploy to land; never fails the job.
+const PRESENCE_AFTER = new Set(["restyle-ship", "build-pages"]);
+const PRESENCE_DELAY_MS = Number(process.env.PRESENCE_CHECK_DELAY_MS) || 3 * 60 * 1000;
+function schedulePresenceCheck(job) {
+  const url = job.liveUrl || (job.payload && (job.payload.liveUrl || job.payload.betaUrl));
+  if (!url || !HISTORY_DB.enabled()) return;
+  const t = setTimeout(async () => {
+    try {
+      const key = HISTORY_DB.clientKey(url);
+      if (!key || !(await HISTORY_DB.clientIdOf(key))) return;
+      const r = await HISTORY_DB.registry.presence(key, fetchLiveHtml);
+      log_srv(`presence after ${job.type} ${job.draftId} on ${key}: ${r.seen.length} seen, ${r.removed.length} removed, ${r.back.length} back, ${r.notLive.length} not live yet`);
+    } catch (e) { log_srv(`presence check after ${job.draftId} failed: ${e.message}`); }
+  }, PRESENCE_DELAY_MS);
+  if (t.unref) t.unref();
+}
 async function runQueued(id, lane) {
   const job = JOBS.get(id);
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
   const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
-  try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
+  try {
+    await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job));
+    if (job && job.status === "done" && PRESENCE_AFTER.has(job.type)) schedulePresenceCheck(job);
+  }
   catch (e) {
     console.error("job runner crashed:", e);
     // A throw before the runner's own try (refuseTeamRepo, a bad scope) used to leave the job
@@ -31444,7 +31465,8 @@ const server = http.createServer(async (req, res) => {
         const act = String(ask.action);
         let m;
         if (act === "start") m = (await TM.start({ clientKey: key, tedClientId: clientId, by: ask.requestedBy || "", source: "ted",
-          phase: String(ask.phase || "theme"), business: String(ask.business || "") })).migration;
+          phase: String(ask.phase || "theme"), business: String(ask.business || ""),
+          slugs: Array.isArray(ask.slugs) && ask.slugs.length ? ask.slugs.map(String) : null })).migration;
         else if (!cur) throw new Error("this site has no migration to " + act);
         else if (act === "pause") m = await TM.pause(cur.id);
         else if (act === "resume") m = await TM.resume(cur.id);
