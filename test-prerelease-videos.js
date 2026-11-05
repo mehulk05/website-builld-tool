@@ -97,12 +97,14 @@ t("refused for the main task too: videos already made for that move, another top
     await assert.rejects(S.startPreReleaseVideosFromTed(id, { dryRun: true }), (e) => e.ignore && re.test(e.message), id);
   }
 });
-t("webhook prefilter: the main pre-release task's event goes through; other tasks and other moves are turned away", () => {
-  assert.strictEqual(S.videoWebhookSkip({ event: "TASK_UPDATED", trigger: { taskId: 900, title: "Complete website pre-release development" }, data: { newStatus: "Completed" } }), "");
-  assert.strictEqual(S.videoWebhookSkip({ event: "TASK_UPDATED", trigger: { subtaskId: 901, title: RESP }, data: { newStatus: "Completed" } }), "");
-  assert.ok(/is not the Responsive sub-task/.test(S.videoWebhookSkip({ trigger: { title: "Website Launch (Beta to Live)" } })));
-  assert.ok(/moved to In Progress, not Completed/.test(S.videoWebhookSkip({ trigger: { title: RESP }, data: { newStatus: "In Progress" } })));
-  assert.ok(/only dueDate changed/.test(S.videoWebhookSkip({ trigger: { title: RESP }, data: { changedFields: ["dueDate"] } })));
+t("webhook prefilter: the main pre-release task's move to Completed goes through (it starts Onboarding QA); the old Responsive sub-task, other tasks and other moves are turned away", () => {
+  const MAIN = "Complete website pre-release development";
+  assert.strictEqual(S.videoWebhookSkip({ event: "TASK_UPDATED", trigger: { taskId: 900, title: MAIN }, data: { newStatus: "Completed" } }), "");
+  // Since 2026-11-05 the videos are recorded by Onboarding QA, not by this sub-task.
+  assert.ok(/recorded by Onboarding QA now/.test(S.videoWebhookSkip({ event: "TASK_UPDATED", trigger: { subtaskId: 901, title: RESP }, data: { newStatus: "Completed" } })));
+  assert.ok(/is not the main pre-release task/.test(S.videoWebhookSkip({ trigger: { title: "Website Launch (Beta to Live)" } })));
+  assert.ok(/moved to In Progress, not Completed/.test(S.videoWebhookSkip({ trigger: { title: MAIN }, data: { newStatus: "In Progress" } })));
+  assert.ok(/only dueDate changed/.test(S.videoWebhookSkip({ trigger: { title: MAIN }, data: { changedFields: ["dueDate"] } })));
 });
 t("webhook log: what each event was answered and why, newest first, 50 kept per webhook", () => {
   S.WEBHOOK_LOG.clear();
