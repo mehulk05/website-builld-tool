@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  (function () {
+    var choice = "light";
+    try { choice = localStorage.getItem("g99ColorTheme") || "light"; } catch (e) {}
+    if (!["light", "dark", "system"].includes(choice)) choice = "light";
+    var resolved = choice === "system"
+      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : choice;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  })();
+</script>
+<title>Growth99 · Run Automation</title>
+<link rel="stylesheet" href="/theme.css?v=11">
+<style>
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 30px 34px 90px; display: flex; flex-direction: column; gap: 20px; }
+  .run-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .run-row input { flex: 1; min-width: 240px; font-family: var(--mono); font-size: 12.5px; padding: 9px 12px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--ink); }
+  .hint { font-size: 12.5px; color: var(--muted); }
+  .msg { font-size: 13px; padding: 10px 14px; border-radius: 10px; margin-top: 10px; line-height: 1.45; }
+  .msg.ok { background: var(--good-soft); color: var(--good-ink); }
+  .msg.bad { background: var(--bad-soft); color: var(--bad-ink); }
+  .msg.info { background: var(--accent-soft); color: var(--accent); }
+  .tbl { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 860px; }
+  th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
+    padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 12px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+  td.req { max-width: 380px; color: var(--ink-2); line-height: 1.45; }
+  td.req b { display: block; color: var(--ink); font-weight: 600; margin-bottom: 3px; }
+  td .sub { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  a { color: var(--accent); font-weight: 600; text-decoration: none; } a:hover { text-decoration: underline; }
+  .err { color: var(--bad-ink); font-size: 12.5px; margin-top: 4px; }
+  @media (max-width: 720px) { .wrap { padding: 20px 16px 70px; } }
+</style>
+<link rel="stylesheet" href="/dark.css?v=3">
+</head>
+<body data-title="Run Automation">
+<main class="wrap" id="g99main">
+  <div class="page-h">
+    <div>
+      <h1>Run Automation</h1>
+      <p>Paste a TED task or comment link. The website change runs on the client's beta site.</p>
+    </div>
+  </div>
+
+  <div class="card pad">
+    <div class="card-h"><h2>Run a TED task</h2></div>
+    <div class="hint">Any task works: a parent task, a sub-task, or one comment (a link with <span class="mono">comment=</span>). The result is posted on the TED task.</div>
+    <form class="run-row" id="runForm">
+      <label for="link" class="vh">TED task or comment link</label>
+      <input id="link" type="text" autocomplete="off" placeholder="https://ted.growth99.com/dashboard/tasks/12345?tab=details&amp;comment=67890">
+      <button class="btn primary" id="runBtn" type="submit">Run Automation</button>
+    </form>
+    <div id="msg" hidden></div>
+  </div>
+
+  <div class="card pad">
+    <div class="card-h"><h2>Runs</h2><span class="pill" id="count">0</span><span class="right hint" id="updated"></span></div>
+    <div class="tbl"><table>
+      <thead><tr><th>Client</th><th>TED</th><th>Request</th><th>Status</th><th>Started</th><th>Beta site</th><th>Job</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="7" class="empty"><span class="spin"></span>Loading runs…</td></tr></tbody>
+    </table></div>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+<script src="/nav.js?v=4"></script>
+<script src="/revision-tracker.js"></script>
+</body>
+</html>

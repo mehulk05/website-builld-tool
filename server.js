@@ -7495,6 +7495,88 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   return { jobId: job.draftId, taskId, businessName: site.businessName };
 }
 
+// Run Automation page (/revision-tracker): a person pastes any TED task or
+// comment link and runs it. None of the webhook's gates apply here - a parent
+// task, "Assign to AI", the revision-cycle parent, the @TED Revision Agent tag -
+// because a person chose to run it. Any task works: parent, sub-task or a task
+// with no parent, as long as it asks for a website change. With a comment id,
+// that one comment is the request; without one, the task title, description
+// and people's comments are. Beta site only, like every edit run. Errors carry
+// .status 422 and a plain message the page shows as it is.
+async function startTedManualRun(taskId, commentId, { by = "" } = {}) {
+  const fail = (m) => Object.assign(new Error(m), { status: 422 });
+  let task;
+  try { task = await tedFetchJson("/api/tasks/" + encodeURIComponent(taskId)); }
+  catch (e) { throw fail("Could not read task " + taskId + " in TED (" + e.message + "). Check the link, or that the tool can see the task."); }
+  if (!task || !task.id) throw fail("Could not read task " + taskId + " in TED.");
+  const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
+    && String(j.payload.tedSubtaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
+  if (running) return { dedupe: true, jobId: running.draftId, taskId, businessName: running.businessName };
+  const parent = task.parentId ? await tedFetchJson("/api/tasks/" + task.parentId).catch(() => null) : null;
+  const usable = (n) => n && String(n).trim() && String(n).trim() !== "[]";
+  const clientName = usable(task.clientName) ? task.clientName : (parent && usable(parent.clientName) ? parent.clientName : "");
+  if (!clientName) throw fail("Task " + taskId + " has no client in TED. Add the client, then run again.");
+  const comments = await tedTaskComments(taskId);
+  let request;
+  if (commentId) {
+    const c = comments.find((x) => x.id === String(commentId));
+    if (!c) throw fail("Comment " + commentId + " is not on task " + taskId + ".");
+    if (c.aiGenerated || c.text.includes(TED_AUTOMATION_MARK)) throw fail("Comment " + commentId + " was posted by the automation. Pick a comment written by a person.");
+    request = await tedRequestFrom(taskId, { title: "", description: c.html }, [], { includeTaskMedia: false });
+  } else {
+    if (!String(task.description || "").trim() && !commentsFromPeople(comments).length) {
+      throw fail("Task " + taskId + " has no description or comments yet. Add the change in TED, then run again.");
+    }
+    request = await tedRequestFrom(taskId, task, commentsFromPeople(comments));
+  }
+  if (!String(request.instruction || "").trim()) throw fail("Nothing to act on in that " + (commentId ? "comment" : "task") + ".");
+  let site;
+  try { site = await resolveClientSite(clientName, task.hubspotId || (parent && parent.hubspotId) || ""); }
+  catch (e) { throw fail(clientName + ": " + e.message); }
+  if (!site.existingSiteUrl && task.clientId) {
+    try { const info = await tedGetClientInfo(task.clientId); site.existingSiteUrl = String((info && info.liveSiteUrl) || "").trim(); }
+    catch (e) { console.warn("ted manual " + taskId + ": live site not read for client " + task.clientId + " - " + e.message); }
+  }
+  const target = await resolveEditTarget(site);
+  const job = enqueueEditJob({
+    jobId: "edit-" + Date.now(),
+    siteId: site.siteId, businessName: site.businessName, githubRepo: site.githubRepo,
+    kind: target.kind, themeSlug: target.themeSlug, themePath: target.themePath, muPath: target.muPath,
+    prompt: request.instruction, forceApproval: false,
+    source: "ted-subtask", requestedBy: by || task.reporterName || "TED",
+    tedSubtaskId: String(taskId), tedCommentId: commentId ? String(commentId) : undefined,
+    tedManual: true, tedManualBy: by || "",
+    liveUrl: site.liveUrl || "", existingSiteUrl: site.existingSiteUrl || "",
+    tedTaskTitle: commentId ? "Comment " + commentId + " on " + (task.title || "task " + taskId) : (task.title || ""),
+    tedAssignee: task.assignedToName || "", tedLinks: request.links || [],
+    refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
+  });
+  if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job).catch(() => {});
+  tedPostHtml(String(taskId), tedPickedUpHtml(job, request.instruction), "ted-manual-start:" + taskId + ":" + job.draftId).catch(() => {});
+  notify("▶️ Run Automation: TED " + taskId + (commentId ? " comment " + commentId : "") + " → *" + site.businessName + "*" + (by ? " (by " + by + ")" : "") + ": " + request.instruction.slice(0, 140));
+  return { jobId: job.draftId, taskId, commentId: commentId || null, businessName: site.businessName, instruction: request.instruction };
+}
+
+// The runs the Run Automation page lists: every edit run tied to a TED task,
+// newest first - started from the page, by the webhook, or by a follow-up comment.
+function tedAutomationRuns(limit = 60) {
+  return [...JOBS.values()]
+    .filter((j) => j.type === "edit" && j.payload && j.payload.tedSubtaskId)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, limit)
+    .map((j) => {
+      const P = j.payload || {};
+      return {
+        jobId: j.draftId, status: j.status, businessName: j.businessName || P.businessName || "",
+        taskId: String(P.tedSubtaskId), commentId: P.tedCommentId || null,
+        manual: !!P.tedManual, by: P.tedManualBy || "", title: P.tedTaskTitle || "",
+        request: String(P.prompt || "").slice(0, 400), betaUrl: P.liveUrl || "",
+        createdAt: j.createdAt || null, startedAt: j.startedAt || null, finishedAt: j.finishedAt || null,
+        error: j.error || null, step: (j.steps || [])[j.currentStep] ? j.steps[j.currentStep].label : "",
+      };
+    });
+}
+
 // Which TED event types have arrived this process, for the log: an event type
 // TED is not subscribed to is simply never seen.
 const TED_WEBHOOK_EVENTS_SEEN = new Set();
@@ -30886,6 +30968,23 @@ const server = http.createServer(async (req, res) => {
       JOBS.set(id, job); JOB_QUEUE.push(id); saveJobs(); processJobQueue();
       return json(res, 200, { id, status: job.status, waitReason: job.waitReason || null });
     }
+    if (p === "/api/revision-tracker/runs" && req.method === "GET") {
+      return json(res, 200, { runs: tedAutomationRuns() });
+    }
+    if (p === "/api/revision-tracker/run" && req.method === "POST") {
+      let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      const link = require("./lib/ted/run-link").parseTedRunLink(b.link);
+      if (link.error) return json(res, 422, { error: link.error });
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set on this server, so TED cannot be read." });
+      try {
+        const out = await startTedManualRun(link.taskId, link.commentId, { by: String(b.by || "").slice(0, 80) });
+        return json(res, out.dedupe ? 200 : 202, out);
+      } catch (e) {
+        if (e && e.status === 422) return json(res, 422, { error: e.message });
+        console.warn("run automation " + link.taskId + ":", e && e.message);
+        return json(res, 502, { error: "Could not start: " + (e && e.message) });
+      }
+    }
     if (p === "/api/jobs") {
       const per = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
       const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
@@ -33474,6 +33573,9 @@ const server = http.createServer(async (req, res) => {
     if (p === "/sites.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "sites.js")));
 
     if (p === "/jobs" || p === "/jobs.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "jobs.html")));
+    // Run Automation (hidden: not in the menu). See startTedManualRun.
+    if (p === "/revision-tracker" || p === "/revision-tracker.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "revision-tracker.html")));
+    if (p === "/revision-tracker.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "revision-tracker.js")));
     if (p === "/revisions" || p === "/revisions.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "revisions.html")));
     if (p === "/revisions.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "revisions.js")));
 
