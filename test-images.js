@@ -79,6 +79,31 @@ t("POSITION: a background moves its focus, an <img> gets a crop rule", () => {
   assert.match(j.document_settings.custom_css, /\.elementor-element-t1 img\{object-position:top center;\}/);
 });
 
+t("REMOVE clears a banner's dynamic featured image and its source without touching other pictures", () => {
+  const root = site();
+  const resource = "resources/pages/home/resource.json";
+  fs.writeFileSync(path.join(root, resource), JSON.stringify({ title: "Home", featured_image: "media:hero" }, null, 4));
+  const before = read(root);
+  before.elements[0].settings.__dynamic__ = { background_image: '[elementor-tag id="x" name="post-featured-image" settings="%7B%7D"]' };
+  delete before.elements[0].settings.background_image;
+  fs.writeFileSync(path.join(root, H), JSON.stringify(before, null, 4));
+  const view = GJ.readVirtual(root, `${H}::images`);
+  assert.match(view, /\[hero1\] background of container → \(post featured image\)/);
+  run(root, "IMAGE hero1 REMOVE");
+  const after = read(root);
+  assert.ok(!after.elements[0].settings.__dynamic__);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(root, resource), "utf8")).featured_image, "");
+  assert.strictEqual(byId(after.elements, "i1").settings.image.id, "media:lobby");
+  assert.strictEqual(byId(after.elements, "h1").settings.title, "Welcome");
+});
+
+t("REMOVE clears an ordinary image control while leaving its element", () => {
+  const root = site();
+  run(root, "IMAGE i1 REMOVE");
+  assert.deepStrictEqual(byId(read(root).elements, "i1").settings.image, { url: "", id: "" });
+  assert.strictEqual(byId(read(root).elements, "i2").settings.image.id, "media:model");
+});
+
 t("publish an attached photo: two files, a clean ref, alt text, and the control points at it", async () => {
   const root = site();
   await IMG.stageIncoming(root, [{ n: 3, path: path.join(root, "incoming/headshot.png"), mime: "image/png", what: "headshot of a man" }], null);

@@ -53,6 +53,15 @@ or `"all"`), `menuTarget`.
 
 ## 3. Status — 28 cases on the Beauty Co site
 
+All new cases use the prodteam copy.
+
+Three new site-wide cases are ready in `test-bank/edit-cases/prodteam-site-wide.json` (31 service-page hero
+photos, one departed team member on two pages, and one service-page removal request). They have not run through
+`edit-run.js`: its Claude dependency is unavailable on the free plan. The existing 27 PASS / 1 HONEST-MISS
+result below is unchanged. The service-page deletion case expects a handoff to an engineer under the tool's
+existing page-deletion rule. Run these three cases on the prodteam copy after Claude is available, then test
+live on prodteam through TED sub-tasks under the revision-cycle parent after merge.
+
 | Group | Cases | Result |
 |---|---|---|
 | Text (`btyco-text*.json`) | 15 | 14 PASS, 1 HONEST-MISS (remove a topic site-wide) |
@@ -87,6 +96,7 @@ any change.
 | Site-wide relink: planner gave up on 90+ files | site-wide link items get only `resources/site.json::links` | `server.js` (tedItemFiles) |
 | Menu "open in new tab" impossible | menu view has a `tab` marker ("new tab" / "same tab") | `gitops-json.js` (menuView / applyMenu) |
 | Planner edited raw `menus.json` (order unchanged) | a raw .json with a ::doc view is edited through the view | `server.js` (applyPlan) |
+| Service banners bound to WordPress featured images were invisible to the image view | expose the binding and support `IMAGE <ref> REMOVE`; clear the featured image source | `gitops-images.js`, `server.js`, `lib/ted/understand.js` |
 
 Unit tests added: `test-ted-95015.js` (30+ checks), plus new cases in `test-links.js`, `test-layout.js`.
 All related suites pass (`test-ted-*.js`, `test-links.js`, `test-layout.js`, `test-menus.js`, `test-swap-scope.js`,

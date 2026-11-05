@@ -79,6 +79,13 @@ function collectImages(doc) {
         what: k.startsWith("background") || k === "bg_image" ? `background of ${el.elType === "widget" ? el.widgetType : el.elType}` : (el.widgetType || el.elType),
         ctl: s[k], section: sec, near: strip(s.title_text || s.title || "") });
     });
+    // Elementor can bind a background to the page's featured image without a
+    // literal image control. Expose that binding so a removal can reach it.
+    for (const [k, tag] of Object.entries(s.__dynamic__ || {})) {
+      if (IMAGE_KEY.test(k) && /name="post-featured-image"/.test(String(tag)) && !keys.includes(k)) {
+        out.push({ ref: String(el.id), el, key: k, kind: "dynamic", what: `background of ${el.elType}`, ctl: { url: "(post featured image)", id: "" }, section: sec, near: "" });
+      }
+    }
     for (const [k, rows] of Object.entries(s)) {
       if (!Array.isArray(rows)) continue;
       rows.forEach((r, n) => {
@@ -120,6 +127,7 @@ function header(file, refs, hasNew) {
     "       SWAP <ref> <ref2>                      exchange two pictures on this page",
     "       IMAGE <ref> POSITION top|center|bottom  which part of the picture stays in view (\"heads are cut off\" = top)",
     "       IMAGE <ref> ALT \"<words>\"               the picture's alt text (what a screen reader says), as the sender gave it",
+    "       IMAGE <ref> REMOVE                    remove this picture, leaving its element and other content in place",
     "",
     "     A ref is an id from the list, <id>.<n> for the nth picture of a gallery or slider.",
     "     Only ever place a photo listed under ATTACHED PHOTOS — never a screenshot, never a link.",
@@ -172,6 +180,7 @@ function parseCommands(text) {
     else if ((m = lineS.match(new RegExp(`^IMAGE\\s+${ref}\\s+USE\\s+(?:([a-z0-9_-]+):)?([A-Za-z0-9]+(?:[.:][A-Za-z0-9_]+)?)\\s*$`)))) cmds.push({ op: "USE", ref: m[1], from: m[2] || "", src: m[3], line: lineS });
     else if ((m = lineS.match(new RegExp(`^SWAP\\s+${ref}\\s+${ref}\\s*$`)))) cmds.push({ op: "SWAP", ref: m[1], ref2: m[2], line: lineS });
     else if ((m = lineS.match(new RegExp(`^IMAGE\\s+${ref}\\s+ALT\\s+"([^"]{1,250})"\\s*$`)))) cmds.push({ op: "ALT", ref: m[1], alt: m[2], line: lineS });
+    else if ((m = lineS.match(new RegExp(`^IMAGE\\s+${ref}\\s+REMOVE\\s*$`)))) cmds.push({ op: "REMOVE", ref: m[1], line: lineS });
     else if ((m = lineS.match(new RegExp(`^IMAGE\\s+${ref}\\s+POSITION\\s+(top|center|bottom)(?:\\s+(left|center|right))?\\s*$`, "i")))) cmds.push({ op: "POSITION", ref: m[1], v: m[2].toLowerCase(), h: (m[3] || "center").toLowerCase(), line: lineS });
     else bad.push(`"${lineS}": not a command this view understands`);
   }
@@ -258,7 +267,25 @@ function applyImages(doc, text, root, file) {
     const was = fileName(img.ctl);
     // Already showing that picture: nothing to change, and nothing to report as changed.
     const same = (ctl) => mediaRefOf(ctl) && mediaRefOf(ctl) === mediaRefOf(img.ctl);
-    if (c.op === "USE") {
+    if (c.op === "REMOVE") {
+      if (img.kind === "dynamic") {
+        delete img.el.settings.__dynamic__[img.key];
+        if (!Object.keys(img.el.settings.__dynamic__).length) delete img.el.settings.__dynamic__;
+        // The binding was to this page's featured image. Clear that source as
+        // well so another template cannot display the banner by accident.
+        const resource = path.join(root, path.dirname(file), "resource.json");
+        if (fs.existsSync(resource)) {
+          const page = JSON.parse(fs.readFileSync(resource, "utf8"));
+          if (page.featured_image) {
+            page.featured_image = "";
+            fs.writeFileSync(resource, JSON.stringify(page, null, 4) + "\n");
+          }
+        }
+      } else if (img.kind === "control") img.el.settings[img.key] = { url: "", id: "" };
+      else if (img.kind === "row") img.el.settings[img.list][img.row][img.key] = { url: "", id: "" };
+      else img.el.settings[img.list][img.row] = { url: "", id: "" };
+      if (img.key && img.key.startsWith("background")) img.el.settings.background_background = "classic";
+    } else if (c.op === "USE") {
       const src = find(c.from ? otherImgs(c.from) : collectImages(doc), c.src);
       if (same(src.ctl)) { report.unchanged = (report.unchanged || 0) + 1; continue; }
       setImage(img, JSON.parse(JSON.stringify(src.ctl)));
@@ -318,7 +345,7 @@ function applyImages(doc, text, root, file) {
       setImage(img, { url: `{{SITE_URL}}/wp-content/uploads/${fileOut}`, id: `media:${c.name}`, alt: c.alt });
       report.published.push(`resources/media/${fileOut}`, `resources/media/${c.name}.json`);
     }
-    report.changed.push({ ref: c.ref, from: was, to: fileName(find(collectImages(doc), c.ref).ctl) });
+    report.changed.push({ ref: c.ref, from: was, to: c.op === "REMOVE" ? "(removed)" : fileName(find(collectImages(doc), c.ref).ctl) });
     report.updated++;
   }
   if (!report.updated) throw new Error(`${file}: pictures not changed — every picture named already shows that picture`);
