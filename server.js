@@ -13665,6 +13665,9 @@ async function convertSiteToElementor(job, o = {}) {
   // (exit 137) mid-ship. Three measured 24% (2026-10-02) - slower, but it finishes.
   // ELEMENTOR_AGENT_CONCURRENCY sets it per environment.
   const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 3);
+  // What holds the memory while the agents run, every 30s (lib/memory-snapshot.js): ECS killed
+  // the tool twice on 2026-11-05 with two agents, which measured far below the 3 GB limit.
+  const stopMemLog = require("./lib/memory-snapshot").watch((m) => console.log(`[memory ${job.draftId}] ${m}`), 30000);
   const results = await convertPages(pages, {
     limit,
     siteDir,
@@ -13676,7 +13679,7 @@ async function convertSiteToElementor(job, o = {}) {
       const how = r.doc ? `${Math.round(r.report.nativeShare * 100)}% native widgets` : "kept html version";
       jobStep(job, step, "running", `Elementor conversion ${done}/${pages.length} — ${slug}: ${how}`);
     },
-  });
+  }).finally(stopMemLog);
   const docs = {};
   job.elementorAgent = {};
   for (const p of pages) {
