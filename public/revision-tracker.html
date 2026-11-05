@@ -20,35 +20,66 @@
 <link rel="stylesheet" href="/theme.css?v=11">
 <style>
   .wrap { max-width: 1200px; margin: 0 auto; padding: 30px 34px 90px; display: flex; flex-direction: column; gap: 20px; }
-  .run-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .run-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   .run-row input { flex: 1; min-width: 240px; font-family: var(--mono); font-size: 12.5px; padding: 9px 12px;
     border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--ink); }
+  .run-row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .hint { font-size: 12.5px; color: var(--muted); }
   .msg { font-size: 13px; padding: 10px 14px; border-radius: 10px; margin-top: 10px; line-height: 1.45; }
   .msg.ok { background: var(--good-soft); color: var(--good-ink); }
   .msg.bad { background: var(--bad-soft); color: var(--bad-ink); }
   .msg.info { background: var(--accent-soft); color: var(--accent); }
+
+  /* Filters */
+  .filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 4px; }
+  .seg button .n { margin-left: 6px; font-size: 11px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .seg button.on .n { color: var(--accent); }
+  .filters .search { margin-left: auto; max-width: 260px; flex: 1; min-width: 180px; }
+
+  /* Runs table */
   .tbl { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 1000px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 960px; }
   th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
     padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  td { padding: 12px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
-  td.req { max-width: 380px; color: var(--ink-2); line-height: 1.45; }
-  td.req b { display: block; color: var(--ink); font-weight: 600; margin-bottom: 3px; }
-  td .sub { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
-  .mono { font-family: var(--mono); font-size: 12px; }
+  td { padding: 14px 12px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
   a { color: var(--accent); font-weight: 600; text-decoration: none; } a:hover { text-decoration: underline; }
-  .err { color: var(--bad-ink); font-size: 12.5px; margin-top: 4px; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .sub { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .err { color: var(--bad-ink); font-size: 12.5px; margin-top: 6px; line-height: 1.4; }
+
+  td.c-client { width: 150px; }
+  td.c-client b { display: block; font-weight: 700; }
+  td.c-client .tag { display: inline-block; margin-top: 4px; font-size: 11px; font-weight: 600; color: var(--ink-3);
+    background: var(--line-2); border-radius: 6px; padding: 1px 6px; }
+
+  td.req { max-width: 340px; color: var(--ink-2); line-height: 1.45; }
+  td.req .ttl { display: block; color: var(--ink); font-weight: 600; margin-bottom: 3px; }
+  td.req .body { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  td.req.open .body { display: block; }
+  td.req .more { border: 0; background: none; padding: 0; margin-top: 4px; font: 600 12px var(--sans); color: var(--accent); cursor: pointer; }
+
+  td.c-status { width: 150px; }
+  .prog { margin-top: 8px; height: 4px; border-radius: 3px; background: var(--line); overflow: hidden; width: 120px; }
+  .prog i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width .4s ease; }
+
   td.result { min-width: 200px; max-width: 280px; font-size: 12.5px; }
   td.result .res { font-variant-numeric: tabular-nums; }
   td.result ul { margin: 4px 0 0; padding-left: 16px; line-height: 1.4; }
   td.result ul.ok { color: var(--good-ink); }
   td.result ul.open { color: var(--warn-ink); }
-  td.links a { display: block; }
+
+  td.c-started { width: 130px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  td.acts { width: 170px; }
+  td.acts .grp { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
+  td.acts .grp a.lnk { font-size: 12.5px; padding: 4px 2px; }
+  td.acts .err { text-align: right; }
+
   tr.child td { background: var(--surface-2); }
-  tr.child td.c-client { padding-left: 22px; }
+  tr.child td.c-client { padding-left: 24px; }
   ul.qa { margin: 4px 0 0; padding-left: 16px; }
   ul.qa li span { display: block; color: var(--muted); font-size: 12px; }
+
   form.answers { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2);
     display: flex; flex-direction: column; gap: 8px; }
   form.answers .qhead { font-weight: 700; color: var(--warn-ink); font-size: 12px; }
@@ -56,9 +87,10 @@
   form.answers textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; padding: 7px 9px; border-radius: 8px;
     border: 1px solid var(--line); background: var(--surface); color: var(--ink); resize: vertical; }
   form.answers .btn { align-self: flex-start; }
-  td.undo { text-align: right; white-space: nowrap; }
-  /* Phone: the form stacks, and each run becomes a card (client + status on top,
-     then TED link, request, result, started, and Job / PR / Undo along the bottom). */
+
+  @media (prefers-reduced-motion: reduce) { .prog i { transition: none; } }
+
+  /* Phone: the form stacks, filters wrap, and each run becomes a card. */
   @media (max-width: 720px) {
     .wrap { padding: 20px max(16px, env(safe-area-inset-right, 0px)) 70px max(16px, env(safe-area-inset-left, 0px)); gap: 16px; }
     .page-h h1 { font-size: 24px; }
@@ -70,31 +102,31 @@
     .run-row .btn { width: 100%; justify-content: center; min-height: 44px; }
     .card-h { flex-wrap: wrap; }
     .card-h .right { margin-left: 0; flex-basis: 100%; }
+    .filters .seg { overflow-x: auto; max-width: 100%; }
+    .filters .seg button { white-space: nowrap; flex-shrink: 0; }
+    .filters .search { margin-left: 0; max-width: none; flex-basis: 100%; }
+    .filters .search input { font-size: 16px; }
     .tbl { overflow: visible; }
     table { min-width: 0; }
     thead { display: none; }
-    tbody, tr { display: block; }
+    tbody { display: block; }
     tr { display: grid; grid-template-columns: 1fr auto; grid-template-areas:
-      "client status" "ted ted" "req req" "result result" "started started" "links undo";
+      "client status" "req req" "result result" "started started" "acts acts";
       gap: 8px 12px; padding: 14px 0; border-bottom: 1px solid var(--line-2); }
     tr:last-child { border-bottom: 0; }
-    td { padding: 0; border: 0; max-width: none; min-width: 0; }
+    td { padding: 0; border: 0; max-width: none; min-width: 0; width: auto; }
     td.c-client { grid-area: client; font-size: 14px; }
     td.c-status { grid-area: status; text-align: right; }
-    td.c-status .sub { text-align: right; }
-    td.c-ted { grid-area: ted; }
-    td.req { grid-area: req; max-width: none; overflow-wrap: anywhere; }
-    td.result { grid-area: result; max-width: none; min-width: 0; }
-    td.c-started { grid-area: started; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
-    td.c-started .sub { display: inline; margin: 0; }
-    td.result:not(:empty)::before, td.c-started::before { display: block; flex-basis: 100%; font-family: var(--sans);
-      font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
-    td.result:not(:empty)::before { content: "Result"; }
-    td.c-started::before { content: "Started"; }
-    td.links { grid-area: links; display: flex; gap: 16px; align-items: center; }
-    td.links a { display: inline-flex; align-items: center; min-height: 36px; }
-    td.undo { grid-area: undo; align-self: center; }
-    td.undo .btn { min-height: 36px; }
+    td.c-status .prog { margin-left: auto; width: 90px; }
+    td.req { grid-area: req; }
+    td.result { grid-area: result; }
+    td.c-started { grid-area: started; white-space: normal; }
+    td.c-started .sub { display: inline; margin-left: 6px; }
+    td.acts { grid-area: acts; }
+    td.acts .grp { justify-content: flex-start; gap: 16px; }
+    td.acts .grp a.lnk { min-height: 36px; display: inline-flex; align-items: center; }
+    td.acts .btn { min-height: 36px; margin-left: auto; }
+    td.acts .err { text-align: left; }
     td.empty { grid-column: 1 / -1; padding: 20px 0; }
     tr.child { padding-left: 14px; border-left: 3px solid var(--line); }
     tr.child td { background: none; }
@@ -127,9 +159,27 @@
 
   <div class="card pad">
     <div class="card-h"><h2>Runs</h2><span class="pill" id="count">0</span><span class="right hint" id="updated"></span></div>
+    <div class="filters">
+      <div class="seg" id="who" role="group" aria-label="Whose runs">
+        <button data-who="all" class="on" aria-pressed="true">All</button>
+        <button data-who="mine" aria-pressed="false">Mine</button>
+      </div>
+      <div class="seg" id="status" role="group" aria-label="Run status">
+        <button data-st="all" class="on" aria-pressed="true">All<span class="n" data-n="all"></span></button>
+        <button data-st="running" aria-pressed="false">Running<span class="n" data-n="running"></span></button>
+        <button data-st="answer" aria-pressed="false">Needs answer<span class="n" data-n="answer"></span></button>
+        <button data-st="done" aria-pressed="false">Done<span class="n" data-n="done"></span></button>
+        <button data-st="failed" aria-pressed="false">Failed<span class="n" data-n="failed"></span></button>
+      </div>
+      <label for="search" class="vh">Search runs</label>
+      <div class="search">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/></svg>
+        <input id="search" type="search" placeholder="Client, task id or request…">
+      </div>
+    </div>
     <div class="tbl"><table>
-      <thead><tr><th>Client</th><th>TED</th><th>Request</th><th>Status</th><th>Result</th><th>Started</th><th>Links</th><th></th></tr></thead>
-      <tbody id="rows"><tr><td colspan="8" class="empty"><span class="spin"></span>Loading runs…</td></tr></tbody>
+      <thead><tr><th>Client</th><th>Request</th><th>Status</th><th>Result</th><th>Started</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="6" class="empty"><span class="spin"></span>Loading runs…</td></tr></tbody>
     </table></div>
   </div>
 </main>

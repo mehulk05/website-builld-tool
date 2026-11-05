@@ -7574,8 +7574,19 @@ function tedManualUndoUrl(job, outcome) {
   } catch (e) { console.warn("undo link not minted for " + job.draftId + ":", e.message); return ""; }
 }
 // The newest undo started for a run: undoing, undone, failed or cancelled.
-function tedUndoState(jobId) {
-  const u = [...JOBS.values()].filter((x) => x.type === "restore" && x.payload && x.payload.undo && x.payload.undoOfJob === jobId)
+// Every run the Run Automation page needs: memory first (it is current), the
+// history database behind it (it survives a deploy - memory starts empty).
+async function tedAutomationPool(limit = 60) {
+  const byId = new Map();
+  if (HISTORY_DB.enabled()) {
+    try { for (const j of await HISTORY_DB.tedAutomationRecords(limit)) if (j && j.draftId) byId.set(j.draftId, j); }
+    catch (e) { console.warn("run automation: stored runs not read:", e.message); }
+  }
+  for (const j of JOBS.values()) if (j && j.draftId) byId.set(j.draftId, j);
+  return [...byId.values()];
+}
+function tedUndoState(jobId, pool = [...JOBS.values()]) {
+  const u = pool.filter((x) => x.type === "restore" && x.payload && x.payload.undo && x.payload.undoOfJob === jobId)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
   if (!u) return null;
   const status = u.status === "done" ? "undone" : u.status === "error" ? "failed" : u.status === "cancelled" ? "cancelled" : "undoing";
@@ -7601,8 +7612,8 @@ function tedRunResult(j) {
 }
 
 // The newest run started from answers to this run's questions.
-function tedAnswerRun(jobId) {
-  const a = [...JOBS.values()].filter((x) => x.type === "edit" && x.payload && x.payload.tedAnswerOf === jobId)
+function tedAnswerRun(jobId, pool = [...JOBS.values()]) {
+  const a = pool.filter((x) => x.type === "edit" && x.payload && x.payload.tedAnswerOf === jobId)
     .sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)))[0];
   return a ? { jobId: a.draftId, status: a.status } : null;
 }
@@ -7610,9 +7621,10 @@ function tedAnswerRun(jobId) {
 // run on the same task, posting nothing in TED: the original request with the
 // questions and answers added; what the first run already did goes in as
 // reference, and anything it changed is found "already in place", not done twice.
-function startTedAnswerRun(parentId, answers, { by = "" } = {}) {
+async function startTedAnswerRun(parentId, answers, { by = "" } = {}) {
   const fail = (m) => Object.assign(new Error(m), { status: 422 });
-  const parent = JOBS.get(String(parentId || ""));
+  const id = String(parentId || "");
+  const parent = JOBS.get(id) || (HISTORY_DB.enabled() ? await HISTORY_DB.readJobRun(id).catch(() => null) : null);
   if (!parent || parent.type !== "edit" || !parent.payload || !parent.payload.tedManual) throw fail("That run was not started from this page, or it is no longer in the list.");
   if (["queued", "running", "resuming"].includes(parent.status)) throw fail("That run is still going. Answer once it has finished.");
   const res = tedRunResult(parent);
@@ -7620,7 +7632,7 @@ function startTedAnswerRun(parentId, answers, { by = "" } = {}) {
   if (!qs.length) throw fail("That run asked no questions.");
   const given = qs.map((q) => ({ q: q.q, a: String(((answers || []).find((x) => Number(x && x.n) === q.n) || {}).a || "").trim().slice(0, 1000) }));
   if (given.some((x) => !x.a)) throw fail("Answer every question before sending.");
-  const prior = tedAnswerRun(parent.draftId);
+  const prior = tedAnswerRun(parent.draftId, await tedAutomationPool(200));
   if (prior && !["error", "cancelled"].includes(prior.status)) throw fail("These questions were already answered. The run with the answers is listed under this one.");
   const P = parent.payload;
   const busy = [...JOBS.values()].find((j) => j.type === "edit" && j.payload && String(j.payload.tedSubtaskId) === String(P.tedSubtaskId)
@@ -7648,8 +7660,9 @@ function startTedAnswerRun(parentId, answers, { by = "" } = {}) {
 
 // The runs the Run Automation page lists: every edit run tied to a TED task,
 // newest first - started from the page, by the webhook, or by a follow-up comment.
-function tedAutomationRuns(limit = 60) {
-  return [...JOBS.values()]
+async function tedAutomationRuns(limit = 60) {
+  const pool = await tedAutomationPool(limit);
+  return pool
     .filter((j) => j.type === "edit" && j.payload && j.payload.tedSubtaskId)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
     .slice(0, limit)
@@ -7662,8 +7675,11 @@ function tedAutomationRuns(limit = 60) {
         request: String(P.prompt || "").slice(0, 400), betaUrl: P.liveUrl || "",
         createdAt: j.createdAt || null, startedAt: j.startedAt || null, finishedAt: j.finishedAt || null,
         error: j.error || null, step: (j.steps || [])[j.currentStep] ? j.steps[j.currentStep].label : "",
-        undoUrl: j.undoUrl || "", undo: tedUndoState(j.draftId), result: tedRunResult(j), prUrl: j.prUrl || "",
-        answerOf: P.tedAnswerOf || null, answers: P.tedAnswers || null, answerRun: tedAnswerRun(j.draftId),
+        undoUrl: j.undoUrl || "", undo: tedUndoState(j.draftId, pool), result: tedRunResult(j), prUrl: j.prUrl || "",
+        answerOf: P.tedAnswerOf || null, answers: P.tedAnswers || null, answerRun: tedAnswerRun(j.draftId, pool),
+        stepNo: (Number(j.currentStep) || 0) + 1, stepTotal: (j.steps || []).length,
+        // The pages the run changed (or was asked to), so the page can link straight to them.
+        pages: [...new Set(((j.tedChecklist && j.tedChecklist.items) || []).filter((i) => i.action === "do").flatMap((i) => i.pages || []))].filter((x) => typeof x === "string" && x.startsWith("/")).slice(0, 5),
       };
     });
 }
@@ -31274,7 +31290,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/revision-tracker/answer" && req.method === "POST") {
       let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
       try {
-        return json(res, 202, startTedAnswerRun(b.jobId, Array.isArray(b.answers) ? b.answers : [], { by: String(b.by || "").slice(0, 80) }));
+        return json(res, 202, await startTedAnswerRun(b.jobId, Array.isArray(b.answers) ? b.answers : [], { by: String(b.by || "").slice(0, 80) }));
       } catch (e) {
         if (e && e.status === 422) return json(res, 422, { error: e.message });
         console.warn("run automation answers " + b.jobId + ":", e && e.message);
@@ -31282,7 +31298,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (p === "/api/revision-tracker/runs" && req.method === "GET") {
-      return json(res, 200, { runs: tedAutomationRuns() });
+      return json(res, 200, { runs: await tedAutomationRuns() });
     }
     if (p === "/api/revision-tracker/run" && req.method === "POST") {
       let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
