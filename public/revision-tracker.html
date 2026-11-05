@@ -29,7 +29,7 @@
   .msg.bad { background: var(--bad-soft); color: var(--bad-ink); }
   .msg.info { background: var(--accent-soft); color: var(--accent); }
   .tbl { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 860px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 1000px; }
   th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
     padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   td { padding: 12px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
@@ -39,7 +39,69 @@
   .mono { font-family: var(--mono); font-size: 12px; }
   a { color: var(--accent); font-weight: 600; text-decoration: none; } a:hover { text-decoration: underline; }
   .err { color: var(--bad-ink); font-size: 12.5px; margin-top: 4px; }
-  @media (max-width: 720px) { .wrap { padding: 20px 16px 70px; } }
+  td.result { min-width: 200px; max-width: 280px; font-size: 12.5px; }
+  td.result .res { font-variant-numeric: tabular-nums; }
+  td.result ul { margin: 4px 0 0; padding-left: 16px; line-height: 1.4; }
+  td.result ul.ok { color: var(--good-ink); }
+  td.result ul.open { color: var(--warn-ink); }
+  td.links a { display: block; }
+  tr.child td { background: var(--surface-2); }
+  tr.child td.c-client { padding-left: 22px; }
+  ul.qa { margin: 4px 0 0; padding-left: 16px; }
+  ul.qa li span { display: block; color: var(--muted); font-size: 12px; }
+  form.answers { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2);
+    display: flex; flex-direction: column; gap: 8px; }
+  form.answers .qhead { font-weight: 700; color: var(--warn-ink); font-size: 12px; }
+  form.answers .q { display: flex; flex-direction: column; gap: 4px; color: var(--ink); }
+  form.answers textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; padding: 7px 9px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--ink); resize: vertical; }
+  form.answers .btn { align-self: flex-start; }
+  td.undo { text-align: right; white-space: nowrap; }
+  /* Phone: the form stacks, and each run becomes a card (client + status on top,
+     then TED link, request, result, started, and Job / PR / Undo along the bottom). */
+  @media (max-width: 720px) {
+    .wrap { padding: 20px max(16px, env(safe-area-inset-right, 0px)) 70px max(16px, env(safe-area-inset-left, 0px)); gap: 16px; }
+    .page-h h1 { font-size: 24px; }
+    /* The shared top bar: a two-word title pushed the profile button off the screen. */
+    .g99head .ttl { min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card.pad { padding: 16px; }
+    .run-row { flex-direction: column; }
+    .run-row input { min-width: 0; width: 100%; font-size: 16px; padding: 11px 12px; }
+    .run-row .btn { width: 100%; justify-content: center; min-height: 44px; }
+    .card-h { flex-wrap: wrap; }
+    .card-h .right { margin-left: 0; flex-basis: 100%; }
+    .tbl { overflow: visible; }
+    table { min-width: 0; }
+    thead { display: none; }
+    tbody, tr { display: block; }
+    tr { display: grid; grid-template-columns: 1fr auto; grid-template-areas:
+      "client status" "ted ted" "req req" "result result" "started started" "links undo";
+      gap: 8px 12px; padding: 14px 0; border-bottom: 1px solid var(--line-2); }
+    tr:last-child { border-bottom: 0; }
+    td { padding: 0; border: 0; max-width: none; min-width: 0; }
+    td.c-client { grid-area: client; font-size: 14px; }
+    td.c-status { grid-area: status; text-align: right; }
+    td.c-status .sub { text-align: right; }
+    td.c-ted { grid-area: ted; }
+    td.req { grid-area: req; max-width: none; overflow-wrap: anywhere; }
+    td.result { grid-area: result; max-width: none; min-width: 0; }
+    td.c-started { grid-area: started; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+    td.c-started .sub { display: inline; margin: 0; }
+    td.result:not(:empty)::before, td.c-started::before { display: block; flex-basis: 100%; font-family: var(--sans);
+      font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+    td.result:not(:empty)::before { content: "Result"; }
+    td.c-started::before { content: "Started"; }
+    td.links { grid-area: links; display: flex; gap: 16px; align-items: center; }
+    td.links a { display: inline-flex; align-items: center; min-height: 36px; }
+    td.undo { grid-area: undo; align-self: center; }
+    td.undo .btn { min-height: 36px; }
+    td.empty { grid-column: 1 / -1; padding: 20px 0; }
+    tr.child { padding-left: 14px; border-left: 3px solid var(--line); }
+    tr.child td { background: none; }
+    tr.child td.c-client { padding-left: 0; }
+    form.answers textarea { font-size: 16px; }
+    form.answers .btn { align-self: stretch; justify-content: center; min-height: 44px; }
+  }
 </style>
 <link rel="stylesheet" href="/dark.css?v=3">
 </head>
@@ -54,7 +116,7 @@
 
   <div class="card pad">
     <div class="card-h"><h2>Run a TED task</h2></div>
-    <div class="hint">Any task works: a parent task, a sub-task, or one comment (a link with <span class="mono">comment=</span>). The result is posted on the TED task.</div>
+    <div class="hint">Any task works: a parent task, a sub-task, or one comment (a link with <span class="mono">comment=</span>). Nothing is posted in TED: the result and the Undo button are here.</div>
     <form class="run-row" id="runForm">
       <label for="link" class="vh">TED task or comment link</label>
       <input id="link" type="text" autocomplete="off" placeholder="https://ted.growth99.com/dashboard/tasks/12345?tab=details&amp;comment=67890">
@@ -66,8 +128,8 @@
   <div class="card pad">
     <div class="card-h"><h2>Runs</h2><span class="pill" id="count">0</span><span class="right hint" id="updated"></span></div>
     <div class="tbl"><table>
-      <thead><tr><th>Client</th><th>TED</th><th>Request</th><th>Status</th><th>Started</th><th>Beta site</th><th>Job</th></tr></thead>
-      <tbody id="rows"><tr><td colspan="7" class="empty"><span class="spin"></span>Loading runs…</td></tr></tbody>
+      <thead><tr><th>Client</th><th>TED</th><th>Request</th><th>Status</th><th>Result</th><th>Started</th><th>Links</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="8" class="empty"><span class="spin"></span>Loading runs…</td></tr></tbody>
     </table></div>
   </div>
 </main>

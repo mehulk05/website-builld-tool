@@ -7552,9 +7552,98 @@ async function startTedManualRun(taskId, commentId, { by = "" } = {}) {
     refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
   });
   if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job).catch(() => {});
-  tedPostHtml(String(taskId), tedPickedUpHtml(job, request.instruction), "ted-manual-start:" + taskId + ":" + job.draftId).catch(() => {});
+  // No TED comments for a run started from this page (user, 5 Nov 2026): no picked-up,
+  // no result, no undo link. The page shows the run, its result and an Undo button.
   notify("▶️ Run Automation: TED " + taskId + (commentId ? " comment " + commentId : "") + " → *" + site.businessName + "*" + (by ? " (by " + by + ")" : "") + ": " + request.instruction.slice(0, 140));
   return { jobId: job.draftId, taskId, commentId: commentId || null, businessName: site.businessName, instruction: request.instruction };
+}
+
+// The undo link the TED result comment would have carried, kept on the run for
+// the page's Undo button instead. quiet: the undo posts nothing in TED either.
+function tedManualUndoUrl(job, outcome) {
+  const P = job.payload || {};
+  const prNum = (outcome.ok || job.deployedSha) && job.prUrl ? (String(job.prUrl).match(/\/pull\/(\d+)/) || [])[1] : null;
+  if (!prNum || !P.githubRepo) return "";
+  try {
+    return G99_TOOL_PUBLIC_URL + "/undo?t=" + mintUndoToken({
+      src: "edit", repo: P.githubRepo, pr: prNum, taskId: "", quiet: true,
+      siteId: P.siteId, themeSlug: P.themeSlug, reviewer: P.requestedBy,
+      siteKind: P.kind, themePath: P.themePath, muPath: P.muPath,
+      summary: job.editSummary || P.prompt, jobId: job.draftId,
+    });
+  } catch (e) { console.warn("undo link not minted for " + job.draftId + ":", e.message); return ""; }
+}
+// The newest undo started for a run: undoing, undone, failed or cancelled.
+function tedUndoState(jobId) {
+  const u = [...JOBS.values()].filter((x) => x.type === "restore" && x.payload && x.payload.undo && x.payload.undoOfJob === jobId)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+  if (!u) return null;
+  const status = u.status === "done" ? "undone" : u.status === "error" ? "failed" : u.status === "cancelled" ? "cancelled" : "undoing";
+  return { status, error: u.error || null, jobId: u.draftId };
+}
+// What the run did, item by item - what the TED result comment would have said.
+function tedRunResult(j) {
+  const items = (j.tedChecklist && j.tedChecklist.items) || [];
+  if (!items.length) return null;
+  const st = (i) => (i.result && i.result.status) || "";
+  const doing = items.filter((i) => i.action === "do");
+  const done = doing.filter((i) => ["done", "already"].includes(st(i)));
+  const questions = items.filter((i) => i.action === "question").map((i, n) => ({ n, q: String(i.question || i.title).slice(0, 300) }));
+  const open = [
+    ...doing.filter((i) => !["done", "already"].includes(st(i))).map((i) => i.title + (i.result && i.result.note ? " - " + i.result.note : "")),
+    ...items.filter((i) => i.action === "person").map((i) => i.title + (i.reason ? " - " + i.reason : "") + " (needs a person)"),
+  ];
+  return {
+    done: done.length, total: done.length + open.length + questions.length, questions,
+    doneTitles: done.slice(0, 8).map((i) => String(i.title + (st(i) === "already" ? " (already in place)" : "")).slice(0, 160)),
+    open: open.slice(0, 8).map((x) => String(x).slice(0, 200)),
+  };
+}
+
+// The newest run started from answers to this run's questions.
+function tedAnswerRun(jobId) {
+  const a = [...JOBS.values()].filter((x) => x.type === "edit" && x.payload && x.payload.tedAnswerOf === jobId)
+    .sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)))[0];
+  return a ? { jobId: a.draftId, status: a.status } : null;
+}
+// Answers typed on the Run Automation page to the questions a run asked. A new
+// run on the same task, posting nothing in TED: the original request with the
+// questions and answers added; what the first run already did goes in as
+// reference, and anything it changed is found "already in place", not done twice.
+function startTedAnswerRun(parentId, answers, { by = "" } = {}) {
+  const fail = (m) => Object.assign(new Error(m), { status: 422 });
+  const parent = JOBS.get(String(parentId || ""));
+  if (!parent || parent.type !== "edit" || !parent.payload || !parent.payload.tedManual) throw fail("That run was not started from this page, or it is no longer in the list.");
+  if (["queued", "running", "resuming"].includes(parent.status)) throw fail("That run is still going. Answer once it has finished.");
+  const res = tedRunResult(parent);
+  const qs = (res && res.questions) || [];
+  if (!qs.length) throw fail("That run asked no questions.");
+  const given = qs.map((q) => ({ q: q.q, a: String(((answers || []).find((x) => Number(x && x.n) === q.n) || {}).a || "").trim().slice(0, 1000) }));
+  if (given.some((x) => !x.a)) throw fail("Answer every question before sending.");
+  const prior = tedAnswerRun(parent.draftId);
+  if (prior && !["error", "cancelled"].includes(prior.status)) throw fail("These questions were already answered. The run with the answers is listed under this one.");
+  const P = parent.payload;
+  const busy = [...JOBS.values()].find((j) => j.type === "edit" && j.payload && String(j.payload.tedSubtaskId) === String(P.tedSubtaskId)
+    && ["queued", "running", "resuming"].includes(j.status));
+  if (busy) throw fail("A run for task " + P.tedSubtaskId + " is already going. Wait for it to finish.");
+  const qa = given.map((x) => "- Question: " + x.q + "\n  Answer: " + x.a).join("\n");
+  const prompt = P.prompt + "\n\nANSWERS FROM THE TEAM to the questions asked about this request (they settle those questions; act on them):\n" + qa;
+  const context = [P.tedFollowupContext || "",
+    res.doneTitles.length ? "Already done by the previous run on this task (do not do these again): " + res.doneTitles.join("; ") : ""].filter(Boolean).join("\n");
+  const job = enqueueEditJob({
+    jobId: "edit-" + Date.now(),
+    siteId: P.siteId, businessName: P.businessName, githubRepo: P.githubRepo,
+    kind: P.kind, themeSlug: P.themeSlug, themePath: P.themePath, muPath: P.muPath,
+    prompt, forceApproval: false, source: "ted-subtask", requestedBy: by || P.requestedBy || "TED",
+    tedSubtaskId: P.tedSubtaskId, tedCommentId: P.tedCommentId, tedFollowupContext: context || undefined,
+    tedManual: true, tedManualBy: by || "", tedAnswerOf: parent.draftId, tedAnswers: given,
+    liveUrl: P.liveUrl || "", existingSiteUrl: P.existingSiteUrl || "",
+    tedTaskTitle: P.tedTaskTitle || "", tedAssignee: P.tedAssignee || "", tedLinks: P.tedLinks || [],
+    refImages: P.refImages || [],
+  });
+  if (HISTORY_DB.enabled()) HISTORY_DB.saveJobRun(job).catch(() => {});
+  notify("▶️ Run Automation: answers for " + parent.draftId + " (TED " + P.tedSubtaskId + ") → *" + job.businessName + "*" + (by ? " (by " + by + ")" : ""));
+  return { jobId: job.draftId, taskId: P.tedSubtaskId, businessName: job.businessName };
 }
 
 // The runs the Run Automation page lists: every edit run tied to a TED task,
@@ -7573,6 +7662,8 @@ function tedAutomationRuns(limit = 60) {
         request: String(P.prompt || "").slice(0, 400), betaUrl: P.liveUrl || "",
         createdAt: j.createdAt || null, startedAt: j.startedAt || null, finishedAt: j.finishedAt || null,
         error: j.error || null, step: (j.steps || [])[j.currentStep] ? j.steps[j.currentStep].label : "",
+        undoUrl: j.undoUrl || "", undo: tedUndoState(j.draftId), result: tedRunResult(j), prUrl: j.prUrl || "",
+        answerOf: P.tedAnswerOf || null, answers: P.tedAnswers || null, answerRun: tedAnswerRun(j.draftId),
       };
     });
 }
@@ -8414,6 +8505,9 @@ async function tedPostChecklistOutcome(job, outcome) {
 
 function tedPostOutcome(job, outcome) {
   const P = (job && job.payload) || {};
+  // A Run Automation page run posts nothing in TED (user, 5 Nov 2026). The page
+  // shows the result, and its Undo button carries the link the comment would have.
+  if (P.tedManual) { job.undoUrl = tedManualUndoUrl(job, outcome); saveJobs(); return; }
   // Only runs that were announced in TED get an outcome there: one that arrived
   // by email, one started from a TED subtask, or a content-review correction
   // made through a link this tool posted on a task — each is a request waiting
@@ -8628,7 +8722,7 @@ function verifyTedSsoTicket(token) {
 // Verifies a TED SSO ticket: base64url(JSON {email,name,photo,exp}) + "." + HMAC-SHA256 of that JSON
 // string, signed with TED_SSO_SECRET (must equal TED backend's build.tool.sso.secret). Returns the
 // claims on success, or null on any failure — expired, bad signature, malformed, or secret unset.
-function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pagePath, src, siteKind, themePath, muPath, summary, jobId }) {
+function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pagePath, src, siteKind, themePath, muPath, summary, jobId, quiet }) {
   if (!REVIEW_SECRET) throw new Error("REVIEW_SECRET not set — cannot mint undo links");
   const body = Buffer.from(JSON.stringify({
     v: 1, kind: "undo", repo, pr: String(pr), taskId: String(taskId || ""),
@@ -8639,6 +8733,7 @@ function mintUndoToken({ repo, pr, taskId, siteId, themeSlug, reviewer, path: pa
     ...(muPath ? { muPath } : {}),
     ...(summary ? { summary: String(summary).slice(0, 140) } : {}),
     ...(jobId ? { jobId: String(jobId) } : {}),
+    ...(quiet ? { quiet: true } : {}),
   })).toString("base64url");
   return `${body}.${reviewSign(body)}`;
 }
@@ -17239,7 +17334,7 @@ async function runRestoreJob(job) {
     // A Studio edit's undo answers on the subtask its outcome went to — or, for
     // an email run that had none, on the shared revisions task (taskId null),
     // which is where that outcome and its link were posted.
-    if (P.undo && P.undoSrc === "edit") {
+    if (P.undo && P.undoSrc === "edit" && !P.undoQuiet) {
       tedComment([
         job.deployUnconfirmed
           ? `Change undone, deploy not confirmed - ${P.businessName}`
@@ -17274,7 +17369,7 @@ async function runRestoreJob(job) {
       notify(`❌ ${P.undo ? "Undo" : "Restore"} failed for *${job.businessName}*: ${e.message}`);
       // A refused undo is the reviewer's answer, not just an ops log line — they
       // are the one waiting to hear whether the wording went back.
-      if (P.undo && P.undoSrc === "edit") {
+      if (P.undo && P.undoSrc === "edit" && !P.undoQuiet) {
         tedComment([
           `Change could not be undone - ${P.businessName}`,
           P.undoOfJob ? `Studio job: ${P.undoOfJob}` : "",
@@ -30477,7 +30572,7 @@ const server = http.createServer(async (req, res) => {
         // Where the result is reported, and who to name when reporting it.
         tedTaskId: d.taskId || "", requestedBy: d.reviewer || (d.src === "edit" ? "TED" : "Content Team"),
         reviewPath: d.path || "/", liveUrl: (site && site.liveUrl) || "",
-        undoSrc: d.src || "review", undoOfJob: d.jobId || "", undoSummary: d.summary || "",
+        undoSrc: d.src || "review", undoOfJob: d.jobId || "", undoSummary: d.summary || "", undoQuiet: !!d.quiet,
       });
       console.log(`undo: ${d.repo}#${d.pr} (${String(pr.mergeCommitSha).slice(0, 7)}) queued as ${job.draftId}`);
       return page("Undoing that change now",
@@ -30967,6 +31062,16 @@ const server = http.createServer(async (req, res) => {
         cost: { gemini: 0, stitch: 0 }, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
       JOBS.set(id, job); JOB_QUEUE.push(id); saveJobs(); processJobQueue();
       return json(res, 200, { id, status: job.status, waitReason: job.waitReason || null });
+    }
+    if (p === "/api/revision-tracker/answer" && req.method === "POST") {
+      let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      try {
+        return json(res, 202, startTedAnswerRun(b.jobId, Array.isArray(b.answers) ? b.answers : [], { by: String(b.by || "").slice(0, 80) }));
+      } catch (e) {
+        if (e && e.status === 422) return json(res, 422, { error: e.message });
+        console.warn("run automation answers " + b.jobId + ":", e && e.message);
+        return json(res, 502, { error: "Could not start: " + (e && e.message) });
+      }
     }
     if (p === "/api/revision-tracker/runs" && req.method === "GET") {
       return json(res, 200, { runs: tedAutomationRuns() });
