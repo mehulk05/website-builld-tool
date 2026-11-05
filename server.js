@@ -10195,13 +10195,34 @@ async function runTestSleepJob(job) {
   await sleep(Math.min(10 * 60e3, Number((job.payload || {}).ms) || 20000));
   job.status = "done"; job.finishedAt = new Date().toISOString(); saveJobs();
 }
+// After a ship, record which of the client's pages are on the beta site (content registry `presence`):
+// a shipped page is marked seen, so if someone deletes it later the next check marks it removed and
+// TED is told. Waits for the deploy to land; never fails the job.
+const PRESENCE_AFTER = new Set(["restyle-ship", "build-pages"]);
+const PRESENCE_DELAY_MS = Number(process.env.PRESENCE_CHECK_DELAY_MS) || 3 * 60 * 1000;
+function schedulePresenceCheck(job) {
+  const url = job.liveUrl || (job.payload && (job.payload.liveUrl || job.payload.betaUrl));
+  if (!url || !HISTORY_DB.enabled()) return;
+  const t = setTimeout(async () => {
+    try {
+      const key = HISTORY_DB.clientKey(url);
+      if (!key || !(await HISTORY_DB.clientIdOf(key))) return;
+      const r = await HISTORY_DB.registry.presence(key, fetchLiveHtml);
+      log_srv(`presence after ${job.type} ${job.draftId} on ${key}: ${r.seen.length} seen, ${r.removed.length} removed, ${r.back.length} back, ${r.notLive.length} not live yet`);
+    } catch (e) { log_srv(`presence check after ${job.draftId} failed: ${e.message}`); }
+  }, PRESENCE_DELAY_MS);
+  if (t.unref) t.unref();
+}
 async function runQueued(id, lane) {
   const job = JOBS.get(id);
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
   const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
-  try { await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job)); }
+  try {
+    await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job));
+    if (job && job.status === "done" && PRESENCE_AFTER.has(job.type)) schedulePresenceCheck(job);
+  }
   catch (e) {
     console.error("job runner crashed:", e);
     // A throw before the runner's own try (refuseTeamRepo, a bad scope) used to leave the job
@@ -17423,7 +17444,9 @@ function writeGenericJobReport(job) {
 // already-built theme) revenue-first individual service pages + a public brand
 // guide, mimicking the reference site's per-service structure. Reuses the edit
 // job's clone → write → PR → CI → merge rails. Fail-soft: never touches the beta.
-const MAX_SERVICE_PAGES = 10;
+// Raised from 10: dripdocx listed 15 services and lost every one past the 10th (The Perfect Derma
+// Peel was 11th). These are services the client asked for, so they are all built.
+const MAX_SERVICE_PAGES = 30;
 const BASE_SLUGS = new Set(["home", "services", "about", "contact", "branding", "seo", "brand-guide", "team"]);
 function slugify(s) {
   return String(s || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
@@ -17475,6 +17498,37 @@ function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
   const wanted = all.filter((x) => (only ? only.has(x.slug) && !(opts.onlyNew && built(x)) : !built(x)));
   const services = wanted.slice(0, cap);
   return { services, total: ordered.length - rejected.length, remaining: wanted.length, truncated: wanted.length > cap, all, rejected };
+}
+// Words that say what kind of page it is, not which treatment; two names sharing only these are different services.
+const GENERIC_SERVICE_WORDS = new Set(["the", "and", "of", "for", "in", "a", "therapy", "therapie", "treatment", "service",
+  "injection", "medical", "weight", "los", "loss", "shot", "page", "new"]);
+function liveServiceTokens(s) {
+  return String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ")
+    .map((t) => t.replace(/s$/, "")).filter((t) => t && !/^[0-9]+$/.test(t) && !GENERIC_SERVICE_WORDS.has(t));
+}
+/** A live treatment page's name from its path: "/the-perfect-derma-peel" -> "The Perfect Derma Peel". */
+function liveServiceName(path) {
+  const words = String(path).split("/").filter(Boolean).join(" ").replace(/-?[0-9]+$/, "").split(/[-_\s]+/).filter(Boolean);
+  return words.map((w) => (/^glp$/i.test(w) ? "GLP" : w.charAt(0).toUpperCase() + w.slice(1))).join(" ").replace(/^GLP 1(?= |$)/, "GLP-1").trim();
+}
+/**
+ * Treatment pages on the client's live site that no onboarding service covers (hubs like "/skin-services"
+ * and near-copies like "/iv-therapy-1" left out). Reported only, never built on their own: the client may
+ * not want them, so a designer picks them in TED (Mehul, 2026-11-05).
+ */
+function liveOnlyServices(livePaths, onboardingNames) {
+  const taken = (onboardingNames || []).map((n) => new Set(liveServiceTokens(n)));
+  const out = []; const seen = new Set();
+  for (const p of livePaths || []) {
+    const last = String(p).split("/").filter(Boolean).pop() || "";
+    if (/services?$/i.test(last)) continue;
+    const name = liveServiceName(p); const toks = liveServiceTokens(name);
+    if (!name || !toks.length) continue;
+    const key = toks.join(" ");
+    if (seen.has(key) || taken.some((t) => toks.some((x) => t.has(x)))) continue;
+    seen.add(key); taken.push(new Set(toks)); out.push({ name, path: p });
+  }
+  return out;
 }
 /** A service name, not a sentence, a list or a pasted brochure. */
 function plausibleServiceName(name) {
@@ -19125,11 +19179,15 @@ async function runEnrichJob(job) {
 
     // 2 — plan services + reference structure
     jobStep(job, 1, "running", "Selecting services…");
-    const { services, total, truncated } = selectServices(A);
+    const { services, total, truncated, all } = selectServices(A);
     let ref = { count: 0, localSeo: false };
     try { ref = await discoverServicePages(P.referenceWebsite); } catch (e) { /* fail-soft */ }
+    // Live-site treatments the answers do not list: reported for a designer to pick, not built.
+    let liveOnly = [];
+    try { liveOnly = liveOnlyServices(((await discoverServicePages(P.existingWebsite)).pages || []).map((p) => p.path), (all || []).map((x) => x.name)); } catch (e) { /* fail-soft */ }
+    if (liveOnly.length) log_srv(`on the live site, not in the onboarding answers (not built): ${liveOnly.map((x) => x.name).join(", ")}`);
     job.servicePages = services;
-    job.enrichPlan = { services: services.map((s) => s.slug), total, truncated, refCount: ref.count };
+    job.enrichPlan = { services: services.map((s) => s.slug), total, truncated, refCount: ref.count, liveOnly };
     if (truncated) log_srv(`services truncated: ${total} → ${MAX_SERVICE_PAGES}`);
     jobStep(job, 1, "done", `${services.length} service page(s)${truncated ? ` (capped from ${total})` : ""} + brand guide${ref.count ? ` · ref has ${ref.count}` : ""}`);
     pushSubtaskStep(job, "enrich_plan_brand", "done", { parentTemplateKey: "content.create",
@@ -31407,7 +31465,8 @@ const server = http.createServer(async (req, res) => {
         const act = String(ask.action);
         let m;
         if (act === "start") m = (await TM.start({ clientKey: key, tedClientId: clientId, by: ask.requestedBy || "", source: "ted",
-          phase: String(ask.phase || "theme"), business: String(ask.business || "") })).migration;
+          phase: String(ask.phase || "theme"), business: String(ask.business || ""),
+          slugs: Array.isArray(ask.slugs) && ask.slugs.length ? ask.slugs.map(String) : null })).migration;
         else if (!cur) throw new Error("this site has no migration to " + act);
         else if (act === "pause") m = await TM.pause(cur.id);
         else if (act === "resume") m = await TM.resume(cur.id);
@@ -34853,6 +34912,7 @@ if (require.main === module) {
 // against a stub product-service without running a real build.
 module.exports = {
   sh,
+  selectServices, liveOnlyServices, liveServiceName, MAX_SERVICE_PAGES,
   tedSubtaskIdFromPayload,
   seoEnhance, audit, sharpenStitchImages, injectCanonicalNav, qcStitchImages, fixImages,
   JOBS, postStatus, jobStatusSnapshot, saveJobs, loadJobs, emitAudit, enqueuePerformPrJob,

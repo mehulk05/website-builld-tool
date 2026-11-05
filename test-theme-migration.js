@@ -362,6 +362,21 @@ const shipAll = async () => { for (const s of ships.splice(0)) await TM.shipEnde
   await t("the scan becomes four phases: pages already stored, the front page and archives are not counted", async () => {
     assert.deepStrictEqual(await phaseCounts(), { "pages-core": 3, "pages-other": 1, blog: 20, products: 3 });
   });
+  await t("TED's item view lists exactly the pages each phase counts", async () => {
+    const rows = (await sql("SELECT phase, slug FROM ted_site_phase_items_v WHERE client_key = $1 ORDER BY phase, slug", [KEY])).rows;
+    const by = {}; for (const r of rows) by[r.phase] = (by[r.phase] || 0) + 1;
+    assert.deepStrictEqual(by, await phaseCounts());
+    assert.deepStrictEqual(rows.filter((r) => r.phase === "pages-core").map((r) => r.slug), ["contact-us", "lip-filler", "our-story"]);
+  });
+  await t("a person can build only the pages they picked; a page not in the phase is refused, nothing started", async () => {
+    await assert.rejects(TM.start({ clientKey: KEY, phase: "pages-core", slugs: ["lip-filler", "not-a-page"] }), /not pages left to build.*not-a-page/);
+    assert.strictEqual((await sql("SELECT count(*)::int n FROM theme_migrations WHERE client_key = $1 AND status IN ('running','paused')", [KEY])).rows[0].n, 0);
+    const one = (await TM.start({ clientKey: KEY, phase: "pages-core", slugs: ["lip-filler"], business: "Acme" })).migration;
+    assert.deepStrictEqual(one.pages.map((x) => x.slug), ["lip-filler"]);
+    await TM.cancel(one.id); await TM.settle();
+    assert.strictEqual((await phaseCounts())["pages-core"], 3, "the cancelled pick is to build again");
+    calls.length = 0; ships.length = 0;
+  });
   await t("phase 1 builds core first, then services, with the live page and the build prompt, in the background lane", async () => {
     mig = (await TM.start({ clientKey: KEY, phase: "pages-core", by: "mehul", business: "Acme" })).migration;
     assert.deepStrictEqual(mig.pages.map((x) => x.slug), ["our-story", "contact-us", "lip-filler"]);
