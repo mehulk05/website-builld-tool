@@ -35306,6 +35306,9 @@ if (require.main === module) {
   })();
 
   server.listen(PORT, () => console.log(`G99 Website Build Tool → http://localhost:${PORT}`));
+  // Always on, quiet until the container passes 40% of its memory limit: then one line a minute with
+  // the top processes (lib/memory-snapshot.js). The 2026-11-05 OOM kills also happened with no ship running.
+  require("./lib/memory-snapshot").watchHigh((m) => console.log(`[memory high] ${m}`), { everyMs: 60000, thresholdPct: 40 });
   // Before anything else: a task that was owed an answer when this process last
   // stopped is owed it still, and the person waiting on it has no other way to
   // find out what happened to their request.
