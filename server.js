@@ -8033,6 +8033,10 @@ function tedItemFiles(root, it, pages) {
   // "Route every Book Now button to…", "all links to the old site": one command
   // over the whole site instead of one model call per page against a file cap.
   if (it.kind === "link" && ((it.pages || []).length >= 4 || /\b(all|every|throughout|site-?wide|across|anywhere)\b/i.test(`${it.quote} ${it.instruction}`))) {
+    // Over many pages the site view is the whole job: handed every page's views
+    // too (90+ for "revert all booking buttons"), the planner gave up with "could
+    // not work out which part of the page to change" (test bank, 4 Nov).
+    if ((it.pages || []).length >= 4 && GJ.existsVirtual(root, "resources/site.json::links")) return ["resources/site.json::links"];
     out.unshift("resources/site.json::links");
   }
   return [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
@@ -14617,7 +14621,8 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - Inside a block whose key is "html" you are editing raw page HTML — headers, footers, sections and their inline styles all live there. Any other key is one Elementor field: plain text or light inline HTML only.
 - A path ending "::style" is the Elementor STYLE settings of every element on a page or template (the header and footer too) — font, size, weight, colour, spacing, alignment — one JSON object per element, exactly what Elementor's Style tab holds. Use it — not ::css — for a style change: change the element's own setting. A widget marked "ONE style for every item" (a menu, an icon list) has no setting for a single item. Never fake a style in the words (a <span style> or <font> in a label, heading or paragraph): how text looks is a Style setting.
 - A path ending "::css" is that page's stylesheet, only for a rule no Style setting can express. Never use it to make one item of a "ONE style for every item" widget look different, or to work around a setting ::style does not have.
-- "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label and link, in menu order — its header says how to rename, relink, remove ([[REMOVE]]), add, or MOVE an item (move its line: the order of the lines is the menu's order).
+- "::title" is a page title, "::content" a post body, "::seo" the Rank Math title/description, "::blogname" the site name, and menus.json::doc every menu item's label, link and new-tab setting, in menu order — its header says how to rename, relink, open in a new tab, remove ([[REMOVE]]), add, or MOVE an item (move its line: the order of the lines is the menu's order). A MENU item is never changed in ::links.
+- To ADD A BUTTON: in ::layout, DUPLICATE an existing button of that section (or the nearest one) with the new words and link on the copy: DUPLICATE <button id> AFTER <id> TEXT "<the button's words>" LINK <url>. Never fake a button with an html block.
 - To ADD a section to a page, insert one new block using the literal id "new" and key "html", positioned after the block it should follow.
 - To ADD an item to a list that already has rows (an FAQ/accordion, tabs, an icon list), add blocks for the NEXT row number with the same keys the existing rows use, right after the last row - e.g. after <!--G99 a1b2c3 faq.2.title--> and faq.2.content, add <!--G99 a1b2c3 faq.3.title-->new question<!--/G99 a1b2c3--> and <!--G99 a1b2c3 faq.3.content-->new answer<!--/G99 a1b2c3-->. The new row copies the last row's look. This is the one marker you may create; never renumber or remove existing rows.
 - A path ending "::images" is every picture on a page — image widgets, section backgrounds, image boxes, slider and gallery items — with the file each shows, pictures on related pages it may borrow, and ATTACHED PHOTOS the sender asked to publish. Use it — never ::doc — to swap a picture, reuse one from another page or the media library, exchange two, publish an attached photo (with a lowercase-hyphen name and real alt text), or keep heads in view (POSITION top). Return the view with IMAGE / SWAP commands added at the end, exactly as its header shows. Never place a screenshot or a picture from a link.
@@ -16327,6 +16332,10 @@ async function runEditJob(job) {
       const planContext = pl.files.map(f => `${f.op} ${f.path}`).join("\n");
       for (const f of pl.files) {
         try {
+        // A plan that names the raw JSON of a file that has an editing view
+        // ("resources/menus.json") edits through the view: rewritten raw, the menu
+        // lines moved but their menu_order stayed, so nothing moved (test bank, 4 Nov).
+        if (gitops && f.op === "modify" && /\.json$/.test(f.path) && srcExists(`${f.path}::doc`)) f.path = `${f.path}::doc`;
         if (f.op === "delete") {
           // On a GitOps site "delete" would mean removing a page, a post or a
           // product from the site's desired state, and the deployer would then
@@ -16399,6 +16408,13 @@ async function runEditJob(job) {
           for (const w of [owner.literal, owner.replaces].map((x) => String(x || "").replace(/<[^>]+>/g, "").trim()).filter((x) => x && x.length <= 120)) {
             const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
             content = content.replace(new RegExp(`(<a\\b[^>]*>)(\\s*)(${esc})(\\s*)(</a>)`, "gi"), "$1$2<u>$3</u>$4$5");
+          }
+        }
+        if (gitops && cur && /::links$/.test(f.path) && !/^resources\/site\.json/.test(f.path) && !(owner && (owner.devices || []).length)) {
+          const ls = COPIES.syncLinks(cur, content);
+          if (ls.added.length) {
+            content = ls.content;
+            console.log(`edit job ${job.draftId}: the same link given to ${ls.added.length} other copy(ies) of the button in ${f.path}`);
           }
         }
         if (gitops && cur && /::doc$/.test(f.path) && !(owner && (owner.devices || []).length)) {

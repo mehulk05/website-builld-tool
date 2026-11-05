@@ -207,6 +207,22 @@ t("REMOVE <accordion> ITEM <n> CONTAINING \"<question>\" takes one FAQ out, ques
   assert.throws(() => run(root, 'REMOVE acc1 ITEM 0 CONTAINING "No such question"'), /no single item/);
 });
 
+t("DUPLICATE <button> TEXT/LINK makes a new button styled like it (test bank, 4 Nov)", () => {
+  const root = site();
+  const j = read(root);
+  j.elements.push(c("cta1", [w("btnA", "button", { text: "Discover Our Team", button_text_color: "#FAF8F5", __dynamic__: { link: '[elementor-tag id="x" name="internal-url" settings="%7B%7D"]' } })]));
+  fs.writeFileSync(path.join(root, G), JSON.stringify(j, null, 4));
+  run(root, 'DUPLICATE btnA AFTER btnA TEXT "KNOW MORE ABOUT US" LINK {{SITE_URL}}/about-us/');
+  const kids = read(root).elements.find((e) => e.id === "cta1").elements;
+  assert.strictEqual(kids.length, 2);
+  assert.strictEqual(kids[0].settings.text, "Discover Our Team");
+  assert.strictEqual(kids[1].settings.text, "KNOW MORE ABOUT US");
+  assert.strictEqual(kids[1].settings.link.url, "{{SITE_URL}}/about-us/");
+  assert.strictEqual(kids[1].settings.button_text_color, "#FAF8F5");
+  assert.ok(!(kids[1].settings.__dynamic__ || {}).link);
+  assert.throws(() => run(root, 'DUPLICATE cta1 TEXT "x" LINK /y/'), /for copying a button/);
+});
+
 t("an accordion already out of step is left for a person", () => {
   const root = richPage();
   const j = read(root);

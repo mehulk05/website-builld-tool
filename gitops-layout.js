@@ -117,6 +117,7 @@ function header(rel, refs) {
     "                                    (both checked: CONTAINING proves it is the right element, NOT that it",
     "                                    is not one level too high — e.g. a whole team instead of one card)",
     "       DUPLICATE <id>               (the copy goes right after it; or add BEFORE|AFTER <id> / INTO <id> FIRST|LAST)",
+    "       DUPLICATE <button id> [BEFORE|AFTER <id>] TEXT \"<words>\" LINK <url>   (a NEW BUTTON, styled like that one)",
     refs.length ? "       COPY <page>:<id> BEFORE|AFTER <id>      COPY <page>:<id> INTO <id> FIRST|LAST" : null,
     refs.length ? "       COPY <page>:<id> AT END                 (the end of the page - the only place on a page with no sections yet)" : null,
     refs.length ? "       REPLACE <id> WITH <page>:<id>           (swap a section for the other page's version — ITS WORDS TOO)" : null,
@@ -172,7 +173,9 @@ function parseCommands(text) {
     else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}(?:\\s+CONTAINING\\s+"([^"]+)")?(?:\\s+NOT\\s+"([^"]+)")?\\s*$`)))) {
       cmds.push({ op: "REMOVE", id: m[1], contains: m[2] || "", absent: (m[3] || "").split(";").map((s) => s.trim()).filter(Boolean), line });
     }
-    else if ((m = line.match(new RegExp(`^DUPLICATE\\s+${id}(?:${where})?\\s*$`)))) cmds.push({ op: "DUPLICATE", id: m[1], at: pos(m, 2), line });
+    // TEXT/LINK: a new button made from an existing one, so it keeps the section's
+    // look ("add a button KNOW MORE ABOUT US → /about-us/", test bank 4 Nov).
+    else if ((m = line.match(new RegExp(`^DUPLICATE\\s+${id}(?:${where})?(?:\\s+TEXT\\s+"([^"]+)")?(?:\\s+LINK\\s+(\\S+))?\\s*$`)))) cmds.push({ op: "DUPLICATE", id: m[1], at: pos(m, 2), text: m[7], link: m[8], line });
     else if ((m = line.match(new RegExp(`^COPY\\s+${ref}${where}\\s*$`)))) cmds.push({ op: "COPY", from: m[1] || "", id: m[2], at: pos(m, 3), line });
     else if ((m = line.match(new RegExp(`^REPLACE\\s+${id}\\s+WITH\\s+${ref}(\\s+KEEP\\s+TEXT)?\\s*$`)))) cmds.push({ op: "REPLACE", id: m[1], from: m[2] || "", src: m[3], keepText: !!m[4], line });
     else if ((m = line.match(/^(HIDE|SHOW)\s+([A-Za-z0-9]+)\s+ON\s+([a-z, ]+)$/i))) {
@@ -485,6 +488,7 @@ function applyLayout(doc, text, root, file) {
     if (c.op === "DUPLICATE") {
       checkAt(c, c.at);
       if (pairedKey(here.parent) || pairedKey(targetParent(c.at))) pairedMove(here.parent, c.at ? targetParent(c.at) : here.parent);
+      if ((c.text || c.link) && here.el.widgetType !== "button") problems.push(`${c.line}: TEXT and LINK are for copying a button — ${c.id} is a ${here.el.widgetType || here.el.elType}`);
     }
     if (c.op === "REMOVE") {
       const said = visibleText(here.el).join(" ").toLowerCase().replace(/s+/g, " ");
@@ -553,6 +557,11 @@ function applyLayout(doc, text, root, file) {
       const key = pairedKey(cur.parent);
       const map = new Map();
       const copy = cloneFresh(cur.el, taken, map);
+      if (c.text) copy.settings.text = c.text;
+      if (c.link) {
+        copy.settings.link = { ...(copy.settings.link || {}), url: c.link, is_external: "", nofollow: "" };
+        if (copy.settings.__dynamic__ && copy.settings.__dynamic__.link) delete copy.settings.__dynamic__.link;
+      }
       place(elements, copy, c.at, cur);
       if (key) {
         const row = JSON.parse(JSON.stringify(cur.parent.settings[key][cur.i]));

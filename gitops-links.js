@@ -106,7 +106,11 @@ function collectLinks(doc) {
     if (el.id) {
       // The element's own link controls.
       let own = false;
-      for (const [k, v] of Object.entries(s)) {
+      // A link can live in __dynamic__ alone, with no plain "link" setting at all
+      // (Beauty Co's hero "Explore Treatments" buttons): read those keys too, or the
+      // button shows as "(no link)" and RELINK LABEL finds nothing (test bank, 4 Nov).
+      const keys = [...new Set([...Object.keys(s), ...Object.keys(dyn)])];
+      for (const [k, v] of keys.map((k) => [k, s[k]])) {
         if (!/link$/i.test(k) || k === "link_to") continue;
         if (isObj(v) && "url" in v || dyn[k]) {
           own = true;

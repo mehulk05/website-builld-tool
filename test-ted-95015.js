@@ -197,6 +197,13 @@ const snap = (text) => {
     assert.strictEqual(C.sync(v, block("b1", "text", "Book Today") + block("b2", "text", "Book Now")).synced.length, 0);
   });
 
+  await t("relinking one copy of a button relinks its twins with the same words and target", () => {
+    const v = '  [a1] button "Explore Treatments" → page "Treatments" (/treatments/)\n  [a2] button "Explore Treatments" → page "Treatments" (/treatments/)\n  [a3] button "Explore Treatments" → page "Membership" (/membership/)\n  [b1] button "Book Now" → https://x/';
+    const r = C.syncLinks(v, v + "\nLINK a1 TO {{SITE_URL}}/membership/");
+    assert.deepStrictEqual(r.added, ["a2"]);
+    assert.strictEqual(C.syncLinks(v, v + "\nLINK a1 TO /x/\nLINK a2 TO /y/").added.length, 0);
+  });
+
   console.log("8. underline is part of the ask");
   await t("'underline these words and add hyperlink' marks the item, adds it to the instruction", () => {
     const cl = U.normalize({ items: [{ quote: "Please underline these words and add hyperlink hormone replacement therapy - https://btyco.gogroth.com/wellness/", title: "Link HRT", kind: "link", action: "do", pages: ["/"], replaces: "hormone replacement therapy", literal: "hormone replacement therapy", instruction: "Link the words." }] }, PAGES);

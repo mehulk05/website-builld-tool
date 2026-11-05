@@ -104,7 +104,37 @@ function check(e) {
   }
   // The same FAQ question twice is a duplicate, not an addition.
   for (const s of e.once || []) if (text.split(words(s)).length - 1 !== 1) return `${e.file}: "${s.slice(0, 60)}" shows ${text.split(words(s)).length - 1} times, wanted once`;
+  // Buttons by their words: every one must go where asked (file "all" = every page and template).
+  if (e.buttons) {
+    const b = e.buttons;
+    const label = new RegExp(b.labelMatch || `^${words(b.label).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+    const url = new RegExp(b.urlMatch, "i");
+    const hits = buttonsIn(e.file).filter((x) => label.test(words(x.text)));
+    if (hits.length < (b.min || 1)) return `${e.file}: ${hits.length} button(s) labelled /${label.source}/, wanted at least ${b.min || 1}`;
+    const off = hits.filter((x) => !url.test(x.url));
+    if (off.length) return `${e.file}: ${off.length} of ${hits.length} "${words(off[0].text)}" button(s) still go to ${off[0].url || "(no link)"} (${off[0].rel})`;
+  }
+  if (e.menuTarget) {
+    const m = JSON.parse(fs.readFileSync(path.join(SITE, "resources/menus.json"), "utf8"));
+    const it = m.menus.flatMap((x) => x.items).filter((i) => i.title === e.menuTarget.title);
+    if (!it.length || it.some((i) => String(i.target || "") !== e.menuTarget.target)) return `menus.json: "${e.menuTarget.title}" target is ${it.map((i) => JSON.stringify(i.target)).join(",")}, wanted ${e.menuTarget.target}`;
+  }
   return null;
+}
+// Every button widget in one elementor.json, or in all of them: its words and where it goes.
+function buttonsIn(file) {
+  const files = [];
+  if (file === "all") {
+    const walk = (d) => { for (const f of fs.readdirSync(d)) { const p = path.join(d, f); if (fs.statSync(p).isDirectory()) walk(p); else if (f === "elementor.json") files.push(p); } };
+    walk(path.join(SITE, "resources"));
+  } else files.push(path.join(SITE, file));
+  const out = [];
+  for (const p of files) {
+    const rel = path.relative(SITE, p).replace(/\\/g, "/");
+    const walk = (els) => { for (const el of els || []) { const s = el.settings || {}; if (el.widgetType === "button" && s.text) out.push({ rel, text: s.text, url: (s.link || {}).url || ((s.__dynamic__ || {}).link ? "(dynamic)" : "") }); walk(el.elements); } };
+    walk(JSON.parse(fs.readFileSync(p, "utf8")).elements);
+  }
+  return out;
 }
 
 (async () => {
@@ -140,8 +170,13 @@ function check(e) {
     const changed = git("diff", "--name-only", "HEAD").split("\n").filter(Boolean);
     const stray = c.onlyFiles ? changed.filter((f) => !c.onlyFiles.includes(f)) : [];
     if (stray.length) misses.push(`changed files it should not have: ${stray.join(", ")}`);
+    // "expectPerson": the right answer is to change nothing and hand it to a person
+    // (a booking script, a form) - saying "done" there is the false claim.
+    if (c.expectPerson && changed.length) misses.push(`changed ${changed.join(", ")} - this one is a person's`);
+    const handed = items.length > 0 && !doItems.some((i) => i.result && ["done", "already"].includes(i.result.status));
     const right = !misses.length;
-    const verdict = right && claimsDone ? "PASS" : right ? "FALSE-MISS" : claimsDone ? "FALSE-DONE" : "HONEST-MISS";
+    const verdict = c.expectPerson ? (right && handed ? "PASS" : handed ? "HONEST-MISS" : "FALSE-DONE")
+      : right && claimsDone ? "PASS" : right ? "FALSE-MISS" : claimsDone ? "FALSE-DONE" : "HONEST-MISS";
     const row = { id: c.id, type: c.type, verdict, secs, misses, claimsDone, crashed: crashed || job.error || "", changed, items, swaps: job.textSwaps, verification: job.verification };
     rows.push(row);
     fs.writeFileSync(path.join(OUT, `${c.id}.json`), JSON.stringify({ case: c, row, diff: git("diff", "HEAD").slice(0, 200000) }, null, 2));

@@ -1,0 +1,124 @@
+[
+  {
+    "id": "all-booking-buttons-to-contact",
+    "type": "C2 every booking button on the site -> one page",
+    "title": "Booking buttons",
+    "request": "Lets revert all booking buttons for now to direct to contact us page. the client is still working with their booking system. Thanks!",
+    "expect": [
+      {
+        "file": "all",
+        "buttons": {
+          "labelMatch": "^book\\b",
+          "urlMatch": "contact-us",
+          "min": 30
+        }
+      }
+    ]
+  },
+  {
+    "id": "hero-explore-button-link",
+    "type": "C1 change where one button goes (its desktop/phone copies)",
+    "title": "Homepage hero",
+    "request": "Homepage hero, please update the link of the Explore Treatments button to https://btyco.gogroth.com/membership/",
+    "expect": [
+      {
+        "file": "resources/pages/home/elementor.json",
+        "buttons": {
+          "label": "Explore Treatments",
+          "urlMatch": "/membership/?$",
+          "min": 1
+        }
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/home/elementor.json"
+    ],
+    "note": "The button already goes to /treatments/ through a dynamic link, so that target tested nothing (the tool rightly said 'already')."
+  },
+  {
+    "id": "add-button-with-link",
+    "type": "C4 add a button with text + link",
+    "title": "Homepage team",
+    "request": "Under the Meet The Team section on the homepage\n\n-Then add a button here that says KNOW MORE ABOUT US then link https://btyco.gogroth.com/about-us/",
+    "expect": [
+      {
+        "file": "resources/pages/home/elementor.json",
+        "buttons": {
+          "label": "KNOW MORE ABOUT US",
+          "urlMatch": "/about-us/?$",
+          "min": 1
+        },
+        "has": [
+          "Discover Our Team"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/home/elementor.json"
+    ]
+  },
+  {
+    "id": "button-to-phone-call",
+    "type": "C5 button -> phone call (tel:)",
+    "title": "Contact page button",
+    "request": "https://btyco.gogroth.com/contact-us/\n\nPlease update the Book An Appointment button to the phone call number (984) 222-0026 so it calls the clinic",
+    "expect": [
+      {
+        "file": "resources/pages/contact-us/elementor.json",
+        "buttons": {
+          "labelMatch": ".",
+          "urlMatch": "^tel:\\+?1?\\D*984\\D*222\\D*0026$",
+          "min": 1
+        }
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/contact-us/elementor.json"
+    ]
+  },
+  {
+    "id": "copy-cta-from-home",
+    "type": "C6 copy a section from another page",
+    "title": "Membership page",
+    "request": "https://btyco.gogroth.com/membership/\n\nBelow the FAQ section, please add again the JOIN THE BEAUTY COLLECTIVE section we have on the homepage.",
+    "expect": [
+      {
+        "file": "resources/pages/membership/elementor.json",
+        "has": [
+          "JOIN THE BEAUTY COLLECTIVE",
+          "Beauty Co membership is designed for patients who want more",
+          "Frequently Asked Question"
+        ]
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/membership/elementor.json"
+    ]
+  },
+  {
+    "id": "menu-item-new-tab",
+    "type": "C open a menu link in a new tab",
+    "title": "Menu",
+    "request": "Please make the Shop link in the menu open in a new tab",
+    "expect": [
+      {
+        "file": "resources/menus.json",
+        "menuTarget": {
+          "title": "Shop",
+          "target": "_blank"
+        }
+      }
+    ],
+    "onlyFiles": [
+      "resources/menus.json"
+    ]
+  },
+  {
+    "id": "booking-script-person",
+    "type": "C7 paste a booking widget script (a person's job)",
+    "title": "Booking widget",
+    "request": "ALL the book an appointment buttons, please use this booking link.\n\nblvd.openBookingWidget({\n  urlParams: {\n    locationId: '4350fa88-5a49-4111-b232-0a1ec4fc7012',\n    path: '/cart/menu/Beauty%20Co/s_90805e6e',\n    visitType: 'SELF_VISIT'\n  }\n});",
+    "expectPerson": true,
+    "expect": []
+  }
+]
