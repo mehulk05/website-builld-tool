@@ -57,6 +57,18 @@ const r2 = ST.fill(TPL, other);
 ok("a second service page passes the word check", r2.html && textDifference(other, r2.html) === "");
 ok("both pages open with the same hero block", /<section data-g99-block="hero">/.test(r2.html) && /<section data-g99-block="hero">/.test(r.html));
 
+// 6 Nov rerun: the template copied the anchor's header, which had an address bar the site's pages do not;
+// every filled page failed by those words. With a restyled service page as the chrome, they pass.
+const TPL_ADDR = TPL.replace('<header class="g99-site-header">', '<header class="g99-site-header"><p>2102B Gallows Road, second floor, Vienna</p>').replace("</head>", "<style>.hero{color:red}</style></head>");
+ok("the anchor's extra header words fail the word check", textDifference(page, ST.fill(TPL_ADDR, page).html) !== "");
+const restyled = chrome("<main><p>restyled body</p></main>", "Botox | Drip Docx").replace('<header class="g99-site-header">', '<header class="g99-site-header g99-new">');
+const rc = ST.fill(TPL_ADDR, page, { chrome: restyled });
+ok("with the restyled page's header and footer the words pass", rc.html && textDifference(page, rc.html) === "");
+ok("the restyled page's header is used", rc.html.includes("g99-new") && !rc.html.includes("Gallows Road"));
+ok("the template's block CSS comes along", rc.html.includes(".hero{color:red}"));
+ok("the body is the template's", /data-g99-block="hero"[\s\S]*Botox in Vienna/.test(rc.html) && !rc.html.includes("restyled body"));
+ok("a chrome page without <main> is refused", !!ST.fill(TPL, page, { chrome: "<html><body><header></header></body></html>" }).why);
+
 // Which pages are services.
 const pages = [{ slug: "services", html: chrome('<main><a href="/botox/">Botox</a><a href="https://x.com/microneedling/">M</a><a href="/skin-services/">Skin</a><a href="/contact/">C</a></main>') },
   { slug: "botox", html: page }, { slug: "microneedling", html: other }, { slug: "skin-services", html: other }, { slug: "contact", html: other }];
