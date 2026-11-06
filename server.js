@@ -30170,6 +30170,7 @@ const BUILD_INFO = readBuildInfo();
 // GET /api/jobs, built once per distinct query while one is in flight (see the route).
 const JOBS_LIST_INFLIGHT = new Map();
 async function buildJobsList(u) {
+      const t0 = Date.now(), at = {};
       const per = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
       const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
       // ?per=all keeps the old unpaged behaviour for anything that needs the
@@ -30218,11 +30219,14 @@ async function buildJobsList(u) {
         if (clientKey && host(j.liveUrl || P.betaSiteUrl) === host(clientKey)) return true;
         return Boolean(clientName && j.businessName === clientName);
       };
+      at.db = Date.now() - t0;
       const live = page === 1 || all
         ? [...JOBS.values()].filter(mine).map((j) => HISTORY.slimJob(j, HISTORY_DB.LIST_OMIT, HISTORY_DB.PAYLOAD_OMIT))
           .filter((j) => !filtered || RUN_FILTERS.matchesRun(j, filters))
         : [];
+      at.live = Date.now() - t0;
       const list = HISTORY.mergeJobRuns(stored, live);
+      at.merge = Date.now() - t0;
       // Reports are written to this container's disk and do not survive a
       // redeploy, unlike the zip (rebuilt from Postgres). Say which still exist
       // so a screen offers only the links that open.
@@ -30235,6 +30239,9 @@ async function buildJobsList(u) {
       // "0 runs recorded" on a tool that has run sixty is the exact bug job_runs
       // was built to fix, and a dropped connection reintroduces it. Checked only
       // when memory is empty too — a live job is worth showing regardless.
+      // Slow builds say where the time went (2026-11-06: page 1 took 11s, then minutes under load).
+      const ms = Date.now() - t0;
+      if (ms > 3000) console.warn(`/api/jobs${u.search} took ${ms}ms (db ${at.db}, live ${at.live}, merge ${at.merge}) · ${list.length} row(s), ${stored.length} stored, ${live.length} live`);
       if (!list.length && !(await HISTORY_DB.reachable())) {
         return { status: 503, body: { error: "the run history database is not answering — this is a connection problem, not an empty history" } };
       }
@@ -31412,7 +31419,11 @@ const server = http.createServer(async (req, res) => {
       const key = u.search;
       let pending = JOBS_LIST_INFLIGHT.get(key);
       if (!pending) {
-        pending = buildJobsList(u).finally(() => JOBS_LIST_INFLIGHT.delete(key));
+        // A build that hangs must not pin every later ask behind it: after 20s the ask is answered
+        // "busy" and the slot freed, so the next poll starts fresh.
+        let timer;
+        const limit = new Promise((resolve) => { timer = setTimeout(() => resolve({ status: 503, body: { error: "the run list is taking too long right now - it will refresh on the next poll" } }), 20000); });
+        pending = Promise.race([buildJobsList(u), limit]).finally(() => { clearTimeout(timer); JOBS_LIST_INFLIGHT.delete(key); });
         JOBS_LIST_INFLIGHT.set(key, pending);
       }
       const out = await pending;
