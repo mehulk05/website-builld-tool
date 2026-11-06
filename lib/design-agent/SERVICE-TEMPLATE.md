@@ -19,7 +19,11 @@ the photos change from one service page to the next.
 One self-contained HTML document, like `out/home.html`:
 
 - **Header and footer**: copied exactly from `out/home.html` (and whatever follows its last
-  `</footer>`, such as a sticky call bar), with the shared CSS. Do not change them.
+  `</footer>`, such as a sticky call bar), with the shared CSS. Do not change them. They are
+  only for viewing the template: each service page keeps the header and footer of the first
+  service page in `SERVICES.md` as already restyled (`out/<that page>.html`), and takes
+  only the template's `<main>` and its CSS.
+- **All CSS for the blocks goes in a `<style>` in `<head>`**, so it travels with `<main>`.
 - **`<main>`** holds one example of each block below, nothing else. Each block is an element
   with `data-g99-block="<name>"`; inside it, empty elements marked `data-g99-slot="<name>"`
   are where the program puts the page's content.
