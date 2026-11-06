@@ -39,6 +39,9 @@ ok("no cgroup → null", M.cgroupMemory(() => { throw new Error("x"); }) === nul
 const line = M.snapshotLine({ read, procDir: proc });
 ok("line has cgroup and top process", /cgroup 3072MB \(anon 2048, file 1024, shmem 100\)/.test(line) && /42 1024MB claude -p/.test(line));
 
+ok("extra is appended", / · heap 12MB$/.test(M.snapshotLine({ read, procDir: proc, extra: () => "heap 12MB" })));
+ok("a failing extra does not break the line", / · extra failed: boom$/.test(M.snapshotLine({ read, procDir: proc, extra: () => { throw new Error("boom"); } })));
+
 const lines = [];
 const stop = M.watch((l) => lines.push(l), 60000, { read, procDir: proc });
 stop();

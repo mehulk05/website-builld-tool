@@ -13669,7 +13669,7 @@ async function convertSiteToElementor(job, o = {}) {
   const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 1);
   // What holds the memory while the agents run, every 30s (lib/memory-snapshot.js): ECS killed
   // the tool twice on 2026-11-05 with two agents, which measured far below the 3 GB limit.
-  const stopMemLog = require("./lib/memory-snapshot").watch((m) => console.log(`[memory ${job.draftId}] ${m}`), 30000);
+  const stopMemLog = require("./lib/memory-snapshot").watch((m) => console.log(`[memory ${job.draftId}] ${m}`), 30000, { extra: () => { const u = process.memoryUsage(), mb = (x) => Math.round(x / 1048576); return `heap ${mb(u.heapUsed)}/${mb(u.heapTotal)}MB external ${mb(u.external)}MB arrayBuffers ${mb(u.arrayBuffers)}MB`; } });
   const results = await convertPages(pages, {
     limit,
     siteDir,
@@ -35308,7 +35308,20 @@ if (require.main === module) {
   server.listen(PORT, () => console.log(`G99 Website Build Tool → http://localhost:${PORT}`));
   // Always on, quiet until the container passes 40% of its memory limit: then one line a minute with
   // the top processes (lib/memory-snapshot.js). The 2026-11-05 OOM kills also happened with no ship running.
-  require("./lib/memory-snapshot").watchHigh((m) => console.log(`[memory high] ${m}`), { everyMs: 60000, thresholdPct: 40 });
+  // What this process holds and is doing, for the [memory] lines: 2026-11-06 03:39-03:44 UTC node server.js
+  // itself went 305MB -> 2.8GB with the Claude agent flat at 200MB and nothing in the log.
+  const INFLIGHT = new Map();
+  server.on("request", (req, res) => {
+    INFLIGHT.set(res, { what: req.method + " " + String(req.url || "").split("?")[0].slice(0, 70), t: Date.now() });
+    res.on("close", () => INFLIGHT.delete(res));
+  });
+  const memDetail = () => {
+    const m = process.memoryUsage(), mb = (x) => Math.round(x / 1048576);
+    const reqs = [...INFLIGHT.values()].sort((x, y) => x.t - y.t).slice(0, 8).map((r) => `${r.what} ${Math.round((Date.now() - r.t) / 1000)}s`);
+    const jobs = [...RUNNING_JOBS.entries()].map(([id, r]) => `${id} ${(r.job && r.job.type) || "?"} step ${(r.job && (r.job.steps || []).findIndex((st) => st.status === "running"))}`);
+    return `heap ${mb(m.heapUsed)}/${mb(m.heapTotal)}MB external ${mb(m.external)}MB arrayBuffers ${mb(m.arrayBuffers)}MB · ${INFLIGHT.size} request(s): ${reqs.join(", ") || "none"} · jobs: ${jobs.join(", ") || "none"}`;
+  };
+  require("./lib/memory-snapshot").watchHigh((m) => console.log(`[memory high] ${m}`), { everyMs: 60000, thresholdPct: 40, extra: memDetail });
   // Before anything else: a task that was owed an answer when this process last
   // stopped is owed it still, and the person waiting on it has no other way to
   // find out what happened to their request.
