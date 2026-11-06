@@ -49,6 +49,17 @@ const PAGES = [
     assert.ok(!r.text.includes("base64"), "no base64 left in the text");
   });
   await t("an image pasted by URL is kept to be fetched", () => assert.deepStrictEqual(r.imageUrls, [{ n: 2, url: "https://example.com/shot.png" }]));
+  await t("a screenshot TED stores by path is fetched from TED (Gig Harbor 95343: all 10 were dropped)", () => {
+    const g = parseTedHtml(`<p>replace first photo</p><p><img src="/api/public/comment-media/7b77d678-1113-4cfe-b32f-f31a00bc66bc"> </p>`
+      + `<p>remove this</p><img src="//cdn.example.com/x.png"><img src="relative.png">`);
+    assert.deepStrictEqual(g.imageUrls, [
+      { n: 1, url: "https://ted.growth99.com/api/public/comment-media/7b77d678-1113-4cfe-b32f-f31a00bc66bc" },
+      { n: 2, url: "https://cdn.example.com/x.png" },
+    ]);
+    assert.match(g.text, /replace first photo\n+\[Screenshot 1\]/);
+    const other = parseTedHtml(`<img src="/api/public/comment-media/abc">`, { base: "https://ted.example.test/" });
+    assert.strictEqual(other.imageUrls[0].url, "https://ted.example.test/api/public/comment-media/abc");
+  });
   await t("a link keeps its destination, not just its words", () => {
     assert.match(r.text, /this one \(http:\/\/www\.designsforhealth\.com\/u\/optimize\)/);
     assert.ok(r.links.includes("http://www.designsforhealth.com/u/optimize"));
@@ -122,6 +133,19 @@ const PAGES = [
     assert.strictEqual(cl.items[0].literal, "Supplement Store");
   });
   await t("notes survive", () => assert.deepStrictEqual(cl.notes, ["A Loom video was linked; it was not watched."]));
+  await t("a menu item keeps its name, the item it sits under and what to do (Gig Harbor 95343)", async () => {
+    const out = await U.understand({ text: "remove BBL Moxi from the injectables menu", images: [], pages: PAGES, inventory: "" },
+      async () => JSON.stringify({ items: [{ quote: "remove BBL Moxi from the injectables menu", title: "Remove BBL Moxi from Injectables menu", kind: "menu", action: "do", pages: ["header"],
+        menu: { op: "Remove", label: "BBL Moxi", under: "Injectables", menu: "", to: "" } }] }));
+    assert.deepStrictEqual(out.items[0].menu, { op: "remove", label: "BBL Moxi", under: "Injectables", menu: "", to: "" });
+  });
+  await t("the reader is told how to read old-then-new text and a highlighted screenshot", async () => {
+    let p = "";
+    await U.understand({ text: "x", images: [], pages: PAGES, inventory: "" }, async (parts) => { p = parts[0].text; return JSON.stringify({ items: [] }); });
+    assert.match(p, /the FIRST is the text on the site now/);
+    assert.match(p, /ALL of the marked text/);
+    assert.match(p, /"under": the menu item it sits under/);
+  });
 
   await t("the model gets the text AND every screenshot as an image", async () => {
     let seen = null;
