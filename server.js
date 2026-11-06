@@ -8028,6 +8028,12 @@ function tedItemFiles(root, it, pages) {
     if (/^(layout|section)$/.test(it.kind)) {
       const own = refs.filter((slug) => !dir.endsWith(`/${slug}`));
       out.push(`${dir}/elementor.json::layout${own.length ? "@" + own.join(",") : ""}`);
+    } else if (it.kind === "text" && it.replaces && !it.literal) {
+      // A removal ("remove Dr. Collins from About Us"): his name and bio were
+      // blanked through the words view, and his carousel slide - photo and
+      // all - stayed (test bank, prodteam, 6 Nov). The structure lets the
+      // whole element go.
+      out.push(`${dir}/elementor.json::layout`);
     }
   }
   // "Route every Book Now button to…", "all links to the old site": one command
@@ -8039,7 +8045,31 @@ function tedItemFiles(root, it, pages) {
     if ((it.pages || []).length >= 4 && GJ.existsVirtual(root, "resources/site.json::links")) return ["resources/site.json::links"];
     out.unshift("resources/site.json::links");
   }
-  return [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
+  const files = [...new Set(out)].filter((rel) => GJ.existsVirtual(root, rel));
+  return removalWhereFound(root, it, files);
+}
+// "Remove Dr. Collins from the site", read as every page (60): the plan was
+// made on one sample page that never had him, and nothing was removed (test
+// bank, prodteam, 6 Nov). A removal over many pages keeps only the pages and
+// blocks whose files hold the words; when none does, the list is unchanged
+// and the result says where they were not found.
+function removalWhereFound(root, it, files) {
+  if (!it.replaces || it.literal || !/^(text|section|layout)$/.test(it.kind) || (it.pages || []).length < 4) return files;
+  const norm = (s) => String(s || "").replace(/\\(["\\/])/g, "$1").replace(/<[^>]+>/g, " ").toLowerCase().replace(/\s+/g, " ");
+  const want = norm(it.replaces).trim();
+  if (want.length < 4) return files;
+  const dirOf = (rel) => path.posix.dirname(GJ.realPath(rel));
+  const holds = new Map();
+  const has = (dir) => {
+    if (!holds.has(dir)) {
+      let found = false;
+      try { for (const f of fs.readdirSync(path.join(root, dir))) if (/\.json$/.test(f) && norm(fs.readFileSync(path.join(root, dir, f), "utf8")).includes(want)) { found = true; break; } } catch (e) { /* no such folder */ }
+      holds.set(dir, found);
+    }
+    return holds.get(dir);
+  };
+  const kept = files.filter((rel) => has(dirOf(rel)));
+  return kept.length ? kept : files;
 }
 
 // Which of an item's files are shared blocks, and the rule for touching one:
@@ -8050,7 +8080,10 @@ function sharedNote(it) {
   return "\n\nSHARED BLOCKS these pages show (their text is NOT in the page's own file; changing one changes it on every page that uses it):\n"
     + list.map((t) => `- ${t.dir}/elementor.json — ${t.type === "popup" ? "popup" : "block"} "${t.title}", on ${t.pages} page${t.pages === 1 ? "" : "s"}`).join("\n")
     + "\nEdit a shared block when the text you need is in it and the request means it everywhere it appears (a phone number, \"the CTA at the bottom of the pages\", a provider's bio in their popup). "
-    + "If the request is about this page only and the block is on other pages too, leave it and say it is shared.";
+    + "If the request is about this page only and the block is on other pages too, leave it and say it is shared."
+    // A page's banner photo is its own (the featured image); a shared title
+    // strip holding only a logo is not it (test bank, 6 Nov).
+    + (it.kind === "image-swap" ? "\nFor a banner or hero photo, use the picture the page's own images view marks HERO/BANNER PHOTO; a shared block is the place only if it holds a real photo (not an SVG graphic or logo)." : "");
 }
 
 // Where words a removal took out still show on a live page: in the page's own
@@ -15160,6 +15193,14 @@ function fileOutline(content) {
   for (const m of content.matchAll(/<h([1-3])[^>]*>([\s\S]{0,160}?)<\/h\1>/gi)) push("h" + m[1] + ": " + m[2]);
   for (const m of content.matchAll(/\sid="([a-z][a-z0-9_-]{2,28})"/gi)) push("#" + m[1]);
   for (const m of content.matchAll(/<!--\s*([^>]{3,60}?)\s*-->/g)) push("note: " + m[1]);
+  // A pictures view: the planner sees only this outline, so say which picture is
+  // the page's banner and when a file holds no photo at all - it planned the
+  // shared title strip (one SVG logo) for "remove the banner photos" (test bank, 6 Nov).
+  if (/^<!-- G99 IMAGES VIEW/.test(content)) {
+    const pics = [...content.matchAll(/^ {2}\[([^\]]+)\] (.*)$/gm)];
+    for (const m of pics) if (/^HERO\/BANNER PHOTO/.test(m[2])) out.unshift(`hero/banner photo of this page: [${m[1]}]`);
+    if (pics.length && pics.every((m) => /\[SVG graphic or logo, not a photo\]/.test(m[2]))) out.unshift("no photos here, only SVG graphics/logos");
+  }
   return out.slice(0, 14);
 }
 
@@ -16372,6 +16413,28 @@ async function runEditJob(job) {
               instruction: `${f.instruction || ""}\n\nRemove it in this structure view: the element(s) that hold it — for an FAQ, its question row AND the element holding its answer. Leave everything else exactly as it is.` });
           }
           continue;
+        }
+        // A removal that blanks a whole text (a name, a bio) leaves its element
+        // behind: Dr. Collins's slide stayed on About Us with his photo and no
+        // name, and the check said done (test bank, prodteam, 6 Nov). The
+        // element goes instead, through the structure view, tried once; the
+        // blanked text is not written.
+        {
+          const rmItem = f.item && tedItems && tedItems.find((i) => i.n === f.item);
+          const lay = f.path.replace(/::doc$/, "::layout");
+          if (gitops && cur && content && rmItem && rmItem.replaces && !rmItem.literal && /::doc$/.test(f.path)
+            && srcExists(lay) && !pl.files.some((x) => x.path === lay && x.item === f.item)) {
+            const blocks = (s) => new Map([...String(s).matchAll(/<!--G99 (\S+) (\S+)-->([\s\S]*?)<!--\/G99 \1-->/g)].map((m) => [m[1], m[3]]));
+            const was = blocks(cur), now = blocks(content);
+            const blanked = [...was].filter(([id, t]) => t.replace(/<[^>]+>/g, "").trim() && now.has(id) && !now.get(id).replace(/<[^>]+>/g, "").trim());
+            if (blanked.length) {
+              const said = blanked.map(([, t]) => `"${t.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 60)}"`).join(", ");
+              console.warn(`edit job ${job.draftId}: ${f.path} blanked ${blanked.length} text(s) for a removal — removing their element(s) through ${lay} instead`);
+              pl.files.push({ op: "modify", path: lay, item: f.item, brief: f.brief,
+                instruction: `${f.instruction || ""}\n\nRemove the whole element(s) that hold ${said} — for a person on a team carousel, their slide (REMOVE <carousel id> ITEM <n> CONTAINING "<their name>"); for a card, the card's container — so no empty card, photo or gap stays. Leave everything else exactly as it is.` });
+              continue;
+            }
+          }
         }
         if (!content || (/\.php$/i.test(f.path) && !content.includes("<?php") && cur.includes("<?php"))) throw new Error("AI returned empty/invalid content for " + f.path);
         // Pint (PER preset) requires files to end with exactly one trailing newline; Gemini's
@@ -34843,6 +34906,7 @@ if (require.main === module) {
 module.exports = {
   sh,
   tedSubtaskIdFromPayload,
+  fileOutline,
   seoEnhance, audit, sharpenStitchImages, injectCanonicalNav, qcStitchImages, fixImages,
   JOBS, postStatus, jobStatusSnapshot, saveJobs, loadJobs, emitAudit, enqueuePerformPrJob,
   // Design-quality pass (DESIGN_QUALITY_PLAN.md) — exported for test-design.js.

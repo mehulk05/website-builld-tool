@@ -36,6 +36,32 @@ t("other removals keep their original action", () => {
   assert.strictEqual(U.normalize({ items: [item] }, pages).items[0].action, "person");
 });
 
+t("a removal that also asks for other photos stays the model's call", () => {
+  for (const q of [
+    "In all service pages, remove the top banner photos and use the ones from our Drive",
+    "Remove the banner photos on all service pages and replace them with the attached ones",
+    "Remove all service pages' hero images, new photos here: https://example.com/photos",
+  ]) assert.strictEqual(U.normalize({ items: [{ ...modelItem, quote: q }] }, pages).items[0].action, "person", q);
+});
+
+t("the images view marks the page's own featured-image banner and SVG logos", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ted-service-hero-"));
+  try {
+    const rel = "resources/astra-portfolios/botox-in-raleigh-nc/elementor.json";
+    fs.mkdirSync(path.join(root, path.dirname(rel)), { recursive: true });
+    const tag = '[elementor-tag id="1" name="post-featured-image" settings="%7B%7D"]';
+    fs.writeFileSync(path.join(root, rel), JSON.stringify({ elements: [
+      { id: "crumb", elType: "container", settings: { _title: "Breadcumb" }, elements: [{ id: "tpl", elType: "widget", widgetType: "template", settings: {} }] },
+      { id: "intro", elType: "container", settings: { __dynamic__: { background_image: tag } }, elements: [{ id: "h", elType: "widget", widgetType: "heading", settings: { title: "Smooth Lines" } }] },
+      { id: "cta", elType: "container", settings: { background_image: { url: "https://x.test/Logo-BG.svg", id: "media:logo-bg" } }, elements: [{ id: "h2", elType: "widget", widgetType: "heading", settings: { title: "Book" } }] },
+    ] }));
+    const view = require("./gitops-json").readVirtual(root, `${rel}::images`);
+    assert.match(view, /\[intro\] HERO\/BANNER PHOTO at the top of this page: .*featured image/);
+    assert.match(view, /\[cta\] .*Logo-BG\.svg.*\[SVG graphic or logo, not a photo\]/);
+    assert.doesNotMatch(view, /\[cta\] HERO/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 t("the planner receives each service page's images view, not the home page", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ted-service-hero-"));
   try {
@@ -48,6 +74,23 @@ t("the planner receives each service page's images view, not the home page", () 
     const files = S.tedItemFiles(root, it, pages);
     for (const p of pages.slice(1)) assert.ok(files.includes(`resources/astra-portfolios/${p.slug}/elementor.json::images`));
     assert.ok(!files.some((f) => f.includes("resources/pages/home")));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+t("a removal over many pages keeps only the pages that hold the words", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ted-service-hero-"));
+  try {
+    const many = ["home", "about-us", "kelly", "contact-us", "reviews"].map((slug) => ({ path: slug === "home" ? "/" : `/${slug}/`, slug }));
+    for (const p of many) {
+      const dir = path.join(root, "resources", "pages", p.slug);
+      fs.mkdirSync(dir, { recursive: true });
+      const words = p.slug === "about-us" ? "Dr. Roger Collins, MD" : "Kelly - Founder";
+      fs.writeFileSync(path.join(dir, "elementor.json"), JSON.stringify({ elements: [{ id: "a", elType: "widget", widgetType: "heading", settings: { title: words } }] }));
+    }
+    const it = { kind: "section", replaces: "Dr. Roger Collins", literal: "", pages: many.map((p) => p.path), quote: "Remove Dr. Roger Collins from the site" };
+    const files = S.tedItemFiles(root, it, many);
+    assert.ok(files.length && files.every((f) => f.startsWith("resources/pages/about-us/")), files.join(", "));
+    assert.ok(S.tedItemFiles(root, { ...it, replaces: "Nobody Here" }, many).some((f) => f.includes("/kelly/")), "nothing found: list unchanged");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -89,8 +89,16 @@ function outline(elements, maxDepth = 99) {
     const pad = "  ".repeat(depth);
     const hid = hiddenOn(el);
     const flag = hid.length ? `  [hidden on ${hid.join(", ")}]` : "";
-    if (el.elType === "widget") lines.push(`${pad}[${el.id}] ${widgetLabel(el)}${flag}`);
-    else {
+    if (el.elType === "widget") {
+      lines.push(`${pad}[${el.id}] ${widgetLabel(el)}${flag}`);
+      // A carousel's slides (an accordion's, a tab set's items) are its own
+      // children: unlisted, "remove Dr. Collins" saw "nested-carousel (12 items: )"
+      // and could not name his slide (test bank, prodteam, 6 Nov).
+      if (pairedKey(el)) (el.elements || []).forEach((c, i) => {
+        const name = firstText(c);
+        lines.push(`${pad}  [${c.id}] item ${i + 1}${name ? ` "${clip(name, 50)}"` : ""}`);
+      });
+    } else {
       const kids = (el.elements || []).length;
       const name = firstText(el);
       lines.push(`${pad}[${el.id}] ${depth === 0 ? "SECTION" : el.elType || "container"}${name ? ` "${clip(name, 50)}"` : ""} (${kids} inside)${flag}`);
@@ -113,7 +121,7 @@ function header(rel, refs) {
     "",
     "       MOVE <id> BEFORE <id>        MOVE <id> AFTER <id>        MOVE <id> INTO <id> FIRST|LAST",
     "       REMOVE <id> CONTAINING \"<words inside it>\" NOT \"<neighbouring heading>; <another>\"",
-    "       REMOVE <accordion/tabs id> ITEM <n> CONTAINING \"<its question>\"   (one FAQ/tab: its title AND content; n as in the ::doc keys, items.<n>)",
+    "       REMOVE <accordion/tabs/carousel id> ITEM <n> CONTAINING \"<its words>\"   (one FAQ/tab/slide: its title AND content)",
     "                                    (both checked: CONTAINING proves it is the right element, NOT that it",
     "                                    is not one level too high — e.g. a whole team instead of one card)",
     "       DUPLICATE <id>               (the copy goes right after it; or add BEFORE|AFTER <id> / INTO <id> FIRST|LAST)",

@@ -69,8 +69,9 @@ function collectImages(doc) {
     }
     return "";
   };
-  const visit = (el, section) => {
+  const visit = (el, section, top) => {
     if (!isObj(el)) return;
+    const n0 = out.length;
     const s = isObj(el.settings) ? el.settings : {};
     const sec = !section && el.elType !== "widget" ? heading(el) : section;
     const keys = Object.keys(s).filter((k) => IMAGE_KEY.test(k) && isImageObj(s[k]) && !/_size$/.test(k));
@@ -97,15 +98,27 @@ function collectImages(doc) {
         }
       });
     }
-    for (const c of el.elements || []) visit(c, sec);
+    for (const c of el.elements || []) visit(c, sec, top);
+    for (let i = n0; i < out.length; i++) if (out[i].top == null) out[i].top = top;
   };
-  for (const el of doc.elements || []) visit(el, "");
+  (doc.elements || []).forEach((el, i) => visit(el, "", i));
+  // The page's banner: a featured-image background in its first or second
+  // top-level block (a breadcrumb/title strip is often first). Named so a planner
+  // asked to "remove the banner photos" picks it, not a shared title strip whose
+  // only picture is a logo (test bank, 6 Nov).
+  const first = out[0];
+  if (first && first.kind === "dynamic" && first.top <= 1) first.hero = true;
   return out;
 }
 
+const isSvg = (ctl) => /\.svg$/i.test(fileName(ctl));
 function line(img, prefix = "") {
+  const what = img.kind === "dynamic"
+    ? `${img.hero ? "HERO/BANNER PHOTO at the top of this page: " : ""}${img.what}, showing this page's own featured image`
+    : img.what;
+  const svg = isSvg(img.ctl) ? " [SVG graphic or logo, not a photo]" : "";
   const alt = img.ctl && img.ctl.alt ? ` alt "${clip(String(img.ctl.alt), 40)}"` : "";
-  return `  [${prefix}${img.ref}] ${img.what}${img.near ? ` "${clip(img.near, 40)}"` : ""} → ${fileName(img.ctl)}${mediaRefOf(img.ctl) ? ` (media:${mediaRefOf(img.ctl)})` : ""}${alt}`;
+  return `  [${prefix}${img.ref}] ${what}${img.near ? ` "${clip(img.near, 40)}"` : ""} → ${fileName(img.ctl)}${mediaRefOf(img.ctl) ? ` (media:${mediaRefOf(img.ctl)})` : ""}${alt}${svg}`;
 }
 
 function incoming(root) {
