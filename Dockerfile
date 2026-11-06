@@ -78,7 +78,13 @@ RUN set -eux; \
     fi
 
 COPY package*.json ./
-RUN npm ci --omit=dev || npm install --omit=dev
+# npm ci only. The old "|| npm install" fallback hid a package-lock that did
+# not match package.json: npm install then took the newest Playwright the
+# caret allowed (1.65.0), whose browser build is not in this 1.64.1 image, and
+# every browser check on live failed with "Executable doesn't exist" (Nov 2026).
+# Playwright is pinned exactly in package.json and must equal the FROM tag
+# above - test-playwright-pin.js checks both.
+RUN npm ci --omit=dev
 
 COPY . .
 

@@ -139,5 +139,21 @@ t("no '[automated: Growth99 Studio]' left on the pre-release or QA 'did not run'
   assert.doesNotMatch(src, /did not (?:run|start)[^\n]*\[automated: Growth99 Studio\]/);
 });
 
+console.log("\n6. the server's browser cannot start (Nov 2026: Playwright 1.65 in the 1.64 image)");
+t("Playwright's launch error reads as no-browser, not 'something went wrong'", () => {
+  const live = "The browser could not start: browserType.launch: Executable doesn't exist at /ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux-arm64/chrome-headless-shell";
+  const r = N.fromError(live, { again: N.KINDS["onboarding-qa"].again });
+  assert.strictEqual(r.code, "no-browser");
+  assert.match(r.why, /browser on our server could not start/);
+  assert.match(r.fix, /move this task back to Not Started/);
+  assert.strictEqual(N.fromError("browserType.launch: Executable doesn't exist at /x").code, "no-browser");
+});
+t("QA checks the browser can start before it runs any check", () => {
+  const body = src.slice(src.indexOf("async function runOnboardingQaJob("), src.indexOf("\n}\n", src.indexOf("async function runOnboardingQaJob(")));
+  assert.ok(/function qaBrowserPreflight\(/.test(src), "qaBrowserPreflight defined");
+  const pre = body.indexOf("await qaBrowserPreflight()");
+  assert.ok(pre > 0 && pre < body.indexOf("createOnboardingQaSubtasks(") && pre < body.indexOf("R.go()"), "preflight before subtasks and checks");
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

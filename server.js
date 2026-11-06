@@ -28499,6 +28499,20 @@ async function createOnboardingQaSubtasks(job, parentTaskId, items) {
   return made;
 }
 
+// Can a browser start on this server at all? Launched once and closed; the checks
+// open their own. Throws "The browser could not start: ..." (lib/ted/run-notes.js no-browser).
+async function qaBrowserPreflight() {
+  let b = null;
+  try {
+    const { chromium } = require("playwright");
+    b = await chromium.launch({ args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  } catch (e) {
+    throw new Error("The browser could not start: " + String((e && e.message) || e).split("\n")[0]);
+  } finally {
+    if (b) await b.close().catch(() => {});
+  }
+}
+
 async function runOnboardingQaJob(job) {
   job.status = "running";
   job.startedAt = new Date().toISOString();
@@ -28555,6 +28569,10 @@ async function runOnboardingQaJob(job) {
       throw stop;
     }
     jobStep(job, 1, "done", `${site.liveUrl} deploys ${site.githubRepo} (${base})`);
+    // Every check opens the pages in a real browser. When that browser cannot start
+    // (Nov 2026: Playwright 1.65 installed in the 1.64 image, "Executable doesn't exist")
+    // each check came back "Needs attention" with nothing found. Stop here and say why.
+    await qaBrowserPreflight();
 
     // 3. Every published page, from the repository the site deploys.
     jobStep(job, 2, "running", "Cloning " + site.githubRepo);
