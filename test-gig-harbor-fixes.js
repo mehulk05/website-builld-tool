@@ -182,5 +182,85 @@ t("the prompt says the copied passage is not new text", () => {
   assert.ok(/is the passage AS IT IS on the site, never new text/.test(s));
 });
 
+console.log("6. rerun 6 Nov: the 3 that were reported done but were not");
+t("'remove the word \"mild\"' read as two sentence edits: the last 'mild' still goes", () => {
+  const root = repo();
+  // The editor's sentence edits left the intro's two "mild"s; the item has new text, so it is not a plain removal.
+  const it = removal({ quote: '7. On the EZ gel page remove the word "mild" when referencing swelling.', replaces: "Mild swelling may persist", literal: "Swelling may persist" });
+  RW.sweepItems([it], { read: (rel) => GJ.readVirtual(root, rel), write: (rel, c) => GJ.writeVirtual(root, rel, c) });
+  assert.ok(!/mild/i.test(readJ(root).elements[0].elements[0].settings.editor));
+});
+t("the word named in the request: quoted, curly-quoted or bare", () => {
+  assert.deepStrictEqual(RW.quotedWords('remove the word "mild" when referencing swelling'), ["mild"]);
+  assert.deepStrictEqual(RW.quotedWords("Remove the term “complimentary”"), ["complimentary"]);
+  assert.deepStrictEqual(RW.quotedWords("remove the word mild"), ["mild"]);
+  assert.deepStrictEqual(RW.quotedWords("remove the words from the banner"), []);
+});
+// The underarm page: "Soles of the Feet" is the only item of its accordion.
+function underarm() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gh-under-"));
+  const dir = path.join(root, "resources", "pages", "underarm");
+  fs.mkdirSync(dir, { recursive: true });
+  const acc = (id, title, kid, html) => ({ id, elType: "widget", widgetType: "nested-accordion", settings: { items: [{ _id: "r", item_title: title }] }, elements: [row(kid, html)] });
+  fs.writeFileSync(path.join(dir, "elementor.json"), JSON.stringify({ elements: [{ id: "sec", elType: "container", settings: {}, elements: [
+    txt("p1", "<p>Results can be applied to the underarms, palms, and soles of the feet.</p>"),
+    acc("ed1f64a", "Underarms", "u1", "<p>Most common area.</p>"),
+    acc("b77e485", "Soles of the Feet", "s1", "<p>Plantar hyperhidrosis responds well.</p>"),
+  ] }] }, null, 2));
+  return root;
+}
+const UDOC = "resources/pages/underarm/elementor.json::doc";
+t("the only item of its accordion: the whole accordion goes; the item stays with the editor (Palms + the paragraph)", () => {
+  const root = underarm();
+  const it = removal({ files: [UDOC], quote: "8. Remove palms and soles of the feet from the underarm botox page.", replaces: "palms and soles of the feet" });
+  const r = ACC.applyTedItems(root, [it], (rel) => GJ.readVirtual(root, rel));
+  const els = JSON.parse(fs.readFileSync(path.join(root, "resources/pages/underarm/elementor.json"), "utf8")).elements[0].elements;
+  assert.deepStrictEqual(els.map((e) => e.id), ["p1", "ed1f64a"]);
+  assert.strictEqual(r.swaps.length, 1);
+  assert.ok(!r.handled.has(1), "the rest of the request still goes to the editor");
+  assert.ok(!it.result);
+});
+t("'under eye filler' is still finished in code (one word over the title)", () => {
+  const root = repo();
+  const it = removal({ quote: "Remove under eye filler, we do not offer this service.", replaces: "under eye filler" });
+  const r = ACC.applyTedItems(root, [it], (rel) => GJ.readVirtual(root, rel));
+  assert.ok(r.handled.has(1));
+  assert.strictEqual(it.result.status, "done");
+});
+t("an FAQ the edit emptied (question and answer) is removed whole, not left as a blank row", () => {
+  const root = repo();
+  const rel = "resources/pages/fillers/elementor.json";
+  const head = fs.readFileSync(path.join(root, rel), "utf8");
+  const doc = JSON.parse(head);
+  const acc = doc.elements[0].elements[1];
+  acc.settings.items[2].item_title = "";
+  acc.elements[2].elements[0].settings.editor = "";
+  fs.writeFileSync(path.join(root, rel), JSON.stringify(doc, null, 2));
+  const out = ACC.removeBlankItems(root, rel, head);
+  assert.deepStrictEqual(out.map((x) => [x.title, x.whole]), [["Jawline", false]]);
+  const now = readJ(root).elements[0].elements[1];
+  assert.deepStrictEqual(now.settings.items.map((x) => x.item_title), ["Lips", "Cheeks and Midface", "Nasolabial Folds", "Under Eyes"]);
+  assert.deepStrictEqual(now.elements.map((e) => e.id), ["k0", "k1", "k3", "k4"]);
+});
+t("only the answer emptied: also removed whole; an item empty before the run is not touched", () => {
+  const root = repo();
+  const rel = "resources/pages/fillers/elementor.json";
+  const start = JSON.parse(fs.readFileSync(path.join(root, rel), "utf8"));
+  start.elements[0].elements[1].elements[0].elements[0].settings.editor = "";       // Lips: empty already
+  const head = JSON.stringify(start, null, 2);
+  const doc = JSON.parse(head);
+  doc.elements[0].elements[1].elements[3].elements[0].settings.editor = "<p> </p>"; // Nasolabial: emptied now
+  fs.writeFileSync(path.join(root, rel), JSON.stringify(doc, null, 2));
+  const out = ACC.removeBlankItems(root, rel, head);
+  assert.deepStrictEqual(out.map((x) => x.title), ["Nasolabial Folds"]);
+});
+t("nothing emptied: the file is not touched", () => {
+  const root = repo();
+  const rel = "resources/pages/fillers/elementor.json";
+  const head = fs.readFileSync(path.join(root, rel), "utf8");
+  assert.deepStrictEqual(ACC.removeBlankItems(root, rel, head), []);
+  assert.strictEqual(fs.readFileSync(path.join(root, rel), "utf8"), head);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
