@@ -7663,7 +7663,7 @@ async function startTedAnswerRun(parentId, answers, { by = "" } = {}) {
 async function tedAutomationRuns(limit = 60) {
   const pool = await tedAutomationPool(limit);
   return pool
-    .filter((j) => j.type === "edit" && j.payload && j.payload.tedSubtaskId)
+    .filter((j) => j.type === "edit" && j.payload && j.payload.tedSubtaskId && j.payload.tedManual)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
     .slice(0, limit)
     .map((j) => {
