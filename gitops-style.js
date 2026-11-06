@@ -194,6 +194,9 @@ function renderStyle(doc, file, menuItems, kitSettings) {
     `     - A value that "uses the site's global …" is overridden by setting the key itself. For an element on a site`,
     `       text style, set only the value you change (e.g. "typography_font_weight":"700"): the rest of that text style`,
     `       is copied onto the element, so its font and size stay the same and other elements on the style are untouched.`,
+    `     - A photo taller or shorter: the image widget's "height" ({"unit":"px","size":600}, or "vh"), with "object-fit":"cover"`,
+    `       so it is cropped, not stretched; add "height_mobile" for phones. A photo that is a container's background: the`,
+    `       container's "min_height". "object-position" only moves which part of the photo shows - it never changes the height.`,
     `     - "ONE style for every item": the widget's items share these settings. A change applies to all of them;`,
     `       no setting here makes one item look different from the others.`,
     `     - Never change a marker's id.`,
@@ -203,6 +206,11 @@ function renderStyle(doc, file, menuItems, kitSettings) {
     "",
   ].join("\n");
 }
+
+// The few Elementor settings whose names have a hyphen: the image widget's
+// object-fit and object-position (Gig Harbor TED 95343: "make that photo taller"
+// was refused as "object-position is not an Elementor setting name").
+const HYPHEN_KEY = /^object-(fit|position)(_tablet|_mobile)?$/;
 
 function sameJson(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
 
@@ -247,7 +255,7 @@ function applyStyle(doc, content, file, kitSettings) {
       const onGlobal = !!(s.__globals__ && s.__globals__[k]);
       const typoGlobal = v !== null ? typographyGlobalFor(k, s.__globals__) : null;
       if (v !== null && Object.hasOwn(s, k) && sameJson(s[k], v) && !onGlobal && !typoGlobal) continue;
-      if (!/^[a-z0-9_]+$/i.test(k)) throw new Error(`${file}: "${k}" on ${id} is not an Elementor setting name`);
+      if (!/^[a-z0-9_]+$/i.test(k) && !HYPHEN_KEY.test(k)) throw new Error(`${file}: "${k}" on ${id} is not an Elementor setting name`);
       if (isNotStyleKey(k)) throw new Error(`${file}: "${k}" on ${id} is not a style setting — words, links, pictures and custom CSS are changed elsewhere`);
       // One value of a site text style ("make this heading bold"): Elementor
       // applies the text style or the element's own values, never a mix. So the

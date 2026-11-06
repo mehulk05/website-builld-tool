@@ -139,10 +139,11 @@ const PAGES = [
         menu: { op: "Remove", label: "BBL Moxi", under: "Injectables", menu: "", to: "" } }] }));
     assert.deepStrictEqual(out.items[0].menu, { op: "remove", label: "BBL Moxi", under: "Injectables", menu: "", to: "" });
   });
-  await t("the reader is told how to read old-then-new text and a highlighted screenshot", async () => {
+  await t("the reader is told: screenshot then text = new text there; old-then-new only with no screenshot between; a highlighted screenshot", async () => {
     let p = "";
     await U.understand({ text: "x", images: [], pages: PAGES, inventory: "" }, async (parts) => { p = parts[0].text; return JSON.stringify({ items: [] }); });
-    assert.match(p, /the FIRST is the text on the site now/);
+    assert.match(p, /a SCREENSHOT followed by text means that text is the NEW text/);
+    assert.match(p, /NO screenshot between them are old/);
     assert.match(p, /ALL of the marked text/);
     assert.match(p, /"under": the menu item it sits under/);
   });
