@@ -31422,7 +31422,9 @@ const server = http.createServer(async (req, res) => {
         // A build that hangs must not pin every later ask behind it: after 20s the ask is answered
         // "busy" and the slot freed, so the next poll starts fresh.
         let timer;
-        const limit = new Promise((resolve) => { timer = setTimeout(() => resolve({ status: 503, body: { error: "the run list is taking too long right now - it will refresh on the next poll" } }), 20000); });
+        const limit = new Promise((resolve) => { timer = setTimeout(() => resolve({ status: 503, body: { error: "the run list is taking too long right now - it will refresh on the next poll" } }),
+          // ?per=all (Sites screens, export) lists up to 500 runs: 51s on 2026-11-06 before the slimmer rows.
+          u.searchParams.get("per") === "all" ? 90000 : 20000); });
         pending = Promise.race([buildJobsList(u), limit]).finally(() => { clearTimeout(timer); JOBS_LIST_INFLIGHT.delete(key); });
         JOBS_LIST_INFLIGHT.set(key, pending);
       }
