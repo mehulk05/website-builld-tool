@@ -16154,7 +16154,7 @@ async function runEditJob(job) {
           }).filter(Boolean);
           // To the image SOP (.webp, 150 KB, 2560 px), as the pre-release image
           // check measures it - not merely "web-ready" at ~1.5 MB.
-          job.photosStaged = await IMAGES.stageIncoming(tmp, photos, imageCodec(), encodeImageForSop);
+          job.photosStaged = await IMAGES.stageIncoming(tmp, photos, imageCodec(), encodeIncomingPhoto);
           for (const it of checklist.items) {
             const mine = (it.publish || []).map((n) => job.photosStaged.find((m) => m.n === n)).filter((m) => m && m.file);
             if (mine.length) it.photosPrepared = mine;
@@ -25538,13 +25538,13 @@ const IMG_FIX_QUALITY = [82, 75, 68, 60];
 // Largest side first, then the best quality under the limit: a sharp photo at
 // 2200 px beats a soft one at 2560. Returns the smallest try, flagged `over`,
 // when nothing fits.
-async function encodeImageForSop(buf) {
+async function encodeImageForSop(buf, { maxPx = IMG_FIX_MAX_PX } = {}) {
   const sharp = imageCodec();
   if (!sharp) return null;
   const meta = await sharp(buf).metadata().catch(() => null);
   if (!meta || !meta.width || !meta.height) return null;
   if ((meta.pages || 1) > 1) return { animated: true };
-  const cap = Math.min(Math.max(meta.width, meta.height), IMG_FIX_MAX_PX);
+  const cap = Math.min(Math.max(meta.width, meta.height), maxPx);
   const sides = [cap, ...IMG_FIX_SIDES.filter((s) => s < cap)];
   let best = null;
   for (const side of sides) {
@@ -25558,6 +25558,23 @@ async function encodeImageForSop(buf) {
     }
   }
   return best ? { ...best, over: true } : null;
+}
+// A photo a TED request publishes (user, 6 Nov 2026): .webp, the longest side
+// 2000 px at most, and never 1 MB or more - aiming at the SOP's 150 KB as before.
+// A photo that cannot get under 1 MB at 2000 px is made smaller until it does.
+const INCOMING_MAX_PX = 2000, INCOMING_MAX_BYTES = 1024 * 1024;
+async function encodeIncomingPhoto(buf) {
+  const r = await encodeImageForSop(buf, { maxPx: INCOMING_MAX_PX });
+  if (!r || !r.buf || r.buf.length < INCOMING_MAX_BYTES) return r;
+  const sharp = imageCodec();
+  for (const side of [1280, 1024, 800, 640]) {
+    for (const quality of [60, 50, 40]) {
+      const out = await sharp(buf).rotate().resize({ width: side, height: side, fit: "inside", withoutEnlargement: true })
+        .webp({ quality }).toBuffer({ resolveWithObject: true }).catch(() => null);
+      if (out && out.data.length < INCOMING_MAX_BYTES) return { buf: out.data, w: out.info.width, h: out.info.height, quality, over: out.data.length > IMG_LIMIT_KB * 1024 };
+    }
+  }
+  return null;
 }
 // Every JSON document in the export except the media sidecars: pages, posts,
 // products, templates, Custom Code, site settings. A ref can live in any of them.
