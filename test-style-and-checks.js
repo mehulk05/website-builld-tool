@@ -470,6 +470,23 @@ t("a margin change is said in sides and pixels, not 'margin set → set' (TED 94
   assert.match(html, /margin top 40px → top 70px: &quot;Our Gallery&quot;/);
   assert.ok(!/set → set/.test(html));
 });
+// Gig Harbor TED 95343 (6 Nov): "can we make the photo a little longer?" - taller
+// is checked as taller, not just as "something about it changed".
+const photo = (h) => ({ elements: [
+  { i: 0, tag: "div", id: "sec-b", ids: ["sec-b"], kind: "container", visible: true, fold: "", style: { display: "flex" }, box: { x: 0, y: 1000, w: 1200, h: Math.max(h, 400) } },
+  { i: 1, tag: "div", id: "img-b", ids: ["img-b", "sec-b"], kind: "widget", visible: true, fold: "", style: { color: "", background: "", fontSize: "16px", fontWeight: "400", fontFamily: "Jost", textAlign: "left", display: "block" }, box: { x: 0, y: 1000, w: 600, h } },
+] });
+const tallItem = { n: 5, kind: "style", title: "Make Before Your Appointment photo taller", instruction: "Make the photo next to Before Your Appointment taller", ids: { changed: ["img-b"] }, styled: [{ id: "img-b", key: "height", from: null, to: { unit: "px", size: 640 } }] };
+t("a photo made taller is done when it is taller", () => {
+  const r = V.verifyItem(tallItem, { views: { desktop: photo(480) } }, { views: { desktop: photo(640) } });
+  assert.strictEqual(r.status, "done", r.note);
+  assert.match(r.note, /480px to 640px/);
+});
+t("and not done when it got shorter instead", () => {
+  const r = V.verifyItem(tallItem, { views: { desktop: photo(480) } }, { views: { desktop: photo(400) } });
+  assert.strictEqual(r.status, "not_done");
+  assert.match(r.note, /not taller: 480px before, 400px now/);
+});
 t("a switch is said as on or off, never left blank (TED 94709)", () => {
   const html = R.outcomeComment({ items: [{ n: 1, title: "Stop the testimonials carousel from auto-scrolling", kind: "style", action: "do", pages: ["/"], result: { status: "done", how: "diff" },
     styled: [{ id: "c1", key: "autoplay", from: null, to: "" }, { id: "c1", key: "arrows", from: null, to: "yes" }] }] }, { jobId: "edit-10" });

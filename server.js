@@ -7076,7 +7076,7 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
     String(task.description || ""),
     ...(peopleComments || []).map((c) => `<p>Comment from ${plain(c.authorName || "someone")}:</p>${c.html || c.text || ""}`),
   ].join("");
-  const req = TED_INTAKE.parseTedHtml(html);
+  const req = TED_INTAKE.parseTedHtml(html, { base: TED_BASE });
   const media = [];
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   const keep = (n, mime, buf) => {
@@ -7593,6 +7593,8 @@ function tedUndoState(jobId, pool = [...JOBS.values()]) {
   return { status, error: u.error || null, jobId: u.draftId };
 }
 // What the run did, item by item - what the TED result comment would have said.
+// One item whose wording is in Git but not on the page (see the checklist pre-check).
+const TED_DRIFT_NOTE = "The wording is already in the site's files but the beta page does not show it - it may be hidden on the page, or the last deploy did not reach WordPress. Nothing was changed for this item; the rest of the request went ahead.";
 function tedRunResult(j) {
   const items = (j.tedChecklist && j.tedChecklist.items) || [];
   if (!items.length) return null;
@@ -16188,11 +16190,13 @@ async function runEditJob(job) {
                 it.result = { status: "already", note: ALREADY_NOTE(it) };
                 continue;
               }
+              // Git and the page disagree for THIS item: it is reported and left, and
+              // the other items go ahead. It used to stop the whole run - the Beauty Co
+              // pricing answer run (5 Nov) did 0 of 4 because one heading differed.
               if (gitLiveDrift(it, here, snap)) {
-                it.result = { status: "not_done", how: "preflight", note: "The requested wording is in Git, but the live page still has the old wording. The WordPress deployment needs investigation before another edit." };
-                const drift = new Error(it.result.note);
-                drift.code = "GIT_LIVE_DRIFT";
-                throw drift;
+                it.result = { status: "not_done", how: "preflight", note: TED_DRIFT_NOTE };
+                console.warn(`edit job ${job.draftId}: item ${it.n} - wording in Git, not on the page; left, the rest go ahead`);
+                continue;
               }
               // The files already read as asked and the live page does not show the
               // old words: done before, not "not on this site" (TED 93957, Beauty Co
@@ -16224,10 +16228,8 @@ async function runEditJob(job) {
             } else if (alreadyInPlace(it, here, snap) || looseAlready(it, mine, snap)) {
               it.result = { status: "already", note: ALREADY_NOTE(it) };
             } else {
-              it.result = { status: "not_done", how: "preflight", note: "The wording is in Git but is not on the live page. The WordPress deployment needs investigation before another edit." };
-              const drift = new Error(it.result.note);
-              drift.code = "GIT_LIVE_DRIFT";
-              throw drift;
+              it.result = { status: "not_done", how: "preflight", note: TED_DRIFT_NOTE };
+              console.warn(`edit job ${job.draftId}: item ${it.n} - wording in Git, not on the page; left, the rest go ahead`);
             }
           }
         }
@@ -16525,6 +16527,12 @@ async function runEditJob(job) {
         const one = { changes: [ch], constraints: [], unclear: [] };
         const itemPrompt = `${it.title}\n\nThe sender asked: ${it.quote}\n\nExactly what to do: ${it.instruction}${it.assumption ? `\n\nAssume: ${it.assumption}` : ""}${sharedNote(it)}${await screensNote(job, it)}`;
         const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one), checkFirst: true };
+        // A menu item removed, renamed or relinked by name needs no plan: the apply step
+        // finds it in menus.json::doc in code (lib/gitops/menu-ops.js).
+        if (gitops && it.menu && ["remove", "rename", "relink"].includes(it.menu.op) && srcExists("resources/menus.json::doc")) {
+          plan.files.push({ op: "modify", path: "resources/menus.json::doc", item: it.n, brief: itemBrief, instruction: it.instruction || it.title });
+          continue;
+        }
         try {
           const p = await editPlan(itemManifest, { ...itemBrief,
             evidence: evidenceText(locateTerms(itemSource, requestTerms(itemPrompt, one))),
@@ -16588,7 +16596,19 @@ async function runEditJob(job) {
           continue;
         }
         const cur = f.op === "modify" && srcExists(f.path) ? srcRead(f.path) : "";
-        let content = await editFileContent(f.op, f.path, f.instruction || pl.summary, cur, planContext, ai, f.brief || wr || brief);
+        // A menu item removed, renamed or relinked by name is found in code, not by a
+        // model rewriting every menu on the site: on Gig Harbor (TED 95343) it read the
+        // menu NAMED "Injectables" instead of the header item "Injectables" and changed
+        // nothing. Not found, or in two places with nothing saying which: reported, not guessed.
+        const menuIt = gitops && f.op === "modify" && f.path === "resources/menus.json::doc" && f.item && tedItems
+          ? tedItems.find((i) => i.n === f.item && i.menu && ["remove", "rename", "relink"].includes(i.menu.op)) : null;
+        let content;
+        if (menuIt) {
+          const r = require("./lib/gitops/menu-ops").editMenuView(cur, menuIt.menu);
+          if (r.error) { menuIt.checked = (menuIt.checked || []).concat(r.error); continue; }
+          content = r.content;
+          console.log(`edit job ${job.draftId}: menu ${menuIt.menu.op} by name - ${r.changed.map((c) => `"${c.title}" in ${c.menu}`).join(", ")}`);
+        } else content = await editFileContent(f.op, f.path, f.instruction || pl.summary, cur, planContext, ai, f.brief || wr || brief);
         // The editor checked the request against the file and found it does not
         // fit: nothing is written, and what it found goes back to the thread.
         const checked = f.item && tedItems ? String(content || "").match(CHECKED_RE) : null;
