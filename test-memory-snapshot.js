@@ -64,6 +64,13 @@ ok("v1 unlimited → null", M.cgroupLimitMb((f) => { if (f.endsWith("limit_in_by
   stopQuiet();
   ok("watchHigh stays quiet below the threshold", quiet.length === 0);
   ok("watchHigh is a no-op without a limit", typeof M.watchHigh(() => {}, { read: () => { throw new Error("x"); } }) === "function");
+  // Fargate: memory.max is "max"; the task limit comes from o.limitMb.
+  const fargate = (f) => (f === "/sys/fs/cgroup/memory.max" ? "max\n" : read(f));
+  const fl = [];
+  const stopF = M.watchHigh((l) => fl.push(l), { everyMs: 20, thresholdPct: 40, read: fargate, procDir: proc, limitMb: 4096 });
+  await new Promise((r) => setTimeout(r, 70));
+  stopF();
+  ok("watchHigh uses limitMb when memory.max is 'max'", fl.length >= 2 && /^75% of 4096MB/.test(fl[0]));
   done();
 })();
 

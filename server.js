@@ -13669,7 +13669,7 @@ async function convertSiteToElementor(job, o = {}) {
   const limit = Math.max(1, Number(process.env.ELEMENTOR_AGENT_CONCURRENCY) || 1);
   // What holds the memory while the agents run, every 30s (lib/memory-snapshot.js): ECS killed
   // the tool twice on 2026-11-05 with two agents, which measured far below the 3 GB limit.
-  const stopMemLog = require("./lib/memory-snapshot").watch((m) => console.log(`[memory ${job.draftId}] ${m}`), 30000, { extra: () => { const u = process.memoryUsage(), mb = (x) => Math.round(x / 1048576); return `heap ${mb(u.heapUsed)}/${mb(u.heapTotal)}MB external ${mb(u.external)}MB arrayBuffers ${mb(u.arrayBuffers)}MB`; } });
+  const stopMemLog = require("./lib/memory-snapshot").watch((m) => console.log(`[memory ${job.draftId}] ${m}`), 30000, { extra: () => (global.__memDetail ? global.__memDetail() : "") });
   const results = await convertPages(pages, {
     limit,
     siteDir,
@@ -35321,7 +35321,9 @@ if (require.main === module) {
     const jobs = [...RUNNING_JOBS.entries()].map(([id, r]) => `${id} ${(r.job && r.job.type) || "?"} step ${(r.job && (r.job.steps || []).findIndex((st) => st.status === "running"))}`);
     return `heap ${mb(m.heapUsed)}/${mb(m.heapTotal)}MB external ${mb(m.external)}MB arrayBuffers ${mb(m.arrayBuffers)}MB · ${INFLIGHT.size} request(s): ${reqs.join(", ") || "none"} · jobs: ${jobs.join(", ") || "none"}`;
   };
-  require("./lib/memory-snapshot").watchHigh((m) => console.log(`[memory high] ${m}`), { everyMs: 60000, thresholdPct: 40, extra: memDetail });
+  require("./lib/memory-snapshot").watchHigh((m) => console.log(`[memory high] ${m}`), { everyMs: 60000, thresholdPct: 40, extra: memDetail,
+    limitMb: Number(process.env.MEMORY_LIMIT_MB) || 3072 });   // the ECS task size; Fargate hides it from the container
+  global.__memDetail = memDetail;
   // Before anything else: a task that was owed an answer when this process last
   // stopped is owed it still, and the person waiting on it has no other way to
   // find out what happened to their request.
