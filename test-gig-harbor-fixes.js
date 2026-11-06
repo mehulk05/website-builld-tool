@@ -71,6 +71,18 @@ t("a title that is only the start of a word is not a match", () => {
   const it = removal({ quote: "remove Lipstick tips", replaces: "Lipstick tips" });
   assert.strictEqual(ACC.match(it, [{ rel: DOC, content: GJ.readVirtual(root, DOC) }]), null);
 });
+t("the sender's own words 'under eye filler' find the title 'Under Eyes' and remove it", () => {
+  const root = repo();
+  const it = removal({ quote: "3. Remove under eye filler, we do not offer this service.", replaces: "under eye filler" });
+  const r = ACC.applyTedItems(root, [it], (rel) => GJ.readVirtual(root, rel));
+  assert.strictEqual(r.swaps.length, 1);
+  assert.deepStrictEqual(readJ(root).elements[0].elements[1].settings.items.map((x) => x.item_title), ["Lips", "Cheeks and Midface", "Jawline", "Nasolabial Folds"]);
+});
+t("a one-word title is never matched loosely ('lip' in a sentence is not the Lips item)", () => {
+  const root = repo();
+  const it = removal({ quote: "Remove the lip flip mention", replaces: "lip flip" });
+  assert.strictEqual(ACC.match(it, [{ rel: DOC, content: GJ.readVirtual(root, DOC) }]), null);
+});
 t("not a removal (a text change) is left alone", () => {
   const root = repo();
   const it = removal({ quote: "Change Under Eyes to Tear Troughs", replaces: "Under Eyes", literal: "Tear Troughs" });
@@ -139,6 +151,35 @@ t("the rule is in the prompt; the old 'first is old, second is new' reading is g
   assert.ok(/a SCREENSHOT followed by text means that text is the NEW text/.test(s));
   assert.ok(/NO screenshot between them are old/.test(s));
   assert.ok(!/the FIRST is the text on the site now/.test(s));
+});
+
+console.log("5. 'remove the highlighted text' + the passage as it is");
+const PAGES = [{ path: "/sculptra/", slug: "sculptra" }, { path: "/fillers/", slug: "fillers" }];
+const SCULPTRA = "Traditional dermal fillers add immediate volume to a specific area, while Sculptra stimulates the body's collagen production over time. Results develop gradually but tend to look more natural and last considerably longer.";
+const one = (raw) => U.normalize({ items: [{ kind: "text", action: "do", pages: ["/sculptra/"], ...raw }] }, PAGES).items[0];
+t("read as old = new: asked which words, never 'already done'", () => {
+  const it = one({ quote: "Remove highlited text in the screenshot attached in the sculptra FAQ (saying it looks more natural than filler)", replaces: SCULPTRA, literal: SCULPTRA });
+  assert.strictEqual(it.action, "question");
+  assert.ok(/highlighted part/.test(it.question));
+});
+t("the marked words read right: done as a removal", () => {
+  const it = one({ quote: "Remove highlited text in the screenshot (saying it looks more natural than filler)", replaces: "but tend to look more natural and", literal: "" });
+  assert.strictEqual(it.action, "do");
+  assert.strictEqual(it.literal, "");
+});
+t("no highlight: 'remove this text' + the passage = remove that passage", () => {
+  const it = one({ quote: "Please remove this text: Keep your head upright", replaces: "Keep your head upright", literal: "Keep your head upright" });
+  assert.strictEqual(it.action, "do");
+  assert.deepStrictEqual([it.replaces, it.literal], ["Keep your head upright", ""]);
+});
+t("a real old -> new change with 'remove' in the sentence is not touched", () => {
+  const it = one({ quote: 'remove the word "mild" - EDIT TEXT', replaces: "Some mild swelling for a couple of days", literal: "Swelling for a couple of days is normal and expected" });
+  assert.strictEqual(it.action, "do");
+  assert.strictEqual(it.literal, "Swelling for a couple of days is normal and expected");
+});
+t("the prompt says the copied passage is not new text", () => {
+  const s = JSON.stringify(U.buildPrompt({ title: "t", text: "x", imageCount: 1, inventory: "/sculptra/" }));
+  assert.ok(/is the passage AS IT IS on the site, never new text/.test(s));
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
