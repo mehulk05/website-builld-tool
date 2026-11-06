@@ -30167,6 +30167,88 @@ function readBuildInfo(dir = DIR) {
 }
 const BUILD_INFO = readBuildInfo();
 
+// GET /api/jobs, built once per distinct query while one is in flight (see the route).
+const JOBS_LIST_INFLIGHT = new Map();
+async function buildJobsList(u) {
+      const per = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
+      const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
+      // ?per=all keeps the old unpaged behaviour for anything that needs the
+      // whole list (the export route, and a caller written before paging).
+      const all = u.searchParams.get("per") === "all";
+      // One client's runs, when the caller says which. The client screen used to
+      // ask for every run in the tool and sift them in the browser: 1.9MB and
+      // about three seconds before anything appeared, growing with every client.
+      // `client` is the beta site (the key job runs are stored under) and `name`
+      // the business, so runs that carried the name but went elsewhere still come
+      // back — the screen lists those separately rather than hiding them.
+      const clientKey = String(u.searchParams.get("client") || "").trim();
+      const clientName = String(u.searchParams.get("name") || "").trim();
+      // ?ted=<id>: a TED client's runs, whatever repository or beta site they used.
+      const tedClientId = Number(u.searchParams.get("ted")) > 0 ? Number(u.searchParams.get("ted")) : null;
+      // Category / status / search / revision channel, filtered in the database: the list is paged,
+      // so a filter in the browser could only find runs already loaded (see lib/run-filters.js).
+      const filters = RUN_FILTERS.parseRunFilters(u.searchParams, HISTORY.CATEGORY_OF);
+      const filtered = RUN_FILTERS.isFiltered(filters);
+      // ?part=own|elsewhere: the client screen pages its own runs and its "Filed elsewhere" runs apart.
+      const part = ["own", "elsewhere"].includes(u.searchParams.get("part")) && (clientKey || clientName || tedClientId) ? u.searchParams.get("part") : "";
+      const scope = { key: clientKey, businessName: clientName, tedClientId, part };
+      const wantFacets = u.searchParams.get("facets") === "1";
+      const [stored, total, facetRows] = await Promise.all([
+        HISTORY_DB.listJobRuns({ limit: all ? 500 : per, offset: all ? 0 : (page - 1) * per, slim: true,
+          clientKey, businessName: clientName, tedClientId, filters: filtered ? filters : null, part }),
+        filtered || part ? HISTORY_DB.countFilteredRuns(scope, filters) : HISTORY_DB.countJobRuns(clientKey, clientName, tedClientId),
+        wantFacets ? HISTORY_DB.jobRunFacets(scope, filters.q).catch(() => null) : null,
+      ]);
+      // The same scope has to be applied to jobs still in memory, or a filtered
+      // request would hand back every running job in the tool alongside the few
+      // stored ones it asked for.
+      const own = (j) => {
+        if (tedClientId) return TED_CLIENT.tedClientIdOf(j) === tedClientId;
+        const P = j.payload || {};
+        const host = (x) => String(x || "").replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
+        return Boolean(clientKey && host(j.liveUrl || P.betaSiteUrl) === host(clientKey));
+      };
+      const mine = (j) => {
+        if (part === "own") return own(j);
+        if (part === "elsewhere") return Boolean(clientName && j.businessName === clientName && !own(j));
+        if (!clientKey && !clientName && !tedClientId) return true;
+        if (tedClientId && TED_CLIENT.tedClientIdOf(j) === tedClientId) return true;
+        const P = j.payload || {};
+        const host = (x) => String(x || "").replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
+        if (clientKey && host(j.liveUrl || P.betaSiteUrl) === host(clientKey)) return true;
+        return Boolean(clientName && j.businessName === clientName);
+      };
+      const live = page === 1 || all
+        ? [...JOBS.values()].filter(mine).map((j) => HISTORY.slimJob(j, HISTORY_DB.LIST_OMIT, HISTORY_DB.PAYLOAD_OMIT))
+          .filter((j) => !filtered || RUN_FILTERS.matchesRun(j, filters))
+        : [];
+      const list = HISTORY.mergeJobRuns(stored, live);
+      // Reports are written to this container's disk and do not survive a
+      // redeploy, unlike the zip (rebuilt from Postgres). Say which still exist
+      // so a screen offers only the links that open.
+      for (const j of list) {
+        if (j && j.reportUrl) {
+          const f = path.join(GEN, "reports", String(j.reportUrl).split("/").pop().replace(/[^a-zA-Z0-9._-]/g, ""));
+          j.reportReady = fs.existsSync(f);
+        }
+      }
+      // "0 runs recorded" on a tool that has run sixty is the exact bug job_runs
+      // was built to fix, and a dropped connection reintroduces it. Checked only
+      // when memory is empty too — a live job is worth showing regardless.
+      if (!list.length && !(await HISTORY_DB.reachable())) {
+        return { status: 503, body: { error: "the run history database is not answering — this is a connection problem, not an empty history" } };
+      }
+      return { status: 200, body: {
+        running: JOB_RUNNING, queued: JOB_QUEUE.length, jobs: list,
+        page: all ? 1 : page, per: all ? total : per, total,
+        pages: all ? 1 : Math.max(1, Math.ceil(total / per)),
+        facets: facetRows ? RUN_FILTERS.summarizeFacets(facetRows, HISTORY.categoryOf) : undefined,
+        // Say what was left out, so a screen that needs one of these knows to
+        // fetch the record instead of quietly rendering a blank.
+        omitted: HISTORY_DB.LIST_OMIT,
+      } };
+}
+
 const server = http.createServer(async (req, res) => {
   // A localApi() hop from inside a job: re-dispatch this request inside that
   // job's JOB_CTX so its Claude calls log against the job that asked. Only once —
@@ -31325,83 +31407,16 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (p === "/api/jobs") {
-      const per = Math.max(1, Math.min(200, Number(u.searchParams.get("per")) || 25));
-      const page = Math.max(1, Number(u.searchParams.get("page")) || 1);
-      // ?per=all keeps the old unpaged behaviour for anything that needs the
-      // whole list (the export route, and a caller written before paging).
-      const all = u.searchParams.get("per") === "all";
-      // One client's runs, when the caller says which. The client screen used to
-      // ask for every run in the tool and sift them in the browser: 1.9MB and
-      // about three seconds before anything appeared, growing with every client.
-      // `client` is the beta site (the key job runs are stored under) and `name`
-      // the business, so runs that carried the name but went elsewhere still come
-      // back — the screen lists those separately rather than hiding them.
-      const clientKey = String(u.searchParams.get("client") || "").trim();
-      const clientName = String(u.searchParams.get("name") || "").trim();
-      // ?ted=<id>: a TED client's runs, whatever repository or beta site they used.
-      const tedClientId = Number(u.searchParams.get("ted")) > 0 ? Number(u.searchParams.get("ted")) : null;
-      // Category / status / search / revision channel, filtered in the database: the list is paged,
-      // so a filter in the browser could only find runs already loaded (see lib/run-filters.js).
-      const filters = RUN_FILTERS.parseRunFilters(u.searchParams, HISTORY.CATEGORY_OF);
-      const filtered = RUN_FILTERS.isFiltered(filters);
-      // ?part=own|elsewhere: the client screen pages its own runs and its "Filed elsewhere" runs apart.
-      const part = ["own", "elsewhere"].includes(u.searchParams.get("part")) && (clientKey || clientName || tedClientId) ? u.searchParams.get("part") : "";
-      const scope = { key: clientKey, businessName: clientName, tedClientId, part };
-      const wantFacets = u.searchParams.get("facets") === "1";
-      const [stored, total, facetRows] = await Promise.all([
-        HISTORY_DB.listJobRuns({ limit: all ? 500 : per, offset: all ? 0 : (page - 1) * per, slim: true,
-          clientKey, businessName: clientName, tedClientId, filters: filtered ? filters : null, part }),
-        filtered || part ? HISTORY_DB.countFilteredRuns(scope, filters) : HISTORY_DB.countJobRuns(clientKey, clientName, tedClientId),
-        wantFacets ? HISTORY_DB.jobRunFacets(scope, filters.q).catch(() => null) : null,
-      ]);
-      // The same scope has to be applied to jobs still in memory, or a filtered
-      // request would hand back every running job in the tool alongside the few
-      // stored ones it asked for.
-      const own = (j) => {
-        if (tedClientId) return TED_CLIENT.tedClientIdOf(j) === tedClientId;
-        const P = j.payload || {};
-        const host = (x) => String(x || "").replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
-        return Boolean(clientKey && host(j.liveUrl || P.betaSiteUrl) === host(clientKey));
-      };
-      const mine = (j) => {
-        if (part === "own") return own(j);
-        if (part === "elsewhere") return Boolean(clientName && j.businessName === clientName && !own(j));
-        if (!clientKey && !clientName && !tedClientId) return true;
-        if (tedClientId && TED_CLIENT.tedClientIdOf(j) === tedClientId) return true;
-        const P = j.payload || {};
-        const host = (x) => String(x || "").replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
-        if (clientKey && host(j.liveUrl || P.betaSiteUrl) === host(clientKey)) return true;
-        return Boolean(clientName && j.businessName === clientName);
-      };
-      const live = page === 1 || all
-        ? [...JOBS.values()].filter(mine).map((j) => HISTORY.slimJob(j, HISTORY_DB.LIST_OMIT, HISTORY_DB.PAYLOAD_OMIT))
-          .filter((j) => !filtered || RUN_FILTERS.matchesRun(j, filters))
-        : [];
-      const list = HISTORY.mergeJobRuns(stored, live);
-      // Reports are written to this container's disk and do not survive a
-      // redeploy, unlike the zip (rebuilt from Postgres). Say which still exist
-      // so a screen offers only the links that open.
-      for (const j of list) {
-        if (j && j.reportUrl) {
-          const f = path.join(GEN, "reports", String(j.reportUrl).split("/").pop().replace(/[^a-zA-Z0-9._-]/g, ""));
-          j.reportReady = fs.existsSync(f);
-        }
+      // One build per distinct query at a time: the Overview and Activity pages poll every 4s without
+      // waiting, so a slow build used to start again and again (2026-11-06: 43 at once, then OOM).
+      const key = u.search;
+      let pending = JOBS_LIST_INFLIGHT.get(key);
+      if (!pending) {
+        pending = buildJobsList(u).finally(() => JOBS_LIST_INFLIGHT.delete(key));
+        JOBS_LIST_INFLIGHT.set(key, pending);
       }
-      // "0 runs recorded" on a tool that has run sixty is the exact bug job_runs
-      // was built to fix, and a dropped connection reintroduces it. Checked only
-      // when memory is empty too — a live job is worth showing regardless.
-      if (!list.length && !(await HISTORY_DB.reachable())) {
-        return json(res, 503, { error: "the run history database is not answering — this is a connection problem, not an empty history" });
-      }
-      return json(res, 200, {
-        running: JOB_RUNNING, queued: JOB_QUEUE.length, jobs: list,
-        page: all ? 1 : page, per: all ? total : per, total,
-        pages: all ? 1 : Math.max(1, Math.ceil(total / per)),
-        facets: facetRows ? RUN_FILTERS.summarizeFacets(facetRows, HISTORY.categoryOf) : undefined,
-        // Say what was left out, so a screen that needs one of these knows to
-        // fetch the record instead of quietly rendering a blank.
-        omitted: HISTORY_DB.LIST_OMIT,
-      });
+      const out = await pending;
+      return json(res, out.status, out.body);
     }
     // Beta-site revisions only, by the channel they came in on. Its own route
     // rather than a flag on /api/jobs, so Activity's list is untouched by it.

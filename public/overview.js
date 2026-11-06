@@ -193,7 +193,16 @@ function renderRecent(jobs) {
   }).join("");
 }
 
+// One load at a time: setInterval kept asking every 4s while a slow load was still running, and the
+// stacked /api/jobs requests ran the tool out of memory (2026-11-06).
+let loading = false;
 async function load() {
+  if (loading) return;
+  loading = true;
+  try { await loadOnce(); } finally { loading = false; }
+}
+
+async function loadOnce() {
   // The figures come from a COUNT in the database; the rows are only the
   // handful this screen actually lists. Counting in the browser meant fetching
   // every job — 3mb and up to nine seconds — and it would have gone quietly
