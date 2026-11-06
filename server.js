@@ -16819,6 +16819,24 @@ async function runEditJob(job) {
       for (const s of swept) s.item.wrote = true;
       if (swept.length) { job.wordSweep = swept.map(({ n, rel, count }) => ({ n, rel, count })); await runGate(); }
     }
+    // No blank accordion or FAQ row: an item the editor emptied (its title or its text)
+    // is removed whole (lib/ted/accordion-item.js; Gig Harbor rerun, 6 Nov: Sculptra FAQ).
+    if (gitops && tedItems && !P.reviewPath) {
+      const reals = [...new Set(tedItems.flatMap((i) => i.files || []).map((r) => GJ.realPath(r)).filter((r) => /elementor\.json$/.test(r)))];
+      const blanks = [];
+      for (const rel of reals) {
+        const head = await run(["git", "show", `HEAD:${rel}`], tmp);
+        if (head.code === 0) blanks.push(...ACCORDION_ITEM.removeBlankItems(tmp, rel, head.stdout));
+      }
+      for (const b of blanks) {
+        console.log(`[edit ${job.draftId}] "${b.title}" was left empty - removed ${b.whole ? "its whole accordion" : "the whole item"} (${b.rel})`);
+        const note = `"${b.title}" was left empty by the edit, so the whole ${b.whole ? "accordion" : "item"} was removed - please check this is what was wanted.`;
+        const owns = (it) => (it.files || []).some((f) => GJ.realPath(f) === b.rel);
+        const it = tedItems.find((x) => owns(x) && /\b(remove|delete)\b/i.test(x.quote || "")) || tedItems.find(owns);
+        if (it) it.flag = it.flag ? `${it.flag} ${note}` : note;
+      }
+      if (blanks.length) { job.blankItemsRemoved = blanks; await runGate(); }
+    }
     // A new section the Content Agent planned arrives as an html block: make it native Elementor here,
     // in the page's design (lib/ted/content-agent/new-section.js). Any other job only loses the flag.
     if (gitops) {
