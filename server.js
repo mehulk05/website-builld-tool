@@ -16009,6 +16009,13 @@ async function runEditJob(job) {
               it.replaces = near;
               continue;
             }
+            // "Remove Dr. Collins from the site", split per place: where he never
+            // was there is nothing to remove, not a failure - when another item
+            // removes the same words elsewhere (test bank, prodteam, 6 Nov).
+            if (!it.literal && tedItems.some((o) => o !== it && o.replaces === it.replaces && o.action === "do" && !o.result)) {
+              it.result = { status: "already", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""}, so there was nothing to remove there.` };
+              continue;
+            }
             it.result = { status: "not_done", note: `"${it.replaces.slice(0, 80)}" is not on ${it.pages.slice(0, 3).join(", ")}${it.pages.length > 3 ? " and the other pages" : ""} in this site's files, so nothing was changed for it. The page may show a different site's content, or the wording may differ.` };
           }
         }
@@ -16335,6 +16342,18 @@ async function runEditJob(job) {
             cap = Math.max(cap, TED_ITEM_MAX_PAGES);
           }
           const files = wanted.slice(0, cap);
+          // A removal the planner gave no file for ("remove Dr. Collins" on About
+          // Us, test bank 6 Nov): each page whose words view holds the words is
+          // the place - its structure view for a section, else the words view.
+          if (!files.length && gitops && it.replaces && !it.literal) {
+            const norm = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ");
+            for (const rel of (it.files || []).filter((r) => /::doc$/.test(r) && !/^resources\/templates\//.test(r))) {
+              if (!norm(srcRead(rel)).includes(norm(it.replaces).trim())) continue;
+              const lay = rel.replace(/::doc$/, "::layout");
+              files.push({ op: "modify", path: /^(section|layout)$/.test(it.kind) && (it.files || []).includes(lay) ? lay : rel,
+                instruction: `${it.instruction}\n\nRemove the element(s) holding "${it.replaces.slice(0, 80)}" — for a person on a team carousel, their slide (REMOVE <carousel id> ITEM <n> CONTAINING "<their name>").` });
+            }
+          }
           if (!files.length) { it.result = { status: "not_done", note: "the tool could not work out which part of the page to change" }; continue; }
           if (wanted.length > files.length) it.capped = `done on the first ${files.length} of ${wanted.length} pages`;
           for (const f of files) plan.files.push({ ...f, item: it.n, brief: itemBrief });
