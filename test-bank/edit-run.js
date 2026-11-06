@@ -77,8 +77,7 @@ function check(e) {
   for (const s of e.rawMatch || []) if (!new RegExp(s, "i").test(raw)) return `${e.file}: markup does not match /${s.slice(0, 100)}/`;
   if (e.heroPhotoAbsent) {
     if (!fs.existsSync(full)) return `${e.file}: service page is missing`;
-    const page = JSON.parse(fs.readFileSync(full, "utf8"));
-    const layoutFile = full.replace(/\/resource\.json$/, "/elementor.json");
+    const layoutFile = path.join(path.dirname(full), "elementor.json");
     if (!fs.existsSync(layoutFile)) return `${e.file}: service layout is missing`;
     const layout = JSON.parse(fs.readFileSync(layoutFile, "utf8"));
     const intro = (layout.elements || []).find((el) => (el.settings || {})._title === "Intro Section");
@@ -87,7 +86,7 @@ function check(e) {
       const s = el.settings || {};
       return !!((s.background_image || {}).url || (s.image || {}).url || (s.__dynamic__ || {}).background_image) || hasImage(el.elements);
     });
-    if (page.featured_image || hasImage(intro.elements)) return `${e.file}: hero photo or featured image remains`;
+    if (hasImage([intro])) return `${e.file}: hero photo remains in Intro Section`;
   }
   if (e.carouselSlides != null) {
     const page = JSON.parse(fs.readFileSync(full, "utf8"));

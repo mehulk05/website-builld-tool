@@ -271,16 +271,6 @@ function applyImages(doc, text, root, file) {
       if (img.kind === "dynamic") {
         delete img.el.settings.__dynamic__[img.key];
         if (!Object.keys(img.el.settings.__dynamic__).length) delete img.el.settings.__dynamic__;
-        // The binding was to this page's featured image. Clear that source as
-        // well so another template cannot display the banner by accident.
-        const resource = path.join(root, path.dirname(file), "resource.json");
-        if (fs.existsSync(resource)) {
-          const page = JSON.parse(fs.readFileSync(resource, "utf8"));
-          if (page.featured_image) {
-            page.featured_image = "";
-            fs.writeFileSync(resource, JSON.stringify(page, null, 4) + "\n");
-          }
-        }
       } else if (img.kind === "control") img.el.settings[img.key] = { url: "", id: "" };
       else if (img.kind === "row") img.el.settings[img.list][img.row][img.key] = { url: "", id: "" };
       else img.el.settings[img.list][img.row] = { url: "", id: "" };

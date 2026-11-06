@@ -79,10 +79,11 @@ t("POSITION: a background moves its focus, an <img> gets a crop rule", () => {
   assert.match(j.document_settings.custom_css, /\.elementor-element-t1 img\{object-position:top center;\}/);
 });
 
-t("REMOVE clears a banner's dynamic featured image and its source without touching other pictures", () => {
+t("REMOVE clears a banner's dynamic binding while keeping its featured image and other pictures", () => {
   const root = site();
   const resource = "resources/pages/home/resource.json";
   fs.writeFileSync(path.join(root, resource), JSON.stringify({ title: "Home", featured_image: "media:hero" }, null, 4));
+  const featuredBefore = fs.readFileSync(path.join(root, resource), "utf8");
   const before = read(root);
   before.elements[0].settings.__dynamic__ = { background_image: '[elementor-tag id="x" name="post-featured-image" settings="%7B%7D"]' };
   delete before.elements[0].settings.background_image;
@@ -92,7 +93,8 @@ t("REMOVE clears a banner's dynamic featured image and its source without touchi
   run(root, "IMAGE hero1 REMOVE");
   const after = read(root);
   assert.ok(!after.elements[0].settings.__dynamic__);
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(root, resource), "utf8")).featured_image, "");
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(root, resource), "utf8")).featured_image, "media:hero");
+  assert.strictEqual(fs.readFileSync(path.join(root, resource), "utf8"), featuredBefore);
   assert.strictEqual(byId(after.elements, "i1").settings.image.id, "media:lobby");
   assert.strictEqual(byId(after.elements, "h1").settings.title, "Welcome");
 });
