@@ -44,6 +44,28 @@ const stop = M.watch((l) => lines.push(l), 60000, { read, procDir: proc });
 stop();
 ok("watch logs at start and at stop", lines.length === 2);
 
+ok("limit from memory.max", M.cgroupLimitMb((f) => { if (f === "/sys/fs/cgroup/memory.max") return String(3072 * 1048576) + "\n"; throw new Error("x"); }) === 3072);
+ok("memory.max 'max' → no limit", M.cgroupLimitMb((f) => { if (f === "/sys/fs/cgroup/memory.max") return "max\n"; throw new Error("x"); }) === null);
+ok("v1 unlimited → null", M.cgroupLimitMb((f) => { if (f.endsWith("limit_in_bytes")) return "9223372036854771712"; throw new Error("x"); }) === null);
+
+(async () => {
+  const withLimit = (f) => (f === "/sys/fs/cgroup/memory.max" ? String(4096 * 1048576) : read(f));
+  const high = [];
+  const stopHigh = M.watchHigh((l) => high.push(l), { everyMs: 20, thresholdPct: 40, read: withLimit, procDir: proc });
+  await new Promise((r) => setTimeout(r, 70));
+  stopHigh();
+  ok("watchHigh logs above the threshold (3072 of 4096 = 75%)", high.length >= 2 && /^75% of 4096MB · cgroup 3072MB/.test(high[0]));
+  const quiet = [];
+  const stopQuiet = M.watchHigh((l) => quiet.push(l), { everyMs: 20, thresholdPct: 80, read: withLimit, procDir: proc });
+  await new Promise((r) => setTimeout(r, 70));
+  stopQuiet();
+  ok("watchHigh stays quiet below the threshold", quiet.length === 0);
+  ok("watchHigh is a no-op without a limit", typeof M.watchHigh(() => {}, { read: () => { throw new Error("x"); } }) === "function");
+  done();
+})();
+
+function done() {
 fs.rmSync(proc, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
+}
