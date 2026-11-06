@@ -132,7 +132,11 @@ t("an unchanged legacy CSS-shaped key does not block an unrelated style edit", (
   assert.strictEqual(result.updated, 1);
   assert.strictEqual(widget(readHeader(dir), "c8078e9").settings["object-fit"], "cover");
   assert.strictEqual(widget(readHeader(dir), "deba7b8").settings.color_menu_item, "#111111");
-  assert.throws(() => G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "c8078e9", (s) => ({ ...s, "object-fit": "contain" }))), /not an Elementor setting name/);
+  // object-fit / object-position ARE Elementor image settings (Gig Harbor TED 95343): changed, not refused.
+  G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "c8078e9", (s) => ({ ...s, "object-fit": "contain" })));
+  assert.strictEqual(widget(readHeader(dir), "c8078e9").settings["object-fit"], "contain");
+  // A CSS name Elementor does not use is still refused.
+  assert.throws(() => G.writeVirtual(dir, SREL, setStyle(G.readVirtual(dir, SREL), "c8078e9", (s) => ({ ...s, "font-size": "20px" }))), /not an Elementor setting name/);
 });
 t("a setting left out of the object is kept, not deleted", () => {
   const dir = site();

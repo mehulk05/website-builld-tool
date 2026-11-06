@@ -13,6 +13,7 @@ const zlib = require("zlib");
 // GitOps JSON sites (resources/**.json) presented to the edit pipeline as text
 // files. See gitops-json.js for why the pipeline is adapted rather than forked.
 const GJ = require("./gitops-json");
+const ACCORDION_ITEM = require("./lib/ted/accordion-item");
 const GATE = require("./gitops-validate");
 const JMERGE = require("./gitops-merge");
 const SHARED = require("./gitops-templates");
@@ -16207,6 +16208,9 @@ async function runEditJob(job) {
             // A quote with a slip of a letter ("intial" for "initial"): the one
             // sentence on the page that is that close is the one meant, and the
             // reply says which words were used (lib/ted/near-text.js).
+            // A whole accordion item quoted title + text together (lib/ted/accordion-item.js):
+            // it is there, by its title, and is removed whole further down.
+            if (gitops && ACCORDION_ITEM.match(it, mine)) continue;
             const near = NEAR_TEXT.find(it.replaces, mine.map((f) => f.content));
             if (near) {
               const note = `The quoted words were not on the page exactly, so the closest match was changed: "${near.slice(0, 120)}".`;
@@ -16389,6 +16393,14 @@ async function runEditJob(job) {
       sf.swaps.forEach((s) => swaps.push(s));
       sf.handled.forEach((n) => headHandled.add(n));
       if (sf.swaps.length) ({ manifest, source } = scanTheme());
+    }
+    // "Remove Under Eyes" where it is one accordion or tab item: the whole item, its title
+    // and its text, removed in code (lib/ted/accordion-item.js, Gig Harbor TED 95343).
+    if (gitops && tedItems && !P.reviewPath) {
+      const acc = ACCORDION_ITEM.applyTedItems(tmp, tedItems, srcRead);
+      acc.swaps.forEach((x) => swaps.push(x));
+      acc.handled.forEach((n) => headHandled.add(n));
+      if (acc.swaps.length) ({ manifest, source } = scanTheme());
     }
     // "Add Kate Brown to the team, with this bio": a copy of a card the page
     // already has, with the sender's words, made here in code (lib/ted/add-item.js).
@@ -16791,11 +16803,22 @@ async function runEditJob(job) {
       }
       ({ manifest, source } = scanTheme());
     };
+    // Copies of each "remove these words" item before the editor works (see the sweep below).
+    const sweepBefore = gitops && tedItems && !P.reviewPath ? require("./lib/ted/remove-words").countItems(tedItems, srcRead) : null;
     if (plan.files.length) await applyPlan(plan);
     // An item the editor checked and changed nothing for is answered with what
     // it found; one it changed in part keeps the note for the outcome.
     if (tedItems) for (const it of tedItems) if (it.checked && !it.wrote && !it.result) it.result = { status: "checked", note: it.checked.join(" ") };
     await runGate();
+    // "Remove the word X" is every X on the item's pages, not only the copies the
+    // screenshots show (Gig Harbor TED 95343: one "mild" was left on the PRF page).
+    // Done in code after the editor, so nothing it missed stays (lib/ted/remove-words.js).
+    if (gitops && tedItems && !P.reviewPath) {
+      const swept = require("./lib/ted/remove-words").sweepItems(tedItems, {
+        read: srcRead, write: srcWrite, before: sweepBefore, log: (m) => console.log(`[edit ${job.draftId}] ${m}`) });
+      for (const s of swept) s.item.wrote = true;
+      if (swept.length) { job.wordSweep = swept.map(({ n, rel, count }) => ({ n, rel, count })); await runGate(); }
+    }
     // A new section the Content Agent planned arrives as an html block: make it native Elementor here,
     // in the page's design (lib/ted/content-agent/new-section.js). Any other job only loses the flag.
     if (gitops) {
