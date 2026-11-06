@@ -7,7 +7,7 @@ let pass = 0, fail = 0;
 const ok = (name, cond) => { if (cond) { pass++; } else { fail++; console.log("FAIL", name); } };
 
 const heavy = ["imageCheck", "prFindings", "linkCheck", "contentCheck", "themeCheck", "faviconCheck", "woo",
-  "pageRows", "ctaCheck", "pageSpeed", "clickableCheck", "urlCheck"];
+  "pageRows", "ctaCheck", "pageSpeed", "clickableCheck", "urlCheck", "responsiveCheck"];
 for (const f of heavy) ok(`LIST_OMIT has ${f}`, LIST_OMIT.includes(f));
 
 // A live perform-pr job is slimmed the same way as a stored one.
