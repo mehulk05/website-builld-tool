@@ -238,9 +238,16 @@ async function loadActive() {
 
 // The poll refreshes what is running and the counts; it re-reads the table only when the reader is
 // on page one and not mid-menu, so a page they loaded never jumps under them.
+// One poll at a time: a slow /api/jobs used to be asked again every 4s while the last ask was still
+// running, and the stacked requests ran the tool out of memory (2026-11-06).
+let ticking = false;
 async function tick() {
-  await loadActive();
-  if (loaded <= 1 && !openMenu && !loadingMore) loadList();
+  if (ticking) return;
+  ticking = true;
+  try {
+    await loadActive();
+    if (loaded <= 1 && !openMenu && !loadingMore) await loadList();
+  } finally { ticking = false; }
 }
 
 function setState(patch) {

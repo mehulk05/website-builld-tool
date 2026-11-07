@@ -133,6 +133,88 @@ test("repair job: nothing found anywhere → found:false, no files written", asy
   assert.ok(!fs.existsSync(path.join(dir, "resources/templates")));
 });
 
+// ---- Drip Docx, 2026-11-03: the repair wrote an OLD-style service page's header over the restyle's header. ----
+const txt = (id, text) => ({ id, elType: "widget", widgetType: "text-editor", settings: { editor: text }, elements: [] });
+const DESIGN = `<html><body><header><p>Vienna studio mobile concierge across Northern Virginia</p><a href="tel:7036771103">703-677-1103</a>
+<nav><a>Treatments</a><a>About</a><a>Contact</a></nav></header><main></main><footer><p>© 2026 Drip Docx</p></footer></body></html>`;
+const NEW_HEADER = () => el("Site header", { elements: [txt("t1", "Vienna studio mobile concierge across Northern Virginia"), txt("t2", "<a href=\"tel:7036771103\">703-677-1103</a>"),
+  { id: "nav2", elType: "widget", widgetType: "nav-menu", settings: { menu: "9001" }, elements: [] }] });
+const OLD_HEADER = () => el("Site header", { elements: [txt("o1", "2102B Gallows Road second floor Vienna VA 22182"), txt("o2", "571-539-7006")] });
+const FOOTER = () => el("Site footer", { elements: [txt("f1", "© 2026 Drip Docx · 571-539-7006")] });
+function withTemplates(dir, tpl) {
+  for (const [slug, els, extra] of tpl) {
+    fs.mkdirSync(path.join(dir, "resources", "templates", slug), { recursive: true });
+    fs.writeFileSync(path.join(dir, "resources", "templates", slug, "elementor.json"), JSON.stringify({ elements: els }));
+    fs.writeFileSync(path.join(dir, "resources", "templates", slug, "resource.json"), JSON.stringify({ slug, ...(extra || {}) }));
+  }
+  return dir;
+}
+const agentGives = (header) => async (parts) => {
+  const work = parts[0].text.match(/Working folder: (.+)/)[1].trim();
+  fs.writeFileSync(path.join(work, "out", "elementor.json"), JSON.stringify({ elements: [header, FOOTER()] }));
+  return "ok";
+};
+const readJson = (dir, rel) => JSON.parse(fs.readFileSync(path.join(dir, rel), "utf8"));
+
+test("the design's header wins: an old-style page header is never written over the template", async () => {
+  const dir = withTemplates(repo([["home", [el("Hero")], "elementor_header_footer"], ["laser-services", [OLD_HEADER(), el("Banner"), FOOTER()], "elementor_header_footer"]]),
+    [["g99-header", [OLD_HEADER()]], ["g99-footer", [FOOTER()]]]);
+  const r = await HR.repairChrome({ repoDir: dir, menu: [], designHtml: DESIGN, call: agentGives(NEW_HEADER()) });
+  assert.strictEqual(r.from, "the design's header (Elementor agent)", r.summary);
+  const h = JSON.stringify(readJson(dir, "resources/templates/g99-header/elementor.json"));
+  assert.ok(/concierge/.test(h) && !/Gallows/.test(h), "the template is the design's header");
+  assert.deepStrictEqual(readJson(dir, "resources/pages/laser-services/elementor.json").elements.map((e) => e.settings._title), ["Banner"], "the old header comes off the page");
+});
+
+test("the mockup's phone becomes the site's, in every shape (tel: link and display text)", async () => {
+  const dir = withTemplates(repo([["home", [el("Hero")], "elementor_header_footer"]]), [["g99-header", [OLD_HEADER()]], ["g99-footer", [FOOTER()]]]);
+  const r = await HR.repairChrome({ repoDir: dir, menu: [], designHtml: DESIGN, call: agentGives(NEW_HEADER()) });
+  const h = JSON.stringify(readJson(dir, "resources/templates/g99-header/elementor.json"));
+  assert.ok(!/703/.test(h), h);
+  assert.ok(/tel:5715397006/.test(h) && /571-539-7006/.test(h), h);
+  assert.ok(/7036771103 replaced by the site's 5715397006/.test(r.summary), r.summary);
+  assert.strictEqual(HR.usePhone("Call +1 (703) 677-1103", "5715397006").json, "Call +1 (571) 539-7006");
+});
+
+test("a page carrying the design's header as a saved section loses it; its closing Instagram strip stays", async () => {
+  const wrap = (title, id) => el(title, { elements: [{ id: "tw" + id, elType: "widget", widgetType: "template", settings: { template_id: String(id) }, elements: [] }] });
+  const dir = withTemplates(repo([["home", [el("Hero")], "elementor_header_footer"],
+    ["botox", [wrap("Section: vienna studio", 990910), el("Intro"), wrap("Section: on instagram", 990910)], "elementor_header_footer"]]),
+  [["g99-header", [OLD_HEADER()]], ["g99-footer", [FOOTER()]],
+    ["g99-section-a", [NEW_HEADER()], { title: "Section: vienna studio", wp_post_id: 990910 }],
+    ["g99-section-b", [el("Instagram", { elements: [txt("i1", "On Instagram inside the world of Drip Docx")] })], { title: "Section: on instagram", wp_post_id: 990910 }]]);
+  await HR.repairChrome({ repoDir: dir, menu: [], designHtml: DESIGN, call: agentGives(NEW_HEADER()) });
+  assert.deepStrictEqual(readJson(dir, "resources/pages/botox/elementor.json").elements.map((e) => e.settings._title), ["Intro", "Section: on instagram"]);
+});
+
+test("the agent cannot make the design's header → nothing written (no fallback to an old page's header)", async () => {
+  const dir = withTemplates(repo([["laser-services", [OLD_HEADER(), el("Banner"), FOOTER()], "elementor_header_footer"]]), [["g99-header", [NEW_HEADER()]], ["g99-footer", [FOOTER()]]]);
+  fs.unlinkSync(path.join(dir, "resources/templates/g99-header/elementor.json"));   // no design header in the repo either
+  const r = await HR.repairChrome({ repoDir: dir, menu: [], designHtml: DESIGN, call: async () => { throw new Error("usage limit"); } });
+  assert.strictEqual(r.found, false);
+  assert.strictEqual(readJson(dir, "resources/pages/laser-services/elementor.json").elements.length, 3);
+});
+
+test("the header template is already the design's → it is kept and pages drop their copies, no agent call", async () => {
+  const dir = withTemplates(repo([["about", [NEW_HEADER(), el("Story")], "elementor_header_footer"]]), [["g99-header", [NEW_HEADER()]], ["g99-footer", [FOOTER()]]]);
+  fs.writeFileSync(path.join(dir, "resources/pages/about/elementor.json"), page([Object.assign(NEW_HEADER(), { settings: { _title: "Header row" } }), el("Story")]));
+  let called = false;
+  const r = await HR.repairChrome({ repoDir: dir, menu: [], designHtml: DESIGN, call: async () => { called = true; return ""; } });
+  assert.strictEqual(called, false);
+  assert.strictEqual(r.from, "the site's header template (already the design's)");
+  assert.deepStrictEqual(readJson(dir, "resources/pages/about/elementor.json").elements.map((e) => e.settings._title), ["Story"]);
+});
+
+test("no menu given → the site's own menus.json stays as it was", async () => {
+  // Pages enough for applyChrome to build a menu of its own (the Drip Docx dry run: 6 top items became 3).
+  const dir = withTemplates(repo([["home", [el("Hero")], "elementor_header_footer"], ["about", [el("Story")], "elementor_header_footer"],
+    ["contact", [el("Form")], "elementor_header_footer"], ["services", [el("Grid")], "elementor_header_footer"]]), [["g99-header", [OLD_HEADER()]], ["g99-footer", [FOOTER()]]]);
+  const menus = JSON.stringify({ menus: [{ items: [{ title: "About" }, { title: "Services" }, { title: "Botox", parent_source_id: "x" }] }] });
+  fs.writeFileSync(path.join(dir, "resources/menus.json"), menus);
+  await HR.repairChrome({ repoDir: dir, menu: [], designHtml: DESIGN, call: agentGives(NEW_HEADER()) });
+  assert.strictEqual(fs.readFileSync(path.join(dir, "resources/menus.json"), "utf8"), menus);
+});
+
 (async () => {
   for (const [name, fn] of tests) {
     try { await fn(); passed++; console.log(`ok   ${name}`); }

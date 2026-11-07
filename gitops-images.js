@@ -48,6 +48,32 @@ function docFileFor(root, slug) {
   return null;
 }
 const mediaDir = (root) => path.join(root, "resources", "media");
+
+// ---- the name a published photo gets ---------------------------------------------
+// A photo a request publishes is named for where it goes and whose site it is -
+// "about-us-gig-harbor-aesthetics.webp" - not whatever word the editor picked
+// (user, 6 Nov 2026). The page is its folder's slug without the city a service
+// page carries ("botox-and-dysport-in-gig-harbor-wa" -> "botox-and-dysport"); the
+// site is site.json's blogname. A name already in the library gets -2, -3, ...
+const slugify = (s) => String(s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
+  .replace(/&[a-z#0-9]+;/g, " ").replace(/[™®©]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+function photoBaseName(root, file) {
+  const parts = String(file || "").split(/[\\/]/);
+  const at = parts.lastIndexOf("elementor.json");
+  let page = slugify(at > 0 ? parts[at - 1] : "") || "page";
+  page = page.replace(/-in-[a-z0-9-]+-[a-z]{2}$/, "") || page;
+  let site = "";
+  try { site = slugify(JSON.parse(fs.readFileSync(path.join(root, "resources", "site.json"), "utf8")).blogname); } catch (_) { /* no site name */ }
+  const both = site && !page.includes(site) ? `${page}-${site}` : page;
+  return both.slice(0, 70).replace(/-+$/, "");
+}
+function uniquePhotoName(root, base, taken) {
+  const used = (n) => taken.has(n) || fs.existsSync(path.join(mediaDir(root), `${n}.json`));
+  if (!used(base)) return base;
+  for (let i = 2; i < 1000; i++) if (!used(`${base}-${i}`)) return `${base}-${i}`;
+  return `${base}-${Date.now()}`;
+}
+
 function mediaRefOf(ctl) { const m = String((ctl && ctl.id) || "").match(/^media:(.+)$/); return m ? m[1] : null; }
 const fileName = (ctl) => (ctl && ctl.url ? path.basename(String(ctl.url).split("?")[0]) : mediaRefOf(ctl) || "(none)");
 
@@ -136,7 +162,7 @@ function header(file, refs, hasNew) {
     refs.length ? "       IMAGE <ref> USE <page>:<ref2>          show a picture from another page listed below" : null,
     "       IMAGE <ref> USE media:<name>           show a picture already in the site's media library, by its media: name",
     hasNew ? "       IMAGE <ref> USE new:<n> AS <name> ALT \"<what the photo shows>\"   publish attached photo <n> and show it" : null,
-    hasNew ? "                                              (<name>: lowercase-hyphen, e.g. dr-patel-headshot)" : null,
+    hasNew ? "                                              (<name>: any short lowercase-hyphen word - the tool names the file itself, from the page and the site)" : null,
     "       SWAP <ref> <ref2>                      exchange two pictures on this page",
     "       IMAGE <ref> POSITION top|center|bottom  which part of the picture stays in view (\"heads are cut off\" = top)",
     "       IMAGE <ref> ALT \"<words>\"               the picture's alt text (what a screen reader says), as the sender gave it",
@@ -267,7 +293,8 @@ function applyImages(doc, text, root, file) {
     if (c.op === "NEW") {
       const n = news.find((x) => x.n === c.n);
       if (!n) problems.push(`${c.line}: attachment ${c.n} is not a photo that may be placed — only the ATTACHED PHOTOS listed are`);
-      if (fs.existsSync(path.join(mediaDir(root), `${c.name}.json`)) || names.has(c.name)) problems.push(`${c.line}: media:${c.name} already exists — pick another name, or USE media:${c.name} if it is the same picture`);
+      // Named here, not by the editor: page + site, unique in the library.
+      c.name = uniquePhotoName(root, photoBaseName(root, file), names);
       names.add(c.name);
     }
   }
@@ -391,4 +418,4 @@ async function stageIncoming(root, photos, sharp, encode) {
   return manifest;
 }
 
-module.exports = { parseSelector, renderImages, applyImages, collectImages, parseCommands, webReady, stageIncoming, INCOMING };
+module.exports = { parseSelector, renderImages, applyImages, collectImages, parseCommands, webReady, stageIncoming, photoBaseName, INCOMING };

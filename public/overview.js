@@ -193,7 +193,17 @@ function renderRecent(jobs) {
   }).join("");
 }
 
+// One load at a time: setInterval kept asking every 4s while a slow load was still running, and the
+// stacked /api/jobs requests ran the tool out of memory (2026-11-06).
+let loading = false;
+let lastJobs = [];
 async function load() {
+  if (loading) return;
+  loading = true;
+  try { await loadOnce(); } finally { loading = false; }
+}
+
+async function loadOnce() {
   // The figures come from a COUNT in the database; the rows are only the
   // handful this screen actually lists. Counting in the browser meant fetching
   // every job — 3mb and up to nine seconds — and it would have gone quietly
@@ -201,12 +211,14 @@ async function load() {
   // 29 had failed, with nothing on screen to say the number was partial.
   const [sitesRes, jobsRes, sumRes, auditRes] = await Promise.all([
     getJSON("/api/sites").catch((e) => ({ sites: [], _err: e.message })),
-    getJSON("/api/jobs?per=25").catch(() => ({ jobs: [] })),
+    // A failed or "busy" (503) ask keeps the last list: an empty one read as "nothing running" and stopped the poll.
+    getJSON("/api/jobs?per=25").catch(() => ({ jobs: lastJobs, _stale: true })),
     getJSON("/api/jobs/summary").catch(() => null),
     getJSON("/api/site-audits").catch(() => ({ audits: {} })),
   ]);
   const sites = sitesRes.sites || [];
   const jobs = jobsRes.jobs || [];
+  if (!jobsRes._stale) lastJobs = jobs;
   const audits = auditRes.audits || {};
   const summary = sumRes;
 
@@ -219,7 +231,8 @@ async function load() {
   renderRecent(jobs);
 
   // Keep polling only while something is genuinely in flight.
-  const live = jobs.some((j) => isActiveJob(j));
+  // A failed ask says nothing about what is running, so the poll carries on until a real answer.
+  const live = jobsRes._stale || jobs.some((j) => isActiveJob(j));
   clearInterval(timer);
   if (live) timer = setInterval(load, 4000);
 }

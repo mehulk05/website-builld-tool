@@ -22,7 +22,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 function site() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "g99-images-"));
   const put = (rel, obj) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), typeof obj === "string" || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj, null, 4)); };
-  put("resources/site.json", {});
+  put("resources/site.json", { blogname: "Beauty Co" });
   for (const r of ["lobby", "model", "hero", "team", "logo-a", "logo-b", "botox-wdm"]) {
     put(`resources/media/${r}.json`, { ref: r, file: `${r}.webp`, alt: "", caption: "" });
     put(`resources/media/${r}.webp`, Buffer.from(`fake-${r}`));
@@ -106,29 +106,46 @@ t("REMOVE clears an ordinary image control while leaving its element", () => {
   assert.strictEqual(byId(read(root).elements, "i2").settings.image.id, "media:model");
 });
 
-t("publish an attached photo: two files, a clean ref, alt text, and the control points at it", async () => {
+t("publish an attached photo: two files, named page + site, alt text, and the control points at it", async () => {
   const root = site();
   await IMG.stageIncoming(root, [{ n: 3, path: path.join(root, "incoming/headshot.png"), mime: "image/png", what: "headshot of a man" }], null);
   const v = GJ.readVirtual(root, `${H}::images`);
   assert.match(v, /new:3 — headshot of a man/);
+  // The editor's word ("brian-headshot") is not the name: the page and the site are (user, 6 Nov).
   const r = run(root, 'IMAGE t1 USE new:3 AS brian-headshot ALT "Brian, Clinical Director"');
-  assert.deepStrictEqual(r.published, ["resources/media/brian-headshot.png", "resources/media/brian-headshot.json"]);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(root, "resources/media/brian-headshot.json"), "utf8")), { ref: "brian-headshot", file: "brian-headshot.png", alt: "Brian, Clinical Director", caption: "" });
-  assert.deepStrictEqual(byId(read(root).elements, "t1").settings.image, { url: "{{SITE_URL}}/wp-content/uploads/brian-headshot.png", id: "media:brian-headshot", alt: "Brian, Clinical Director" });
+  assert.deepStrictEqual(r.published, ["resources/media/home-beauty-co.png", "resources/media/home-beauty-co.json"]);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(root, "resources/media/home-beauty-co.json"), "utf8")), { ref: "home-beauty-co", file: "home-beauty-co.png", alt: "Brian, Clinical Director", caption: "" });
+  assert.deepStrictEqual(byId(read(root).elements, "t1").settings.image, { url: "{{SITE_URL}}/wp-content/uploads/home-beauty-co.png", id: "media:home-beauty-co", alt: "Brian, Clinical Director" });
   // The same photo again under another name is the same picture.
   assert.throws(() => run(root, 'IMAGE i1 USE new:3 AS brian-2 ALT "Brian"'), /already in the media library/);
 });
 
-t("refused: unknown picture, missing media, an attachment not offered, a taken name, no alt", async () => {
+t("refused: unknown picture, missing media, an attachment not offered, no alt", async () => {
   const root = site();
   await IMG.stageIncoming(root, [{ n: 3, path: path.join(root, "incoming/headshot.png"), mime: "image/png" }], null);
   const before = fs.readFileSync(path.join(root, H), "utf8");
-  for (const bad of ["IMAGE zz9 USE i1", "IMAGE i1 USE media:nope", 'IMAGE i1 USE new:5 AS x-photo ALT "x"', 'IMAGE i1 USE new:3 AS lobby ALT "x"',
+  for (const bad of ["IMAGE zz9 USE i1", "IMAGE i1 USE media:nope", 'IMAGE i1 USE new:5 AS x-photo ALT "x"',
     "IMAGE i1 USE new:3 AS brian-headshot", 'IMAGE i1 USE new:3 AS Brian_Photo ALT "x"', "IMAGE i1 USE https://drive.google.com/x", "SWAP i1 nope"]) {
     assert.throws(() => run(root, bad), /picture|command|media/, bad);
     assert.strictEqual(fs.readFileSync(path.join(root, H), "utf8"), before, bad);
   }
   assert.ok(!fs.existsSync(path.join(root, "resources/media/x-photo.png")));
+});
+
+t("the name: page + site, a service page without its city, -2 when taken", async () => {
+  const root = site();
+  assert.strictEqual(IMG.photoBaseName(root, "resources/pages/home/elementor.json"), "home-beauty-co");
+  assert.strictEqual(IMG.photoBaseName(root, "resources/astra-portfolios/botox-in-west-des-moines-ia/elementor.json"), "botox-beauty-co");
+  fs.writeFileSync(path.join(root, "resources/site.json"), JSON.stringify({ blogname: "Gig Harbor Aesthetics" }));
+  assert.strictEqual(IMG.photoBaseName(root, "resources/astra-portfolios/botox-and-dysport-in-gig-harbor-wa/elementor.json"), "botox-and-dysport-gig-harbor-aesthetics");
+  assert.strictEqual(IMG.photoBaseName(root, "resources/pages/about-us/elementor.json"), "about-us-gig-harbor-aesthetics");
+  // Two new photos on one page, and the first name already in the library.
+  fs.writeFileSync(path.join(root, "resources/site.json"), JSON.stringify({ blogname: "Beauty Co" }));
+  fs.writeFileSync(path.join(root, "resources/media/home-beauty-co.json"), JSON.stringify({ ref: "home-beauty-co", file: "home-beauty-co.webp" }));
+  fs.writeFileSync(path.join(root, "incoming/second.png"), Buffer.concat([PNG, Buffer.from([0])]));
+  await IMG.stageIncoming(root, [{ n: 1, path: path.join(root, "incoming/headshot.png"), mime: "image/png" }, { n: 2, path: path.join(root, "incoming/second.png"), mime: "image/png" }], null);
+  const r = run(root, 'IMAGE i1 USE new:1 AS one ALT "One"\nIMAGE i2 USE new:2 AS two ALT "Two"');
+  assert.deepStrictEqual(r.published.filter((p) => p.endsWith(".json")), ["resources/media/home-beauty-co-2.json", "resources/media/home-beauty-co-3.json"]);
 });
 
 t("a background gets its on-switch, and every result passes the commit gate", async () => {
@@ -159,10 +176,10 @@ function sopEncoder(sharp) {
   const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
   const pick = (re) => (src.match(re) || [])[0];
   const code = [pick(/const IMG_LIMIT_KB = [^\n]*/), pick(/const IMG_FIX_MAX_PX = [^\n]*/), pick(/const IMG_FIX_SIDES = [^\n]*/), pick(/const IMG_FIX_QUALITY = [^\n]*/),
-    pick(/async function encodeImageForSop\([\s\S]*?\n}\r?\n/)].join("\n");
-  return new Function("imageCodec", `${code}\nreturn encodeImageForSop;`)(() => sharp);
+    pick(/async function encodeImageForSop\([\s\S]*?\n}\r?\n/), pick(/const INCOMING_MAX_PX = [^\n]*/), pick(/async function encodeIncomingPhoto\([\s\S]*?\n}\r?\n/)].join("\n");
+  return new Function("imageCodec", `${code}\nreturn encodeIncomingPhoto;`)(() => sharp);
 }
-t("an attached photo goes up within the image SOP: .webp, 150 KB, 2560 px at most", async () => {
+t("an attached photo goes up .webp, under 1 MB (aiming at 150 KB), 2000 px at most", async () => {
   let sharp;
   try { sharp = require("sharp"); } catch (e) { return; }   // no encoder on this checkout
   const root = site();
@@ -176,7 +193,8 @@ t("an attached photo goes up within the image SOP: .webp, 150 KB, 2560 px at mos
   assert.strictEqual(m[0].optimised, true);
   assert.strictEqual(m[0].fromKb, fromKb);
   assert.ok(m[0].kb <= 150 || m[0].over, JSON.stringify(m[0]));
-  assert.ok(Math.max(m[0].width, m[0].height) <= 2560, JSON.stringify(m[0]));
+  assert.ok(Math.max(m[0].width, m[0].height) <= 2000, JSON.stringify(m[0]));
+  assert.ok(m[0].kb < 1024, JSON.stringify(m[0]));
   // And the TED reply says so on the item that used it.
   const R = require("./lib/ted/report");
   const html = R.outcomeComment({ items: [{ n: 1, action: "do", title: "Use the attached photo", pages: ["/about/"], imaged: [{ to: "lobby.webp" }], photosPrepared: m, result: { status: "done" } }] }, { jobId: "edit-1", businessName: "Glow" });
