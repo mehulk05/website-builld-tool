@@ -69,6 +69,13 @@ ok("the template's block CSS comes along", rc.html.includes(".hero{color:red}"))
 ok("the body is the template's", /data-g99-block="hero"[\s\S]*Botox in Vienna/.test(rc.html) && !rc.html.includes("restyled body"));
 ok("a chrome page without <main> is refused", !!ST.fill(TPL, page, { chrome: "<html><body><header></header></body></html>" }).why);
 
+// 7 Nov local run: a row of buttons in a wrapper kept the page's own classes and turned cream on cream.
+const btnRow = chrome('<main><section><h1>Dermal Fillers</h1><p>Soft volume.</p><div class="hero-ctas"><a class="btn btn-light" href="/contact/">Book dermal fillers</a> <a class="btn btn-outline-light" href="/services/">View all treatments</a></div></section></main>');
+const rb = ST.fill(TPL, btnRow);
+ok("a row of buttons becomes the template's buttons", (rb.html.match(/class="g99-btn"/g) || []).length === 2 && !rb.html.includes("btn-light"));
+ok("the button row keeps its words and links", textDifference(btnRow, rb.html) === "" && rb.html.includes('href="/services/"'));
+ok("a sentence with a link is still a paragraph", /<p>Call <a href="tel:1">us<\/a> today<\/p>/.test(ST.fill(TPL, chrome('<main><section><h2>Visit</h2><div>Call <a href="tel:1">us</a> today</div></section></main>')).html));
+
 // Which pages are services.
 const pages = [{ slug: "services", html: chrome('<main><a href="/botox/">Botox</a><a href="https://x.com/microneedling/">M</a><a href="/skin-services/">Skin</a><a href="/contact/">C</a></main>') },
   { slug: "botox", html: page }, { slug: "microneedling", html: other }, { slug: "skin-services", html: other }, { slug: "contact", html: other }];
