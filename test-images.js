@@ -89,7 +89,7 @@ t("REMOVE clears a banner's dynamic binding while keeping its featured image and
   delete before.elements[0].settings.background_image;
   fs.writeFileSync(path.join(root, H), JSON.stringify(before, null, 4));
   const view = GJ.readVirtual(root, `${H}::images`);
-  assert.match(view, /\[hero1\] background of container → \(post featured image\)/);
+  assert.match(view, /\[hero1\] HERO\/BANNER PHOTO [^\n]*background of container[^\n]*→ \(post featured image\)/);
   run(root, "IMAGE hero1 REMOVE");
   const after = read(root);
   assert.ok(!after.elements[0].settings.__dynamic__);
