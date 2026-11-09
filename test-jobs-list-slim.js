@@ -19,5 +19,19 @@ ok("slim live row keeps its id and type", slim.draftId === "perform-pr-1" && sli
 ok("slim live row drops every check result", heavy.every((f) => slim[f] === undefined));
 ok("slim live row is small", JSON.stringify(slim).length < 5000);
 
+// 2026-11-09: job-page-only fields made Activity's first load ~1.5MB. The list screens do not read them;
+// the Clients pool rows keep them as before.
+const pageOnly = ["tedChecklist", "log", "qa", "serviceTemplate", "verification", "restyle"];
+for (const f of pageOnly) ok(`LIST_OMIT has ${f}`, LIST_OMIT.includes(f));
+const DB_SRC = require("fs").readFileSync(require("path").join(__dirname, "lib/history/db.js"), "utf8");
+ok("pool rows still keep the job-page fields", /POOL_OMIT = LIST_OMIT\.filter\(\(f\) => f !== "steps" && !LIST_ONLY_OMIT\.includes\(f\)\)/.test(DB_SRC));
+const run = { draftId: "build-1", type: "build", status: "done", businessName: "Test", payload: { prompt: "p", workOrder: { summary: "s" } },
+  liveUrl: "https://x.test", steps: [{ status: "done" }, { status: "running" }] };
+for (const f of pageOnly) run[f] = { rows: [big] };
+const listed = HISTORY.slimJob(run, LIST_OMIT, []);
+ok("list row drops the job-page fields", pageOnly.every((f) => listed[f] === undefined));
+ok("list row keeps what the list screens read", listed.liveUrl === "https://x.test" && listed.payload.workOrder.summary === "s" && listed.progressPct === 50 && listed.category);
+ok("the live job is untouched", pageOnly.every((f) => run[f]));
+
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

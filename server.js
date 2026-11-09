@@ -3932,7 +3932,16 @@ function sendNoCache(res, code, type, body) {
   res.writeHead(code, { "Content-Type": type, "Cache-Control": "no-cache, no-store, must-revalidate" });
   res.end(body);
 }
-function json(res, code, obj) { send(res, code, "application/json", JSON.stringify(obj)); }
+// Large JSON goes gzipped when the browser accepts it: the run lists are hundreds of KB of repetitive text.
+// localApi() hops send no Accept-Encoding, so they still get plain JSON.
+function json(res, code, obj) {
+  const body = JSON.stringify(obj);
+  const accepts = /\bgzip\b/.test(String((res.req && res.req.headers["accept-encoding"]) || ""));
+  if (accepts && body.length > 8192) {
+    return send(res, code, "application/json", zlib.gzipSync(body), { "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
+  }
+  send(res, code, "application/json", body);
+}
 function readBody(req) { return new Promise(r => { let d = ""; req.on("data", c => d += c); req.on("end", () => r(d)); }); }
 const MIME = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
@@ -10538,6 +10547,46 @@ async function repoFromTed(key) {
   return parseRepoSlug(raw) || raw;
 }
 
+// Stop one job, wherever it is: queued, running, paused, or only in the history after a deploy.
+// /api/job-cancel and the TED rescan webhook share it. Returns {code, body}.
+async function cancelJob(id) {
+  const reply = (code, body) => ({ code, body });
+  const j = JOBS.get(id);
+  if (!j) {
+    // Not in this server's memory, but the history may still call it running: its server was
+    // replaced by a deploy mid-run. Nothing runs it now, so stopping it is recording that.
+    const done = await HISTORY_DB.cancelOrphanRun(id, 10).catch(() => null);
+    if (done) {
+      console.log(`job ${id}: stopped from the UI — no server had it in memory any more`);
+      postStatus(done);                                         // G99's onboarding must not stay on "running"
+      tellTedCutOff(done);                                      // and its TED task, how to start it again
+      const ted = done.payload && done.payload.ted;
+      if (ted && ted.callbackUrl) tedDesignCallback(ted, done, { status: "failed", message: "Stopped from the build tool." }).catch(() => {});
+      return reply(200, { ok: true, status: done.status });
+    }
+    const rec = await HISTORY_DB.readJobRun(id).catch(() => null);
+    if (rec && (rec.status === "running" || rec.status === "queued")) {
+      // Saved in the last ten minutes: alive on the other task while a deploy hands over.
+      return reply(409, { error: "This run is on the other server while a deploy finishes. Try Stop again in a minute." });
+    }
+    return reply(404, { error: rec ? `this run has already ${rec.status === "done" ? "finished" : "stopped"}` : "job not found" });
+  }
+  if (j.status === "queued") { const k = JOB_QUEUE.indexOf(id); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; }
+  else if (j.status === "running") {
+    j.cancelRequested = true;
+    // End its Claude call now; the run then stops instead of finishing the step first.
+    const killed = CLAUDE.killTagged(j.draftId);
+    if (killed) console.log(`[${j.draftId}] stop: ended ${killed} Claude process(es)`);
+  }
+  else if (j.status === "paused") {
+    // A paused build nobody will resume: close it, and clear the alert TED shows for it.
+    j.status = "cancelled"; j.finishedAt = new Date().toISOString();
+    tedReportBuildGate(j, "cancelled").catch((e) => console.warn(`TED: could not report the cancel of ${j.draftId}: ${e.message}`));
+  }
+  saveJobs();
+  return reply(200, { ok: true, status: j.status });
+}
+
 async function startCoverageScan({ liveUrl, betaUrl, repo, business }) {
   const key = HISTORY_DB.clientKey(betaUrl || liveUrl);
   if (!repo) repo = await repoFromTed(key);
@@ -10805,6 +10854,8 @@ function themeMigration() {
     readJobRun: async (id) => JOBS.get(id) || await HISTORY_DB.readJobRun(id),
     // Building what the beta is missing (phases): live pages to read, and the blog and product jobs.
     fetchText: (u) => designAgentFetchText(u),
+    // The beta site's published pages, so status() counts every page and not only the stored copies.
+    betaPageList: (betaUrl) => require("./lib/coverage/scan").betaPageList(betaUrl),
     startBlogJob: (p) => {
       const job = newBlogJob({ ...p, posts: (p.posts || []).map((x) => ({ ...x, slug: BLOG.slugOfPath(x.url) })) });
       JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
@@ -31731,40 +31782,8 @@ const server = http.createServer(async (req, res) => {
     // Cancel a job (queued → dropped; running → stops at the next step boundary).
     if (p === "/api/job-cancel" && req.method === "POST") {
       const { id } = JSON.parse(await readBody(req) || "{}");
-      const j = JOBS.get(id);
-      if (!j) {
-        // Not in this server's memory, but the history may still call it running: its server was
-        // replaced by a deploy mid-run. Nothing runs it now, so stopping it is recording that.
-        const done = await HISTORY_DB.cancelOrphanRun(id, 10).catch(() => null);
-        if (done) {
-          console.log(`job ${id}: stopped from the UI — no server had it in memory any more`);
-          postStatus(done);                                         // G99's onboarding must not stay on "running"
-          tellTedCutOff(done);                                      // and its TED task, how to start it again
-          const ted = done.payload && done.payload.ted;
-          if (ted && ted.callbackUrl) tedDesignCallback(ted, done, { status: "failed", message: "Stopped from the build tool." }).catch(() => {});
-          return json(res, 200, { ok: true, status: done.status });
-        }
-        const rec = await HISTORY_DB.readJobRun(id).catch(() => null);
-        if (rec && (rec.status === "running" || rec.status === "queued")) {
-          // Saved in the last ten minutes: alive on the other task while a deploy hands over.
-          return json(res, 409, { error: "This run is on the other server while a deploy finishes. Try Stop again in a minute." });
-        }
-        return json(res, 404, { error: rec ? `this run has already ${rec.status === "done" ? "finished" : "stopped"}` : "job not found" });
-      }
-      if (j.status === "queued") { const k = JOB_QUEUE.indexOf(id); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; }
-      else if (j.status === "running") {
-        j.cancelRequested = true;
-        // End its Claude call now; the run then stops instead of finishing the step first.
-        const killed = CLAUDE.killTagged(j.draftId);
-        if (killed) console.log(`[${j.draftId}] stop: ended ${killed} Claude process(es)`);
-      }
-      else if (j.status === "paused") {
-        // A paused build nobody will resume: close it, and clear the alert TED shows for it.
-        j.status = "cancelled"; j.finishedAt = new Date().toISOString();
-        tedReportBuildGate(j, "cancelled").catch((e) => console.warn(`TED: could not report the cancel of ${j.draftId}: ${e.message}`));
-      }
-      saveJobs();
-      return json(res, 200, { ok: true, status: j.status });
+      const r = await cancelJob(id);
+      return json(res, r.code, r.body);
     }
     // Retry a finished job — re-enqueue the same payload as a fresh job.
     if (p === "/api/job-retry" && req.method === "POST") {
@@ -32033,6 +32052,30 @@ const server = http.createServer(async (req, res) => {
       if (!started.id) return json(res, 503, { error: "could not record the scan — the history database did not answer" });
       return json(res, 202, { ok: true, scanId: started.id, client: started.key });
     }
+    // TED step 10 "mark done": stop the client's restyles and rescan its page coverage (lib/coverage/rescan.js).
+    // Under /api/webhook/, so no admin key: the shared secret is the only gate. GET /<scanId> is TED's poll.
+    if (p === "/api/webhook/ted-coverage-rescan" || p.startsWith("/api/webhook/ted-coverage-rescan/")) {
+      const RESCAN = require("./lib/coverage/rescan");
+      const denied = RESCAN.checkSecret(req.headers, webhookSecret("TED_RESCAN_WEBHOOK_SECRET"));
+      if (denied) return json(res, denied.code, denied.body);
+      if (!HISTORY_DB.enabled()) return json(res, 503, { error: "scans are stored in the history database, which is off: " + HISTORY_DB.whyDisabled() });
+      const scanId = p.slice("/api/webhook/ted-coverage-rescan/".length);
+      if (scanId && req.method === "GET") {
+        const r = await RESCAN.scanStatus(decodeURIComponent(scanId), { readScan: HISTORY_DB.readScan });
+        return json(res, r.code, r.body);
+      }
+      if (!scanId && req.method === "POST") {
+        let body;
+        try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+        const r = await RESCAN.rescan(body, {
+          getClientInfo: tedGetClientInfo, betaUrlOfTed: HISTORY_DB.betaUrlOfTed, clientKey: HISTORY_DB.clientKey,
+          tedClientIdOf: TED_CLIENT.tedClientIdOf, listJobs: () => [...JOBS.values()], cancelJob, startScan: startCoverageScan,
+        });
+        if (r.body.cancelledJobs && r.body.cancelledJobs.length) console.log(`ted rescan (TED client ${body.tedClientId}): stopped ${r.body.cancelledJobs.join(", ")}`);
+        return json(res, r.code, r.body);
+      }
+      return json(res, 405, { error: "POST /api/webhook/ted-coverage-rescan or GET /api/webhook/ted-coverage-rescan/<scanId>" });
+    }
     // Restyle every page from a designer's upload (the artifact screen's option).
     if (p === "/api/restyle" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
@@ -32122,7 +32165,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 202, { ok: true, migration: m });
       } catch (e) {
         await report("failed", e.message);
-        return json(res, 409, { error: e.message });
+        return json(res, e.status || 409, { error: e.message });
       }
     }
     // The Claude subscription's usage: the last reading, or a fresh one (?fresh=1, at most once a minute).
@@ -32145,9 +32188,11 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client is required" });
       try {
         const r = await themeMigration().start({ clientKey: key, by: req.headers["x-user-email"] || "build tool", source: "build-tool",
-          tedClientId: await tedClientOfKey(key), phase: String(body.phase || "theme"), business: String(body.business || "") });
+          tedClientId: await tedClientOfKey(key), phase: String(body.phase || "theme"), business: String(body.business || ""),
+          // slugs: only these pages (old ones, or new-design ones to redo); none = every old page.
+          slugs: Array.isArray(body.slugs) && body.slugs.length ? body.slugs.map(String) : null });
         return json(res, r.existing ? 200 : 202, r);
-      } catch (e) { return json(res, 409, { error: e.message }); }
+      } catch (e) { return json(res, e.status || 409, { error: e.message }); }
     }
     {
       const mm = p.match(/^\/api\/theme\/migration\/(\d+)\/(pause|resume|cancel|retry)$/);
@@ -34715,6 +34760,8 @@ const server = http.createServer(async (req, res) => {
               if (th) t.theme = th[1];
               t.liveThemes = THEME_ALIGN.themesInHtml(html);
             } catch (e) { t.notes.push("live probe failed: " + String(e.message).slice(0, 60)); }
+            // site.json naming a default theme: is Hello installed to take its place (theme-align.js)?
+            if (THEME_ALIGN.isDefaultTheme(t.repoTheme)) t.helloInstalled = await THEME_ALIGN.hasTheme(new URL(liveUrl).origin, "hello-elementor");
           }
           // A brand-new site's home page loads none of Pro's assets, so the HTML check above says "free" while
           // Pro is installed (Aesthetics Montecito, PR #1, 11 Oct 2026: core pages shipped a Pro Nav Menu
@@ -34991,8 +35038,12 @@ const server = http.createServer(async (req, res) => {
           // it in this same PR. With several themes on the page (child + parent) or no live
           // answer, nothing is guessed. Pages-only pushes too: the check runs on every deploy.
           try {
-            const theme = THEME_ALIGN.alignedTheme(target.repoTheme, target.liveThemes);
+            // An Elementor site still naming a default theme gets Hello when it is installed: every deploy
+            // applies site.json's theme, so leaving it switched the site back from Hello (Magnolia, 9 Nov).
+            const theme = THEME_ALIGN.alignedTheme(target.repoTheme, target.liveThemes)
+              || THEME_ALIGN.elementorTheme(target.repoTheme, target);
             if (theme) {
+              target.theme = theme;
               const sj = path.join(tmpG, "resources", "site.json");
               const site = JSON.parse(fs.readFileSync(sj, "utf8"));
               console.log(`[gitops] ${repo}: site.json asked for theme "${site.active_theme}" but the site runs "${theme}" — setting active_theme to "${theme}"`);
