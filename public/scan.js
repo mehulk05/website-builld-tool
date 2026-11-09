@@ -365,6 +365,30 @@ const RSEL = new Set();
 function redesignButton() {
   return RSEL.size ? `<button class="btn2 sm dark" data-tm="redesign" id="rdbtn">Redesign ticked (${RSEL.size})</button>` : "";
 }
+// Every beta page (status.pages) and its design, so any page can be ticked — also the ones the scan has no row for.
+let DFILTER = "all";
+function designList() {
+  if (!THEME || !THEME.design || activeMigration() || !(THEME.pages || []).length) return "";
+  const all = THEME.pages.slice().sort((a, b) => (a.design === b.design ? 0 : a.design === "old" ? -1 : 1) || a.path.localeCompare(b.path));
+  const nOld = all.filter((p) => p.design === "old").length;
+  const shown = all.filter((p) => DFILTER === "all" || p.design === DFILTER);
+  const origin = THEME.betaUrl ? new URL(THEME.betaUrl).origin : "";
+  const tabs = [["all", "All", all.length], ["old", "Old design", nOld], ["new", "New design", all.length - nOld]];
+  return `<section class="card grp dl" data-g="__design">
+    <header data-toggle="__design">${I.chev.replace("<svg", '<svg class="chev"')}<h2>Design of every beta page</h2><span class="cnt">${all.length}</span></header>
+    <div class="body">
+      <div class="dl-bar"><div class="seg2" role="group" aria-label="Show">${tabs.map(([k, l, n]) => `<button data-df="${k}" class="${DFILTER === k ? "on" : ""}">${l}<span class="c">${n}</span></button>`).join("")}</div>
+        <span class="grow"></span>
+        <button class="btn2 sm" data-dsel="old">Select all old</button><button class="btn2 sm" data-dsel="clear">Clear</button>
+        <span class="rdslot">${redesignButton()}</span></div>
+      ${shown.map((p) => `<div class="row ${RSEL.has(p.slug) ? "sel" : ""}">
+        <input type="checkbox" data-rslug="${esc(p.slug)}" ${RSEL.has(p.slug) ? "checked" : ""} aria-label="Redesign ${esc(p.title || p.slug)}">
+        <span class="t"><b title="${esc(p.title)}">${esc(p.title || p.slug)}</b>${link(origin, p.path)}</span>
+        <span class="to">${p.source === "beta" ? "Only on the beta site — read from it first" : "Copy in the build tool"}</span>
+        ${designBadge(p)}
+      </div>`).join("") || '<p class="empty">No page in this filter.</p>'}
+    </div></section>`;
+}
 function themeBanner() {
   if (!THEME || !THEME.design || activeMigration()) return "";
   const nNew = THEME.inTheme.length, nOld = THEME.oldTheme.length;
@@ -374,7 +398,7 @@ function themeBanner() {
   const warn = THEME.mismatch
     ? `<br><small>The beta site has ${THEME.betaCount} pages; the build tool has a copy of only ${THEME.historyCount}. The other ${(THEME.pages || []).filter((p) => p.source === "beta").length} are read from the beta site when they are migrated.</small>`
     : THEME.betaError ? `<br><small>Could not read the beta site's page list (${esc(THEME.betaError)}) — counting only the pages the build tool has a copy of.</small>` : "";
-  const rd = `<span id="rdslot">${redesignButton()}</span>`;
+  const rd = `<span class="rdslot">${redesignButton()}</span>`;
   if (!nOld) return `<div class="banner bn-green tm"><span class="grow"><b>Every page is in the new theme</b> · ${nNew} page${nNew === 1 ? "" : "s"}${warn}</span>${rd}</div>`;
   if (!nNew) return "";
   const bad = m && m.status === "done" ? m.pages.filter((p) => ["kept_old", "failed"].includes(p.status)) : [];
@@ -440,6 +464,14 @@ async function themeAction(act, btn) {
   await load();
 }
 document.addEventListener("click", (e) => {
+  const df = e.target.closest("[data-df]");
+  if (df) { DFILTER = df.dataset.df; render(); return; }
+  const ds = e.target.closest("[data-dsel]");
+  if (ds) {
+    if (ds.dataset.dsel === "clear") RSEL.clear();
+    else for (const p of (THEME && THEME.pages) || []) if (p.design === "old") RSEL.add(p.slug);
+    render(); return;
+  }
   const b = e.target.closest("[data-tm]");
   if (b && !b.disabled) themeAction(b.dataset.tm, b);
 });
@@ -455,7 +487,7 @@ function render() {
   else body = `<div class="card"><p class="empty">Scan status: ${esc(SCAN.status)}</p></div>`;
   const y = window.scrollY;
   const active = activeMigration();
-  $("wrap").innerHTML = header() + buildBanner() + (active ? migrationBanner(active) : "") + themeBanner() + phasesCard() + body;
+  $("wrap").innerHTML = header() + buildBanner() + (active ? migrationBanner(active) : "") + themeBanner() + designList() + phasesCard() + body;
   for (const s of document.querySelectorAll(".grp.closed-default")) if (!OPEN_EXTRA.has(s.dataset.g)) s.classList.add("closed");
   window.scrollTo(0, y);
   selbar();
@@ -592,8 +624,8 @@ document.addEventListener("change", (e) => {
   if (rb) {
     if (rb.checked) RSEL.add(rb.dataset.rslug); else RSEL.delete(rb.dataset.rslug);
     rb.closest(".row").classList.toggle("sel", rb.checked);
-    const slot = $("rdslot");
-    if (slot) slot.innerHTML = redesignButton();
+    for (const x of document.querySelectorAll(`input[data-rslug="${CSS.escape(rb.dataset.rslug)}"]`)) { x.checked = rb.checked; x.closest(".row").classList.toggle("sel", rb.checked); }
+    for (const slot of document.querySelectorAll(".rdslot")) slot.innerHTML = redesignButton();
     return;
   }
   const cb = e.target.closest("input[type=checkbox][data-path]");
