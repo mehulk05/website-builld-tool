@@ -34674,6 +34674,8 @@ const server = http.createServer(async (req, res) => {
               if (th) t.theme = th[1];
               t.liveThemes = THEME_ALIGN.themesInHtml(html);
             } catch (e) { t.notes.push("live probe failed: " + String(e.message).slice(0, 60)); }
+            // site.json naming a default theme: is Hello installed to take its place (theme-align.js)?
+            if (THEME_ALIGN.isDefaultTheme(t.repoTheme)) t.helloInstalled = await THEME_ALIGN.hasTheme(new URL(liveUrl).origin, "hello-elementor");
           }
           // A brand-new site's home page loads none of Pro's assets, so the HTML check above says "free" while
           // Pro is installed (Aesthetics Montecito, PR #1, 11 Oct 2026: core pages shipped a Pro Nav Menu
@@ -34950,8 +34952,12 @@ const server = http.createServer(async (req, res) => {
           // it in this same PR. With several themes on the page (child + parent) or no live
           // answer, nothing is guessed. Pages-only pushes too: the check runs on every deploy.
           try {
-            const theme = THEME_ALIGN.alignedTheme(target.repoTheme, target.liveThemes);
+            // An Elementor site still naming a default theme gets Hello when it is installed: every deploy
+            // applies site.json's theme, so leaving it switched the site back from Hello (Magnolia, 9 Nov).
+            const theme = THEME_ALIGN.alignedTheme(target.repoTheme, target.liveThemes)
+              || THEME_ALIGN.elementorTheme(target.repoTheme, target);
             if (theme) {
+              target.theme = theme;
               const sj = path.join(tmpG, "resources", "site.json");
               const site = JSON.parse(fs.readFileSync(sj, "utf8"));
               console.log(`[gitops] ${repo}: site.json asked for theme "${site.active_theme}" but the site runs "${theme}" — setting active_theme to "${theme}"`);
