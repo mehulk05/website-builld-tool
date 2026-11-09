@@ -10505,6 +10505,46 @@ async function repoFromTed(key) {
   return parseRepoSlug(raw) || raw;
 }
 
+// Stop one job, wherever it is: queued, running, paused, or only in the history after a deploy.
+// /api/job-cancel and the TED rescan webhook share it. Returns {code, body}.
+async function cancelJob(id) {
+  const reply = (code, body) => ({ code, body });
+  const j = JOBS.get(id);
+  if (!j) {
+    // Not in this server's memory, but the history may still call it running: its server was
+    // replaced by a deploy mid-run. Nothing runs it now, so stopping it is recording that.
+    const done = await HISTORY_DB.cancelOrphanRun(id, 10).catch(() => null);
+    if (done) {
+      console.log(`job ${id}: stopped from the UI — no server had it in memory any more`);
+      postStatus(done);                                         // G99's onboarding must not stay on "running"
+      tellTedCutOff(done);                                      // and its TED task, how to start it again
+      const ted = done.payload && done.payload.ted;
+      if (ted && ted.callbackUrl) tedDesignCallback(ted, done, { status: "failed", message: "Stopped from the build tool." }).catch(() => {});
+      return reply(200, { ok: true, status: done.status });
+    }
+    const rec = await HISTORY_DB.readJobRun(id).catch(() => null);
+    if (rec && (rec.status === "running" || rec.status === "queued")) {
+      // Saved in the last ten minutes: alive on the other task while a deploy hands over.
+      return reply(409, { error: "This run is on the other server while a deploy finishes. Try Stop again in a minute." });
+    }
+    return reply(404, { error: rec ? `this run has already ${rec.status === "done" ? "finished" : "stopped"}` : "job not found" });
+  }
+  if (j.status === "queued") { const k = JOB_QUEUE.indexOf(id); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; }
+  else if (j.status === "running") {
+    j.cancelRequested = true;
+    // End its Claude call now; the run then stops instead of finishing the step first.
+    const killed = CLAUDE.killTagged(j.draftId);
+    if (killed) console.log(`[${j.draftId}] stop: ended ${killed} Claude process(es)`);
+  }
+  else if (j.status === "paused") {
+    // A paused build nobody will resume: close it, and clear the alert TED shows for it.
+    j.status = "cancelled"; j.finishedAt = new Date().toISOString();
+    tedReportBuildGate(j, "cancelled").catch((e) => console.warn(`TED: could not report the cancel of ${j.draftId}: ${e.message}`));
+  }
+  saveJobs();
+  return reply(200, { ok: true, status: j.status });
+}
+
 async function startCoverageScan({ liveUrl, betaUrl, repo, business }) {
   const key = HISTORY_DB.clientKey(betaUrl || liveUrl);
   if (!repo) repo = await repoFromTed(key);
@@ -31649,40 +31689,8 @@ const server = http.createServer(async (req, res) => {
     // Cancel a job (queued → dropped; running → stops at the next step boundary).
     if (p === "/api/job-cancel" && req.method === "POST") {
       const { id } = JSON.parse(await readBody(req) || "{}");
-      const j = JOBS.get(id);
-      if (!j) {
-        // Not in this server's memory, but the history may still call it running: its server was
-        // replaced by a deploy mid-run. Nothing runs it now, so stopping it is recording that.
-        const done = await HISTORY_DB.cancelOrphanRun(id, 10).catch(() => null);
-        if (done) {
-          console.log(`job ${id}: stopped from the UI — no server had it in memory any more`);
-          postStatus(done);                                         // G99's onboarding must not stay on "running"
-          tellTedCutOff(done);                                      // and its TED task, how to start it again
-          const ted = done.payload && done.payload.ted;
-          if (ted && ted.callbackUrl) tedDesignCallback(ted, done, { status: "failed", message: "Stopped from the build tool." }).catch(() => {});
-          return json(res, 200, { ok: true, status: done.status });
-        }
-        const rec = await HISTORY_DB.readJobRun(id).catch(() => null);
-        if (rec && (rec.status === "running" || rec.status === "queued")) {
-          // Saved in the last ten minutes: alive on the other task while a deploy hands over.
-          return json(res, 409, { error: "This run is on the other server while a deploy finishes. Try Stop again in a minute." });
-        }
-        return json(res, 404, { error: rec ? `this run has already ${rec.status === "done" ? "finished" : "stopped"}` : "job not found" });
-      }
-      if (j.status === "queued") { const k = JOB_QUEUE.indexOf(id); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; }
-      else if (j.status === "running") {
-        j.cancelRequested = true;
-        // End its Claude call now; the run then stops instead of finishing the step first.
-        const killed = CLAUDE.killTagged(j.draftId);
-        if (killed) console.log(`[${j.draftId}] stop: ended ${killed} Claude process(es)`);
-      }
-      else if (j.status === "paused") {
-        // A paused build nobody will resume: close it, and clear the alert TED shows for it.
-        j.status = "cancelled"; j.finishedAt = new Date().toISOString();
-        tedReportBuildGate(j, "cancelled").catch((e) => console.warn(`TED: could not report the cancel of ${j.draftId}: ${e.message}`));
-      }
-      saveJobs();
-      return json(res, 200, { ok: true, status: j.status });
+      const r = await cancelJob(id);
+      return json(res, r.code, r.body);
     }
     // Retry a finished job — re-enqueue the same payload as a fresh job.
     if (p === "/api/job-retry" && req.method === "POST") {
@@ -31950,6 +31958,30 @@ const server = http.createServer(async (req, res) => {
       if (started.running) return json(res, 409, { error: "a scan is already running for this client", scanId: started.running });
       if (!started.id) return json(res, 503, { error: "could not record the scan — the history database did not answer" });
       return json(res, 202, { ok: true, scanId: started.id, client: started.key });
+    }
+    // TED step 10 "mark done": stop the client's restyles and rescan its page coverage (lib/coverage/rescan.js).
+    // Under /api/webhook/, so no admin key: the shared secret is the only gate. GET /<scanId> is TED's poll.
+    if (p === "/api/webhook/ted-coverage-rescan" || p.startsWith("/api/webhook/ted-coverage-rescan/")) {
+      const RESCAN = require("./lib/coverage/rescan");
+      const denied = RESCAN.checkSecret(req.headers, webhookSecret("TED_RESCAN_WEBHOOK_SECRET"));
+      if (denied) return json(res, denied.code, denied.body);
+      if (!HISTORY_DB.enabled()) return json(res, 503, { error: "scans are stored in the history database, which is off: " + HISTORY_DB.whyDisabled() });
+      const scanId = p.slice("/api/webhook/ted-coverage-rescan/".length);
+      if (scanId && req.method === "GET") {
+        const r = await RESCAN.scanStatus(decodeURIComponent(scanId), { readScan: HISTORY_DB.readScan });
+        return json(res, r.code, r.body);
+      }
+      if (!scanId && req.method === "POST") {
+        let body;
+        try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+        const r = await RESCAN.rescan(body, {
+          getClientInfo: tedGetClientInfo, betaUrlOfTed: HISTORY_DB.betaUrlOfTed, clientKey: HISTORY_DB.clientKey,
+          tedClientIdOf: TED_CLIENT.tedClientIdOf, listJobs: () => [...JOBS.values()], cancelJob, startScan: startCoverageScan,
+        });
+        if (r.body.cancelledJobs && r.body.cancelledJobs.length) console.log(`ted rescan (TED client ${body.tedClientId}): stopped ${r.body.cancelledJobs.join(", ")}`);
+        return json(res, r.code, r.body);
+      }
+      return json(res, 405, { error: "POST /api/webhook/ted-coverage-rescan or GET /api/webhook/ted-coverage-rescan/<scanId>" });
     }
     // Restyle every page from a designer's upload (the artifact screen's option).
     if (p === "/api/restyle" && req.method === "POST") {
