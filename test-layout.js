@@ -48,6 +48,25 @@ const read = (root, f = G) => JSON.parse(fs.readFileSync(path.join(root, f), "ut
 const tops = (root, f) => read(root, f).elements.map((e) => e.id);
 const run = (root, cmds, sel = "layout") => GJ.writeVirtual(root, `${G}::${sel}`, GJ.readVirtual(root, `${G}::${sel}`) + "\n" + cmds + "\n");
 
+t("a carousel's slides are listed by name, and one goes with its title row", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "g99-layout-"));
+  try {
+    const rel = "resources/pages/about-us/elementor.json";
+    fs.mkdirSync(path.join(root, path.dirname(rel)), { recursive: true });
+    const slide = (id, name) => c(id, [w(id + "h", "heading", { title: name })]);
+    const car = { id: "car", elType: "widget", widgetType: "nested-carousel",
+      settings: { carousel_items: [{ slide_title: "Slide #1" }, { slide_title: "Slide #2" }, { slide_title: "Slide #3" }] },
+      elements: [slide("s1", "Kelly - Founder"), slide("s2", "Dr. Roger Collins, MD"), slide("s3", "Sydney Sharpe")] };
+    fs.writeFileSync(path.join(root, rel), JSON.stringify({ elements: [c("sec", [car])] }));
+    const view = GJ.readVirtual(root, `${rel}::layout`);
+    assert.match(view, /\[s2\] item 2 "Dr\. Roger Collins, MD"/);
+    GJ.writeVirtual(root, `${rel}::layout`, `${view}\nREMOVE car ITEM 2 CONTAINING "Dr. Roger Collins"\n`);
+    const out = JSON.parse(fs.readFileSync(path.join(root, rel), "utf8")).elements[0].elements[0];
+    assert.deepStrictEqual(out.elements.map((e) => e.id), ["s1", "s3"]);
+    assert.strictEqual(out.settings.carousel_items.length, 2);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 t("the outline names sections by their first words, with ids", () => {
   const v = GJ.readVirtual(site(), `${G}::layout`);
   assert.ok(v.includes('[ab1] SECTION "Benefits" (2 inside)'), v);

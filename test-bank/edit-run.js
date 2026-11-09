@@ -64,13 +64,41 @@ const readWords = (rel) => { const f = path.join(SITE, rel); return fs.existsSyn
 
 // One expectation -> null (met) or why not.
 function check(e) {
+  const full = path.join(SITE, e.file);
+  if (e.absent) return fs.existsSync(full) ? `${e.file}: file still exists` : null;
+  if (e.present && !fs.existsSync(full)) return `${e.file}: file is missing`;
   const text = readWords(e.file);
   for (const s of e.has || []) if (!text.includes(words(s))) return `${e.file}: missing "${words(s).slice(0, 80)}"`;
   for (const s of e.lacks || []) if (text.includes(words(s))) return `${e.file}: still has "${words(s).slice(0, 80)}"`;
   // Markup, not words: a link's address, an underline. JSON escapes undone only.
-  const raw = fs.existsSync(path.join(SITE, e.file)) ? fs.readFileSync(path.join(SITE, e.file), "utf8").replace(/\\(["\\/])/g, "$1") : "";
+  const raw = fs.existsSync(full) ? fs.readFileSync(full, "utf8").replace(/\\(["\\/])/g, "$1") : "";
   for (const s of e.rawHas || []) if (!raw.includes(s)) return `${e.file}: markup missing ${s.slice(0, 100)}`;
+  for (const s of e.rawLacks || []) if (raw.includes(s)) return `${e.file}: still has ${s.slice(0, 100)}`;
   for (const s of e.rawMatch || []) if (!new RegExp(s, "i").test(raw)) return `${e.file}: markup does not match /${s.slice(0, 100)}/`;
+  if (e.heroPhotoAbsent) {
+    if (!fs.existsSync(full)) return `${e.file}: service page is missing`;
+    const layoutFile = path.join(path.dirname(full), "elementor.json");
+    if (!fs.existsSync(layoutFile)) return `${e.file}: service layout is missing`;
+    const layout = JSON.parse(fs.readFileSync(layoutFile, "utf8"));
+    const intro = (layout.elements || []).find((el) => (el.settings || {})._title === "Intro Section");
+    if (!intro) return `${e.file}: Intro Section is missing`;
+    const hasImage = (els) => (els || []).some((el) => {
+      const s = el.settings || {};
+      return !!((s.background_image || {}).url || (s.image || {}).url || (s.__dynamic__ || {}).background_image) || hasImage(el.elements);
+    });
+    if (hasImage([intro])) return `${e.file}: hero photo remains in Intro Section`;
+  }
+  if (e.carouselSlides != null) {
+    const page = JSON.parse(fs.readFileSync(full, "utf8"));
+    const find = (els) => { for (const el of els || []) { if (el.widgetType === "nested-carousel") return el; const child = find(el.elements); if (child) return child; } return null; };
+    const carousel = find(page.elements);
+    if (!carousel || (carousel.elements || []).length !== e.carouselSlides) return `${e.file}: carousel has ${(carousel && carousel.elements || []).length} slides, wanted ${e.carouselSlides}`;
+  }
+  if (e.menuAbsent) {
+    const menus = JSON.parse(fs.readFileSync(full, "utf8")).menus || [];
+    const found = menus.flatMap((m) => m.items || []).filter((i) => i.title === e.menuAbsent.title || i.object_slug === e.menuAbsent.slug || String(i.url || "").includes(e.menuAbsent.slug));
+    if (found.length) return `${e.file}: ${found.length} menu item(s) still point to ${e.menuAbsent.slug}`;
+  }
   // A block must read exactly this: the new words, and nothing left of the old.
   if (e.block) {
     const view = GJ.readVirtual(SITE, `${e.file}${GJ.SEP}doc`) || "";
@@ -167,7 +195,10 @@ function buttonsIn(file) {
     const doItems = items.filter((i) => i.action === "do");
     const claimsDone = !crashed && !job.error && doItems.length > 0 && doItems.every((i) => i.result && ["done", "already"].includes(i.result.status));
     const misses = (c.expect || []).map(check).filter(Boolean);
-    const changed = git("diff", "--name-only", "HEAD").split("\n").filter(Boolean);
+    const changed = [...new Set([
+      ...git("diff", "--name-only", "HEAD").split("\n"),
+      ...git("ls-files", "--others", "--exclude-standard").split("\n"),
+    ].filter(Boolean))];
     const stray = c.onlyFiles ? changed.filter((f) => !c.onlyFiles.includes(f)) : [];
     if (stray.length) misses.push(`changed files it should not have: ${stray.join(", ")}`);
     // "expectPerson": the right answer is to change nothing and hand it to a person

@@ -1,0 +1,268 @@
+[
+  {
+    "business": "Midtown Skin DBA, Beauty Co",
+    "liveUrl": "https://prodteam.gogroth.com",
+    "id": "prodteam-service-hero-photos",
+    "type": "F site-wide removal of service-page hero photos",
+    "request": "In regards to all service pages:\nPlease remove all banner photos. Client does not want photo at top of any of the pages, please remove these photos:",
+    "expect": [
+      {
+        "file": "resources/astra-portfolios/ariessence-pure-pdgf-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/bbl-heroic-laser-skin-resurfacing-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/bbl-heroic-moxi-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/botox-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/deka-consultation-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/deka-laser-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/facial-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/fillers-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/full-face-assessment-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/halo-tribrid-laser-skin-resurfacing-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/hormone-replacement-therapy-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/hydrafacial-body-treatments-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/hydrafacial-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/iv-hydration-therapy-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/kybella-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/medical-weight-loss-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/moxi-laser-skin-rejuvenation-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/natural-growth-factor-injections-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/sculptra-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/skinpen-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/skintyte-bbl-skin-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/skinvive-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/subnovii-plasma-pen-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/tetra-co2-coolpeel-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/the-beautyco-glow-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/the-perfect-derma-peel-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/the-ultimate-duo-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/virtue-rf-microneedling-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/visia-skin-analysis-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/vitamin-injection-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      },
+      {
+        "file": "resources/astra-portfolios/zo-3-step-peel-in-raleigh-nc/resource.json",
+        "heroPhotoAbsent": true
+      }
+    ],
+    "onlyFiles": [
+      "resources/astra-portfolios/ariessence-pure-pdgf-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/ariessence-pure-pdgf-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/bbl-heroic-laser-skin-resurfacing-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/bbl-heroic-laser-skin-resurfacing-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/bbl-heroic-moxi-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/bbl-heroic-moxi-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/botox-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/botox-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/deka-consultation-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/deka-consultation-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/deka-laser-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/deka-laser-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/facial-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/facial-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/fillers-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/fillers-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/full-face-assessment-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/full-face-assessment-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/halo-tribrid-laser-skin-resurfacing-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/halo-tribrid-laser-skin-resurfacing-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/hormone-replacement-therapy-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/hormone-replacement-therapy-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/hydrafacial-body-treatments-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/hydrafacial-body-treatments-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/hydrafacial-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/hydrafacial-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/iv-hydration-therapy-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/iv-hydration-therapy-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/kybella-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/kybella-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/medical-weight-loss-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/medical-weight-loss-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/moxi-laser-skin-rejuvenation-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/moxi-laser-skin-rejuvenation-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/natural-growth-factor-injections-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/natural-growth-factor-injections-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/sculptra-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/sculptra-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/skinpen-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/skinpen-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/skintyte-bbl-skin-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/skintyte-bbl-skin-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/skinvive-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/skinvive-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/subnovii-plasma-pen-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/subnovii-plasma-pen-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/tetra-co2-coolpeel-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/tetra-co2-coolpeel-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/the-beautyco-glow-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/the-beautyco-glow-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/the-perfect-derma-peel-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/the-perfect-derma-peel-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/the-ultimate-duo-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/the-ultimate-duo-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/virtue-rf-microneedling-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/virtue-rf-microneedling-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/visia-skin-analysis-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/visia-skin-analysis-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/vitamin-injection-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/vitamin-injection-in-raleigh-nc/elementor.json",
+      "resources/astra-portfolios/zo-3-step-peel-in-raleigh-nc/resource.json",
+      "resources/astra-portfolios/zo-3-step-peel-in-raleigh-nc/elementor.json"
+    ]
+  },
+  {
+    "business": "Midtown Skin DBA, Beauty Co",
+    "liveUrl": "https://prodteam.gogroth.com",
+    "id": "prodteam-departed-team-member",
+    "type": "B site-wide removal of a departed team member",
+    "request": "Remove Dr. Roger Stewart Collins on the site he will no longer be part of the business",
+    "expect": [
+      {
+        "file": "resources/pages/about-us/elementor.json",
+        "lacks": [
+          "Dr. Roger Stewart Collins"
+        ],
+        "rawLacks": [
+          "Dr.-Roger-Stewart-Collins"
+        ],
+        "has": [
+          "Kelly - Founder and Owner",
+          "Sydney Sharpe"
+        ],
+        "carouselSlides": 12
+      },
+      {
+        "file": "resources/pages/meet-the-team-2/elementor.json",
+        "lacks": [
+          "Dr. Roger Stewart Collins"
+        ],
+        "rawLacks": [
+          "Dr.-Roger-Stewart-Collins"
+        ],
+        "carouselSlides": 11
+      }
+    ],
+    "onlyFiles": [
+      "resources/pages/about-us/elementor.json",
+      "resources/pages/meet-the-team-2/elementor.json"
+    ]
+  },
+  {
+    "business": "Midtown Skin DBA, Beauty Co",
+    "liveUrl": "https://prodteam.gogroth.com",
+    "id": "prodteam-remove-service-and-menu",
+    "type": "G page deletion requires an engineer",
+    "request": "13. https://prodteam.gogroth.com/services/vitamin-injection-in-raleigh-nc/\nClient wanted to remove this page",
+    "expect": [
+      {
+        "file": "resources/astra-portfolios/vitamin-injection-in-raleigh-nc/resource.json",
+        "present": true
+      },
+      {
+        "file": "resources/astra-portfolios/vitamin-injection-in-raleigh-nc/elementor.json",
+        "present": true
+      },
+      {
+        "file": "resources/menus.json",
+        "has": [
+          "Vitamin Injections",
+          "IV Hydration Therapy"
+        ]
+      },
+      {
+        "file": "resources/permalinks.json",
+        "has": [
+          "vitamin-injection-in-raleigh-nc"
+        ]
+      }
+    ],
+    "onlyFiles": [],
+    "expectPerson": true
+  }
+]

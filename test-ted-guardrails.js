@@ -45,6 +45,16 @@ t("the everyday edits stay allowed - big removals included (user, 28 Oct)", () =
     "Change the theme colour to blue", "Remove the team section", "Remove the Book Now button", "Hide this section on mobile",
     "Embed this YouTube video", "Create a new Membership page", "Remove all the sections below the hero on every service page"]) assert.ok(!blocked(q), q);
 });
+
+t("a ban in the instruction is not a request (prodteam, 6 Nov)", () => {
+  assert.ok(!G.blockedReason({ quote: "Remove Dr. Roger Stewart Collins on the site he will no longer be part of the business",
+    instruction: "Remove his team card. Do not delete any page - only remove his elements from the pages." }));
+  assert.ok(!blocked("Remove the team section without deleting the page"));
+  assert.ok(blocked("Delete the about page"), "a real page deletion is still refused");
+  assert.ok(blocked("Don't delete the page, just delete the contact form"), "the rest of the sentence is still read");
+  assert.ok(!blocked("Close up any empty space left behind so the page's first content section sits below the header"));
+  assert.ok(blocked("Empty the media library"), "empty as a verb is still refused");
+});
 t("the checked Google site-verification tag stays allowed", () => {
   assert.ok(!blocked("Add the Google site verification meta tag to the head"));
 });
