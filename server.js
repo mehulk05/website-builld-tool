@@ -30484,8 +30484,10 @@ const server = http.createServer(async (req, res) => {
     // has no admin key. Without this the undo link 401s for everyone it is for.
     // TED's "Build missing service pages" calls /api/services-remaining with the same webhook secret it
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
-    // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status.
-    const tedServiceCall = ["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue"].includes(p) && !!process.env.WEBHOOK_SECRET
+    // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status. And the theme
+    // status read (GET /api/theme): TED's migration banner counts every beta page from it.
+    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue"].includes(p)
+      || (p === "/api/theme" && req.method === "GET")) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
     if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo" && !tedServiceCall
       && (req.headers["x-admin-key"] || "") !== ADMIN) {
