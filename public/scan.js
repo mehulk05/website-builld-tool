@@ -220,15 +220,27 @@ function matches(r) {
   return String(r.title || "").toLowerCase().includes(q) || String(r.path || "").toLowerCase().includes(q);
 }
 
+// The theme status of the beta page a scan row maps to (status.pages, by slug of its beta path), or null.
+function tmPageOf(r) {
+  if (!THEME || !THEME.design || !Array.isArray(THEME.pages) || !r.betaPath) return null;
+  const slug = String(r.betaPath).replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").pop() || "home";
+  return THEME.pages.find((p) => p.slug === slug) || null;
+}
+function designBadge(tp) {
+  return tp ? `<span class="st ${tp.design === "new" ? "s-built" : "s-partial"}" title="${tp.source === "beta" ? "Only on the beta site — read from it before the redesign" : "The build tool has a copy of this page"}"><i></i>${tp.design === "new" ? "New design" : "Old design"}</span>` : "";
+}
 function row(r, res) {
   const can = buildable(r);
-  const on = SEL.has(r.path);
+  const tp = r.status === "built" ? tmPageOf(r) : null;
+  const on = can ? SEL.has(r.path) : tp ? RSEL.has(tp.slug) : false;
   const box = can
     ? `<input type="checkbox" data-path="${esc(r.path)}" ${on ? "checked" : ""} aria-label="Select ${esc(r.title || r.path)}">`
+    : tp && !activeMigration() ? `<input type="checkbox" data-rslug="${esc(tp.slug)}" ${on ? "checked" : ""} aria-label="Redesign ${esc(r.title || r.path)}" title="Tick to redesign this page in the new theme">`
     : `<input type="checkbox" disabled title="${r.kind === "blog" ? "Blog posts are copied by Migrate blog" : r.kind === "product" ? "Products are copied by Migrate products" : r.status === "missing" ? "The home page is built with the beta site" : "Already on the beta site"}">`;
+  const tpAll = tmPageOf(r);
   return `<div class="row ${on ? "sel" : ""}">
     ${box}
-    <span class="t"><b title="${esc(r.title)}">${esc(r.title || r.path)}</b>${link(res.liveOrigin, r.path)}</span>
+    <span class="t"><b title="${esc(r.title)}">${esc(r.title || r.path)}</b>${link(res.liveOrigin, r.path)}${designBadge(tpAll)}</span>
     <span class="to">${r.betaPath ? link(res.betaOrigin, r.betaPath) : "not on the beta site"}</span>
     ${stBadge(r.status)}
     ${r.note ? `<span class="note">${esc(r.note)}</span>` : ""}
@@ -348,17 +360,29 @@ function migrationBanner(m) {
     ${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
     <button class="btn2 sm" data-tm="cancel">Cancel</button></div>`;
 }
+// Built pages ticked for a redesign (slugs of status.pages): old → new, or a redo of a new-design page.
+const RSEL = new Set();
+function redesignButton() {
+  return RSEL.size ? `<button class="btn2 sm dark" data-tm="redesign" id="rdbtn">Redesign ticked (${RSEL.size})</button>` : "";
+}
 function themeBanner() {
   if (!THEME || !THEME.design || activeMigration()) return "";
   const nNew = THEME.inTheme.length, nOld = THEME.oldTheme.length;
+  const total = nNew + nOld;
   const m = THEME.migration && THEME.migration.phase === "theme" && THEME.migration.designJobId === THEME.design.jobId ? THEME.migration : null;
-  if (!nOld) return `<div class="banner bn-green tm"><span class="grow"><b>Every page is in the new theme</b> · ${nNew} page${nNew === 1 ? "" : "s"}</span></div>`;
+  const of = THEME.betaCount != null ? `${nOld} of ${total} beta page${total === 1 ? "" : "s"}` : `${nOld} page${nOld === 1 ? "" : "s"}`;
+  const warn = THEME.mismatch
+    ? `<br><small>The beta site has ${THEME.betaCount} pages; the build tool has a copy of only ${THEME.historyCount}. The other ${(THEME.pages || []).filter((p) => p.source === "beta").length} are read from the beta site when they are migrated.</small>`
+    : THEME.betaError ? `<br><small>Could not read the beta site's page list (${esc(THEME.betaError)}) — counting only the pages the build tool has a copy of.</small>` : "";
+  const rd = `<span id="rdslot">${redesignButton()}</span>`;
+  if (!nOld) return `<div class="banner bn-green tm"><span class="grow"><b>Every page is in the new theme</b> · ${nNew} page${nNew === 1 ? "" : "s"}${warn}</span>${rd}</div>`;
   if (!nNew) return "";
   const bad = m && m.status === "done" ? m.pages.filter((p) => ["kept_old", "failed"].includes(p.status)) : [];
-  return `<div class="banner bn-amber tm"><span class="grow"><b>${nOld} page${nOld === 1 ? " is" : "s are"} still in the old theme</b> · ${nNew} in the new theme.
-      Migrate them all to the new theme? They are rebuilt in batches in the background and shipped to the beta site in waves of 10;
-      every word stays.${bad.length ? `<br><small>The last migration kept the old design on: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || "")})`).join(" · ")}</small>` : ""}</span>
+  return `<div class="banner bn-amber tm"><span class="grow"><b>${of} ${nOld === 1 ? "is" : "are"} still in the old design</b> · ${nNew} in the new design.
+      Migrate them all to the new theme, or tick built pages below and redesign just those. They are rebuilt in batches in the background and shipped to the beta site in waves of 10;
+      every word stays.${warn}${bad.length ? `<br><small>The last migration kept the old design on: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || "")})`).join(" · ")}</small>` : ""}</span>
     ${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
+    ${rd}
     <button class="btn2 sm dark" data-tm="start" data-phase="theme">Migrate all ${nOld}</button></div>`;
 }
 // What the beta is still missing from the live site, in phases a person starts one at a time.
@@ -394,6 +418,13 @@ async function themeAction(act, btn) {
   const m = THEME && THEME.migration;
   const phase = btn.dataset.phase || "theme";
   if (act === "start" && phase === "theme" && !confirm(`Migrate ${THEME.oldTheme.length} pages to the new theme? This uses Claude in the background for a while.`)) return;
+  let slugs = null;
+  if (act === "redesign") {
+    slugs = [...RSEL];
+    const picked = (THEME.pages || []).filter((p) => RSEL.has(p.slug));
+    const nOld = picked.filter((p) => p.design === "old").length, nRedo = picked.length - nOld, nBeta = picked.filter((p) => p.source === "beta").length;
+    if (!confirm(`Redesign ${slugs.length} page${slugs.length === 1 ? "" : "s"} in the new theme?\n\n${nOld} old → new design\n${nRedo} redo (already in the new design)\n${nBeta} read from the beta site first (no copy in the build tool)\n\nThis uses Claude in the background for a while.`)) return;
+  }
   if (act === "start" && phase !== "theme") {
     const x = (THEME.phases || []).find((y) => y.phase === phase);
     if (!confirm(`Start "${x ? x.label : phase}": ${btn.dataset.n || ""} to build? It runs in the background and ships to the beta site as it goes.`)) return;
@@ -402,8 +433,9 @@ async function themeAction(act, btn) {
   btn.disabled = true;
   try {
     if (act === "start") await postJSON("/api/theme/migrate", { client: betaOf(), phase, business: CLIENT.name || "" });
+    else if (act === "redesign") { await postJSON("/api/theme/migrate", { client: betaOf(), phase: "theme", business: CLIENT.name || "", slugs }); RSEL.clear(); }
     else await postJSON(`/api/theme/migration/${m.id}/${act}`, {});
-    toast(act === "start" ? "Started" : `Migration: ${act}`);
+    toast(act === "start" || act === "redesign" ? "Started" : `Migration: ${act}`);
   } catch (e) { toast(e.message || "could not " + act, true); }
   await load();
 }
@@ -556,6 +588,14 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", (e) => {
+  const rb = e.target.closest("input[type=checkbox][data-rslug]");
+  if (rb) {
+    if (rb.checked) RSEL.add(rb.dataset.rslug); else RSEL.delete(rb.dataset.rslug);
+    rb.closest(".row").classList.toggle("sel", rb.checked);
+    const slot = $("rdslot");
+    if (slot) slot.innerHTML = redesignButton();
+    return;
+  }
   const cb = e.target.closest("input[type=checkbox][data-path]");
   if (!cb) return;
   if (cb.checked) SEL.add(cb.dataset.path); else SEL.delete(cb.dataset.path);
@@ -598,6 +638,8 @@ async function load() {
   // Drop ticks that are no longer buildable (a rescan landed).
   const ok = new Set(isDone() ? buildableRows().map((r) => r.path) : []);
   for (const p of [...SEL]) if (!ok.has(p)) SEL.delete(p);
+  const known = new Set(((THEME && THEME.pages) || []).map((p) => p.slug));
+  for (const sl of [...RSEL]) if (!known.has(sl)) RSEL.delete(sl);
   render();
   const migrating = THEME && THEME.migration && ["running", "paused"].includes(THEME.migration.status);
   if (isRunning()) POLL = setTimeout(load, 4000);

@@ -10812,6 +10812,8 @@ function themeMigration() {
     readJobRun: async (id) => JOBS.get(id) || await HISTORY_DB.readJobRun(id),
     // Building what the beta is missing (phases): live pages to read, and the blog and product jobs.
     fetchText: (u) => designAgentFetchText(u),
+    // The beta site's published pages, so status() counts every page and not only the stored copies.
+    betaPageList: (betaUrl) => require("./lib/coverage/scan").betaPageList(betaUrl),
     startBlogJob: (p) => {
       const job = newBlogJob({ ...p, posts: (p.posts || []).map((x) => ({ ...x, slug: BLOG.slugOfPath(x.url) })) });
       JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
@@ -32072,7 +32074,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 202, { ok: true, migration: m });
       } catch (e) {
         await report("failed", e.message);
-        return json(res, 409, { error: e.message });
+        return json(res, e.status || 409, { error: e.message });
       }
     }
     // The Claude subscription's usage: the last reading, or a fresh one (?fresh=1, at most once a minute).
@@ -32095,9 +32097,11 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client is required" });
       try {
         const r = await themeMigration().start({ clientKey: key, by: req.headers["x-user-email"] || "build tool", source: "build-tool",
-          tedClientId: await tedClientOfKey(key), phase: String(body.phase || "theme"), business: String(body.business || "") });
+          tedClientId: await tedClientOfKey(key), phase: String(body.phase || "theme"), business: String(body.business || ""),
+          // slugs: only these pages (old ones, or new-design ones to redo); none = every old page.
+          slugs: Array.isArray(body.slugs) && body.slugs.length ? body.slugs.map(String) : null });
         return json(res, r.existing ? 200 : 202, r);
-      } catch (e) { return json(res, 409, { error: e.message }); }
+      } catch (e) { return json(res, e.status || 409, { error: e.message }); }
     }
     {
       const mm = p.match(/^\/api\/theme\/migration\/(\d+)\/(pause|resume|cancel|retry)$/);
