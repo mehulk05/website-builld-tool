@@ -125,6 +125,21 @@ const doc = (header, extra = []) => ({ elements: [
     await h.TM.runBatch({ ...M, beta_url: "https://mag.test/", reference: { urls: [{ url: "/" }], instructions: "", files: [], references: {} } }, ["integrative-medicine"]);
     assert.ok(/LAYOUT from out\/services\.html.*BRAND ONLY from out\/ref-1\.html \(\/\)/.test(h.work.request), h.work.request);
   });
+  await t("Home and Blog share the scan's category, but Home is never Blog's layout (Magnolia live plan, 9 Nov)", () => {
+    const home = { id: "ref-1", file: "ref-1.html", label: "/", slug: "home", type: "Pages" };
+    const blog = REF.planPage({ slug: "blog", pageType: "Pages" }, { refs: [home], defaults: [] });
+    assert.strictEqual(blog.layout, null, blog.line); assert.strictEqual(blog.brand[0].file, "ref-1.html");
+    const about = REF.planPage({ slug: "about", pageType: "Pages" }, { refs: [home], defaults: [] });
+    assert.strictEqual(about.layout, null, "Home is not About's layout either");
+    const homeRedo = REF.planPage({ slug: "home", pageType: "Pages" }, { refs: [{ ...home, slug: "home" }], defaults: [] });
+    assert.strictEqual(homeRedo.layout, null, "a page is never its own layout");
+    const contact = REF.planPage({ slug: "contact", pageType: "Pages" }, { refs: [{ id: "ref-2", file: "ref-2.html", label: "/about/", slug: "about", type: "Pages" }], defaults: [] });
+    assert.strictEqual(contact.layout, null, "About is not Contact's layout (different core pages)");
+    const contactUs = REF.planPage({ slug: "contact-us", pageType: "Core" }, { refs: [{ id: "ref-3", file: "ref-3.html", label: "/contact/", slug: "contact", type: "Pages" }], defaults: [] });
+    assert.strictEqual(contactUs.layout.file, "ref-3.html", "/contact/ is /contact-us/'s layout");
+    const svc = REF.planPage({ slug: "x-rays", pageType: "Treatments" }, { refs: [], defaults: [{ slug: "services", type: "Locations", file: "services.html", from: "design" }] });
+    assert.strictEqual(svc.layout.slug, "services", "/services/ counts as a service page whatever the scan calls it");
+  });
   await t("explicit role overrides the type rule both ways", () => {
     const defaults = [{ slug: "services", type: "Service hubs", file: "services.html", from: "design" }];
     const forced = REF.planPage({ slug: "integrative-medicine", pageType: "Service hubs" }, { refs: [{ id: "ref-1", file: "ref-1.html", label: "/", slug: "home", type: "Pages", role: "layout" }], defaults });

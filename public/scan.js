@@ -743,7 +743,19 @@ ensureAuth().then((ok) => {
 // "Redesign ticked" and "Migrate all N old" open it instead of a confirm. The per-page plan comes from
 // POST /api/theme/plan (the same rule the migration runs), so what is shown is what Claude will be told.
 const RV_SERVICE = /service|treatment|condition|therap|procedure/i;
-const rvSame = (a, b) => !!a && !!b && (a === b || (RV_SERVICE.test(a) && RV_SERVICE.test(b)));
+// Same kinds as kindOf in lib/theme-migration/references.js: the slug first (Home, core pages, a blog index),
+// then service-like categories as one, then the category.
+function rvKind(slug, type) {
+  const s = String(slug || "").toLowerCase();
+  if (s === "home" || s === "") return "home";
+  if (/^about(-us)?$/.test(s)) return "core:about";
+  if (/^contact(-us)?$/.test(s)) return "core:contact";
+  if (/^(our-team|team|meet-the-team)$/.test(s)) return "core:team";
+  if (/^(blog|news|articles|resources|insights)$/.test(s)) return "blog";
+  if (s === "services" || RV_SERVICE.test(type || "")) return "service";
+  return type ? "type:" + type : null; // a category never equals the slug kinds above
+}
+const rvKindOfSlug = (slug) => slug ? rvKind(slug, (rvPageOf(slug) || {}).type) : null;
 const RV_FILE_TYPES = /\.(html?|pdf|png|jpe?g|md|txt)$/i;
 const RV_MAX_FILES = 5, RV_MAX_BYTES = 5 * 1024 * 1024;
 let RV = null;
@@ -756,15 +768,24 @@ function rvRefType(url) {
   const beta = THEME && THEME.betaUrl ? new URL(THEME.betaUrl).host.replace(/^www\./, "") : "";
   let p = url;
   if (/^https?:\/\//i.test(url)) { try { const u = new URL(url); if (u.host.replace(/^www\./, "") !== beta) return null; p = u.pathname; } catch { return null; } }
-  const slug = p.split(/[?#]/)[0].split("/").filter(Boolean).pop() || "home";
+  const slug = rvRefSlugOf(p);
   const pg = rvPageOf(slug);
   return pg ? pg.type : null;
 }
+/** A reference's beta slug, or null for another site. */
+function rvRefSlug(url) {
+  const beta = THEME && THEME.betaUrl ? new URL(THEME.betaUrl).host.replace(/^www\./, "") : "";
+  let p = url;
+  if (/^https?:\/\//i.test(url)) { try { const u = new URL(url); if (u.host.replace(/^www\./, "") !== beta) return null; p = u.pathname; } catch { return null; } }
+  return rvRefSlugOf(p);
+}
+function rvRefSlugOf(p) { return String(p).split(/[?#]/)[0].split("/").filter(Boolean).pop() || "home"; }
 function rvTypes() { return [...new Set(RV.slugs.map((s) => (rvPageOf(s) || {}).type).filter(Boolean))]; }
 /** What a reference does for this run's pages, by the same-type rule (or by hand). */
 function rvRoleOf(r) {
   if (r.role) return { role: r.role, why: "Set by hand" };
-  const t = rvRefType(r.url), types = rvTypes(), match = types.filter((x) => rvSame(x, t));
+  const t = rvRefType(r.url), types = rvTypes(), k = rvKindOfSlug(rvRefSlug(r.url));
+  const match = [...new Set(RV.slugs.filter((s) => k && rvKindOfSlug(s) === k).map((s) => (rvPageOf(s) || {}).type).filter(Boolean))];
   if (match.length) return { role: "layout", why: `${t} page → used for the layout of ${match.join(", ")} pages${match.length < types.length ? "; brand only for the others" : ""}` };
   return { role: "brand", why: `${t || "Other site's"} page → only colours, fonts and buttons for ${types.join(", ") || "these"} pages` };
 }
@@ -807,7 +828,7 @@ function rvPickerHtml() {
     <input class="rv-field" id="rv-q" placeholder="Search pages or paste https://…" value="${esc(RV.q)}" aria-label="Search pages or paste a URL">
     ${isUrl ? `<button type="button" class="rv-opt" data-rvadd="${esc(RV.q.trim())}"><span class="ell">Add <span class="mono">${esc(RV.q.trim())}</span></span>${rvChip(rvRoleOf({ url: RV.q.trim() }).role, rvRoleOf({ url: RV.q.trim() }).role === "layout" ? "Layout" : "Brand only")}</button>` : ""}
     ${Object.entries(groups).map(([g, list]) => `<span class="rv-cap">${esc(g)}</span>${list.map((p) => {
-      const lay = types.some((t) => rvSame(t, p.type));
+      const lay = RV.slugs.some((s) => rvKindOfSlug(s) === rvKind(p.slug, p.type));
       return `<button type="button" class="rv-opt" data-rvadd="${esc(p.path)}"><span class="ell">${esc(p.title || p.slug)} <span class="mono meta">${esc(p.path)}</span></span>${rvChip(lay ? "layout" : "brand", `${lay ? "Layout" : "Brand only"} for ${types.join(", ") || "these"} pages`, 'tabindex="-1"')}</button>`;
     }).join("")}`).join("")}
   </div>`;
@@ -826,7 +847,7 @@ function rvEditHtml() {
   const slug = RV.edit, o = RV.per[slug] || {}, pg = rvPageOf(slug) || { type: "" };
   const planned = (RV.plan || []).find((p) => p.slug === slug);
   const cur = o.layout || (planned && planned.layout && (planned.layout.url || `/${planned.layout.slug === "home" ? "" : planned.layout.slug + "/"}`)) || "";
-  const newOfType = rvPages().filter((p) => p.design === "new" && p.slug !== slug && rvSame(p.type, pg.type));
+  const newOfType = rvPages().filter((p) => p.design === "new" && p.slug !== slug && rvKind(p.slug, p.type) === rvKind(slug, pg.type));
   const choices = [...newOfType, ...rvPages().filter((p) => p.slug === "home" && !newOfType.includes(p))];
   const sel = RV.editLayout !== undefined ? RV.editLayout : cur;
   const selType = sel ? rvRefType(sel) : null;
@@ -836,7 +857,7 @@ function rvEditHtml() {
     <div class="rv-eb"><b class="rv-lbl">Layout from</b>
       <div class="rv-wrap">${choices.map((p) => `<button type="button" class="rv-btn sm${sel === p.path ? " on" : ""}" data-rvlay="${esc(p.path)}">${esc(p.slug === "home" ? "Home" : p.path)}</button>`).join("")}
         <select class="rv-field sm" id="rv-anylay" aria-label="Any page as layout"><option value="">Any page…</option>${rvPages().filter((p) => p.slug !== slug).map((p) => `<option value="${esc(p.path)}"${sel === p.path && !choices.includes(p) ? " selected" : ""}>${esc(p.title || p.slug)} · ${esc(p.path)}</option>`).join("")}</select></div>
-      ${sel && !rvSame(selType, pg.type) ? `<div class="rv-warn">${esc((rvPages().find((p) => p.path === sel) || {}).slug === "home" ? "Home" : sel)} is a different type of page (${esc(selType || "another site")}). Its sections would replace the ${esc(pg.type)} layout. Usually you want it as Brand only.</div>` : ""}
+      ${sel && rvKindOfSlug(rvRefSlug(sel)) !== rvKind(slug, pg.type) ? `<div class="rv-warn">${esc((rvPages().find((p) => p.path === sel) || {}).slug === "home" ? "Home" : sel)} is a different type of page (${esc(selType || "another site")}). Its sections would replace the ${esc(pg.type)} layout. Usually you want it as Brand only.</div>` : ""}
       <b class="rv-lbl">Brand from</b>
       <div class="rv-wrap">${brand.map((u) => `<span class="rv-role brd">${esc(u === "/" ? "Home" : u)} <button type="button" class="rv-x" data-rvbrandrm="${esc(u)}" aria-label="Remove ${esc(u)}">✕</button></span>`).join("")}
         <select class="rv-field sm" id="rv-addbrand" aria-label="Add a brand source"><option value="">＋ Add</option>${rvPages().map((p) => `<option value="${esc(p.path)}">${esc(p.title || p.slug)} · ${esc(p.path)}</option>`).join("")}</select></div>
