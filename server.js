@@ -57,6 +57,8 @@ const TED_CLIENT = require("./lib/ted-client-id");
 // The pre-release run's Model B half: the page list, the brand colour and the
 // site-level fixes that have no PHP equivalent. See gitops-prerelease.js.
 const GP = require("./gitops-prerelease");
+// H-01: PR links and the repo/branch/path names taken from them are validated here, before any gh call.
+const PR_URL = require("./lib/pr-url");
 // City/state out of the onboarding form's free-text "location" answer.
 const LOCATION = require("./lib/sitegen/location");
 /** A page address the build tool accepts from a caller: lowercase letters, digits, dashes (it becomes a file name). */
@@ -342,7 +344,9 @@ async function cloneDeployBranch(repo, dir, branch, { depth = 1, retry = sh } = 
 }
 // The commit a merged pull request landed as — the one the site is asked about.
 async function prMergeSha(prUrl) {
-  const r = await sh(["gh", "pr", "view", prUrl, "--json", "mergeCommit", "-q", ".mergeCommit.oid"]);
+  const pr = PR_URL.parsePrUrl(prUrl);
+  if (!pr) return "";
+  const r = await sh(["gh", "pr", "view", String(pr.number), "--repo", pr.repo, "--json", "mergeCommit", "-q", ".mergeCommit.oid"]);
   return String(r.stdout || "").trim();
 }
 
@@ -378,6 +382,17 @@ function sh(cmd, cwd) {
 }
 // git with the bot's identity, for a commit.
 const BOT_GIT = ["git", "-c", "user.email=tools@growth99.com", "-c", "user.name=Growth99 Bot"];
+// H-02 (scan 2026-10-13): a key made fresh on every start. localApi, the job runner's calls back into this
+// server, sends it, so jobs keep working whatever ADMIN_PASSWORD is. Nothing outside this process knows it.
+const INTERNAL_KEY = crypto.randomBytes(32).toString("hex");
+// Constant-time equality for secrets. An empty or missing value never matches.
+function safeEq(a, b) {
+  const x = Buffer.from(String(a || ""));
+  const y = Buffer.from(String(b || ""));
+  return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+if (process.env.ADMIN_AUTH_DISABLED === "1") console.warn("ADMIN_AUTH_DISABLED=1: /api is OPEN to anyone who can reach this server. Local development only.");
+else if (!process.env.ADMIN_PASSWORD) console.warn("ADMIN_PASSWORD is not set: /api answers 503 until it is set.");
 
 const GEN = path.join(DIR, "generated");
 const PORT = process.env.PORT || 8793;
@@ -3962,7 +3977,7 @@ function localApi(pathName, body, timeoutMs = 30 * 60 * 1000) {
     const data = JSON.stringify(body || {});
     const r = http.request({
       host: "127.0.0.1", port: PORT, path: pathName, method: "POST",
-      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data), "x-admin-key": process.env.ADMIN_PASSWORD || "",
+      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data), "x-admin-key": process.env.ADMIN_PASSWORD || "", "x-internal-key": INTERNAL_KEY,
         // Which job this hop belongs to, so the handler can restore JOB_CTX (see its definition).
         "x-job-id": String((JOB_CTX.getStore() || {}).draftId || "") },
     }, (rs) => {
@@ -5154,22 +5169,17 @@ async function matchSiteAI(text, sites) {
   return { site, how: "ai", instruction: String(d.instruction || "").trim(), confidence: Number(d.confidence) || 0 };
 }
 
-// A PR URL already names its repository. These endpoints used to ask the global
-// WP_REPO instead, so a site living in a different repo could have its diff read
-// — or, far worse, a same-numbered PR merged — in the wrong repository.
-function repoFromPrUrl(prUrl) {
-  const m = String(prUrl || "").match(/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\//);
-  return m ? m[1] : WP_REPO;
-}
+// A PR link names its repository (lib/pr-url.js). Only a github.com PR link is accepted, and a link
+// that does not parse is refused: there is no fallback repository, so a PR number never reaches WP_REPO.
 // Merged / closed / open, straight from GitHub — the source of truth for
 // whether a PR still needs us.
 async function prLiveState(prUrl) {
-  const num = (String(prUrl || "").match(/\/pull\/(\d+)/) || [])[1];
-  if (!num) return {};
+  const pr = PR_URL.parsePrUrl(prUrl);
+  if (!pr) return {};
   // No --jq here: its \(…) interpolation needs quoting that cmd.exe eats,
   // which silently returned an empty state. Parsing the JSON in Node is
   // shell-independent.
-  const r = await sh(["gh", "pr", "view", String(num), "--repo", repoFromPrUrl(prUrl), "--json", "state,mergedAt"]);
+  const r = await sh(["gh", "pr", "view", String(pr.number), "--repo", pr.repo, "--json", "state,mergedAt"]);
   let d = {}; try { d = JSON.parse(r.stdout || "{}"); } catch (e) { return {}; }
   return { state: String(d.state || "").toUpperCase(), mergedAt: d.mergedAt || null };
 }
@@ -30527,14 +30537,19 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // ---- auth gate: active only when ADMIN_PASSWORD is set (i.e. deployed).
-    // Every /api/* call must carry the password (header set by the frontend).
+    // ---- auth gate (H-02). Every /api/* call must carry ADMIN_PASSWORD in x-admin-key, or the job runner's
+    // INTERNAL_KEY in x-internal-key. With no ADMIN_PASSWORD the API is CLOSED (503), never open.
+    // ADMIN_AUTH_DISABLED=1 is the one explicit way to run open: local development and the test suites only.
     // /api/auth-check itself is exempt only for health checks WITHOUT a key;
     // with a key present it validates it (the frontend uses this to log in).
     const ADMIN = process.env.ADMIN_PASSWORD || "";
+    const ADMIN_AUTH_OFF = process.env.ADMIN_AUTH_DISABLED === "1";
+    const ADMIN_CLOSED = !ADMIN && !ADMIN_AUTH_OFF;
+    const CLOSED_MSG = "ADMIN_PASSWORD is not set on this server, so the API is closed. Set it, or ADMIN_AUTH_DISABLED=1 for local development only.";
     // Ticket redemption itself must be reachable with NO key — that is the entire point of it: a
     // browser that just proved itself to TED has no ADMIN_PASSWORD yet, that's what this hands back.
     if (p === "/api/sso-exchange") {
+      if (ADMIN_CLOSED) return json(res, 503, { ok: false, error: CLOSED_MSG });
       const claims = verifyTedSsoTicket(u.searchParams.get("token") || "");
       if (!claims) return json(res, 401, { ok: false, error: "invalid or expired ticket" });
       return json(res, 200, {
@@ -30544,6 +30559,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/auth-check") {
       const supplied = req.headers["x-admin-key"] || "";
+      if (ADMIN_CLOSED) return json(res, 503, { ok: false, configured: false, error: CLOSED_MSG });
       // tedLoginUrl rides on every response (success or 401) so nav.js always knows whether to
       // redirect to TED or fall back to the in-page password prompt — never just one branch.
       if (ADMIN && supplied && supplied !== ADMIN) return json(res, 401, { error: "unauthorized", tedLoginUrl: TED_LOGIN_URL || null });
@@ -30571,9 +30587,13 @@ const server = http.createServer(async (req, res) => {
     const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue"].includes(p)
       || (p === "/api/theme" && req.method === "GET")) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
-    if (ADMIN && p.startsWith("/api/") && !p.startsWith("/api/webhook/") && p !== "/api/undo" && !tedServiceCall
-      && (req.headers["x-admin-key"] || "") !== ADMIN) {
-      return json(res, 401, { error: "unauthorized" }); // /api/webhook/* carries its own secret check
+    // Webhooks, the undo link and TED's service calls carry their own credential and are not gated here.
+    const apiExempt = p.startsWith("/api/webhook/") || p === "/api/undo" || tedServiceCall;
+    if (p.startsWith("/api/") && !apiExempt) {
+      // The job runner's own hops (localApi) carry INTERNAL_KEY and pass in every mode, closed included.
+      const internal = safeEq(req.headers["x-internal-key"], INTERNAL_KEY);
+      if (!internal && ADMIN_CLOSED) return json(res, 503, { error: CLOSED_MSG });
+      if (ADMIN && !internal && !safeEq(req.headers["x-admin-key"], ADMIN)) return json(res, 401, { error: "unauthorized" });
     }
 
     // "/" is the Studio overview; the original 6-step build wizard lives on at /wizard.
@@ -31923,9 +31943,9 @@ const server = http.createServer(async (req, res) => {
     // Rendered PR diff (for the job detail page).
     if (p === "/api/pr-diff") {
       const prUrl = u.searchParams.get("prUrl") || "";
-      const prNum = (prUrl.match(/\/pull\/(\d+)/) || [])[1];
-      if (!prNum) return json(res, 400, { error: "prUrl required" });
-      const r = await sh(["gh", "pr", "diff", String(prNum), "--repo", repoFromPrUrl(prUrl)]);
+      const pr = PR_URL.parsePrUrl(prUrl);
+      if (!pr) return json(res, 400, { error: "prUrl must be a github.com pull request link" });
+      const r = await sh(["gh", "pr", "diff", String(pr.number), "--repo", pr.repo]);
       return json(res, 200, { diff: (r.stdout || r.stderr || "").slice(0, 200000) });
     }
     // Re-audit the currently-active live site now (also runs on a schedule).
@@ -35246,12 +35266,13 @@ const server = http.createServer(async (req, res) => {
     // The dashboard polls this every 10s after opening a PR.
     if (p === "/api/pr-status" && req.method === "POST") {
       const { prUrl, requireAllChecks } = JSON.parse(await readBody(req) || "{}");
-      const prNum = ((prUrl || "").match(/\/pull\/(\d+)/) || [])[1];
-      if (!prNum) return json(res, 400, { error: "prUrl with /pull/<n> required" });
+      const pr = PR_URL.parsePrUrl(prUrl);
+      if (!pr) return json(res, 400, { error: "prUrl with /pull/<n> required" });
+      const prNum = String(pr.number);
       // "No checks" is ambiguous on its own: CI may not have registered yet, or the repo may
       // have no workflows at all. Report the PR's own state and whether the repo even has
       // workflows, so a watcher can tell those apart instead of polling for 40 minutes.
-      const repo = repoFromPrUrl(prUrl);
+      const repo = pr.repo;
       // Most workflows retain the historical build-only gate. Pre-release passes
       // requireAllChecks=true because visual fixes must not merge while any test fails.
       const { rows, prState, merged } = await fetchCheckRows(repo, prNum);
@@ -35270,9 +35291,10 @@ const server = http.createServer(async (req, res) => {
     // Called by the dashboard automatically when /api/pr-status reports allPass.
     if (p === "/api/pr-merge" && req.method === "POST") {
       const { prUrl } = JSON.parse(await readBody(req) || "{}");
-      const prNum = ((prUrl || "").match(/\/pull\/(\d+)/) || [])[1];
-      if (!prNum) return json(res, 400, { error: "prUrl with /pull/<n> required" });
-      const repo = repoFromPrUrl(prUrl);
+      const pr = PR_URL.parsePrUrl(prUrl);
+      if (!pr) return json(res, 400, { error: "prUrl with /pull/<n> required" });
+      const prNum = String(pr.number);
+      const repo = pr.repo;
       let r = await sh(["gh", "pr", "merge", String(prNum), "--repo", repo, "--squash", "--delete-branch"]);
       // "Base branch was modified": another merge landed on main in the same moment (Elevate's
       // womens-hormone-therapy, 2026-10-28). Nothing is wrong with the branch; merge again shortly.
@@ -35325,31 +35347,34 @@ const server = http.createServer(async (req, res) => {
     // generated file(s), ask Gemini for a corrected version, commit to the PR branch.
     if (p === "/api/pr-autofix" && req.method === "POST") {
       const { prUrl } = JSON.parse(await readBody(req) || "{}");
-      const prNum = ((prUrl || "").match(/\/pull\/(\d+)/) || [])[1];
-      if (!prNum) return json(res, 400, { error: "prUrl with /pull/<n> required" });
-      const branch = (await sh(["gh", "pr", "view", prNum, "--repo", repoFromPrUrl(prUrl), "--json", "headRefName", "--jq", ".headRefName"])).stdout.trim();
+      const pr = PR_URL.parsePrUrl(prUrl);
+      if (!pr) return json(res, 400, { error: "prUrl with /pull/<n> required" });
+      const prNum = String(pr.number);
+      const branch = (await sh(["gh", "pr", "view", prNum, "--repo", pr.repo, "--json", "headRefName", "--jq", ".headRefName"])).stdout.trim();
       if (!branch) return json(res, 500, { error: "could not resolve PR branch" });
+      if (!PR_URL.validBranch(branch)) return json(res, 500, { error: "PR branch name is not one this tool will use" });
       // find a failing build check and its run id
-      const { rows: checks } = await fetchCheckRows(repoFromPrUrl(prUrl), prNum);
+      const { rows: checks } = await fetchCheckRows(pr.repo, prNum);
       const failing = checks.find(c => /^build/i.test((c[0] || "").trim()) && (c[1] || "").trim() === "fail");
       if (!failing) return json(res, 200, { fixed: [], message: "no failing build check found" });
       const runId = ((failing[3] || "").match(/\/runs\/(\d+)/) || [])[1];
       // Detect the "Actions can't run" case (org billing / spending limit / disabled)
       // — Gemini can't fix that; surface it clearly instead of hunting a file.
-      const runSummary = runId ? (await sh(["gh", "run", "view", runId, "--repo", repoFromPrUrl(prUrl)])).stdout : "";
+      const runSummary = runId ? (await sh(["gh", "run", "view", runId, "--repo", pr.repo])).stdout : "";
       if (/recent account payments|spending limit|not started because|Actions.*disabled|billing/i.test(runSummary)) {
         return json(res, 200, { fixed: [], billing: true, message: "GitHub Actions is not running for this repo (billing / spending-limit). CI can't pass until org billing is fixed." });
       }
-      const log = runId ? (await sh(["gh", "run", "view", runId, "--repo", repoFromPrUrl(prUrl), "--log-failed"])).stdout.slice(-8000) : "";
+      const log = runId ? (await sh(["gh", "run", "view", runId, "--repo", pr.repo, "--log-failed"])).stdout.slice(-8000) : "";
       // offending files: Pint prints "⨯ path/to/file.php" (often truncated with …) — also accept any .php path in the log
       const raw = [...new Set([...log.matchAll(/[⨯x]\s+(\S+?\.php)|((?:web|config)\/[\w\/.-]+?\.php)/g)].map(m => (m[1] || m[2])).filter(Boolean))];
       // resolve truncated paths against the branch tree
-      const tree = (await sh(["gh", "api", `repos/${repoFromPrUrl(prUrl)}/git/trees/${branch}?recursive=1`, "--jq", ".tree[].path"])).stdout.split("\n");
+      const tree = (await sh(["gh", "api", `repos/${pr.repo}/git/trees/${branch}?recursive=1`, "--jq", ".tree[].path"])).stdout.split("\n");
       const files = [...new Set(raw.map(f => tree.find(t => t === f) || tree.find(t => t.startsWith(f.replace(/…$/, ""))) || null).filter(Boolean))].slice(0, 3);
       if (!files.length) return json(res, 200, { fixed: [], message: "could not identify offending file from log", log: log.slice(-1500) });
       const fixed = [];
       for (const f of files) {
-        const meta = JSON.parse((await sh(["gh", "api", `repos/${repoFromPrUrl(prUrl)}/contents/${f}?ref=${branch}`])).stdout || "{}");
+        if (!PR_URL.validRepoPath(f)) continue;
+        const meta = JSON.parse((await sh(["gh", "api", `repos/${pr.repo}/contents/${f}?ref=${branch}`])).stdout || "{}");
         if (!meta.content) continue;
         const content = Buffer.from(meta.content, "base64").toString("utf8");
         const prompt = [
@@ -35366,7 +35391,7 @@ const server = http.createServer(async (req, res) => {
         // discarding a correct fix and reporting "Gemini produced no usable fix".
         if (fixedContent === content) continue; // truly nothing changed
         const b64 = Buffer.from(fixedContent, "utf8").toString("base64");
-        const put = await sh(["gh", "api", "-X", "PUT", `repos/${repoFromPrUrl(prUrl)}/contents/${f}`, "-f", "message=Auto-fix CI build failure (Gemini)", "-f", `content=${b64}`, "-f", `sha=${meta.sha}`, "-f", `branch=${branch}`]);
+        const put = await sh(["gh", "api", "-X", "PUT", `repos/${pr.repo}/contents/${f}`, "-f", "message=Auto-fix CI build failure (Gemini)", "-f", `content=${b64}`, "-f", `sha=${meta.sha}`, "-f", `branch=${branch}`]);
         if (!put.code) fixed.push(f);
       }
       return json(res, 200, { fixed, branch, message: fixed.length ? `committed fix to ${fixed.join(", ")}` : "Gemini produced no usable fix", log: fixed.length ? undefined : log.slice(-1500) });
