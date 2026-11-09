@@ -3932,7 +3932,16 @@ function sendNoCache(res, code, type, body) {
   res.writeHead(code, { "Content-Type": type, "Cache-Control": "no-cache, no-store, must-revalidate" });
   res.end(body);
 }
-function json(res, code, obj) { send(res, code, "application/json", JSON.stringify(obj)); }
+// Large JSON goes gzipped when the browser accepts it: the run lists are hundreds of KB of repetitive text.
+// localApi() hops send no Accept-Encoding, so they still get plain JSON.
+function json(res, code, obj) {
+  const body = JSON.stringify(obj);
+  const accepts = /\bgzip\b/.test(String((res.req && res.req.headers["accept-encoding"]) || ""));
+  if (accepts && body.length > 8192) {
+    return send(res, code, "application/json", zlib.gzipSync(body), { "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
+  }
+  send(res, code, "application/json", body);
+}
 function readBody(req) { return new Promise(r => { let d = ""; req.on("data", c => d += c); req.on("end", () => r(d)); }); }
 const MIME = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
