@@ -150,6 +150,37 @@
   /* Sticky selection bar. */
   .selbar { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 14px; padding: 10px 12px 10px 18px; background: #18181b; color: #fff; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.2); font-size: 13.5px; white-space: nowrap; }
   .selbar[hidden] { display: none; }
+  body:has(#rdbar:not([hidden])) #wrap { padding-bottom: 96px; }
+  .rdbar.up { bottom: 82px; } .rdbar .sub2 { color: #a1a1aa; margin-left: 4px; } .rdbar button.lnk { color: #99f6e4; }
+  /* theme rollout card + design of every beta page, grouped by type */
+  .ro { padding: 16px 20px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .ro-main { flex: 1; min-width: 300px; display: flex; flex-direction: column; gap: 8px; }
+  .ro-t { font-size: 15px; font-weight: 600; color: #18181b; }
+  .ro-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #f4f4f5; max-width: 520px; }
+  .ro-bar i, .ro-leg i { display: block; } .ro .n { background: #0f766e; } .ro .o { background: #f59e0b; } .ro .r { background: #a78bfa; }
+  .ro-leg { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: #52525b; }
+  .ro-leg span { display: inline-flex; align-items: center; gap: 6px; } .ro-leg i { width: 8px; height: 8px; border-radius: 50%; } .ro-leg b { color: #18181b; font-weight: 600; }
+  .ro .meta { font-size: 12.5px; color: #71717a; }
+  .ro-info { margin: 0; font-size: 12.5px; color: #1d4ed8; background: #eff6ff; border-radius: 8px; padding: 7px 10px; max-width: 760px; line-height: 1.5; }
+  .ro-bad { margin: 0; font-size: 12.5px; color: #b42318; }
+  .ro-act { display: flex; gap: 8px; flex-wrap: wrap; }
+  .dl { display: flex; flex-direction: column; gap: 12px; }
+  .dl .dl-bar { padding: 0; } .dl .meta { font-size: 12.5px; color: #71717a; }
+  .dg { overflow: hidden; }
+  .dg > header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; }
+  .dg > header h2 { margin: 0; font-size: 15px; font-weight: 600; } .dg > header .grow { flex: 1; }
+  .dg .box { width: 18px; height: 18px; flex: none; border: 1.5px solid #d4d4d8; border-radius: 5px; background: #fff; color: #fff; font: 600 12px/1 var(--sans, inherit); display: grid; place-items: center; padding: 0; cursor: pointer; }
+  .dg .box.on, .dg .box.part { background: #4f46e5; border-color: #4f46e5; }
+  .dbadge { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; white-space: nowrap; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: #fff; }
+  .dbadge i { width: 7px; height: 7px; border-radius: 50%; }
+  .d-old { color: #92400e; } .d-old i { background: #f59e0b; } .d-new { color: #0f766e; } .d-new i { background: #0f766e; }
+  .drow { display: grid; grid-template-columns: 18px minmax(0, 1.4fr) minmax(0, 1fr) 70px 120px; align-items: center; gap: 14px; padding: 10px 20px; border-top: 1px solid var(--line-2); cursor: pointer; }
+  .drow.sel { background: #f5fbfa; }
+  .drow input { width: 16px; height: 16px; margin: 0; accent-color: #4f46e5; cursor: pointer; }
+  .drow .t { min-width: 0; } .drow .t b { display: block; font-weight: 500; font-size: 13.5px; color: #18181b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drow .mono { display: block; font-family: var(--mono); font-size: 12px; color: #71717a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drow .src { font-size: 12.5px; color: #71717a; } .drow .src.beta { color: #1d4ed8; }
+  .drow .built { font-size: 13px; color: #0f766e; white-space: nowrap; } .drow .dbadge { justify-self: start; }
   .selbar button.lnk { background: none; border: 0; color: #a1a1aa; font: inherit; cursor: pointer; }
   .selbar button.lnk:hover { color: #fff; }
   .selbar .btn2 { background: #fff; color: #18181b; border-color: #fff; }
@@ -189,9 +220,10 @@
   <p class="empty"><span class="spin"></span> Reading the last scan…</p>
 </main>
 <div class="selbar" id="selbar" hidden></div>
+<div class="selbar rdbar" id="rdbar" hidden></div>
 <div class="ov" id="ov" hidden><div class="dlg" id="dlg" role="dialog" aria-modal="true"></div></div>
 <div class="toast" id="toast"></div>
 <script src="/nav.js?v=4"></script>
-<script src="/scan.js?v=2"></script>
+<script src="/scan.js?v=3"></script>
 </body>
 </html>

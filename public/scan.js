@@ -354,6 +354,7 @@ function migrationBanner(m) {
     <span class="grow"><b>${paused ? why : what}</b> · ${done} of ${m.total} on the beta site${job ? "" : ` · ${built} built, not shipped yet`} · ${todo} to do${m.wavesShipped ? ` · ${m.wavesShipped} wave${m.wavesShipped === 1 ? "" : "s"} shipped` : ""}
       ${m.pauseMessage && paused ? `<br><small>${esc(m.pauseMessage)}</small>` : ""}
       ${bad.length ? `<br><small>${bad.length} ${unit}${bad.length === 1 ? "" : "s"} ${m.phase === "theme" ? "kept the old design" : "not done"}: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || TM_LABEL[p.status])})`).join(" · ")}</small>` : ""}
+      ${m.phase === "theme" && m.pages.some((p) => p.plan) ? `<span class="rv-plans">${m.pages.filter((p) => p.plan).map((p) => `<span><b>${esc(p.slug)}</b> ${planLine(p)}</span>`).join("")}</span>` : ""}
       <span class="tmbar"><i style="width:${m.total ? Math.round(done / m.total * 100) : 0}%"></i><i class="b" style="width:${m.total ? Math.round(built / m.total * 100) : 0}%"></i></span></span>
     ${jobLink ? `<a class="btn2 sm" href="/job?id=${encodeURIComponent(jobLink.jobId)}">Job ↗</a>` : ""}
     ${paused ? `<button class="btn2 sm" data-tm="resume">Resume</button>` : `<button class="btn2 sm" data-tm="pause">Pause</button>`}
@@ -362,52 +363,101 @@ function migrationBanner(m) {
 }
 // Built pages ticked for a redesign (slugs of status.pages): old → new, or a redo of a new-design page.
 const RSEL = new Set();
-function redesignButton() {
-  return RSEL.size ? `<button class="btn2 sm dark" data-tm="redesign" id="rdbtn">Redesign ticked (${RSEL.size})</button>` : "";
+// The page-type groups the design list is shown in: the scan's categories (lib/coverage/scan CATEGORIES order),
+// "Core" and "Other" named as pages. A beta page with no scan row is placed by its slug.
+const GROUP_ORDER = ["Core pages", "Service hubs", "Treatments", "Offers & memberships", "Proof & trust", "Locations",
+  "Forms & booking", "Pre / post care", "Legal", "Other pages"];
+const GROUP_NAME = { Core: "Core pages", Other: "Other pages", Services: "Service hubs" };
+function groupOf(p) {
+  const rows = (SCAN && SCAN.result && SCAN.result.rows) || [];
+  const r = rows.find((x) => x.betaPath && x.kind === "page" && tmPageOf(x) === p);
+  if (r && r.category) return GROUP_NAME[r.category] || r.category;
+  if (/^(home|about|about-us|contact|contact-us|services)$/.test(p.slug)) return "Core pages";
+  if (/review|testimonial|gallery|before-after|results/i.test(p.slug)) return "Proof & trust";
+  if (/privacy|terms|policy|disclaimer|accessibility/i.test(p.slug)) return "Legal";
+  if (/location|near|office/i.test(p.slug)) return "Locations";
+  if (/member|plan|club|subscription/i.test(p.slug)) return "Offers & memberships";
+  return "Other pages";
 }
-// Every beta page (status.pages) and its design, so any page can be ticked — also the ones the scan has no row for.
+function groupRank(g) { const i = GROUP_ORDER.indexOf(g); return i < 0 ? GROUP_ORDER.length - 1.5 : i; }
+// Every beta page (status.pages) grouped by type, with its design, so any page can be ticked — also the ones the scan has no row for.
 let DFILTER = "all";
 function designList() {
   if (!THEME || !THEME.design || activeMigration() || !(THEME.pages || []).length) return "";
-  const all = THEME.pages.slice().sort((a, b) => (a.design === b.design ? 0 : a.design === "old" ? -1 : 1) || a.path.localeCompare(b.path));
+  const all = THEME.pages;
   const nOld = all.filter((p) => p.design === "old").length;
-  const shown = all.filter((p) => DFILTER === "all" || p.design === DFILTER);
-  const origin = THEME.betaUrl ? new URL(THEME.betaUrl).origin : "";
-  const tabs = [["all", "All", all.length], ["old", "Old design", nOld], ["new", "New design", all.length - nOld]];
-  return `<section class="card grp dl" data-g="__design">
-    <header data-toggle="__design">${I.chev.replace("<svg", '<svg class="chev"')}<h2>Design of every beta page</h2><span class="cnt">${all.length}</span></header>
-    <div class="body">
-      <div class="dl-bar"><div class="seg2" role="group" aria-label="Show">${tabs.map(([k, l, n]) => `<button data-df="${k}" class="${DFILTER === k ? "on" : ""}">${l}<span class="c">${n}</span></button>`).join("")}</div>
-        <span class="grow"></span>
-        <button class="btn2 sm" data-dsel="old">Select all old</button><button class="btn2 sm" data-dsel="clear">Clear</button>
-        <span class="rdslot">${redesignButton()}</span></div>
-      ${shown.map((p) => `<div class="row ${RSEL.has(p.slug) ? "sel" : ""}">
+  const tabs = [["all", "All", all.length], ["old", "Old", nOld], ["new", "New", all.length - nOld]];
+  const by = new Map();
+  for (const p of all) { const g = groupOf(p); if (!by.has(g)) by.set(g, []); by.get(g).push(p); }
+  const names = [...by.keys()].sort((a, b) => groupRank(a) - groupRank(b) || a.localeCompare(b));
+  const cards = names.map((g) => {
+    const mine = by.get(g), shown = mine.filter((p) => DFILTER === "all" || p.design === DFILTER);
+    if (!shown.length) return "";
+    const o = mine.filter((p) => p.design === "old").length, n = shown.filter((p) => RSEL.has(p.slug)).length;
+    const st = n && n === shown.length ? "on" : n ? "part" : "";
+    return `<section class="card dg" data-dg="${esc(g)}">
+      <header><button type="button" class="box ${st}" data-dgrp="${esc(g)}" aria-label="Tick all ${esc(g)}">${st === "on" ? "✓" : st === "part" ? "–" : ""}</button>
+        <h2>${esc(g)}</h2><span class="cnt">${mine.length}</span><span class="grow"></span>
+        ${o ? `<span class="dbadge d-old"><i></i>${o} old</span>` : ""}${mine.length - o ? `<span class="dbadge d-new"><i></i>${mine.length - o} new</span>` : ""}</header>
+      ${shown.map((p) => `<label class="drow ${RSEL.has(p.slug) ? "sel" : ""}">
         <input type="checkbox" data-rslug="${esc(p.slug)}" ${RSEL.has(p.slug) ? "checked" : ""} aria-label="Redesign ${esc(p.title || p.slug)}">
-        <span class="t"><b title="${esc(p.title)}">${esc(p.title || p.slug)}</b>${link(origin, p.path)}</span>
-        <span class="to">${p.source === "beta" ? "Only on the beta site — read from it first" : "Copy in the build tool"}</span>
-        ${designBadge(p)}
-      </div>`).join("") || '<p class="empty">No page in this filter.</p>'}
-    </div></section>`;
+        <span class="t"><b title="${esc(p.title)}">${esc(p.title || p.slug)}</b><span class="mono">${esc(p.path)}</span></span>
+        <span class="src ${p.source === "beta" ? "beta" : ""}" title="${p.source === "beta" ? "No copy in the build tool — read from the beta site before the redesign" : "The build tool has a copy of this page"}">${p.source === "beta" ? "Read from beta site" : "Build tool copy"}</span>
+        <span class="built">● Built</span>
+        <span class="dbadge ${p.design === "new" ? "d-new" : "d-old"}"><i></i>${p.design === "new" ? "New design" : "Old design"}</span>
+      </label>`).join("")}</section>`;
+  }).join("");
+  return `<div class="dl" id="dl">
+    <div class="dl-bar"><div class="seg2" role="group" aria-label="Show">${tabs.map(([k, l, c]) => `<button data-df="${k}" class="${DFILTER === k ? "on" : ""}">${l}<span class="c">${c}</span></button>`).join("")}</div>
+      <span class="meta">Design of every beta page, by type</span></div>
+    ${cards || '<div class="card"><p class="empty">No page in this filter.</p></div>'}</div>`;
+}
+// The dark bar at the foot of the viewport while pages are ticked for a redesign.
+function rdbar() {
+  const bar = $("rdbar");
+  if (!bar) return;
+  if (!RSEL.size || !THEME || activeMigration()) { bar.hidden = true; return; }
+  const picked = (THEME.pages || []).filter((p) => RSEL.has(p.slug));
+  const nOld = picked.filter((p) => p.design === "old").length;
+  bar.hidden = false;
+  bar.classList.toggle("up", !$("selbar").hidden);
+  bar.innerHTML = `<span><b class="num">${RSEL.size}</b> ticked <span class="sub2">· ${nOld} old → new · ${picked.length - nOld} redo</span></span>
+    <button class="lnk" data-dsel="clear">Clear</button>
+    <button class="btn2 sm" data-tm="redesign" id="rdbtn">Redesign ${RSEL.size} in the new design</button>`;
 }
 function themeBanner() {
-  if (!THEME || !THEME.design || activeMigration()) return "";
+  if (!THEME || !THEME.design) return "";
+  const act = activeMigration();
+  const run = act && act.phase === "theme" ? act : null;
+  if (act && !run) return "";
   const nNew = THEME.inTheme.length, nOld = THEME.oldTheme.length;
   const total = nNew + nOld;
+  if (!total) return "";
   const m = THEME.migration && THEME.migration.phase === "theme" && THEME.migration.designJobId === THEME.design.jobId ? THEME.migration : null;
-  const of = THEME.betaCount != null ? `${nOld} of ${total} beta page${total === 1 ? "" : "s"}` : `${nOld} page${nOld === 1 ? "" : "s"}`;
-  const warn = THEME.mismatch
-    ? `<br><small>The beta site has ${THEME.betaCount} pages; the build tool has a copy of only ${THEME.historyCount}. The other ${(THEME.pages || []).filter((p) => p.source === "beta").length} are read from the beta site when they are migrated.</small>`
-    : THEME.betaError ? `<br><small>Could not read the beta site's page list (${esc(THEME.betaError)}) — counting only the pages the build tool has a copy of.</small>` : "";
-  const rd = `<span class="rdslot">${redesignButton()}</span>`;
-  if (!nOld) return `<div class="banner bn-green tm"><span class="grow"><b>Every page is in the new theme</b> · ${nNew} page${nNew === 1 ? "" : "s"}${warn}</span>${rd}</div>`;
-  if (!nNew) return "";
-  const bad = m && m.status === "done" ? m.pages.filter((p) => ["kept_old", "failed"].includes(p.status)) : [];
-  return `<div class="banner bn-amber tm"><span class="grow"><b>${of} ${nOld === 1 ? "is" : "are"} still in the old design</b> · ${nNew} in the new design.
-      Migrate them all to the new theme, or tick built pages below and redesign just those. They are rebuilt in batches in the background and shipped to the beta site in waves of 10;
-      every word stays.${warn}${bad.length ? `<br><small>The last migration kept the old design on: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || "")})`).join(" · ")}</small>` : ""}</span>
-    ${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
-    ${rd}
-    <button class="btn2 sm dark" data-tm="start" data-phase="theme">Migrate all ${nOld}</button></div>`;
+
+  const c = (run && run.counts) || {};
+  const nRun = run ? Math.min(nOld, (c.pending || 0) + (c.running || 0) + (c.checked || 0) + (c.shipping || 0)) : 0;
+  const nBeta = (THEME.pages || []).filter((p) => p.source === "beta").length;
+  const info = THEME.mismatch
+    ? `<p class="ro-info">ⓘ ${nBeta} of these pages were never built in the build tool (it has a copy of ${THEME.historyCount} of the beta site's ${THEME.betaCount}) — they are read from the beta site when you migrate them.</p>`
+    : THEME.betaError ? `<p class="ro-info">ⓘ Could not read the beta site's page list (${esc(THEME.betaError)}) — counting only the pages the build tool has a copy of.</p>` : "";
+  const bad = !run && m && m.status === "done" ? m.pages.filter((p) => ["kept_old", "failed"].includes(p.status)) : [];
+  const title = !nOld ? `Every page is in the new design · ${nNew} page${nNew === 1 ? "" : "s"}`
+    : run ? `Migrating ${nRun} page${nRun === 1 ? "" : "s"} to the new design`
+    : THEME.betaCount != null ? `${nOld} of ${total} beta page${total === 1 ? "" : "s"} ${nOld === 1 ? "is" : "are"} still in the old design`
+    : `${nOld} page${nOld === 1 ? " is" : "s are"} still in the old design`;
+  const seg = (n, cls) => n ? `<i class="${cls}" style="flex:${n}"></i>` : "";
+  return `<section class="card ro">
+    <div class="ro-main"><b class="ro-t">${title}</b>
+      <div class="ro-bar">${seg(nNew, "n")}${seg(nRun, "r")}${seg(nOld - nRun, "o")}</div>
+      <div class="ro-leg"><span><i class="n"></i>New design <b class="num">${nNew}</b></span>${nRun ? `<span><i class="r"></i>Migrating now <b class="num">${nRun}</b></span>` : ""}<span><i class="o"></i>Old design <b class="num">${nOld - nRun}</b></span></div>
+      ${nOld && !run ? `<span class="meta">Tick pages below, or migrate every old page. Pages are rebuilt in the background and shipped in waves of 10; every word stays.</span>` : ""}
+      ${info}
+      ${m && m.pages.some((p) => p.plan) ? `<span class="rv-plans">Last run: ${m.pages.filter((p) => p.plan).map((p) => `<span><b>${esc(p.slug)}</b> ${planLine(p)}</span>`).join("")}</span>` : ""}
+      ${bad.length ? `<p class="ro-bad">The last migration kept the old design on: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || "")})`).join(" · ")}</p>` : ""}</div>
+    <div class="ro-act">${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
+      ${nOld && !run ? `<button class="btn2 sm" data-tm="start" data-phase="theme">Migrate all ${nOld} old</button>` : ""}</div></section>`;
+
 }
 // What the beta is still missing from the live site, in phases a person starts one at a time.
 const PHASE_NOTE = {
@@ -441,14 +491,9 @@ async function loadTheme() {
 async function themeAction(act, btn) {
   const m = THEME && THEME.migration;
   const phase = btn.dataset.phase || "theme";
-  if (act === "start" && phase === "theme" && !confirm(`Migrate ${THEME.oldTheme.length} pages to the new theme? This uses Claude in the background for a while.`)) return;
-  let slugs = null;
-  if (act === "redesign") {
-    slugs = [...RSEL];
-    const picked = (THEME.pages || []).filter((p) => RSEL.has(p.slug));
-    const nOld = picked.filter((p) => p.design === "old").length, nRedo = picked.length - nOld, nBeta = picked.filter((p) => p.source === "beta").length;
-    if (!confirm(`Redesign ${slugs.length} page${slugs.length === 1 ? "" : "s"} in the new theme?\n\n${nOld} old → new design\n${nRedo} redo (already in the new design)\n${nBeta} read from the beta site first (no copy in the build tool)\n\nThis uses Claude in the background for a while.`)) return;
-  }
+  // Both open the review dialog (design references + the per-page plan) instead of a confirm.
+  if (act === "start" && phase === "theme") return openReview(THEME.oldTheme.slice(), "Migrate all");
+  if (act === "redesign") return openReview([...RSEL], "Redesign");
   if (act === "start" && phase !== "theme") {
     const x = (THEME.phases || []).find((y) => y.phase === phase);
     if (!confirm(`Start "${x ? x.label : phase}": ${btn.dataset.n || ""} to build? It runs in the background and ships to the beta site as it goes.`)) return;
@@ -457,15 +502,21 @@ async function themeAction(act, btn) {
   btn.disabled = true;
   try {
     if (act === "start") await postJSON("/api/theme/migrate", { client: betaOf(), phase, business: CLIENT.name || "" });
-    else if (act === "redesign") { await postJSON("/api/theme/migrate", { client: betaOf(), phase: "theme", business: CLIENT.name || "", slugs }); RSEL.clear(); }
     else await postJSON(`/api/theme/migration/${m.id}/${act}`, {});
-    toast(act === "start" || act === "redesign" ? "Started" : `Migration: ${act}`);
+    toast(act === "start" ? "Started" : `Migration: ${act}`);
   } catch (e) { toast(e.message || "could not " + act, true); }
   await load();
 }
 document.addEventListener("click", (e) => {
   const df = e.target.closest("[data-df]");
   if (df) { DFILTER = df.dataset.df; render(); return; }
+  const dg = e.target.closest("[data-dgrp]");
+  if (dg) {
+    const list = ((THEME && THEME.pages) || []).filter((p) => groupOf(p) === dg.dataset.dgrp && (DFILTER === "all" || p.design === DFILTER));
+    const on = !list.every((p) => RSEL.has(p.slug));
+    for (const p of list) if (on) RSEL.add(p.slug); else RSEL.delete(p.slug);
+    render(); return;
+  }
   const ds = e.target.closest("[data-dsel]");
   if (ds) {
     if (ds.dataset.dsel === "clear") RSEL.clear();
@@ -491,6 +542,7 @@ function render() {
   for (const s of document.querySelectorAll(".grp.closed-default")) if (!OPEN_EXTRA.has(s.dataset.g)) s.classList.add("closed");
   window.scrollTo(0, y);
   selbar();
+  rdbar();
 }
 const OPEN_EXTRA = new Set();
 
@@ -623,9 +675,7 @@ document.addEventListener("change", (e) => {
   const rb = e.target.closest("input[type=checkbox][data-rslug]");
   if (rb) {
     if (rb.checked) RSEL.add(rb.dataset.rslug); else RSEL.delete(rb.dataset.rslug);
-    rb.closest(".row").classList.toggle("sel", rb.checked);
-    for (const x of document.querySelectorAll(`input[data-rslug="${CSS.escape(rb.dataset.rslug)}"]`)) { x.checked = rb.checked; x.closest(".row").classList.toggle("sel", rb.checked); }
-    for (const slot of document.querySelectorAll(".rdslot")) slot.innerHTML = redesignButton();
+    render();
     return;
   }
   const cb = e.target.closest("input[type=checkbox][data-path]");
@@ -688,3 +738,277 @@ ensureAuth().then((ok) => {
     : Promise.resolve();
   fromTed.then(load);
 });
+
+// ---- Review dialog before a theme migration starts (design references; lib/theme-migration/references.js) ----
+// "Redesign ticked" and "Migrate all N old" open it instead of a confirm. The per-page plan comes from
+// POST /api/theme/plan (the same rule the migration runs), so what is shown is what Claude will be told.
+const RV_SERVICE = /service|treatment|condition|therap|procedure/i;
+const rvSame = (a, b) => !!a && !!b && (a === b || (RV_SERVICE.test(a) && RV_SERVICE.test(b)));
+const RV_FILE_TYPES = /\.(html?|pdf|png|jpe?g|md|txt)$/i;
+const RV_MAX_FILES = 5, RV_MAX_BYTES = 5 * 1024 * 1024;
+let RV = null;
+function rvPages() { return (THEME && THEME.pages) || []; }
+function rvPageOf(slug) { return rvPages().find((p) => p.slug === slug); }
+function rvLabelOf(slug) { const p = rvPageOf(slug); return p ? (p.title || p.slug) : slug; }
+function rvPathOf(url) { return String(url).replace(/^https?:\/\/[^/]+/i, "") || "/"; }
+/** A reference's page type: a beta path is looked up in status.pages; another site has none. */
+function rvRefType(url) {
+  const beta = THEME && THEME.betaUrl ? new URL(THEME.betaUrl).host.replace(/^www\./, "") : "";
+  let p = url;
+  if (/^https?:\/\//i.test(url)) { try { const u = new URL(url); if (u.host.replace(/^www\./, "") !== beta) return null; p = u.pathname; } catch { return null; } }
+  const slug = p.split(/[?#]/)[0].split("/").filter(Boolean).pop() || "home";
+  const pg = rvPageOf(slug);
+  return pg ? pg.type : null;
+}
+function rvTypes() { return [...new Set(RV.slugs.map((s) => (rvPageOf(s) || {}).type).filter(Boolean))]; }
+/** What a reference does for this run's pages, by the same-type rule (or by hand). */
+function rvRoleOf(r) {
+  if (r.role) return { role: r.role, why: "Set by hand" };
+  const t = rvRefType(r.url), types = rvTypes(), match = types.filter((x) => rvSame(x, t));
+  if (match.length) return { role: "layout", why: `${t} page → used for the layout of ${match.join(", ")} pages${match.length < types.length ? "; brand only for the others" : ""}` };
+  return { role: "brand", why: `${t || "Other site's"} page → only colours, fonts and buttons for ${types.join(", ") || "these"} pages` };
+}
+function rvReference() {
+  const per = {};
+  for (const [slug, o] of Object.entries(RV.per)) {
+    const urls = [...(o.layout ? [{ url: o.layout, role: "layout" }] : []), ...(o.brand || []).map((u) => ({ url: u, role: "brand" }))];
+    if (urls.length || o.note) per[slug] = { urls, instructions: o.note || "" };
+  }
+  const ref = { urls: RV.refs.map((r) => (r.role ? { url: r.url, role: r.role } : r.url)), instructions: RV.instructions.trim(),
+    files: RV.files.map((f) => ({ name: f.name, contentType: f.contentType, dataBase64: f.dataBase64 })), references: per };
+  return ref.urls.length || ref.instructions || ref.files.length || Object.keys(per).length ? ref : null;
+}
+let rvTimer = null;
+function rvReplan() {
+  clearTimeout(rvTimer);
+  rvTimer = setTimeout(async () => {
+    const want = JSON.stringify(rvReference());
+    try {
+      const r = await postJSON("/api/theme/plan", { client: betaOf(), slugs: RV.slugs, reference: rvReference() });
+      if (RV && JSON.stringify(rvReference()) === want) { RV.plan = r.pages; RV.err = ""; rvRender(); }
+    } catch (e) { if (RV) { RV.err = e.message || "could not plan"; rvRender(); } }
+  }, 150);
+}
+function openReview(slugs, title) {
+  RV = { slugs, title, refs: [], instructions: "", files: [], per: {}, plan: null, picker: false, q: "", edit: null, err: "" };
+  rvRender(); rvReplan();
+}
+function rvClose() { RV = null; const el = document.getElementById("rv"); if (el) el.remove(); }
+function rvChip(role, label, attrs = "") { return `<button type="button" class="rv-role ${role === "layout" ? "lay" : "brd"}" ${attrs}>${esc(label)}</button>`; }
+function rvPickerHtml() {
+  const types = rvTypes(), q = RV.q.trim().toLowerCase();
+  const groups = {};
+  for (const p of rvPages()) {
+    if (q && !`${p.title || ""} ${p.path}`.toLowerCase().includes(q)) continue;
+    (groups[p.type || "Pages"] = groups[p.type || "Pages"] || []).push(p);
+  }
+  const isUrl = /^(https?:\/\/\S+|\/\S*)$/i.test(RV.q.trim());
+  return `<div class="rv-card rv-picker">
+    <input class="rv-field" id="rv-q" placeholder="Search pages or paste https://…" value="${esc(RV.q)}" aria-label="Search pages or paste a URL">
+    ${isUrl ? `<button type="button" class="rv-opt" data-rvadd="${esc(RV.q.trim())}"><span class="ell">Add <span class="mono">${esc(RV.q.trim())}</span></span>${rvChip(rvRoleOf({ url: RV.q.trim() }).role, rvRoleOf({ url: RV.q.trim() }).role === "layout" ? "Layout" : "Brand only")}</button>` : ""}
+    ${Object.entries(groups).map(([g, list]) => `<span class="rv-cap">${esc(g)}</span>${list.map((p) => {
+      const lay = types.some((t) => rvSame(t, p.type));
+      return `<button type="button" class="rv-opt" data-rvadd="${esc(p.path)}"><span class="ell">${esc(p.title || p.slug)} <span class="mono meta">${esc(p.path)}</span></span>${rvChip(lay ? "layout" : "brand", `${lay ? "Layout" : "Brand only"} for ${types.join(", ") || "these"} pages`, 'tabindex="-1"')}</button>`;
+    }).join("")}`).join("")}
+  </div>`;
+}
+function rvPlanRows() {
+  if (!RV.plan) return `<div class="rv-prow"><span class="meta">${esc(RV.err || "Working out the plan…")}</span></div>`;
+  return RV.plan.map((p) => {
+    const lay = p.layout ? `${rvChip("layout", p.layout.label, 'tabindex="-1" disabled')} <span class="meta">${esc(p.layout.why || "")}</span>` : '<span class="meta">its own sections · no page of this type yet</span>';
+    const brand = p.brand.length ? p.brand.map((b) => rvChip("brand", b.label === "/" ? "Home" : b.label, 'tabindex="-1" disabled')).join(" ") : rvChip("brand", "New design (Home)", 'tabindex="-1" disabled');
+    const edited = !!RV.per[p.slug];
+    return `<div class="rv-prow${edited ? " edited" : ""}"><span class="ell"><b>${esc(rvLabelOf(p.slug))}</b><br><span class="meta">${esc(p.pageType)}</span></span>
+      <span class="ell">${lay}</span><span class="ell">${brand}</span><button type="button" class="rv-lnk" data-rvedit="${esc(p.slug)}">${edited ? "Edited" : "Change"}</button></div>`;
+  }).join("");
+}
+function rvEditHtml() {
+  const slug = RV.edit, o = RV.per[slug] || {}, pg = rvPageOf(slug) || { type: "" };
+  const planned = (RV.plan || []).find((p) => p.slug === slug);
+  const cur = o.layout || (planned && planned.layout && (planned.layout.url || `/${planned.layout.slug === "home" ? "" : planned.layout.slug + "/"}`)) || "";
+  const newOfType = rvPages().filter((p) => p.design === "new" && p.slug !== slug && rvSame(p.type, pg.type));
+  const choices = [...newOfType, ...rvPages().filter((p) => p.slug === "home" && !newOfType.includes(p))];
+  const sel = RV.editLayout !== undefined ? RV.editLayout : cur;
+  const selType = sel ? rvRefType(sel) : null;
+  const brand = RV.editBrand || o.brand || [];
+  return `<div class="rv-shade"></div><div class="rv-edit" role="dialog" aria-modal="true" aria-labelledby="rv-et">
+    <div class="rv-eh"><h3 id="rv-et">${esc(rvLabelOf(slug))} · how to build it</h3><span class="meta">Only this page. The rest of the run keeps the shared references.</span></div>
+    <div class="rv-eb"><b class="rv-lbl">Layout from</b>
+      <div class="rv-wrap">${choices.map((p) => `<button type="button" class="rv-btn sm${sel === p.path ? " on" : ""}" data-rvlay="${esc(p.path)}">${esc(p.slug === "home" ? "Home" : p.path)}</button>`).join("")}
+        <select class="rv-field sm" id="rv-anylay" aria-label="Any page as layout"><option value="">Any page…</option>${rvPages().filter((p) => p.slug !== slug).map((p) => `<option value="${esc(p.path)}"${sel === p.path && !choices.includes(p) ? " selected" : ""}>${esc(p.title || p.slug)} · ${esc(p.path)}</option>`).join("")}</select></div>
+      ${sel && !rvSame(selType, pg.type) ? `<div class="rv-warn">${esc((rvPages().find((p) => p.path === sel) || {}).slug === "home" ? "Home" : sel)} is a different type of page (${esc(selType || "another site")}). Its sections would replace the ${esc(pg.type)} layout. Usually you want it as Brand only.</div>` : ""}
+      <b class="rv-lbl">Brand from</b>
+      <div class="rv-wrap">${brand.map((u) => `<span class="rv-role brd">${esc(u === "/" ? "Home" : u)} <button type="button" class="rv-x" data-rvbrandrm="${esc(u)}" aria-label="Remove ${esc(u)}">✕</button></span>`).join("")}
+        <select class="rv-field sm" id="rv-addbrand" aria-label="Add a brand source"><option value="">＋ Add</option>${rvPages().map((p) => `<option value="${esc(p.path)}">${esc(p.title || p.slug)} · ${esc(p.path)}</option>`).join("")}</select></div>
+      <label class="rv-lbl" for="rv-note">Note for this page</label>
+      <textarea id="rv-note" rows="2" class="rv-ta">${esc(RV.editNote !== undefined ? RV.editNote : o.note || "")}</textarea></div>
+    <div class="rv-ef">${RV.per[slug] ? '<button type="button" class="rv-btn" data-rvact="edit-reset">Use the default</button><span class="grow"></span>' : ""}<button type="button" class="rv-btn" data-rvact="edit-cancel">Cancel</button><button type="button" class="rv-btn pri" data-rvact="edit-save">Save for this page</button></div>
+  </div>`;
+}
+function rvRender() {
+  if (!RV) return;
+  let el = document.getElementById("rv");
+  const focus = document.activeElement && document.activeElement.id;
+  if (!el) { el = document.createElement("div"); el.id = "rv"; document.body.appendChild(el); }
+  const n = RV.slugs.length;
+  el.innerHTML = `<div class="rv-back"></div><div class="rv" role="dialog" aria-modal="true" aria-labelledby="rv-h">
+    <div class="rv-head"><div class="rv-top"><span class="meta">Review before it starts</span><span class="grow"></span><button type="button" class="rv-btn sm sq" data-rvact="close" aria-label="Close">✕</button></div>
+      <h2 id="rv-h">Review the migration · ${n} page${n === 1 ? "" : "s"}</h2>
+      <span class="meta">Each page follows a page of its own type that is already in the new design. Add references to change that.</span></div>
+    <div class="rv-body">
+      <section><div class="rv-sh"><h3>Design references</h3><span class="meta">optional · for every page in this run</span></div>
+        ${RV.refs.map((r, i) => { const ro = rvRoleOf(r); const pg = rvPages().find((p) => p.path === rvPathOf(r.url));
+          return `<div class="rv-card rv-ref"><div class="rv-thumb"></div><div class="rv-rt"><span class="ell"><b>${esc(pg ? (pg.title || pg.slug) : rvPathOf(r.url))}</b> <span class="mono meta">${esc(r.url)}</span></span><span class="meta">${esc(ro.why)}</span></div>
+            ${rvChip(ro.role, ro.role === "layout" ? "Layout ▾" : "Brand only ▾", `data-rvflip="${i}" aria-label="Change what ${esc(r.url)} is used for"`)}
+            <button type="button" class="rv-btn sm sq" data-rvrm="${i}" aria-label="Remove ${esc(r.url)}">✕</button></div>`; }).join("")}
+        <div class="rv-rel"><button type="button" class="rv-field rv-add" data-rvact="picker"><span aria-hidden="true">＋</span>Add a page as reference — pick a beta page or paste any URL</button>${RV.picker ? rvPickerHtml() : ""}</div>
+        <div class="rv-info"><b>i</b><span><b>Layout</b> = copy its sections and their order. <b>Brand only</b> = take its colours, fonts, buttons and spacing, not its sections. A page of the same type as the one being rebuilt is used for layout; any other page only for its brand. Header and footer always stay the site’s own.</span></div>
+        <label class="rv-lbl" for="rv-ins">Instructions <span class="meta">· optional</span></label>
+        <textarea id="rv-ins" rows="3" class="rv-ta">${esc(RV.instructions)}</textarea>
+        <span class="rv-lbl">Files <span class="meta">· mockup HTML, PDF, image, Markdown or text · up to 5 files, 5 MB each</span></span>
+        <div class="rv-wrap">${RV.files.map((f, i) => `<span class="rv-card rv-file"><span class="mono meta">${esc(f.name.split(".").pop().toUpperCase())}</span>${esc(f.name)}<span class="meta">${Math.max(1, Math.round(f.size / 1024))} KB</span><button type="button" class="rv-x" data-rvfrm="${i}" aria-label="Remove ${esc(f.name)}">✕</button></span>`).join("")}</div>
+        <div class="rv-drop" id="rv-drop">Drop files here or <button type="button" class="rv-lnk" data-rvact="browse">browse</button><input type="file" id="rv-file" multiple accept=".html,.htm,.pdf,.png,.jpg,.jpeg,.md,.txt" hidden></div>
+      </section>
+      <section><div class="rv-sh"><h3>How each page will be built</h3><span class="meta">decided for you · change any page</span></div>
+        <div class="rv-card rv-table"><div class="rv-prow hd"><span class="rv-cap">Page</span><span class="rv-cap">Layout from</span><span class="rv-cap">Brand from</span><span></span></div>${rvPlanRows()}</div>
+      </section>
+    </div>
+    <div class="rv-foot"><span class="meta">${RV.refs.length ? `${RV.refs.length} reference${RV.refs.length > 1 ? "s" : ""}` : "No references"}${RV.files.length ? ` · ${RV.files.length} file${RV.files.length > 1 ? "s" : ""}` : ""} · ${n} page${n === 1 ? "" : "s"} · runs in the background</span><span class="grow"></span>
+      <button type="button" class="rv-btn" data-rvact="close">← Back</button><button type="button" class="rv-btn pri" data-rvact="start"${RV.busy ? " disabled" : ""}>Start migration</button></div>
+    ${RV.edit ? rvEditHtml() : ""}
+  </div>`;
+  if (focus && document.getElementById(focus)) { const f = document.getElementById(focus); f.focus(); if (f.setSelectionRange && f.value) f.setSelectionRange(f.value.length, f.value.length); }
+}
+async function rvStart() {
+  RV.busy = true; rvRender();
+  try {
+    await postJSON("/api/theme/migrate", { client: betaOf(), phase: "theme", business: CLIENT.name || "", slugs: RV.slugs, reference: rvReference() });
+    RSEL.clear(); rvClose(); toast("Started");
+  } catch (e) { RV.busy = false; rvRender(); toast(e.message || "could not start", true); return; }
+  await load();
+}
+function rvAddFiles(list) {
+  for (const f of list) {
+    if (RV.files.length >= RV_MAX_FILES) { toast(`At most ${RV_MAX_FILES} files`, true); break; }
+    if (!RV_FILE_TYPES.test(f.name)) { toast(`${f.name}: only html, pdf, png, jpg, md or txt`, true); continue; }
+    if (f.size > RV_MAX_BYTES) { toast(`${f.name}: larger than 5 MB`, true); continue; }
+    const rd = new FileReader();
+    rd.onload = () => { if (!RV) return; RV.files.push({ name: f.name, contentType: f.type, size: f.size, dataBase64: String(rd.result).split(",")[1] || "" }); rvRender(); rvReplan(); };
+    rd.readAsDataURL(f);
+  }
+}
+document.addEventListener("click", (e) => {
+  if (!RV || !e.target.closest("#rv")) return;
+  const t = e.target;
+  const act = t.closest("[data-rvact]") && t.closest("[data-rvact]").dataset.rvact;
+  if (act === "close") return rvClose();
+  if (act === "picker") { RV.picker = !RV.picker; rvRender(); if (RV.picker) document.getElementById("rv-q").focus(); return; }
+  if (act === "browse") return document.getElementById("rv-file").click();
+  if (act === "start") return rvStart();
+  if (act === "edit-cancel") { RV.edit = null; delete RV.editLayout; delete RV.editBrand; delete RV.editNote; return rvRender(); }
+  if (act === "edit-reset") { delete RV.per[RV.edit]; RV.edit = null; delete RV.editLayout; delete RV.editBrand; delete RV.editNote; rvRender(); return rvReplan(); }
+  if (act === "edit-save") {
+    const note = document.getElementById("rv-note").value.trim();
+    const o = { layout: RV.editLayout !== undefined ? RV.editLayout : (RV.per[RV.edit] || {}).layout || null, brand: RV.editBrand || (RV.per[RV.edit] || {}).brand || [], note };
+    RV.per[RV.edit] = o; RV.edit = null; delete RV.editLayout; delete RV.editBrand; delete RV.editNote; rvRender(); return rvReplan();
+  }
+  const add = t.closest("[data-rvadd]");
+  if (add) { const u = add.dataset.rvadd; if (!RV.refs.some((r) => r.url === u)) RV.refs.push({ url: u }); RV.picker = false; RV.q = ""; rvRender(); return rvReplan(); }
+  const flip = t.closest("[data-rvflip]");
+  if (flip) { const r = RV.refs[+flip.dataset.rvflip]; r.role = rvRoleOf(r).role === "layout" ? "brand" : "layout"; rvRender(); return rvReplan(); }
+  const rm = t.closest("[data-rvrm]");
+  if (rm) { RV.refs.splice(+rm.dataset.rvrm, 1); rvRender(); return rvReplan(); }
+  const frm = t.closest("[data-rvfrm]");
+  if (frm) { RV.files.splice(+frm.dataset.rvfrm, 1); rvRender(); return rvReplan(); }
+  const ed = t.closest("[data-rvedit]");
+  if (ed) { RV.edit = ed.dataset.rvedit; return rvRender(); }
+  const lay = t.closest("[data-rvlay]");
+  if (lay) { RV.editNote = document.getElementById("rv-note").value; RV.editLayout = lay.dataset.rvlay; return rvRender(); }
+  const brm = t.closest("[data-rvbrandrm]");
+  if (brm) { RV.editNote = document.getElementById("rv-note").value; RV.editBrand = (RV.editBrand || (RV.per[RV.edit] || {}).brand || []).filter((u) => u !== brm.dataset.rvbrandrm); return rvRender(); }
+  if (RV.picker && !t.closest(".rv-rel")) { RV.picker = false; rvRender(); }
+});
+document.addEventListener("input", (e) => {
+  if (!RV) return;
+  if (e.target.id === "rv-q") { RV.q = e.target.value; rvRender(); }
+  else if (e.target.id === "rv-ins") { RV.instructions = e.target.value; rvReplan(); }
+});
+document.addEventListener("change", (e) => {
+  if (!RV) return;
+  if (e.target.id === "rv-file") rvAddFiles([...e.target.files]);
+  else if (e.target.id === "rv-anylay" && e.target.value) { RV.editNote = document.getElementById("rv-note").value; RV.editLayout = e.target.value; rvRender(); }
+  else if (e.target.id === "rv-addbrand" && e.target.value) { RV.editNote = document.getElementById("rv-note").value; const b = RV.editBrand || (RV.per[RV.edit] || {}).brand || []; if (!b.includes(e.target.value)) RV.editBrand = [...b, e.target.value]; rvRender(); }
+});
+document.addEventListener("keydown", (e) => {
+  if (!RV || e.key !== "Escape") return;
+  if (RV.edit) { RV.edit = null; rvRender(); } else if (RV.picker) { RV.picker = false; rvRender(); } else rvClose();
+});
+document.addEventListener("dragover", (e) => { if (RV && e.target.closest("#rv-drop")) { e.preventDefault(); e.target.closest("#rv-drop").classList.add("over"); } });
+document.addEventListener("drop", (e) => { if (RV && e.target.closest("#rv-drop")) { e.preventDefault(); rvAddFiles([...e.dataTransfer.files]); } });
+/** "Layout … · Brand …" for a migrated page, when the migration stored its plan. */
+function planLine(p) {
+  if (!p || !p.plan) return "";
+  const lab = (x) => (x.label === "/" ? "Home" : x.label);
+  return `<small class="rv-planline">Layout ${esc(p.plan.layout ? lab(p.plan.layout) : "its own sections")} · Brand ${esc(p.plan.brand.length ? p.plan.brand.map(lab).join(", ") : "new design")}</small>`;
+}
+// The review dialog's styles (the approved board: MigrateReferences), added once.
+(function rvStyles() {
+  if (document.getElementById("rv-css")) return;
+  const st = document.createElement("style");
+  st.id = "rv-css";
+  st.textContent = `
+#rv{position:fixed;inset:0;z-index:1000;font-size:13px;color:#18181B}
+#rv *{box-sizing:border-box}
+.rv-back{position:absolute;inset:0;background:rgba(17,17,19,.35)}
+.rv{position:absolute;top:24px;bottom:24px;left:50%;transform:translateX(-50%);width:min(760px,calc(100vw - 32px));background:#fff;border:1px solid #E7E7E4;border-radius:16px;box-shadow:0 18px 50px rgba(0,0,0,.12);display:flex;flex-direction:column;overflow:hidden}
+.rv .meta{font-size:12.5px;color:#71717A}
+.rv .mono{font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-size:12px}
+.rv .grow{flex:1}
+.rv .ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.rv-head{padding:18px 22px 14px;border-bottom:1px solid #F0F0EE;display:flex;flex-direction:column;gap:6px}
+.rv-top{display:flex;align-items:center;gap:10px}
+.rv-head h2{margin:0;font-size:19px;font-weight:600}
+.rv-body{flex:1;overflow:auto;padding:18px 22px;display:flex;flex-direction:column;gap:18px}
+.rv-body section{display:flex;flex-direction:column;gap:10px}
+.rv-sh{display:flex;align-items:baseline;gap:10px}.rv-sh h3{margin:0;font-size:15px;font-weight:600}
+.rv-card{background:#fff;border:1px solid #EBEBE8;border-radius:12px}
+.rv-ref{padding:10px 12px;display:flex;align-items:center;gap:12px}
+.rv-thumb{width:54px;height:38px;border-radius:6px;background:linear-gradient(180deg,#1F3540 0 30%,#EDE7DA 30%);flex:none}
+.rv-rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.rv-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 14px;border:1px solid #E4E4E1;background:#fff;border-radius:9px;font:inherit;font-size:13px;font-weight:500;cursor:pointer;color:#18181B;white-space:nowrap}
+.rv-btn:hover{border-color:#A1A1AA}.rv-btn.sm{height:30px;padding:0 10px;font-size:12.5px}.rv-btn.sq{width:30px;padding:0}
+.rv-btn.pri,.rv-btn.on{background:#18181B;border-color:#18181B;color:#fff}.rv-btn:disabled{opacity:.5;cursor:default}
+.rv-lnk{border:0;background:none;color:#0E6B60;font:inherit;font-size:13px;font-weight:500;cursor:pointer;padding:2px}
+.rv-x{border:0;background:none;color:#71717A;cursor:pointer;padding:0 2px;font:inherit}
+.rv-role{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;font:inherit;font-size:12px;font-weight:500;white-space:nowrap;border:1px solid transparent;cursor:pointer}
+.rv-role:disabled{cursor:default;opacity:1}
+.rv-role.lay{background:#EEF2FF;color:#3730A3;border-color:#DCE1FB}.rv-role.brd{background:#FDF4E3;color:#8A5A00;border-color:#F4E2BC}
+.rv-field{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;border:1px solid #E4E4E1;border-radius:9px;background:#fff;font:inherit;font-size:13px;width:100%}
+.rv-field.sm{height:30px;width:auto;font-size:12.5px}
+.rv-add{cursor:pointer;color:#71717A;text-align:left}
+.rv-rel{position:relative}
+.rv-picker{position:absolute;left:0;right:0;top:44px;z-index:5;padding:8px;box-shadow:0 14px 40px rgba(0,0,0,.14);display:flex;flex-direction:column;gap:2px;max-height:360px;overflow:auto}
+.rv-cap{font-size:11px;font-weight:500;letter-spacing:.07em;text-transform:uppercase;color:#71717A;padding:8px 12px 4px}
+.rv-opt{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 12px;font:inherit;font-size:13px;border-radius:8px;cursor:pointer;border:0;background:transparent;width:100%;text-align:left}
+.rv-opt:hover{background:#F6F6F4}
+.rv-info{display:flex;gap:10px;padding:10px 12px;border-radius:10px;background:#F4F7FF;color:#2F4A9E;font-size:12.5px;line-height:1.5}
+.rv-lbl{font-size:13px;font-weight:500;margin-top:4px}
+.rv-ta{font:inherit;font-size:13px;padding:10px 12px;border:1px solid #E4E4E1;border-radius:10px;resize:vertical;width:100%}
+.rv-wrap{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.rv-file{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 10px;font-size:12.5px}
+.rv-drop{border:1.5px dashed #D4D4D0;border-radius:10px;padding:14px;text-align:center;color:#71717A}.rv-drop.over{border-color:#0E6B60;background:#F5FBFA}
+.rv-table{overflow:hidden}
+.rv-prow{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.3fr) minmax(0,1fr) 64px;gap:14px;align-items:center;padding:11px 16px;border-top:1px solid #F0F0EE}
+.rv-prow.hd{border-top:0;background:#FAFAF9;padding-top:6px;padding-bottom:6px}.rv-prow.hd .rv-cap{padding:0}.rv-prow.edited{background:#F5FBFA}
+.rv-foot{border-top:1px solid #EBEBE8;padding:14px 22px;display:flex;gap:10px;align-items:center;background:#FCFCFB}
+.rv-shade{position:absolute;inset:0;background:rgba(17,17,19,.28)}
+.rv-edit{position:absolute;left:40px;right:40px;top:140px;background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.2);display:flex;flex-direction:column}
+.rv-eh{padding:18px 20px 8px;display:flex;flex-direction:column;gap:4px}.rv-eh h3{margin:0;font-size:16px;font-weight:600}
+.rv-eb{padding:10px 20px;display:flex;flex-direction:column;gap:10px}
+.rv-ef{padding:12px 20px 16px;display:flex;gap:10px;justify-content:flex-end;border-top:1px solid #F0F0EE}
+.rv-warn{font-size:12.5px;padding:8px 10px;border-radius:8px;background:#FFF7E6;color:#8A5A00}
+.rv-plans{display:flex;flex-direction:column;gap:2px;margin-top:6px}.rv-planline{color:#52525B}
+@media (max-width:640px){.rv{top:0;bottom:0;border-radius:0;width:100vw}.rv-prow{grid-template-columns:1fr;gap:4px}.rv-edit{left:12px;right:12px;top:60px}}
+`;
+  document.head.appendChild(st);
+})();

@@ -11568,6 +11568,27 @@ function restyleSeo(pages, live, renames) {
   return out;
 }
 
+/** What a wave's site standard needs from its design's restyle job: the TED client and the design folder. */
+async function waveDesignPayload(w) {
+  if (!w || !w.designJobId) return {};
+  const dj = JOBS.get(w.designJobId) || await HISTORY_DB.readJobRun(w.designJobId).catch(() => null);
+  const p = (dj && dj.payload) || {};
+  // Not its copies/replicaOf: a migrated page is not an exact copy of a mockup.
+  return { tedClientId: p.tedClientId, ted: p.ted, tedRequestId: p.tedRequestId, designPackage: p.designPackage, mockupDir: p.mockupDir };
+}
+
+/** The page template the design's shipped pages use on the beta (their <body> class); "default" if unread. */
+async function waveDesignTemplate(liveUrl, designSlugs) {
+  const slug = (designSlugs || []).find((s) => s !== "home") || (designSlugs || [])[0];
+  if (!liveUrl || !slug) return "default";
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+    const r = await fetch(String(liveUrl).replace(/[/]+$/, "") +(slug === "home" ? "/" : `/${slug}/`), { signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
+    clearTimeout(t);
+    return require("./lib/theme-migration/designPages").templateOfRendered(await r.text()) || "default";
+  } catch (e) { return "default"; }
+}
+
 async function runRestyleShip(job) {
   const P = job.payload;
   const STEP = 0;
@@ -11579,6 +11600,9 @@ async function runRestyleShip(job) {
         restyle: { version: P.wave.version, pages: P.wave.slugs.map((slug) => ({ slug, ok: true })) } }
       : JOBS.get(P.restyleJobId) || await HISTORY_DB.readJobRun(P.restyleJobId);
     if (!src || !src.restyle) throw new Error(`restyle ${P.restyleJobId} has no preview to ship`);
+    // A wave runs the site standard like its design's ship: the TED client (form, live site) and the design
+    // folder (logo) come from the design's restyle job (Magnolia, migration 5: the wave had neither).
+    if (P.wave) src.payload = { ...src.payload, ...(await waveDesignPayload(P.wave)) };
     job._shipSrc = { key: src.payload.clientKey, designJobId: src.restyle.designJobId || null,
       slugs: shippedPagesOf(src.restyle, P.useNew).filter((x) => !x.unchanged && !x.brandGuide).map((x) => x.slug) };
     const key = src.payload.clientKey;
@@ -11604,7 +11628,10 @@ async function runRestyleShip(job) {
     // design's logo, the bottom bar and the links are settled in the HTML — all before the conversion, which
     // hashes this HTML — and before the media step, which uploads what the pages then use.
     // Off with RESTYLE_SITE_STANDARD=off.
-    const standard = (process.env.RESTYLE_SITE_STANDARD || "on").toLowerCase() !== "off" && !P.wave;
+    // A migration wave too (it was skipped before: Magnolia's wave shipped on elementor_canvas with its own
+    // header, beside design pages on Default with the site header). A wave never replaces the site's
+    // header/footer templates or kit: siteStandard.js runs its page-level part only (MARK "wave").
+    const standard = (process.env.RESTYLE_SITE_STANDARD || "on").toLowerCase() !== "off";
     const designDir = await restyleDesignDir(src);
     let prep = null, live = null, renames = {}, logo = null, tedPhone = null;
     if (standard) {
@@ -11653,7 +11680,7 @@ async function runRestyleShip(job) {
     if (standard) {
       const menu = live && live.menu && live.menu.length ? require("./lib/gitops/liveUrls").betaMenu(live) : prep.menu;
       fs.writeFileSync(path.join(siteDir, "assets", require("./lib/gitops/siteStandard").MARK), JSON.stringify({
-        pages, businessName: job.businessName || "", menu, menuFrom: live && live.menu && live.menu.length ? live.origin : "the redesigned header",
+        pages, wave: !!P.wave, businessName: job.businessName || "", menu, menuFrom: live && live.menu && live.menu.length ? live.origin : "the redesigned header",
         renames, stickyBar: prep.stickyBar, logo, form: job.siteStandard.form,
         // For the audit fixes after the push's standard pass (lib/gitops/auditFixes.js): the site's phone and the
         // Growth99 form's embed, for a contact page that has no form.
@@ -11686,18 +11713,37 @@ async function runRestyleShip(job) {
       console.warn(`[restyle-ship ${job.draftId}] exact copies, words lost in conversion — ${line}`);
       job.agentWarnings = [...(job.agentWarnings || []), `Exact copies: ${line}`];
     }
+    // A wave ships only pages that end up like the design's: no header of their own, on the design's
+    // template (lib/theme-migration/designPages.js waveGuard). The rest keep the old design.
+    if (P.wave) {
+      let docs = {};
+      try { docs = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { /* none converted */ }
+      const CH = require("./lib/oneshot/chrome");
+      const expected = await waveDesignTemplate(src.liveUrl, P.wave.designSlugs);
+      const g = require("./lib/theme-migration/designPages").waveGuard({ slugs: pages.map((pg) => pg.slug), docs, standard, expected,
+        chromeEls: CH.chromeEls, stripChrome: CH.stripChrome });
+      job.waveGuard = { expected, template: g.template, ship: g.ship, kept: g.kept };
+      job.keptOld = g.kept;
+      if (g.kept.length) {
+        job.agentWarnings = [...(job.agentWarnings || []), ...g.kept.map((k) => `${k.slug}: ${k.reason}`)];
+        for (let i = pages.length - 1; i >= 0; i--) if (!g.ship.includes(pages[i].slug)) pages.splice(i, 1);
+      }
+      if (!pages.length) { const e = new Error(`nothing pushed: ${g.kept.map((k) => `${k.slug} ${k.reason}`).join("; ")}`); e.nothingToShip = true; throw e; }
+    }
     // The converted home page's header and footer become the site's Theme Builder templates, its menu a
     // WordPress menu (lib/oneshot/chrome.js, applied by the push on a Pro site).
     if (standard) {
       let stored = {};
       try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { /* none converted */ }
-      const home = stored.home && stored.home.doc;
+      // A wave has no home: its first page's marked header is what the push strips (the templates are not
+      // shipped for a wave, the site keeps its own).
+      const home = (stored.home && stored.home.doc) || (P.wave ? (pages.map((pg) => stored[pg.slug] && stored[pg.slug].doc).find(Boolean) || null) : null);
       const chrome = home && require("./lib/oneshot/chrome").saveChrome(siteDir, home, prep ? prep.menu : []);
       job.siteStandard = { ...(job.siteStandard || {}), chrome: chrome ? `header/footer from home, menu ${chrome.menu.length} item(s)` : "not marked: pages keep their own header/footer" };
       if (!chrome) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
       // Not a failure: the converted pages are good. A separate job finds the header (the shipped pages, or
       // the design's own via the Elementor agent) and makes it the shared one, once this ship has merged.
-      job.headerMissing = !chrome;
+      job.headerMissing = !chrome && !P.wave;
       job._headerMenu = prep ? prep.menu : [];
     }
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
@@ -11740,15 +11786,15 @@ async function runRestyleShip(job) {
       } catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `The chosen pages were not stored in history: ${String(e.message || e).slice(0, 200)}`]; }
     }
   } catch (e) {
-    job.status = "error"; job.error = String(e.message || e);
-    jobStep(job, STEP, "error", job.error);
+    if (e.nothingToShip) { job.status = "done"; jobStep(job, STEP, "done", String(e.message)); }
+    else { job.status = "error"; job.error = String(e.message || e); jobStep(job, STEP, "error", job.error); }
   }
   job.finishedAt = new Date().toISOString();
   saveJobs();
   // Which pages are now on the beta in which design: the theme counts in coverage come from this.
   try {
     const unreadable = ((job.readability || {}).unreadable || []).map((r) => ({ slug: r.slug, problems: r.problems }));
-    if (P.migrationId) await themeMigration().shipEnded(P.migrationId, job.draftId, { status: job.status, error: job.error, unreadable });
+    if (P.migrationId) await themeMigration().shipEnded(P.migrationId, job.draftId, { status: job.status, error: job.error, unreadable, keptOld: job.keptOld || [] });
     else if (job.status === "done" && job._shipSrc && job._shipSrc.designJobId && job._shipSrc.slugs.length) {
       const bad = new Set(unreadable.map((r) => r.slug));
       const slugs = job._shipSrc.slugs.filter((s) => !bad.has(s));
@@ -30585,7 +30631,9 @@ const server = http.createServer(async (req, res) => {
     // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status. And the theme
     // status read (GET /api/theme): TED's migration banner counts every beta page from it.
     const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue"].includes(p)
-      || (p === "/api/theme" && req.method === "GET")) && !!process.env.WEBHOOK_SECRET
+      || (p === "/api/theme" && req.method === "GET")
+      // TED's review step plans the migration before it starts (read-only).
+      || (p === "/api/theme/plan" && req.method === "POST")) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
     // Webhooks, the undo link and TED's service calls carry their own credential and are not gated here.
     const apiExempt = p.startsWith("/api/webhook/") || p === "/api/undo" || tedServiceCall;
@@ -32175,7 +32223,7 @@ const server = http.createServer(async (req, res) => {
         let m;
         if (act === "start") m = (await TM.start({ clientKey: key, tedClientId: clientId, by: ask.requestedBy || "", source: "ted",
           phase: String(ask.phase || "theme"), business: String(ask.business || ""),
-          slugs: Array.isArray(ask.slugs) && ask.slugs.length ? ask.slugs.map(String) : null })).migration;
+          slugs: Array.isArray(ask.slugs) && ask.slugs.length ? ask.slugs.map(String) : null, reference: ask.reference || null })).migration;
         else if (!cur) throw new Error("this site has no migration to " + act);
         else if (act === "pause") m = await TM.pause(cur.id);
         else if (act === "resume") m = await TM.resume(cur.id);
@@ -32204,6 +32252,17 @@ const server = http.createServer(async (req, res) => {
       try { return json(res, 200, await themeMigration().status(key)); }
       catch (e) { return json(res, 503, { error: e.message }); }
     }
+    // What each page of a migration would follow, before it starts (the review dialog; TED can use it too):
+    // { client, slugs, reference } -> { pages: [{ slug, pageType, layout, brand, line }], designPages }.
+    if (p === "/api/theme/plan" && req.method === "POST") {
+      let body;
+      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      const key = HISTORY_DB.clientKey(String(body.client || ""));
+      if (!key) return json(res, 400, { error: "client is required" });
+      if (!Array.isArray(body.slugs) || !body.slugs.length) return json(res, 400, { error: "slugs is required" });
+      try { return json(res, 200, await themeMigration().plan(key, body.slugs.map(String), body.reference || null)); }
+      catch (e) { return json(res, e.status || 503, { error: e.message }); }
+    }
     if (p === "/api/theme/migrate" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
       const key = HISTORY_DB.clientKey(String(body.client || ""));
@@ -32212,7 +32271,10 @@ const server = http.createServer(async (req, res) => {
         const r = await themeMigration().start({ clientKey: key, by: req.headers["x-user-email"] || "build tool", source: "build-tool",
           tedClientId: await tedClientOfKey(key), phase: String(body.phase || "theme"), business: String(body.business || ""),
           // slugs: only these pages (old ones, or new-design ones to redo); none = every old page.
-          slugs: Array.isArray(body.slugs) && body.slugs.length ? body.slugs.map(String) : null });
+          slugs: Array.isArray(body.slugs) && body.slugs.length ? body.slugs.map(String) : null,
+          // Design references (lib/theme-migration/references.js): urls with an optional role, instructions,
+          // files, per-page references. Invalid = 400, nothing started.
+          reference: body.reference || null });
         return json(res, r.existing ? 200 : 202, r);
       } catch (e) { return json(res, e.status || 409, { error: e.message }); }
     }
@@ -34851,7 +34913,9 @@ const server = http.createServer(async (req, res) => {
           // Pro's Nav Menu widget (lib/oneshot/chrome.js). Needs Pro; without it the pages keep their own.
           const chromeG = require("./lib/oneshot/chrome").loadChrome(siteDirG);
           const templatesInRepoG = !standardG && fs.existsSync(path.join(tmpG, "resources", "templates", "g99-header", "resource.json"));
-          if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly, templatesInRepo: templatesInRepoG }));
+          // A theme migration wave keeps the site's header/footer templates (the design ship made them).
+          const waveG = (() => { try { return !!JSON.parse(fs.readFileSync(path.join(siteDirG, "assets", SS.MARK), "utf8")).wave; } catch (e) { return false; } })();
+          if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: pagesOnly || waveG, templatesInRepo: templatesInRepoG || waveG }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
           let siteStandardG = null;
           if (standardG) {
