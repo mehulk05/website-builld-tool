@@ -15626,11 +15626,16 @@ async function editPlan(manifest, req, ai) {
 // Aesthetics bigger than the rest" — the header menu has one font size for all
 // five items, so there is no such setting; a person decides what to do).
 const CHECKED_RE = /^\s*G99-CHECKED:\s*([\s\S]+)$/;
+// "It is already the way they want it" is its own answer, not a check-back: the
+// item is done, not "needs clarification". Both were G99-CHECKED, and a label
+// someone had already changed in WP admin read "not done" (TED 91736, 9 Nov).
+const ALREADY_RE = /^\s*G99-ALREADY:\s*([\s\S]+)$/;
 const CHECK_FIRST = [
   "",
-  "CHECK FIRST. Before changing anything, check the request against the CURRENT CONTENT above. Do not agree with a request just because it asks. Change nothing and reply with ONE line instead of the view when:",
+  "CHECK FIRST. Before changing anything, check the request against the CURRENT CONTENT above. Do not agree with a request just because it asks.",
+  "If it is already the way they want it, change nothing and reply with ONE line instead of the view: G99-ALREADY: <where it is and what it reads now, in plain words> — e.g. \"G99-ALREADY: The label above Biohacking & Recovery already reads Biohacking (shown in capitals).\"",
+  "Change nothing and reply with ONE line instead of the view when:",
   "- what the sender says about the site now is not what this content shows;",
-  "- it is already the way they want it;",
   "- it cannot be done as asked with what this view offers, without changing things nobody asked to change (for example making one item of a widget whose items share ONE style look different, or a size the site sets once for many elements).",
   "That line is: G99-CHECKED: <what you found on the website, in plain words a non-technical person understands, with the real current values and what it would take - never about files, views or markers> — e.g. \"G99-CHECKED: All five menu items share one font size (11.5px), set once on the header menu; no setting makes Facial Aesthetics alone bigger.\"",
   "Use it only for those reasons, never to skip a change this view can make. When part of the request fits and part does not, make the part that fits and leave the rest unchanged.",
@@ -15845,6 +15850,18 @@ function looseAlready(it, files, liveSnapshot) {
     }
   }
   return seen > 0 && (!liveSnapshot || BROWSER_VERIFY.verifyItem(it, liveSnapshot, liveSnapshot).status === "done");
+}
+// What an item the editor wrote nothing for is answered with. "Already" when the
+// editor said so (G99-ALREADY) and, when there are words to look for, they are in
+// the item's files - its say-so alone is not taken for wording. Otherwise what it
+// found goes back as "checked" (needs a person to decide).
+function editorCheckResult(it, itemText) {
+  if (!it || it.wrote || it.result) return null;
+  const seen = it.alreadySeen || [];
+  const lit = String(it.literal || "").trim();
+  if (seen.length && (!lit || literalPresent(lit, readableJson(itemText)))) return { status: "already", how: "editor", note: seen.join(" ") };
+  const notes = [...(it.checked || []), ...seen];
+  return notes.length ? { status: "checked", note: notes.join(" ") } : null;
 }
 const ALREADY_NOTE = (it) => `already on ${(it.pages || []).slice(0, 3).join(", ") || "the page"} - nothing needed changing`;
 // A run whose every item was already done says so, instead of "could not be made".
@@ -16734,6 +16751,12 @@ async function runEditJob(job) {
         } else content = await editFileContent(f.op, f.path, f.instruction || pl.summary, cur, planContext, ai, f.brief || wr || brief);
         // The editor checked the request against the file and found it does not
         // fit: nothing is written, and what it found goes back to the thread.
+        const already = f.item && tedItems ? String(content || "").match(ALREADY_RE) : null;
+        if (already) {
+          const it = tedItems.find((i) => i.n === f.item);
+          if (it) it.alreadySeen = (it.alreadySeen || []).concat(already[1].replace(/\s+/g, " ").trim().slice(0, 600));
+          continue;
+        }
         const checked = f.item && tedItems ? String(content || "").match(CHECKED_RE) : null;
         if (checked) {
           const it = tedItems.find((i) => i.n === f.item);
@@ -16941,7 +16964,11 @@ async function runEditJob(job) {
     if (plan.files.length) await applyPlan(plan);
     // An item the editor checked and changed nothing for is answered with what
     // it found; one it changed in part keeps the note for the outcome.
-    if (tedItems) for (const it of tedItems) if (it.checked && !it.wrote && !it.result) it.result = { status: "checked", note: it.checked.join(" ") };
+    if (tedItems) for (const it of tedItems) {
+      const text = it.alreadySeen ? (it.files || []).map((p) => { try { return srcRead(p); } catch (_) { return ""; } }).join("\n") : "";
+      const r = editorCheckResult(it, text);
+      if (r) it.result = r;
+    }
     await runGate();
     // "Remove the word X" is every X on the item's pages, not only the copies the
     // screenshots show (Gig Harbor TED 95343: one "mild" was left on the PRF page).
@@ -17018,10 +17045,13 @@ async function runEditJob(job) {
       // is reported rather than retried again: past one attempt this stops
       // converging and starts churning the same files.
       // An item the editor checked and left alone is answered, not missed.
-      const isChecked = (r) => !!(tedItems && tedItems[r.n - 1] && ((tedItems[r.n - 1].result && tedItems[r.n - 1].result.status === "checked") || tedItems[r.n - 1].headVerificationTag || tedItems[r.n - 1].headVerificationRemovedTag || tedItems[r.n - 1].newPageUrl));
+      const isChecked = (r) => !!(tedItems && tedItems[r.n - 1] && ((tedItems[r.n - 1].result && ["checked", "already"].includes(tedItems[r.n - 1].result.status)) || tedItems[r.n - 1].headVerificationTag || tedItems[r.n - 1].headVerificationRemovedTag || tedItems[r.n - 1].newPageUrl));
       if (check && check.missed && check.results.some((r) => r.done === false && !isChecked(r))) {
         jobStep(job, 3, "running", `${check.missed} of ${check.total} item(s) not done — trying once more…`);
         const again = check.results.filter((r) => r.done === false && !isChecked(r));
+        // The retry's plan names no items, so its writes cannot clear a first-pass
+        // failure; the diff after it does (TED_VERIFICATION.takesVerdict).
+        for (const r of again) if (tedItems && tedItems[r.n - 1]) tedItems[r.n - 1].retried = true;
         const retryWo = { changes: again.map((r) => ({ what: r.what, where: r.where, everywhere: !!(workOrder.changes[r.n - 1] || {}).everywhere, placeFree: !!(workOrder.changes[r.n - 1] || {}).placeFree, replaces: r.replaces, literal: r.literal })), constraints: workOrder.constraints, unclear: [] };
         const scan = scanTheme();     // the files as the first pass left them
         const retryBrief = {
@@ -17059,7 +17089,7 @@ async function runEditJob(job) {
         const it = tedItems[r2.n - 1];
         if (!it) continue;
         it.verificationIndex = r2.n;
-        if (!it.result) it.result = TED_VERIFICATION.initialResult(r2);
+        if (TED_VERIFICATION.takesVerdict(it, r2)) it.result = TED_VERIFICATION.initialResult(r2);
       }
       // A removal is judged by the page, not by the attempt: "remove every mention
       // of IV Hydration" left no mention on three pages, made by later steps of the
@@ -35659,7 +35689,7 @@ module.exports = {
   // The per-item edit path, driven directly by the test bank's edit stage.
   // A whole run on a local copy of a site (test-bank/edit-run.js, EDIT_LOCAL_REPO).
   newEditJob, runEditJob,
-  editPlan, editFileContent, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, CHECK_FIRST,
+  editPlan, editFileContent, tedRunResult, workOrderText, tedItemFiles, GITOPS_CONVENTIONS, aiCall, CHECKED_RE, ALREADY_RE, CHECK_FIRST, editorCheckResult,
   undoByJsonMerge,
   tedCreateSubtask, tedRevisionParent, tedClientName, tedSubtaskTitle, tedNorm,
   tedClients, tedClientIdFor, tedSiteFields, tedRepoUsable, withTedFields, resolveClientSite,
