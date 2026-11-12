@@ -9633,6 +9633,8 @@ if (HISTORY_DB.enabled()) {
       ? "generation history: ON (postgres reachable, schema current)"
       : "generation history: OFF — " + HISTORY_DB.whyDisabled());
     if (!ok) return;
+    // Stored pages from before migration 021: mark the empty placeholder stubs, so they count as still to build.
+    HISTORY_DB.backfillPlaceholders().catch((e) => console.warn("placeholder backfill failed:", e.message));
     // Theme migrations resume where they stopped. After the deploy overlap: until the old task is gone
     // its batches are still running, and their pages are not ours to put back in the queue.
     // The Claude subscription's usage, every 10 minutes, for TED's "Claude is near its limit" banner.
