@@ -79,6 +79,15 @@ const OWN = page(`
     assert.ok(!w.ok);
     assert.match(w.report, /not from this page nor the base page/);
   });
+  await t("the page's own words regrouped into one element are not foreign (migration 12)", () => {
+    const regrouped = GOOD.replace("<h2>You shouldn't have to choose one approach.</h2>", "<p><span>Other ways we care for you</span> <span>You shouldn't have to choose one approach.</span></p>");
+    const w = TPL.wordsCheck(OWN, regrouped, BASE);
+    assert.deepStrictEqual(w.foreign, []);
+  });
+  await t("real invented copy is still foreign, even inside an own block", () => {
+    const w = TPL.wordsCheck(OWN, GOOD.replace("Integrative medicine brings both together.", "Integrative medicine brings both together. Enjoy complimentary champagne facials monthly."), BASE);
+    assert.ok(w.foreign.length >= 1, "invented words found");
+  });
   await t("the banner photo counts when the page sets it in its CSS, not inline (migration 10)", () => {
     const viaCss = GOOD.replace("<style>body{}</style>", "<style>.mfm-banner{background:#20363F url(\"https://beta.test/wp-content/uploads/hero-photo.webp\") center/cover}</style>");
     assert.ok(TPL.structureCheck(viaCss, BASE, { bannerImage: "hero-photo.webp" }).banner);
