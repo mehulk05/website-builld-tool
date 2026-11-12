@@ -354,13 +354,54 @@ function migrationBanner(m) {
     <span class="grow"><b>${paused ? why : what}</b> · ${done} of ${m.total} on the beta site${job ? "" : ` · ${built} built, not shipped yet`} · ${todo} to do${m.wavesShipped ? ` · ${m.wavesShipped} wave${m.wavesShipped === 1 ? "" : "s"} shipped` : ""}
       ${m.pauseMessage && paused ? `<br><small>${esc(m.pauseMessage)}</small>` : ""}
       ${bad.length ? `<br><small>${bad.length} ${unit}${bad.length === 1 ? "" : "s"} ${m.phase === "theme" ? "kept the old design" : "not done"}: ${bad.map((p) => `${esc(p.slug)} (${esc(p.reason || TM_LABEL[p.status])})`).join(" · ")}</small>` : ""}
-      ${m.phase === "theme" && m.pages.some((p) => p.plan) ? `<span class="rv-plans">${m.pages.filter((p) => p.plan).map((p) => `<span><b>${esc(p.slug)}</b> ${planLine(p)}</span>`).join("")}</span>` : ""}
       <span class="tmbar"><i style="width:${m.total ? Math.round(done / m.total * 100) : 0}%"></i><i class="b" style="width:${m.total ? Math.round(built / m.total * 100) : 0}%"></i></span></span>
     ${jobLink ? `<a class="btn2 sm" href="/job?id=${encodeURIComponent(jobLink.jobId)}">Job ↗</a>` : ""}
     ${paused ? `<button class="btn2 sm" data-tm="resume">Resume</button>` : `<button class="btn2 sm" data-tm="pause">Pause</button>`}
     ${bad.length ? `<button class="btn2 sm" data-tm="retry">Retry ${bad.length}</button>` : ""}
-    <button class="btn2 sm" data-tm="cancel">Cancel</button></div>`;
+    <button class="btn2 sm" data-tm="cancel">Cancel</button>
+    ${tmActivity(m, unit)}</div>`;
 }
+// What each page of the running migration is doing now. A migration is not a job (its batches call Claude
+// straight from the queue), so this list is its activity view: every page's status, tries, why it waits or
+// failed, its ship wave's job, and when it last moved. The page polls every 15 s while a migration runs.
+let TM_SHOW = true;
+const TM_PILL = {
+  pending: ["waiting", "Waiting"], running: ["busy", "Building"], checked: ["built", "Built · waiting to ship"],
+  shipping: ["ship", "Shipping"], shipped: ["done", "On the beta site"], kept_old: ["bad", "Kept the old design"],
+  failed: ["bad", "Failed"], skipped: ["waiting", "Skipped"],
+};
+function tmActivity(m, unit) {
+  const pages = m.pages || [];
+  if (!pages.length) return "";
+  const busy = pages.filter((p) => p.status === "running");
+  const head = `<div class="tma-h">
+      <span class="grow">${busy.length ? `<b>Now:</b> ${m.phase === "blog" || m.phase === "products" ? "copying" : "building"} ${busy.map((p) => esc(p.slug)).join(", ")}`
+        : m.status === "paused" ? "<b>Now:</b> nothing — paused" : "<b>Now:</b> between batches"}
+        <small>${m.startedBy ? ` · started by ${esc(m.startedBy)}` : ""}${m.createdAt ? ` ${esc(relTime(m.createdAt))}` : ""} · refreshes every 15 s</small></span>
+      <button class="lnk" data-tmshow>${TM_SHOW ? "Hide" : "Show"} ${pages.length} ${unit}${pages.length === 1 ? "" : "s"}</button></div>`;
+  if (!TM_SHOW) return `<div class="tma">${head}</div>`;
+  const beta = betaOf() ? betaOf().replace(/\/+$/, "") : "";
+  const rows = pages.map((p) => {
+    const [cls, label] = TM_PILL[p.status] || ["waiting", p.status];
+    const meta = [
+      p.attempts > 1 ? `try ${p.attempts}` : "",
+      p.wave != null && p.shipJobId ? `<a href="/job?id=${encodeURIComponent(p.shipJobId)}">wave ${p.wave} ↗</a>` : p.wave != null ? `wave ${p.wave}` : "",
+      p.jobId ? `<a href="/job?id=${encodeURIComponent(p.jobId)}">job ↗</a>` : "",
+      p.status === "shipped" && beta && m.phase !== "products" ? `<a href="${esc(beta)}/${p.slug === "home" ? "" : esc(p.slug) + "/"}" target="_blank" rel="noopener">view ↗</a>` : "",
+      p.updatedAt ? esc(relTime(p.updatedAt)) : "",
+    ].filter(Boolean).join(" · ");
+    return `<div class="tma-r">
+      <span class="tma-p ${cls}">${cls === "busy" ? '<span class="spin"></span>' : "<i></i>"}${label}</span>
+      <span class="tma-t"><b>${esc(p.slug)}</b>${p.plan ? planLine(p) : ""}${p.reason ? `<small class="tma-why">${esc(p.reason)}</small>` : ""}</span>
+      <span class="tma-m">${meta}</span></div>`;
+  }).join("");
+  return `<div class="tma">${head}<div class="tma-list">${rows}</div></div>`;
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("[data-tmshow]")) return;
+  TM_SHOW = !TM_SHOW;
+  render();
+});
 // Built pages ticked for a redesign (slugs of status.pages): old → new, or a redo of a new-design page.
 const RSEL = new Set();
 // The page-type groups the design list is shown in: the scan's categories (lib/coverage/scan CATEGORIES order),
