@@ -241,8 +241,8 @@ function row(r, res) {
   return `<div class="row ${on ? "sel" : ""}">
     ${box}
     <span class="t"><b title="${esc(r.title)}">${esc(r.title || r.path)}</b>${link(res.liveOrigin, r.path)}${designBadge(tpAll)}</span>
-    <span class="to">${r.betaPath ? link(res.betaOrigin, r.betaPath) : r.placeholder ? `${link(res.betaOrigin, r.placeholderPath)} <small>placeholder only</small>` : "not on the beta site"}</span>
-    ${r.placeholder ? `<span class="st s-empty" title="The beta page is only a \"We're preparing this page\" placeholder. Tick it to build it from the live page."><i></i>Page is empty</span>` : stBadge(r.status)}
+    <span class="to">${r.betaPath ? link(res.betaOrigin, r.betaPath) : r.placeholder ? `${link(res.betaOrigin, r.placeholderPath)} <small>empty page</small>` : "not on the beta site"}</span>
+    ${r.placeholder ? `<span class="st s-empty" title="The beta page has no content of its own. Tick it to build it from the live page."><i></i>Page is empty</span>` : stBadge(r.status)}
     ${r.note ? `<span class="note">${esc(r.note)}</span>` : ""}
   </div>`;
 }
@@ -405,7 +405,7 @@ function designList() {
         ${p.empty ? `<input type="checkbox" disabled title="Empty placeholder: restyling would keep it empty. Build it from the live site (tick it in the page list above, then build).">` : `<input type="checkbox" data-rslug="${esc(p.slug)}" ${RSEL.has(p.slug) ? "checked" : ""} aria-label="Redesign ${esc(p.title || p.slug)}">`}
         <span class="t"><b title="${esc(p.title)}">${esc(p.title || p.slug)}</b><span class="mono">${esc(p.path)}</span></span>
         <span class="src ${p.source === "beta" ? "beta" : ""}" title="${p.source === "beta" ? "No copy in the build tool — read from the beta site before the redesign" : "The build tool has a copy of this page"}">${p.source === "beta" ? "Read from beta site" : "Build tool copy"}</span>
-        ${p.empty ? `<span class="built is-empty" title="Page is empty: only a &quot;We&#39;re preparing this page&quot; placeholder on the beta site. Build it from the live site.">● Empty</span>` : `<span class="built">● Built</span>`}
+        ${p.empty ? `<span class="built is-empty" title="Page is empty: the beta page has no content of its own. Build it from the live site.">● Empty</span>` : `<span class="built">● Built</span>`}
         ${p.empty ? `<span class="dbadge d-old" title="Build it from the live site: tick it in the page list below, then build"><i></i>Not built</span>` : `<span class="dbadge ${p.design === "new" ? "d-new" : "d-old"}"><i></i>${p.design === "new" ? "New design" : "Old design"}</span>`}
       </label>`).join("")}</section>`;
   }).join("");
