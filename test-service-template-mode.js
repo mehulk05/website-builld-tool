@@ -79,6 +79,11 @@ const OWN = page(`
     assert.ok(!w.ok);
     assert.match(w.report, /not from this page nor the base page/);
   });
+  await t("the banner photo counts when the page sets it in its CSS, not inline (migration 10)", () => {
+    const viaCss = GOOD.replace("<style>body{}</style>", "<style>.mfm-banner{background:#20363F url(\"https://beta.test/wp-content/uploads/hero-photo.webp\") center/cover}</style>");
+    assert.ok(TPL.structureCheck(viaCss, BASE, { bannerImage: "hero-photo.webp" }).banner);
+    assert.ok(!TPL.structureCheck(GOOD, BASE, { bannerImage: "hero-photo.webp" }).banner, "no photo at all is still refused");
+  });
   await t("Elementor pages: top-level containers are the sections (header/footer left out)", () => {
     const el = `<html><body><div data-elementor-type="header"><div class="e-con e-parent hdr"><h2>Menu</h2></div></div>
       <div class="e-con e-parent mfm-banner" data-id="aa1"><h1>Services</h1></div><div class="e-con e-parent mfm-story" data-id="bb2"><h2>Intro</h2></div>
