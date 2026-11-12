@@ -241,8 +241,8 @@ function row(r, res) {
   return `<div class="row ${on ? "sel" : ""}">
     ${box}
     <span class="t"><b title="${esc(r.title)}">${esc(r.title || r.path)}</b>${link(res.liveOrigin, r.path)}${designBadge(tpAll)}</span>
-    <span class="to">${r.betaPath ? link(res.betaOrigin, r.betaPath) : "not on the beta site"}</span>
-    ${stBadge(r.status)}
+    <span class="to">${r.betaPath ? link(res.betaOrigin, r.betaPath) : r.placeholder ? `${link(res.betaOrigin, r.placeholderPath)} <small>placeholder only</small>` : "not on the beta site"}</span>
+    ${r.placeholder ? `<span class="st s-empty" title="The beta page is only a \"We're preparing this page\" placeholder. Tick it to build it from the live page."><i></i>Page is empty</span>` : stBadge(r.status)}
     ${r.note ? `<span class="note">${esc(r.note)}</span>` : ""}
   </div>`;
 }
@@ -386,25 +386,27 @@ function designList() {
   if (!THEME || !THEME.design || activeMigration() || !(THEME.pages || []).length) return "";
   const all = THEME.pages;
   const nOld = all.filter((p) => p.design === "old").length;
-  const tabs = [["all", "All", all.length], ["old", "Old", nOld], ["new", "New", all.length - nOld]];
+  const nEmpty = all.filter((p) => p.empty).length;
+  const tabs = [["all", "All", all.length], ["old", "Old", nOld], ["new", "New", all.length - nOld - nEmpty],
+    ...(nEmpty ? [["empty", "Empty", nEmpty]] : [])];
   const by = new Map();
   for (const p of all) { const g = groupOf(p); if (!by.has(g)) by.set(g, []); by.get(g).push(p); }
   const names = [...by.keys()].sort((a, b) => groupRank(a) - groupRank(b) || a.localeCompare(b));
   const cards = names.map((g) => {
     const mine = by.get(g), shown = mine.filter((p) => DFILTER === "all" || p.design === DFILTER);
     if (!shown.length) return "";
-    const o = mine.filter((p) => p.design === "old").length, n = shown.filter((p) => RSEL.has(p.slug)).length;
+    const o = mine.filter((p) => p.design === "old").length, e = mine.filter((p) => p.empty).length, n = shown.filter((p) => RSEL.has(p.slug)).length;
     const st = n && n === shown.length ? "on" : n ? "part" : "";
     return `<section class="card dg" data-dg="${esc(g)}">
       <header><button type="button" class="box ${st}" data-dgrp="${esc(g)}" aria-label="Tick all ${esc(g)}">${st === "on" ? "✓" : st === "part" ? "–" : ""}</button>
         <h2>${esc(g)}</h2><span class="cnt">${mine.length}</span><span class="grow"></span>
-        ${o ? `<span class="dbadge d-old"><i></i>${o} old</span>` : ""}${mine.length - o ? `<span class="dbadge d-new"><i></i>${mine.length - o} new</span>` : ""}</header>
+        ${o ? `<span class="dbadge d-old"><i></i>${o} old</span>` : ""}${mine.length - o - e ? `<span class="dbadge d-new"><i></i>${mine.length - o - e} new</span>` : ""}${e ? `<span class="dbadge d-old"><i></i>${e} empty</span>` : ""}</header>
       ${shown.map((p) => `<label class="drow ${RSEL.has(p.slug) ? "sel" : ""}">
-        <input type="checkbox" data-rslug="${esc(p.slug)}" ${RSEL.has(p.slug) ? "checked" : ""} aria-label="Redesign ${esc(p.title || p.slug)}">
+        ${p.empty ? `<input type="checkbox" disabled title="Empty placeholder: restyling would keep it empty. Build it from the live site (tick it in the page list above, then build).">` : `<input type="checkbox" data-rslug="${esc(p.slug)}" ${RSEL.has(p.slug) ? "checked" : ""} aria-label="Redesign ${esc(p.title || p.slug)}">`}
         <span class="t"><b title="${esc(p.title)}">${esc(p.title || p.slug)}</b><span class="mono">${esc(p.path)}</span></span>
         <span class="src ${p.source === "beta" ? "beta" : ""}" title="${p.source === "beta" ? "No copy in the build tool — read from the beta site before the redesign" : "The build tool has a copy of this page"}">${p.source === "beta" ? "Read from beta site" : "Build tool copy"}</span>
-        <span class="built">● Built</span>
-        <span class="dbadge ${p.design === "new" ? "d-new" : "d-old"}"><i></i>${p.design === "new" ? "New design" : "Old design"}</span>
+        ${p.empty ? `<span class="built is-empty" title="Page is empty: only a &quot;We&#39;re preparing this page&quot; placeholder on the beta site. Build it from the live site.">● Empty</span>` : `<span class="built">● Built</span>`}
+        ${p.empty ? `<span class="dbadge d-old" title="Build it from the live site: tick it in the page list below, then build"><i></i>Not built</span>` : `<span class="dbadge ${p.design === "new" ? "d-new" : "d-old"}"><i></i>${p.design === "new" ? "New design" : "Old design"}</span>`}
       </label>`).join("")}</section>`;
   }).join("");
   return `<div class="dl" id="dl">
@@ -512,7 +514,7 @@ document.addEventListener("click", (e) => {
   if (df) { DFILTER = df.dataset.df; render(); return; }
   const dg = e.target.closest("[data-dgrp]");
   if (dg) {
-    const list = ((THEME && THEME.pages) || []).filter((p) => groupOf(p) === dg.dataset.dgrp && (DFILTER === "all" || p.design === DFILTER));
+    const list = ((THEME && THEME.pages) || []).filter((p) => !p.empty && groupOf(p) === dg.dataset.dgrp && (DFILTER === "all" || p.design === DFILTER));
     const on = !list.every((p) => RSEL.has(p.slug));
     for (const p of list) if (on) RSEL.add(p.slug); else RSEL.delete(p.slug);
     render(); return;
