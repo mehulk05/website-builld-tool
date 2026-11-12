@@ -34,6 +34,7 @@ const TED_VERIFICATION = require("./lib/ted/verification");
 const TED_FOLLOWUP = require("./lib/ted/followup");
 const TED_REPORT = require("./lib/ted/report");
 const TED_GUARD = require("./lib/ted/guardrails");
+const TED_SITE_FACTS = require("./lib/ted/site-facts");
 const TED_ESTIMATE = require("./lib/ted/estimate");
 // Picked-up and "did not run" comments for pre-release and onboarding QA.
 const TED_RUN_NOTES = require("./lib/ted/run-notes");
@@ -7463,7 +7464,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
   if (runs.some((j) => String((j.payload || {}).tedCommentId) === String(commentId))) {
     return { dedupe: true, jobId: runs.find((j) => String((j.payload || {}).tedCommentId) === String(commentId)).draftId };
   }
-  const busy = runs.find((j) => j.status === "queued" || j.status === "running");
+  const busy = runs.find((j) => TED_RUN_BUSY.includes(j.status));
   if (busy) {
     if (!dryRun) await tedPostHtml(taskId, `<p>Follow-up comment #${commentId}: Still working on the previous request. Please ask again with @TED Revision Agent after the result is posted.</p>`, `ted-followup-busy:${taskId}:${commentId}`);
     return { busy: true, jobId: busy.draftId };
@@ -7520,8 +7521,8 @@ async function startTedManualRun(taskId, commentId, { by = "" } = {}) {
   catch (e) { throw fail("Could not read task " + taskId + " in TED (" + e.message + "). Check the link, or that the tool can see the task."); }
   if (!task || !task.id) throw fail("Could not read task " + taskId + " in TED.");
   const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
-    && String(j.payload.tedSubtaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
-  if (running) return { dedupe: true, jobId: running.draftId, taskId, businessName: running.businessName };
+    && String(j.payload.tedSubtaskId) === String(taskId) && TED_RUN_BUSY.includes(j.status));
+  if (running) return { dedupe: true, jobId: running.draftId, taskId, businessName: running.businessName, status: running.status };
   const parent = task.parentId ? await tedFetchJson("/api/tasks/" + task.parentId).catch(() => null) : null;
   const usable = (n) => n && String(n).trim() && String(n).trim() !== "[]";
   const clientName = usable(task.clientName) ? task.clientName : (parent && usable(parent.clientName) ? parent.clientName : "");
@@ -7548,7 +7549,9 @@ async function startTedManualRun(taskId, commentId, { by = "" } = {}) {
     catch (e) { console.warn("ted manual " + taskId + ": live site not read for client " + task.clientId + " - " + e.message); }
   }
   const target = await resolveEditTarget(site);
-  const job = enqueueEditJob({
+  // Checked before it runs: everything the request leaves open is asked on the
+  // page first, and the edit runs once, after the answers (user, 12 Nov 2026).
+  const job = createEditJob({
     jobId: "edit-" + Date.now(),
     siteId: site.siteId, businessName: site.businessName, githubRepo: site.githubRepo,
     kind: target.kind, themeSlug: target.themeSlug, themePath: target.themePath, muPath: target.muPath,
@@ -7560,12 +7563,140 @@ async function startTedManualRun(taskId, commentId, { by = "" } = {}) {
     tedTaskTitle: commentId ? "Comment " + commentId + " on " + (task.title || "task " + taskId) : (task.title || ""),
     tedAssignee: task.assignedToName || "", tedLinks: request.links || [],
     refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
-  });
+  }, "checking");
   if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job).catch(() => {});
+  tedPreflight(job).catch((e) => console.warn("ted preflight " + job.draftId + ":", e.message));
   // No TED comments for a run started from this page (user, 5 Nov 2026): no picked-up,
   // no result, no undo link. The page shows the run, its result and an Undo button.
   notify("▶️ Run Automation: TED " + taskId + (commentId ? " comment " + commentId : "") + " → *" + site.businessName + "*" + (by ? " (by " + by + ")" : "") + ": " + request.instruction.slice(0, 140));
-  return { jobId: job.draftId, taskId, commentId: commentId || null, businessName: site.businessName, instruction: request.instruction };
+  return { jobId: job.draftId, taskId, commentId: commentId || null, businessName: site.businessName, instruction: request.instruction, status: job.status };
+}
+
+// ---- Ask first, then run once (Run Automation page, user 12 Nov 2026) ----------
+// A run from the page is read against the live site BEFORE it is queued: no
+// clone, nothing changed. What the request leaves open - a link, a photo, an
+// embed code, exact words, a choice - is asked on the page in one go; the
+// answers go into the request and it is read again, until nothing is left to
+// ask (or TED_PREFLIGHT_ROUNDS rounds), and only then does the edit run, once.
+// The site's own booking links are looked up first, so they are not asked for.
+const TED_RUN_BUSY = ["queued", "running", "resuming", "checking", "awaiting-answers"];
+const TED_PREFLIGHT_ROUNDS = 3;
+// What the team must answer: every question, and every person item the model
+// says an answer would settle (a photo, a link, the words). Blocked items stay a person's.
+function tedOpenQuestions(checklist) {
+  return ((checklist && checklist.items) || [])
+    .filter((i) => i.action === "question" || (i.action === "person" && i.needs && !i.blocked))
+    .slice(0, 30)
+    .map((i, k) => ({
+      n: k + 1,
+      q: String(i.action === "question" ? (i.question || i.title) : (i.needs.what ? `${i.title}: please provide ${i.needs.what}` : i.reason || i.title)).slice(0, 400),
+      needs: i.needs || { type: "text", what: "", options: [] },
+      item: String(i.title || "").slice(0, 160),
+      quote: String(i.quote || "").slice(0, 300),
+      pages: (i.pages || []).slice(0, 4),
+    }));
+}
+// One check per run at a time: the restart timer below found a run another
+// check had just started on, and both went on to queue it (local test, 12 Nov).
+const TED_PREFLIGHT_ACTIVE = new Set();
+async function tedPreflight(job) {
+  if (TED_PREFLIGHT_ACTIVE.has(job.draftId)) return;
+  TED_PREFLIGHT_ACTIVE.add(job.draftId);
+  try { await tedPreflightOnce(job); }
+  finally { TED_PREFLIGHT_ACTIVE.delete(job.draftId); }
+}
+async function tedPreflightOnce(job) {
+  const P = job.payload || {};
+  if (job.status !== "checking") return;
+  job.preflight ={ ...(job.preflight || {}), round: ((job.preflight && job.preflight.round) || 0) + 1, startedAt: new Date().toISOString(), error: null };
+  saveJobs();
+  try {
+    P.tedSiteFacts = await TED_SITE_FACTS.siteFacts(P.liveUrl).catch(() => ({ booking: [], ctas: [] }));
+    const { checklist } = await tedUnderstand({
+      title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl, root: null,
+      businessName: P.businessName, links: P.tedLinks, referenceContext: P.tedFollowupContext,
+      siteFacts: P.tedSiteFacts, relaxed: true,
+    });
+    if (job.status !== "checking") return;            // stopped meanwhile
+    const open = tedOpenQuestions(checklist);
+    const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
+    job.preflight.counts = { do: counts[0], person: counts[1], question: counts[2] };
+    if (open.length && job.preflight.round <= TED_PREFLIGHT_ROUNDS) {
+      job.preQuestions = open;
+      job.status = "awaiting-answers";
+      job.preflight.finishedAt = new Date().toISOString();
+      saveJobs();
+      if (HISTORY_DB.enabled()) HISTORY_DB.saveJobRun(job).catch(() => {});
+      return;
+    }
+    job.preQuestions = [];
+  } catch (e) {
+    // The check is a convenience: if it fails the run goes ahead as before,
+    // and its own reading asks whatever is open.
+    console.warn(`ted preflight ${job.draftId}: ${e.message} - running without it`);
+    job.preflight.error = String(e.message || e).slice(0, 200);
+  }
+  if (job.status !== "checking") return;
+  job.preflight.finishedAt = new Date().toISOString();
+  queueEditJob(job);
+  if (HISTORY_DB.enabled()) HISTORY_DB.saveJobRun(job).catch(() => {});
+}
+// A check cut off by a restart starts again once the server is up: only the
+// runs that were checking when the jobs file was read, not one started since.
+const TED_PREFLIGHT_CUT = new Set([...JOBS.values()].filter((j) => j && j.type === "edit" && j.status === "checking").map((j) => j.draftId));
+setTimeout(() => {
+  for (const id of TED_PREFLIGHT_CUT) {
+    const j = JOBS.get(id);
+    if (j && j.status === "checking") tedPreflight(j).catch((e) => console.warn("ted preflight " + id + ":", e.message));
+  }
+}, 15000).unref();
+
+// The answers to a run's open questions: added to its request, the photos as
+// screenshots it may publish, embed code kept for the safety check. Then the
+// request is read again - and runs once nothing is left to ask.
+const TED_ANSWER_MAX = { link: 1000, text: 4000, choice: 400, code: 20000, photo: 300 };
+async function answerTedPreflight(jobId, answers, { by = "" } = {}) {
+  const fail = (m) => Object.assign(new Error(m), { status: 422 });
+  const id = String(jobId || "");
+  let job = JOBS.get(id);
+  if (!job && HISTORY_DB.enabled()) { job = await HISTORY_DB.readJobRun(id).catch(() => null); if (job) JOBS.set(job.draftId, job); }
+  if (job && job.status === "checking") throw fail("Still checking the request with the answers already given. Any further questions will show here.");
+  if (!job || job.status !== "awaiting-answers") return null;     // not one of these: the old answer run
+  const P = job.payload;
+  const qs = job.preQuestions || [];
+  const given = [];
+  for (const q of qs) {
+    const raw = (answers || []).find((x) => Number(x && x.n) === q.n) || {};
+    const type = (q.needs && q.needs.type) || "text";
+    let a = String(raw.a == null ? "" : raw.a).trim();
+    if (!a) throw fail("Answer every question before starting.");
+    if (a.length > TED_ANSWER_MAX[type]) throw fail(`The answer to question ${q.n} is too long (${TED_ANSWER_MAX[type]} characters at most).`);
+    if (type === "link" && !/^(https?:\/\/\S+|\/\S*|tel:\S+|mailto:\S+)$/i.test(a)) throw fail(`Question ${q.n} needs a link: a full address (https://…) or a page on the site (/page/).`);
+    if (type === "choice" && (q.needs.options || []).length && !q.needs.options.includes(a)) throw fail(`Pick one of the options for question ${q.n}.`);
+    if (type === "photo") {
+      const name = (a.match(/^\/uploads\/([A-Za-z0-9_.-]+)$/) || [])[1];
+      const file = name && path.join(UPLOADS_DIR, name);
+      if (!file || !fs.existsSync(file)) throw fail(`Upload a photo for question ${q.n}.`);
+      const ext = path.extname(name).slice(1).toLowerCase();
+      if (!["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) throw fail(`Question ${q.n} needs a photo (PNG, JPEG, GIF or WebP).`);
+      P.refImages = [...(P.refImages || []), { filename: name, contentType: ext === "jpg" ? "image/jpeg" : "image/" + ext, path: file, url: a, bytes: fs.statSync(file).size }];
+      a = `the photo attached as [Screenshot ${P.refImages.length}] - use this photo on the site for it`;
+    }
+    if (type === "code") P.tedAnswerCode = [...(P.tedAnswerCode || []), { n: q.n, code: a }];
+    given.push({ q: q.q, a, type });
+  }
+  const round = (job.preflight && job.preflight.round) || 1;
+  const qa = given.map((x) => "- Question: " + x.q + "\n  Answer" + (x.type === "code" ? " (embed code - place it exactly as given)" : "") + ": " + x.a).join("\n");
+  P.prompt = P.prompt + `\n\nANSWERS FROM THE TEAM${round > 1 ? ` (round ${round})` : ""} to the questions asked about this request (they settle those questions; act on them):\n` + qa;
+  P.tedPreAnswers = [...(P.tedPreAnswers || []), ...given.map((x) => ({ q: x.q, a: x.type === "code" ? x.a.slice(0, 300) : x.a, type: x.type }))];
+  if (by) P.tedManualBy = P.tedManualBy || by;
+  job.preQuestions = [];
+  job.status = "checking";
+  saveJobs();
+  if (HISTORY_DB.enabled()) HISTORY_DB.saveJobRun(job).catch(() => {});
+  tedPreflight(job).catch((e) => console.warn("ted preflight " + job.draftId + ":", e.message));
+  notify("▶️ Run Automation: answers for " + job.draftId + " (TED " + P.tedSubtaskId + ") → *" + job.businessName + "*" + (by ? " (by " + by + ")" : ""));
+  return { jobId: job.draftId, taskId: P.tedSubtaskId, businessName: job.businessName, status: job.status };
 }
 
 // The undo link the TED result comment would have carried, kept on the run for
@@ -7648,7 +7779,7 @@ async function startTedAnswerRun(parentId, answers, { by = "" } = {}) {
   if (prior && !["error", "cancelled"].includes(prior.status)) throw fail("These questions were already answered. The run with the answers is listed under this one.");
   const P = parent.payload;
   const busy = [...JOBS.values()].find((j) => j.type === "edit" && j.payload && String(j.payload.tedSubtaskId) === String(P.tedSubtaskId)
-    && ["queued", "running", "resuming"].includes(j.status));
+    && TED_RUN_BUSY.includes(j.status));
   if (busy) throw fail("A run for task " + P.tedSubtaskId + " is already going. Wait for it to finish.");
   const qa = given.map((x) => "- Question: " + x.q + "\n  Answer: " + x.a).join("\n");
   const prompt = P.prompt + "\n\nANSWERS FROM THE TEAM to the questions asked about this request (they settle those questions; act on them):\n" + qa;
@@ -7689,6 +7820,11 @@ async function tedAutomationRuns(limit = 60) {
         error: j.error || null, step: (j.steps || [])[j.currentStep] ? j.steps[j.currentStep].label : "",
         undoUrl: j.undoUrl || "", undo: tedUndoState(j.draftId, pool), result: tedRunResult(j), prUrl: j.prUrl || "",
         answerOf: P.tedAnswerOf || null, answers: P.tedAnswers || null, answerRun: tedAnswerRun(j.draftId, pool),
+        // Asked before the run (ask-first): the open questions, the answers given,
+        // and the site's own booking links to offer for a link question.
+        preQuestions: j.status === "awaiting-answers" ? (j.preQuestions || []) : [],
+        preAnswers: P.tedPreAnswers || null, preflight: j.preflight || null,
+        bookingLinks: ((P.tedSiteFacts && P.tedSiteFacts.booking) || []).slice(0, 4).map((l) => ({ label: l.label, url: l.url, where: l.where })),
         stepNo: (Number(j.currentStep) || 0) + 1, stepTotal: (j.steps || []).length,
         // The pages the run changed (or was asked to), so the page can link straight to them.
         pages: [...new Set(((j.tedChecklist && j.tedChecklist.items) || []).filter((i) => i.action === "do").flatMap((i) => i.pages || []))].filter((x) => typeof x === "string" && x.startsWith("/")).slice(0, 5),
@@ -8124,7 +8260,9 @@ async function tedPostHtml(taskId, html, eventKey) {
 
 // The checklist for one request. The page list comes from the live site
 // (what the sender was looking at), or the repository when the site says nothing.
-async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links, referenceContext }) {
+// siteFacts: the site's booking and button links (lib/ted/site-facts.js).
+// relaxed: a run a person started from the Run Automation page (lib/ted/guardrails.js).
+async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links, referenceContext, siteFacts, relaxed = false }) {
   let pages = await TED_INV.fromLiveSite(liveUrl).catch(() => []);
   if (!pages.length && root) pages = TED_INV.fromRepo(root);
   const images = (refImages || []).map((im) => {
@@ -8133,7 +8271,7 @@ async function tedUnderstand({ title, text, refImages, liveUrl, root, businessNa
   let usedModel = TED_UNDERSTAND_MODEL;
   const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL,
     onFallback: (m, why, to) => { usedModel = `${String(to || "gemini").toLowerCase()} (${m} failed: ${String(why).slice(0, 80)})`; } });
-  const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl, referenceContext }, call);
+  const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl, referenceContext, siteFacts, relaxed }, call);
   checklist.model = usedModel;
   checklist.imageCount = images.length;
   checklist.pageCount = pages.length;
@@ -10572,6 +10710,8 @@ async function cancelJob(id) {
     return reply(404, { error: rec ? `this run has already ${rec.status === "done" ? "finished" : "stopped"}` : "job not found" });
   }
   if (j.status === "queued") { const k = JOB_QUEUE.indexOf(id); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; }
+  // Checked or waiting for answers, never started: nothing to undo.
+  else if (j.status === "checking" || j.status === "awaiting-answers") { j.status = "cancelled"; j.finishedAt = new Date().toISOString(); }
   else if (j.status === "running") {
     j.cancelRequested = true;
     // End its Claude call now; the run then stops instead of finishing the step first.
@@ -12462,12 +12602,24 @@ function contentAgent() {
   });
 }
 
-function enqueueEditJob(payload) {
+// An edit run's record, not yet in the queue: a Run Automation run is checked
+// first and waits for the team's answers ("checking", "awaiting-answers").
+function createEditJob(payload, status) {
   const job = newEditJob(payload);
+  if (status) job.status = status;
   JOBS.set(job.draftId, job);
-  JOB_QUEUE.push(job.draftId); saveJobs();
+  saveJobs();
+  return job;
+}
+function queueEditJob(job) {
+  job.status = "queued";
+  if (!JOB_QUEUE.includes(job.draftId)) JOB_QUEUE.push(job.draftId);
+  saveJobs();
   processJobQueue();
   return job;
+}
+function enqueueEditJob(payload) {
+  return queueEditJob(createEditJob(payload));
 }
 function enqueueRestoreJob(payload) {
   const job = newRestoreJob(payload);
@@ -16226,6 +16378,7 @@ async function runEditJob(job) {
         const { checklist, pages } = await tedUnderstand({
           title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl,
           root: tmp, businessName: P.businessName, links: P.tedLinks, referenceContext: P.tedFollowupContext,
+          siteFacts: P.tedSiteFacts, relaxed: !!P.tedManual,
         });
         if (gitops) HEAD_VERIFICATION.promoteTedItems(P.prompt, checklist.items);
         for (const it of checklist.items) {
@@ -16343,9 +16496,13 @@ async function runEditJob(job) {
         // refused and then could not be planned (TED 92867, 28 Oct). The swap is
         // already held to the item's own files. A request for every copy on several
         // pages ("all service pages") changes every copy on them.
-        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.title, where: i.pages.join(", "), placeFree: true,
+        // Embed code the team pasted as an answer (manual runs only) goes in as one
+        // HTML block, exactly as given; the safety check lets only that code through.
+        const pastedCode = (P.tedAnswerCode || []).map((c) => c.code);
+        const embedWhat = (i) => `${i.title}. ${i.instruction || ""} In the page's ::doc view, insert a single <!--G99 new html--> ... <!--/G99 new--> block at that spot holding EXACTLY this code, character for character - it is the client's own embed code, pasted by the team; do not rewrite, wrap or shorten it:\n${i.literal || pastedCode.join("\n")}`;
+        workOrder = { changes: tedItems.map((i) => ({ n: i.n, what: i.embed ? embedWhat(i) : i.title, where: i.pages.join(", "), placeFree: true,
           everywhere: (i.pages || []).length > 1 && TED_WANTS_EVERY.test(`${i.quote || ""} ${i.instruction || ""}`),
-          replaces: i.replaces, literal: i.literal, whole: !!i.whole, underline: !!i.underline, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
+          replaces: i.embed ? "" : i.replaces, literal: i.embed ? "" : i.literal, whole: !i.embed && !!i.whole, underline: !!i.underline, devices: i.devices || [], seenOn: i.seenOn || [] })), constraints: [], unclear: [] };
         const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
         jobStep(job, 1, "running", `${checklist.items.length} item(s) understood — ${counts[0]} to do, ${counts[1]} for a person, ${counts[2]} question(s)`);
         saveJobs();
@@ -17118,7 +17275,8 @@ async function runEditJob(job) {
       const nameStatus = (await run(["git", "--no-pager", "diff", ...cached, "--name-status", "-M", "--", ...paths], tmp)).stdout || "";
       const diff = (await run(["git", "--no-pager", "diff", ...cached, "--unified=0", "--", ...paths], tmp)).stdout || "";
       const guard = TED_GUARD.checkChange({ nameStatus, diff, request: `${P.tedTaskTitle || ""}\n${P.prompt || ""}`,
-        siteHosts: [P.liveUrl, P.existingSiteUrl].filter(Boolean), allowedFiles: [HEAD_VERIFICATION.SNIPPET_PATH] });
+        siteHosts: [P.liveUrl, P.existingSiteUrl].filter(Boolean), allowedFiles: [HEAD_VERIFICATION.SNIPPET_PATH],
+        allowedSnippets: P.tedManual ? (P.tedAnswerCode || []).map((c) => c.code) : [] });
       for (const host of guard.newHosts) {
         // A link the site already uses somewhere (its booking or shop domain) is not new.
         const used = await run(["git", "grep", "-q", "-F", "-i", host, "HEAD", "--"], tmp);
@@ -22713,16 +22871,8 @@ function siteWideRegions(page) {
   }
   return out;
 }
-function visibleText(html) {
-  return String(html || "")
-    .replace(/<(script|style|noscript|template|svg)\b[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<br\s*\/?>|<\/(p|div|li|h\d|span|a|td|section)>/gi, " \n ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&").replace(/&#0*39;|&#8217;|&rsquo;/gi, "'")
-    .replace(/&#8211;|&#8212;|&ndash;|&mdash;/gi, "-").replace(/&quot;|&#8220;|&#8221;/gi, '"')
-    .replace(/[ \t]+/g, " ");
-}
+// The text a visitor reads (lib/ted/site-facts.js, shared with the revision tool).
+function visibleText(html) { return TED_SITE_FACTS.visibleText(html); }
 // The words around a match, so a person can find it on the page with Ctrl+F.
 const around = (text, at, len) => {
   const t = String(text);
@@ -23171,28 +23321,15 @@ async function checkClickableContact(docs, betaUrl, getPage) {
 // Responsive check, not here.
 const QA_INTAKE = require("./lib/qa/intake");
 const CONFIRMED = require("./lib/confirmed-details");
-// The theme check's BOOKING_HOSTS, plus systems it does not list (Aesthetic Record's app.
-// domain is what prodteam links to).
-const QA_MORE_BOOKING_HOSTS = /(^|\.)(aestheticrecord\.com|blvd\.app|booker\.com|phorest\.com|meevo\.com|schedulicity\.com|setmore\.com|simplybook\.me|as\.me)$/i;
-const isBookingHost = (h) => QA_MORE_BOOKING_HOSTS.test(h) || BOOKING_HOSTS.some(([, re]) => re.test(h));
-// Words that ask to book. "Consultation" alone does not: "DEKA Consultation" is a
-// service's name (btyco.gogroth.com), "Request a consultation" is a booking.
-const BOOK_WORDS = /\b(book|booking|schedule|appointment|reserve)\b|\b(request|get|claim)\s+(a\s+|an\s+|your\s+)?(free\s+)?consult(ation)?\b/i;
+// Booking systems and the words that ask to book: lib/ted/site-facts.js, shared
+// with the revision tool's booking-link lookup.
+const { isBookingHost, BOOK_WORDS } = TED_SITE_FACTS;
 const CTA_FAMILIES = [["book", BOOK_WORDS], ["call", /\bcall\b/i], ["contact", /\b(contact|get in touch|reach out)\b/i]];
 // Accounts that are never the client's: the agency, the page builder, a theme shop.
 const NOT_CLIENT_SOCIAL = /^(growth99|growth99inc|elementor|envato|themeforest|wordpress|wpbeginner|facebook|instagram)$/i;
 
 // Every link in a stretch of HTML: address, the words on it, its attributes.
-function anchorsIn(html) {
-  const out = [];
-  for (const m of String(html || "").matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
-    const attrs = m[1];
-    const href = ((attrs.match(/\bhref\s*=\s*["']([^"']*)["']/i) || [])[1] || "").replace(/&amp;/g, "&").trim();
-    const text = visibleText(m[2]).replace(/\s+/g, " ").trim() || ((attrs.match(/\baria-label\s*=\s*["']([^"']*)["']/i) || [])[1] || "").trim();
-    out.push({ href, text, attrs });
-  }
-  return out;
-}
+function anchorsIn(html) { return TED_SITE_FACTS.anchorsIn(html); }
 const ctaNorm = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 // A booking address as host + path + query, for "is this the confirmed link?".
 function bookingKey(u, origin) {
@@ -24166,10 +24303,7 @@ function notFoundProblems(nf) {
 //    passes, user 2026-10-04). Followed through the same CSS a browser applies:
 //    theme default -> Elementor site settings (".elementor-kit-N a") -> the blog
 //    template -> Additional CSS.
-const BOOKING_HOSTS = [["Boulevard", /joinblvd\.com|blvd\.co|boulevard\.io|dashboard\.boulevard/i], ["Aesthetic Record", /myaestheticrecord\.com/i],
-  ["Vagaro", /vagaro\.com/i], ["Mindbody", /mindbodyonline\.com|mindbody\.io/i], ["Zenoti", /zenoti\.com/i], ["Jane", /janeapp\.com/i],
-  ["Mangomint", /mangomint\.com/i], ["GlossGenius", /glossgenius\.com/i], ["Calendly", /calendly\.com/i], ["Square", /square\.site|squareup\.com\/appointments/i],
-  ["Acuity", /acuityscheduling\.com/i], ["Fresha", /fresha\.com/i], ["PatientNow", /patientnow\.com/i], ["Nextech", /nextech\.com/i]];
+const BOOKING_HOSTS = TED_SITE_FACTS.BOOKING_HOSTS;
 const THEME_DEFAULT_LINK = /^#?(c36|cc3366)$/i;
 const hexOf = (v) => { const s = String(v || "").trim(); const m = s.match(/^#([0-9a-f]{3,8})$/i); if (m) { let h = m[1]; if (h.length === 3) h = h.split("").map((c) => c + c).join(""); return "#" + h.slice(0, 6).toUpperCase(); } const r = s.match(/rgba?\((\d+)[ ,]+(\d+)[ ,]+(\d+)/i); return r ? "#" + [r[1], r[2], r[3]].map((n) => (+n).toString(16).padStart(2, "0")).join("").toUpperCase() : ""; };
 async function checkThemeConventions(docs, betaUrl, opts = {}) {
@@ -31620,7 +31754,11 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/revision-tracker/answer" && req.method === "POST") {
       let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
       try {
-        return json(res, 202, await startTedAnswerRun(b.jobId, Array.isArray(b.answers) ? b.answers : [], { by: String(b.by || "").slice(0, 80) }));
+        const answers = Array.isArray(b.answers) ? b.answers : [], by = String(b.by || "").slice(0, 80);
+        // A run waiting before it started takes its answers and goes on; a run that
+        // finished with questions (before ask-first) starts an answer run as before.
+        const pre = await answerTedPreflight(b.jobId, answers, { by });
+        return json(res, 202, pre || await startTedAnswerRun(b.jobId, answers, { by }));
       } catch (e) {
         if (e && e.status === 422) return json(res, 422, { error: e.message });
         console.warn("run automation answers " + b.jobId + ":", e && e.message);

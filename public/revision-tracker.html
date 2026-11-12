@@ -88,6 +88,30 @@
     border: 1px solid var(--line); background: var(--surface); color: var(--ink); resize: vertical; }
   form.answers .btn { align-self: flex-start; }
 
+  /* Ask first: a run waiting for answers before it starts. */
+  td.result .preq { color: var(--warn-ink); font-weight: 700; }
+  td.result .btn.ask { margin-top: 8px; }
+  .g99panel.ask { width: min(680px, 96vw); max-height: 90vh; display: flex; flex-direction: column; }
+  .g99panel.ask .pb { overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+  .g99panel.ask .lead { font-size: 13px; color: var(--muted); }
+  .askq { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--surface-2); }
+  .askq .it { font-size: 11.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .askq .it .kind { color: var(--accent); }
+  .askq .qt { font-size: 14px; font-weight: 600; color: var(--ink); line-height: 1.45; }
+  .askq .quote { font-size: 12.5px; color: var(--ink-2); border-left: 3px solid var(--line); padding-left: 9px; line-height: 1.45; max-height: 4.4em; overflow: hidden; }
+  .askq textarea { resize: vertical; font-size: 13.5px; }
+  .askq textarea.code { font-family: var(--mono); font-size: 12.5px; }
+  .askq .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .askq .chips button { font-size: 12px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .askq .chips button:hover, .askq .chips button:focus-visible { border-color: var(--accent); color: var(--accent); }
+  .askq .opts { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+  .askq .opts label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+  .askq .photo { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+  .askq .photo img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+  .askq .bad { color: var(--bad-ink); font-size: 12.5px; }
+  .g99panel.ask .pf { align-items: center; }
+  .g99panel.ask .pf .amsg { margin-right: auto; font-size: 12.5px; color: var(--bad-ink); }
+
   @media (prefers-reduced-motion: reduce) { .prog i { transition: none; } }
 
   /* Phone: the form stacks, filters wrap, and each run becomes a card. */

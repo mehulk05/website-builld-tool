@@ -20,8 +20,13 @@
     if (!qs.length || !x.manual || isLive(x)) return false;
     return !x.answerRun || ["error", "cancelled"].includes(x.answerRun.status);
   }
+  // Ask first: read against the site before it runs, then waiting for the team.
+  const isChecking = (x) => x.status === "checking";
+  const isWaiting = (x) => x.status === "awaiting-answers" && (x.preQuestions || []).length > 0;
   // [label, pill class, filter group]
   function statusOf(x) {
+    if (isChecking(x)) return ["Checking request", "accent", "running"];
+    if (isWaiting(x)) return ["Needs your answer", "warn", "answer"];
     if (x.status === "queued") return ["Queued", "accent", "running"];
     if (isLive(x)) return ["Running", "accent", "running"];
     if (needsAnswer(x)) return ["Needs your answer", "warn", "answer"];
@@ -42,7 +47,7 @@
     return d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + ", " + time;
   }
   function took(x) {
-    if (!x.startedAt) return x.status === "queued" ? "waiting" : "";
+    if (!x.startedAt) return x.status === "queued" ? "waiting" : isWaiting(x) ? "not started" : "";
     const end = x.finishedAt ? new Date(x.finishedAt) : new Date();
     const m = Math.max(0, Math.round((end - new Date(x.startedAt)) / 60000));
     return (x.finishedAt ? "" : "running ") + m + " min";
@@ -64,19 +69,34 @@
     let body = String(x.request || "");
     // The request text starts with the task title again; say it once.
     if (x.title && body.startsWith(x.title)) body = body.slice(x.title.length).trim();
+    // The answers given before the run are part of its request now: shown once, below it.
+    const cut = body.indexOf("\n\nANSWERS FROM THE TEAM");
+    if (cut >= 0) body = body.slice(0, cut);
     const long = body.length > 170;
+    const pre = (x.preAnswers || []).length
+      ? `<ul class="qa">${x.preAnswers.map((a) => `<li><span>${esc(a.q)}</span>${a.type === "code" ? "(embed code given)" : esc(a.a)}</li>`).join("")}</ul>` : "";
     return `${x.title ? `<span class="ttl">${esc(x.title)}</span>` : ""}<span class="body">${esc(body)}</span>`
-      + (long ? `<button type="button" class="more" data-more="${esc(x.jobId)}">${opened.has(x.jobId) ? "Show less" : "Show more"}</button>` : "");
+      + (long ? `<button type="button" class="more" data-more="${esc(x.jobId)}">${opened.has(x.jobId) ? "Show less" : "Show more"}</button>` : "") + pre;
   }
   function statusCell(x, label, cls) {
     let extra = "";
-    if (isLive(x) && x.stepTotal) {
+    if (isChecking(x)) extra = `<span class="sub">Reading the request against the site${x.preflight && x.preflight.round > 1 ? " again, with your answers" : ""}. Nothing changed yet.</span>`;
+    else if (isWaiting(x)) extra = `<span class="sub">Nothing changed yet. It runs once you answer.</span>`;
+    else if (isLive(x) && x.stepTotal) {
       const pct = Math.max(4, Math.min(100, Math.round(((x.stepNo - 1) / x.stepTotal) * 100)));
       extra = `<span class="sub">Step ${x.stepNo} of ${x.stepTotal}${x.step ? " · " + esc(x.step) : ""}</span><div class="prog" aria-hidden="true"><i style="width:${pct}%"></i></div>`;
     }
     return `<span class="pill ${cls}">${esc(label)}</span>${extra}`;
   }
   function resultCell(x) {
+    if (isWaiting(x)) {
+      const qs = x.preQuestions, c = (x.preflight && x.preflight.counts) || null;
+      return `<b class="preq">${qs.length} question${qs.length > 1 ? "s" : ""} before it runs</b>`
+        + (c ? `<span class="sub">${c.do} change${c.do === 1 ? "" : "s"} ready${c.person ? ` · ${c.person} for a person` : ""}</span>` : "")
+        + `<ul class="open">${qs.slice(0, 4).map((q) => `<li>${esc(q.item || q.q)}</li>`).join("")}${qs.length > 4 ? `<li>and ${qs.length - 4} more</li>` : ""}</ul>`
+        + `<button type="button" class="btn primary sm ask" data-ask="${esc(x.jobId)}">Answer ${qs.length > 1 ? "all " + qs.length : "it"}</button>`;
+    }
+    if (isChecking(x)) return `<span class="hint">Questions, if any, show here before anything runs.</span>`;
     const r = x.result;
     if (!r) return x.error ? "" : (x.status === "done" ? `<span class="hint">Done</span>` : "");
     const list = (arr, cls) => arr.length ? `<ul class="${cls}">${arr.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
@@ -211,8 +231,8 @@
       const out = await r.json().catch(() => ({}));
       if (!r.ok) { showMsg("bad", esc(out.error || "Could not start (HTTP " + r.status + ").")); return; }
       const job = `<a href="/job?id=${encodeURIComponent(out.jobId)}">Open the job</a>`;
-      if (out.dedupe) showMsg("info", `A run for task ${esc(out.taskId)} is already going. ${job}.`);
-      else showMsg("ok", `Started for <b>${esc(out.businessName)}</b> (task ${esc(out.taskId)}${out.commentId ? ", comment " + esc(out.commentId) : ""}). It is at the top of Runs. ${job}.`);
+      if (out.dedupe) showMsg("info", out.status === "awaiting-answers" ? `A run for task ${esc(out.taskId)} is waiting for your answers. Use its <b>Answer</b> button under Runs.` : `A run for task ${esc(out.taskId)} is already going. ${job}.`);
+      else showMsg("ok", `Checking the request for <b>${esc(out.businessName)}</b> (task ${esc(out.taskId)}${out.commentId ? ", comment " + esc(out.commentId) : ""}) against the site. Any questions show at the top of Runs before anything changes; with none, it runs straight away.`);
       $("link").value = "";
       load();
     } catch (err) {
@@ -222,8 +242,133 @@
     }
   });
 
+  // ---- ask first: every open question on one panel ------------------------
+  // One field per question, shaped by what the answer is: a link (with the
+  // site's own booking links one click away), a photo, embed code, words or a
+  // choice. Typed answers are kept per run while the page is open.
+  const drafts = new Map();          // jobId -> { n: value }
+  const NEEDS_LABEL = { link: "Link", photo: "Photo", code: "Embed code", text: "Words", choice: "Choose one" };
+  function fieldFor(q, x, val) {
+    const t = (q.needs && q.needs.type) || "text";
+    const id = `ask-${q.n}`;
+    if (t === "link") {
+      const chips = (x.bookingLinks || []).length
+        ? `<div class="chips" aria-label="Links the site already uses">${x.bookingLinks.map((l) => `<button type="button" data-fill="${esc(l.url)}" title="${esc(l.url)}">Use “${esc(l.label)}” link${l.where === "header" ? " (header)" : ""}</button>`).join("")}</div>` : "";
+      return `<input id="${id}" type="url" data-n="${q.n}" placeholder="https://… or /page-on-the-site/" value="${esc(val || "")}">${chips}`;
+    }
+    if (t === "photo") {
+      return `<div class="photo"><input id="${id}" type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-n="${q.n}" data-photo="1">
+        ${val ? `<img src="${esc(val)}" alt=""><span>Uploaded</span>` : `<span>PNG, JPEG, GIF or WebP</span>`}</div><input type="hidden" data-n="${q.n}" data-val="1" value="${esc(val || "")}">`;
+    }
+    if (t === "code") return `<textarea id="${id}" class="code" rows="6" data-n="${q.n}" spellcheck="false" placeholder="Paste the embed code exactly as the provider gives it">${esc(val || "")}</textarea>`;
+    if (t === "choice" && (q.needs.options || []).length) {
+      return `<div class="opts" role="radiogroup">${q.needs.options.map((o) => `<label><input type="radio" name="${id}" data-n="${q.n}" value="${esc(o)}"${val === o ? " checked" : ""}> <span>${esc(o)}</span></label>`).join("")}</div>`;
+    }
+    return `<textarea id="${id}" rows="3" data-n="${q.n}" placeholder="Your answer">${esc(val || "")}</textarea>`;
+  }
+  function openAsk(jobId) {
+    const x = RUNS.find((r) => r.jobId === jobId);
+    if (!x || !isWaiting(x)) return;
+    const d = drafts.get(jobId) || {};
+    drafts.set(jobId, d);
+    const qs = x.preQuestions;
+    const scrim = document.createElement("div");
+    scrim.className = "g99scrim";
+    scrim.innerHTML = `<form class="g99panel ask" role="dialog" aria-modal="true" aria-labelledby="askTitle" novalidate>
+      <div class="pb">
+        <div><h2 id="askTitle">${esc(x.businessName)}: ${qs.length} question${qs.length > 1 ? "s" : ""} before it runs</h2>
+        <p class="lead">Nothing has changed on the site yet. Answer these and the run starts once; anything your answers leave open is asked here again first.</p></div>
+        ${qs.map((q) => `<div class="askq" data-q="${q.n}">
+          <div class="it"><span>${q.n}. ${esc(q.item || "")}</span><span class="kind">${esc(NEEDS_LABEL[(q.needs && q.needs.type) || "text"] || "")}</span></div>
+          <label class="qt" for="ask-${q.n}">${esc(q.q)}</label>
+          ${q.quote ? `<div class="quote">${esc(q.quote)}</div>` : ""}
+          ${fieldFor(q, x, d[q.n])}
+          <div class="bad" hidden></div>
+        </div>`).join("")}
+      </div>
+      <div class="pf"><span class="amsg" role="alert"></span>
+        <button type="button" class="btn" data-x="close">Close</button>
+        <button type="submit" class="btn primary">Send answers and start</button></div>
+    </form>`;
+    const form = scrim.querySelector("form");
+    const close = () => { window.removeEventListener("keydown", onKey, true); scrim.remove(); };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+    const valueOf = (n) => {
+      const box = form.querySelector(`.askq[data-q="${n}"]`);
+      const hidden = box.querySelector("[data-val]");
+      if (hidden) return hidden.value.trim();
+      const radio = box.querySelector("input[type=radio]:checked");
+      if (box.querySelector("input[type=radio]")) return radio ? radio.value : "";
+      const f = box.querySelector("[data-n]");
+      return f ? f.value.trim() : "";
+    };
+    scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
+    form.querySelector('[data-x="close"]').onclick = close;
+    form.addEventListener("input", (e) => {
+      const n = e.target.dataset && e.target.dataset.n;
+      if (n && !e.target.dataset.photo) d[n] = e.target.type === "radio" ? e.target.value : e.target.value;
+    });
+    form.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-fill]");
+      if (!chip) return;
+      const input = chip.closest(".askq").querySelector("input[type=url]");
+      input.value = chip.dataset.fill; d[input.dataset.n] = input.value; input.focus();
+    });
+    form.addEventListener("change", async (e) => {
+      const f = e.target;
+      if (!f.dataset || !f.dataset.photo || !f.files || !f.files[0]) return;
+      const box = f.closest(".askq"), bad = box.querySelector(".bad"), note = box.querySelector(".photo span");
+      bad.hidden = true; note.textContent = "Uploading…";
+      try {
+        const dataBase64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error("could not read the file")); r.readAsDataURL(f.files[0]); });
+        const r = await fetch("/api/upload-attachment", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: f.files[0].name, dataBase64 }) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok || !out.url) throw new Error(out.error || "upload failed (HTTP " + r.status + ")");
+        box.querySelector("[data-val]").value = out.url; d[f.dataset.n] = out.url;
+        let img = box.querySelector(".photo img");
+        if (!img) { img = document.createElement("img"); img.alt = ""; note.before(img); }
+        img.src = out.url; note.textContent = "Uploaded";
+      } catch (err) { note.textContent = ""; bad.textContent = err.message; bad.hidden = false; }
+    });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = form.querySelector(".amsg");
+      msg.textContent = "";
+      form.querySelectorAll(".askq .bad").forEach((b) => { b.hidden = true; });
+      const answers = qs.map((q) => ({ n: q.n, a: valueOf(q.n) }));
+      const missing = answers.find((a) => !a.a);
+      if (missing) {
+        const box = form.querySelector(`.askq[data-q="${missing.n}"]`), bad = box.querySelector(".bad");
+        bad.textContent = "This one still needs an answer."; bad.hidden = false;
+        box.scrollIntoView({ block: "center", behavior: "smooth" });
+        const f = box.querySelector("input:not([type=hidden]), textarea"); if (f) f.focus();
+        return;
+      }
+      const btn = form.querySelector("button[type=submit]");
+      btn.disabled = true; btn.textContent = "Sending…";
+      try {
+        const r = await fetch("/api/revision-tracker/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId, by: me(), answers }) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) { msg.textContent = out.error || "Could not send (HTTP " + r.status + ")."; btn.disabled = false; btn.textContent = "Send answers and start"; return; }
+        drafts.delete(jobId);
+        close();
+        showMsg("ok", `Answers sent for <b>${esc(x.businessName)}</b>. It checks the request once more with them and starts as soon as nothing is left to ask.`);
+        load();
+      } catch (err) {
+        msg.textContent = "Could not reach the tool: " + err.message;
+        btn.disabled = false; btn.textContent = "Send answers and start";
+      }
+    });
+    window.addEventListener("keydown", onKey, true);
+    document.body.appendChild(scrim);
+    const first = form.querySelector(".askq input:not([type=hidden]), .askq textarea");
+    if (first) first.focus();
+  }
+
   // ---- rows: show more, answers --------------------------------------------
   $("rows").addEventListener("click", (e) => {
+    const ask = e.target.closest("[data-ask]");
+    if (ask) { openAsk(ask.dataset.ask); return; }
     const b = e.target.closest(".more"); if (!b) return;
     const id = b.dataset.more;
     opened.has(id) ? opened.delete(id) : opened.add(id);
