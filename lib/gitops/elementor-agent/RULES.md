@@ -192,6 +192,33 @@ on white cannot be read (infratest, 2026-10-13: an h1 at 1.1:1). Resolve it to a
 `body{background:#hex}` in `document_settings.custom_css` (unscoped — the one exception to the rule
 below). Skip only when the source sets no page background.
 
+## Motion (entrance animations)
+
+Scripts do not ship, so a page's motion must be rebuilt with Elementor's own entrance animations, which
+Elementor runs on WordPress by itself. Magnolia, 12 Nov 2026: the base /services/ fades its headings, cards
+and steps up as they scroll in and settles its banner photo; the converted Integrative Medicine page had none,
+because the reveal script and its classes were dropped.
+
+Find the motion in the source: elements carrying a reveal class (`reveal`, `mfm-reveal`, `fade-up`, `aos`,
+`data-aos`, `animate-…`), elements a script marks as visible on scroll (a script with `IntersectionObserver`
+that adds `is-visible` / `in-view`), and `@keyframes` animations. Then:
+
+- **Fade or slide in on scroll** → the element's entrance animation: a widget gets `"_animation": "fadeInUp"`,
+  a container gets `"animation": "fadeInUp"` (use `fadeIn` when the source only fades, `zoomIn` when it scales
+  up). Duration from the source's transition: under 1s → `"animation_duration": "fast"`, 1–1.5s → `""`, longer →
+  `"slow"`. Put it on the same elements the source animates (headings, text blocks, cards, steps, photos),
+  not on whole sections, unless the source animates the section itself.
+- **Staggered items** (cards in a row, steps, provider cards: the source delays each one) → the same animation on
+  each item with `"_animation_delay"` (containers: `"animation_delay"`) of 0, 100, 200, … ms in order.
+- **A banner photo that zooms or settles on load** (e.g. `@keyframes` from `scale(1.07)` to `scale(1)` on the
+  hero background) → scoped `custom_css` on the banner container, on a layer that copies its background, so the
+  text does not move: `.elementor-element-<id>{isolation:isolate;overflow:hidden}`
+  `.elementor-element-<id>::after{content:"";position:absolute;inset:0;z-index:-1;background:inherit;animation:g99-settle 1.6s cubic-bezier(.2,.7,.2,1) both}`
+  `@keyframes g99-settle{from{transform:scale(1.07)}to{transform:scale(1)}}` plus
+  `@media (prefers-reduced-motion:reduce){.elementor-element-<id>::after{animation:none}}`.
+- **Text a script clamps behind "Read more"** → ship the full text (no clamp, no button).
+- No motion in the source → no entrance animations. Never add motion the source does not have.
+
 ## Page custom CSS
 
 `document_settings.custom_css` is for what no control can express (font
@@ -214,6 +241,7 @@ Re-read `out/elementor.json` and check, fixing anything that fails:
 8. Native widget share ≥ 85%; each `html` widget is justified.
 9. Every heading and button sets `typography_text_transform` and `typography_font_family`.
 9a. Every item a page script builds (tabs, panels, quiz answers) is on the page as native widgets.
+9b. Every element the source animates (see Motion) has its entrance animation; staggered items have rising delays; a settling banner photo has its scoped `g99-settle` CSS. None where the source has no motion.
 9c. One `h1`; no link is `"#"`; no font `@import` in `custom_css`.
 10. The file contains no backslash characters except JSON's own `\"` and `\n` quoting.
 11. The file is valid JSON and ids are unique.
