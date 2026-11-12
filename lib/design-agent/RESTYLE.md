@@ -31,6 +31,8 @@ in `BATCH.md` so they look like they belong to the same site as the new home pag
 
 ## For each page in `BATCH.md`, write `out/<page>.html`
 
+(A page in Template mode — see the end of this file — follows those rules instead of the next three.)
+
 - **Every word stays.** Same headings, paragraphs, lists, button labels, FAQ questions
   and answers, form labels — same words, same order, same spelling and punctuation. Do
   not add, drop, shorten, merge or rewrite anything. A program compares the visible text
@@ -53,6 +55,34 @@ in `BATCH.md` so they look like they belong to the same site as the new home pag
   `site-branding`, `site-navigation`, `page-header`, `page-content`, `entry-title`,
   `entry-content`): the theme boxes them and the footer is cropped. Use the anchor's renamed
   ones (`g99-site-footer` …). A program checks for them.
+
+## Template mode (a page whose line in `REQUEST.md` says `TEMPLATE from out/<file>`)
+
+The team chose that page as the base for every page of its kind (every service page has the same design;
+only the words change). For such a page the base page decides the design, not `DESIGN.md` or
+`out/home.html` (those give only the header, the footer and the shared CSS). The base file is the page as the
+live site renders it, with its stylesheets inline: read its HTML and its CSS.
+
+- **Same sections, same order.** The page has exactly the base page's sections, one for one, in the base's
+  order — no extra section, none dropped. Copy each section's markup structure, its class names (keep them as
+  they are, e.g. `mfm-banner`, `mfm-story`, so the base's CSS styles them), its layout, backgrounds, overlays,
+  dividers, icons and decorations. Put the CSS those classes need into the page's own `<style>`.
+- **Banner:** the base's banner exactly — same height, same background photo (the base's own image, not this
+  page's), same overlay, layout and typography. Only its words change: this page's title, and the breadcrumb
+  ending in this page's name. No button, label or line the base banner does not have.
+- **This page's words go into the base section with the same job:** intro → the base's intro, a list of
+  services/benefits → the base's cards, steps → its steps, questions → its FAQ, closing call to action → its
+  call to action. A text block with no section of the same job goes into the CLOSEST base section (as extra
+  cards, list items, paragraphs or FAQ entries in that section's design) — never into a section of its own.
+  This page's photos replace the base's photos in the same places where the page has them.
+- **Sections the base shares across pages** (meet the providers, a patient review, why patients choose the
+  practice, the closing call to action) are copied from the base with its words, when this page has nothing of
+  its own for them.
+- **Animations:** keep the base's motion (fade/slide in on scroll, banner zoom, drifting photo) as CSS — its
+  `@keyframes` and classes. Content must be visible without any script (a script may be removed).
+- **Words:** every word of `site/<page>.html` stays on the page (moved into the right section is fine; dropped,
+  shortened or reworded is not). Any other text must be the base page's own words. A program checks both, and
+  that the sections match the base one for one; what does not match comes back to you to fix.
 
 Do the pages one after another and write each file as soon as it is finished. Write only
 into `out/`. If a page cannot be done, skip it and continue with the next.
