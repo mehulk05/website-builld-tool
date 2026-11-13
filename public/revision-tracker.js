@@ -9,7 +9,7 @@
   const UNDO = { undoing: ["Undoing…", "accent"], undone: ["Undone", ""], failed: ["Undo failed", "bad"], cancelled: ["Undo cancelled", ""] };
 
   let RUNS = [];
-  const view = { who: store.get("g99RunWho", "all"), st: "all", q: "" };
+  const view = { who: store.get("g99RunWho", "all"), st: "all", from: "all", q: "" };
   const opened = new Set();     // requests expanded with "Show more"
   let msgTimer = null;
 
@@ -20,8 +20,13 @@
     if (!qs.length || !x.manual || isLive(x)) return false;
     return !x.answerRun || ["error", "cancelled"].includes(x.answerRun.status);
   }
+  // Ask first: read against the site before it runs, then waiting for the team.
+  const isChecking = (x) => x.status === "checking";
+  const isWaiting = (x) => x.status === "awaiting-answers" && (x.preQuestions || []).length > 0;
   // [label, pill class, filter group]
   function statusOf(x) {
+    if (isChecking(x)) return ["Checking request", "accent", "running"];
+    if (isWaiting(x)) return ["Needs your answer", "warn", "answer"];
     if (x.status === "queued") return ["Queued", "accent", "running"];
     if (isLive(x)) return ["Running", "accent", "running"];
     if (needsAnswer(x)) return ["Needs your answer", "warn", "answer"];
@@ -42,7 +47,7 @@
     return d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + ", " + time;
   }
   function took(x) {
-    if (!x.startedAt) return x.status === "queued" ? "waiting" : "";
+    if (!x.startedAt) return x.status === "queued" ? "waiting" : isWaiting(x) ? "not started" : "";
     const end = x.finishedAt ? new Date(x.finishedAt) : new Date();
     const m = Math.max(0, Math.round((end - new Date(x.startedAt)) / 60000));
     return (x.finishedAt ? "" : "running ") + m + " min";
@@ -64,21 +69,44 @@
     let body = String(x.request || "");
     // The request text starts with the task title again; say it once.
     if (x.title && body.startsWith(x.title)) body = body.slice(x.title.length).trim();
+    // The answers given before the run are part of its request now: shown once, below it.
+    const cut = body.indexOf("\n\nANSWERS FROM THE TEAM");
+    if (cut >= 0) body = body.slice(0, cut);
     const long = body.length > 170;
+    const pre = (x.preAnswers || []).length
+      ? `<ul class="qa">${x.preAnswers.map((a) => `<li><span>${esc(a.q)}</span>${a.type === "code" ? "(embed code given)" : esc(a.a)}</li>`).join("")}</ul>` : "";
     return `${x.title ? `<span class="ttl">${esc(x.title)}</span>` : ""}<span class="body">${esc(body)}</span>`
-      + (long ? `<button type="button" class="more" data-more="${esc(x.jobId)}">${opened.has(x.jobId) ? "Show less" : "Show more"}</button>` : "");
+      + (long ? `<button type="button" class="more" data-more="${esc(x.jobId)}">${opened.has(x.jobId) ? "Show less" : "Show more"}</button>` : "") + pre;
   }
   function statusCell(x, label, cls) {
     let extra = "";
-    if (isLive(x) && x.stepTotal) {
+    if (isChecking(x)) extra = `<span class="sub">Reading the request against the site${x.preflight && x.preflight.round > 1 ? " again, with your answers" : ""}. Nothing changed yet.</span>`;
+    else if (isWaiting(x)) extra = `<span class="sub">Nothing changed yet. It runs once you answer.</span>`;
+    else if (isLive(x) && x.stepTotal) {
       const pct = Math.max(4, Math.min(100, Math.round(((x.stepNo - 1) / x.stepTotal) * 100)));
       extra = `<span class="sub">Step ${x.stepNo} of ${x.stepTotal}${x.step ? " · " + esc(x.step) : ""}</span><div class="prog" aria-hidden="true"><i style="width:${pct}%"></i></div>`;
     }
     return `<span class="pill ${cls}">${esc(label)}</span>${extra}`;
   }
+  // What the check found by itself on the site or earlier in the task, with where:
+  // a person can see it is a fact, not a guess, before and after the run.
+  function foundList(x) {
+    const f = (x.preflight && x.preflight.found) || [];
+    if (!f.length) return "";
+    return `<details class="found"><summary>Found by itself: ${f.length}</summary><ul>${f.map((y) => `<li>${esc(y.item)}<span class="sub">from ${esc(y.source)}</span></li>`).join("")}</ul></details>`;
+  }
   function resultCell(x) {
+    if (isWaiting(x)) {
+      const qs = x.preQuestions, c = (x.preflight && x.preflight.counts) || null;
+      return `<b class="preq">${qs.length} question${qs.length > 1 ? "s" : ""} before it runs</b>`
+        + (c ? `<span class="sub">${c.do} change${c.do === 1 ? "" : "s"} ready${c.person ? ` · ${c.person} for a person` : ""}</span>` : "")
+        + `<ul class="open">${qs.slice(0, 4).map((q) => `<li>${esc(q.item || q.q)}</li>`).join("")}${qs.length > 4 ? `<li>and ${qs.length - 4} more</li>` : ""}</ul>`
+        + `<button type="button" class="btn primary sm ask" data-ask="${esc(x.jobId)}">Answer ${qs.length > 1 ? "all " + qs.length : "it"}</button>`
+        + foundList(x);
+    }
+    if (isChecking(x)) return `<span class="hint">Questions, if any, show here before anything runs.</span>`;
     const r = x.result;
-    if (!r) return x.error ? "" : (x.status === "done" ? `<span class="hint">Done</span>` : "");
+    if (!r) return x.error ? "" : (x.status === "done" ? `<span class="hint">Done</span>` + foundList(x) : foundList(x));
     const list = (arr, cls) => arr.length ? `<ul class="${cls}">${arr.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
     const qs = r.questions || [];
     let questions = "";
@@ -93,7 +121,7 @@
     } else if (qs.length) {
       questions = list(qs.map((q) => "Question: " + q.q + (x.answerRun ? " (answered)" : "")), "open");
     }
-    return `<b class="res">${r.done} of ${r.total} done</b>${list(r.doneTitles || [], "ok")}${list(r.open || [], "open")}${questions}`;
+    return `<b class="res">${r.done} of ${r.total} done</b>${list(r.doneTitles || [], "ok")}${list(r.open || [], "open")}${questions}${foundList(x)}`;
   }
   function actionsCell(x) {
     const out = [];
@@ -120,11 +148,27 @@
   function visible(x, { anyStatus = false } = {}) {
     if (view.who === "mine" && (!me() || x.by !== me())) return false;
     if (!anyStatus && view.st !== "all" && statusOf(x)[2] !== view.st) return false;
+    if (view.from !== "all" && runFrom(x) !== view.from) return false;
     if (view.q) {
-      const hay = [x.businessName, x.taskId, x.commentId, x.title, x.request, ...(x.answers || []).map((a) => a.a)].join(" ").toLowerCase();
+      const hay = [x.businessName, x.taskId, x.commentId, x.title, x.request, x.by, ...(x.answeredBy || []), x.queue && x.queue.chatAuthor,
+        ...(x.answers || []).map((a) => a.a)].join(" ").toLowerCase();
       if (!hay.includes(view.q)) return false;
     }
     return true;
+  }
+
+  // Where a run came from: the queue (a chat request) or a pasted link. An answer run follows its first run.
+  const runFrom = (x) => (x.runFrom === "queue" ? "queue" : "link");
+  // Who ran it, where it came from, who answered its questions, and when.
+  function byCell(x) {
+    const from = x.runFrom === "queue"
+      ? `From the queue${x.queue && x.queue.chatAuthor ? ` · ${esc(firstName(x.queue.chatAuthor))}'s chat request${x.queue.chatAt ? ", " + esc(when(x.queue.chatAt)) : ""}` : ""}`
+      : x.runFrom === "answers" ? "Answers to an earlier run" : "Pasted link";
+    const answered = (x.answeredBy || []).filter(Boolean);
+    return `<span class="by">${esc(x.by || "Someone")}</span>`
+      + `<span class="sub">${from}</span>`
+      + (answered.length ? `<span class="sub">Answered by ${esc(answered.join(", "))}</span>` : "")
+      + `<span class="sub">${esc([when(x.createdAt), took(x)].filter(Boolean).join(" · "))}</span>`;
   }
 
   function render() {
@@ -153,7 +197,6 @@
     $("rows").innerHTML = ordered.length ? ordered.map((x) => {
       const [label, cls] = statusOf(x);
       const tedUrl = TED + x.taskId + (x.commentId ? "?tab=details&comment=" + x.commentId : "");
-      const who = x.manual ? firstName(x.by) || "Someone" : "Auto (TED)";
       return `<tr class="${x.answerOf ? "child" : ""}">
         <td class="c-client"><b>${esc(x.businessName)}</b>
           <a class="sub mono" href="${esc(tedUrl)}" target="_blank" rel="noopener">TED ${esc(x.taskId)}${x.commentId ? " · comment" : ""} ↗</a>
@@ -161,10 +204,12 @@
         <td class="req${opened.has(x.jobId) ? " open" : ""}">${requestCell(x)}${x.error ? `<div class="err">${esc(x.error)}</div>` : ""}</td>
         <td class="c-status">${statusCell(x, label, cls)}</td>
         <td class="result">${resultCell(x)}</td>
-        <td class="c-started">${esc(when(x.createdAt))}<span class="sub">${esc([took(x), who].filter(Boolean).join(" · "))}</span></td>
+        <td class="c-started">${byCell(x)}</td>
         <td class="acts">${actionsCell(x)}</td>
       </tr>`;
-    }).join("") : `<tr><td colspan="6" class="empty">${RUNS.length ? "No runs match these filters." : "No runs yet. Paste a TED link above to start one."}</td></tr>`;
+    }).join("") : `<tr><td colspan="6" class="empty">${RUNS.length ? "No runs match these filters." : "No runs yet. Run one from the queue, or paste a TED link above."}</td></tr>`;
+    renderTabs();
+    renderOverview();
     document.querySelectorAll("#rows .ans").forEach((i) => { if (kept[i.dataset.key]) i.value = kept[i.dataset.key]; });
   }
 
@@ -195,6 +240,10 @@
     const b = e.target.closest("button"); if (!b) return;
     view.st = b.dataset.st; pick("status", "st", view.st); render();
   });
+  $("from").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    view.from = b.dataset.from; pick("from", "from", view.from); render();
+  });
   $("search").addEventListener("input", (e) => { view.q = e.target.value.trim().toLowerCase(); render(); });
   pick("who", "who", view.who);
 
@@ -211,8 +260,8 @@
       const out = await r.json().catch(() => ({}));
       if (!r.ok) { showMsg("bad", esc(out.error || "Could not start (HTTP " + r.status + ").")); return; }
       const job = `<a href="/job?id=${encodeURIComponent(out.jobId)}">Open the job</a>`;
-      if (out.dedupe) showMsg("info", `A run for task ${esc(out.taskId)} is already going. ${job}.`);
-      else showMsg("ok", `Started for <b>${esc(out.businessName)}</b> (task ${esc(out.taskId)}${out.commentId ? ", comment " + esc(out.commentId) : ""}). It is at the top of Runs. ${job}.`);
+      if (out.dedupe) showMsg("info", out.status === "awaiting-answers" ? `A run for task ${esc(out.taskId)} is waiting for your answers. Use its <b>Answer</b> button under Runs.` : `A run for task ${esc(out.taskId)} is already going. ${job}.`);
+      else showMsg("ok", `Checking the request for <b>${esc(out.businessName)}</b> (task ${esc(out.taskId)}${out.commentId ? ", comment " + esc(out.commentId) : ""}) against the site. Any questions show at the top of Runs before anything changes; with none, it runs straight away.`);
       $("link").value = "";
       load();
     } catch (err) {
@@ -222,8 +271,133 @@
     }
   });
 
+  // ---- ask first: every open question on one panel ------------------------
+  // One field per question, shaped by what the answer is: a link (with the
+  // site's own booking links one click away), a photo, embed code, words or a
+  // choice. Typed answers are kept per run while the page is open.
+  const drafts = new Map();          // jobId -> { n: value }
+  const NEEDS_LABEL = { link: "Link", photo: "Photo", code: "Embed code", text: "Words", choice: "Choose one" };
+  function fieldFor(q, x, val) {
+    const t = (q.needs && q.needs.type) || "text";
+    const id = `ask-${q.n}`;
+    if (t === "link") {
+      const chips = (x.bookingLinks || []).length
+        ? `<div class="chips" aria-label="Links the site already uses">${x.bookingLinks.map((l) => `<button type="button" data-fill="${esc(l.url)}" title="${esc(l.url)}">Use “${esc(l.label)}” link${l.where === "header" ? " (header)" : ""}</button>`).join("")}</div>` : "";
+      return `<input id="${id}" type="url" data-n="${q.n}" placeholder="https://… or /page-on-the-site/" value="${esc(val || "")}">${chips}`;
+    }
+    if (t === "photo") {
+      return `<div class="photo"><input id="${id}" type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-n="${q.n}" data-photo="1">
+        ${val ? `<img src="${esc(val)}" alt=""><span>Uploaded</span>` : `<span>PNG, JPEG, GIF or WebP</span>`}</div><input type="hidden" data-n="${q.n}" data-val="1" value="${esc(val || "")}">`;
+    }
+    if (t === "code") return `<textarea id="${id}" class="code" rows="6" data-n="${q.n}" spellcheck="false" placeholder="Paste the embed code exactly as the provider gives it">${esc(val || "")}</textarea>`;
+    if (t === "choice" && (q.needs.options || []).length) {
+      return `<div class="opts" role="radiogroup">${q.needs.options.map((o) => `<label><input type="radio" name="${id}" data-n="${q.n}" value="${esc(o)}"${val === o ? " checked" : ""}> <span>${esc(o)}</span></label>`).join("")}</div>`;
+    }
+    return `<textarea id="${id}" rows="3" data-n="${q.n}" placeholder="Your answer">${esc(val || "")}</textarea>`;
+  }
+  function openAsk(jobId) {
+    const x = RUNS.find((r) => r.jobId === jobId);
+    if (!x || !isWaiting(x)) return;
+    const d = drafts.get(jobId) || {};
+    drafts.set(jobId, d);
+    const qs = x.preQuestions;
+    const scrim = document.createElement("div");
+    scrim.className = "g99scrim";
+    scrim.innerHTML = `<form class="g99panel ask" role="dialog" aria-modal="true" aria-labelledby="askTitle" novalidate>
+      <div class="pb">
+        <div><h2 id="askTitle">${esc(x.businessName)}: ${qs.length} question${qs.length > 1 ? "s" : ""} before it runs</h2>
+        <p class="lead">Nothing has changed on the site yet. Answer these and the run starts once; anything your answers leave open is asked here again first.</p></div>
+        ${qs.map((q) => `<div class="askq" data-q="${q.n}">
+          <div class="it"><span>${q.n}. ${esc(q.item || "")}</span><span class="kind">${esc(NEEDS_LABEL[(q.needs && q.needs.type) || "text"] || "")}</span></div>
+          <label class="qt" for="ask-${q.n}">${esc(q.q)}</label>
+          ${q.quote ? `<div class="quote">${esc(q.quote)}</div>` : ""}
+          ${fieldFor(q, x, d[q.n])}
+          <div class="bad" hidden></div>
+        </div>`).join("")}
+      </div>
+      <div class="pf"><span class="amsg" role="alert"></span>
+        <button type="button" class="btn" data-x="close">Close</button>
+        <button type="submit" class="btn primary">Send answers and start</button></div>
+    </form>`;
+    const form = scrim.querySelector("form");
+    const close = () => { window.removeEventListener("keydown", onKey, true); scrim.remove(); };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+    const valueOf = (n) => {
+      const box = form.querySelector(`.askq[data-q="${n}"]`);
+      const hidden = box.querySelector("[data-val]");
+      if (hidden) return hidden.value.trim();
+      const radio = box.querySelector("input[type=radio]:checked");
+      if (box.querySelector("input[type=radio]")) return radio ? radio.value : "";
+      const f = box.querySelector("[data-n]");
+      return f ? f.value.trim() : "";
+    };
+    scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
+    form.querySelector('[data-x="close"]').onclick = close;
+    form.addEventListener("input", (e) => {
+      const n = e.target.dataset && e.target.dataset.n;
+      if (n && !e.target.dataset.photo) d[n] = e.target.type === "radio" ? e.target.value : e.target.value;
+    });
+    form.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-fill]");
+      if (!chip) return;
+      const input = chip.closest(".askq").querySelector("input[type=url]");
+      input.value = chip.dataset.fill; d[input.dataset.n] = input.value; input.focus();
+    });
+    form.addEventListener("change", async (e) => {
+      const f = e.target;
+      if (!f.dataset || !f.dataset.photo || !f.files || !f.files[0]) return;
+      const box = f.closest(".askq"), bad = box.querySelector(".bad"), note = box.querySelector(".photo span");
+      bad.hidden = true; note.textContent = "Uploading…";
+      try {
+        const dataBase64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error("could not read the file")); r.readAsDataURL(f.files[0]); });
+        const r = await fetch("/api/upload-attachment", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: f.files[0].name, dataBase64 }) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok || !out.url) throw new Error(out.error || "upload failed (HTTP " + r.status + ")");
+        box.querySelector("[data-val]").value = out.url; d[f.dataset.n] = out.url;
+        let img = box.querySelector(".photo img");
+        if (!img) { img = document.createElement("img"); img.alt = ""; note.before(img); }
+        img.src = out.url; note.textContent = "Uploaded";
+      } catch (err) { note.textContent = ""; bad.textContent = err.message; bad.hidden = false; }
+    });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = form.querySelector(".amsg");
+      msg.textContent = "";
+      form.querySelectorAll(".askq .bad").forEach((b) => { b.hidden = true; });
+      const answers = qs.map((q) => ({ n: q.n, a: valueOf(q.n) }));
+      const missing = answers.find((a) => !a.a);
+      if (missing) {
+        const box = form.querySelector(`.askq[data-q="${missing.n}"]`), bad = box.querySelector(".bad");
+        bad.textContent = "This one still needs an answer."; bad.hidden = false;
+        box.scrollIntoView({ block: "center", behavior: "smooth" });
+        const f = box.querySelector("input:not([type=hidden]), textarea"); if (f) f.focus();
+        return;
+      }
+      const btn = form.querySelector("button[type=submit]");
+      btn.disabled = true; btn.textContent = "Sending…";
+      try {
+        const r = await fetch("/api/revision-tracker/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId, by: me(), answers }) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) { msg.textContent = out.error || "Could not send (HTTP " + r.status + ")."; btn.disabled = false; btn.textContent = "Send answers and start"; return; }
+        drafts.delete(jobId);
+        close();
+        showMsg("ok", `Answers sent for <b>${esc(x.businessName)}</b>. It checks the request once more with them and starts as soon as nothing is left to ask.`);
+        load();
+      } catch (err) {
+        msg.textContent = "Could not reach the tool: " + err.message;
+        btn.disabled = false; btn.textContent = "Send answers and start";
+      }
+    });
+    window.addEventListener("keydown", onKey, true);
+    document.body.appendChild(scrim);
+    const first = form.querySelector(".askq input:not([type=hidden]), .askq textarea");
+    if (first) first.focus();
+  }
+
   // ---- rows: show more, answers --------------------------------------------
   $("rows").addEventListener("click", (e) => {
+    const ask = e.target.closest("[data-ask]");
+    if (ask) { openAsk(ask.dataset.ask); return; }
     const b = e.target.closest(".more"); if (!b) return;
     const id = b.dataset.more;
     opened.has(id) ? opened.delete(id) : opened.add(id);
@@ -255,8 +429,239 @@
     }
   });
 
+  // ---- the queue: requests from client chats ---------------------------------
+  // A requester's link in a client's TED Chat (server: tedPendingSweep). Each one
+  // gets one decision: run the automation (checked first, asks what it cannot
+  // find), done by hand, or ignore. A run goes through the same
+  // /api/revision-tracker/run as a pasted link, and remembers the request.
+  let TODO = [], QUEUE = [], PCOUNTS = {}, SWEEP = null;
+  const pview = { st: "todo", q: "" };
+  const popened = new Set();
+  const QUERY = { todo: "pending", manual: "manual,answered", ignored: "dismissed" };
+  const FROM = { "latest-comment": "their latest comment on the task", "latest-person-comment": "the latest comment on the task", description: "the task description" };
+  const counted = (c) => ({ todo: c.pending || 0, automation: c.started || 0, manual: (c.manual || 0) + (c.answered || 0), ignored: c.dismissed || 0,
+    marked: c.manual || 0, inChat: c.answered || 0 });
+
+  function sweepText(s) {
+    if (!s) return ["", ""];
+    if (!s.on) return ["Client chats are not read on this server.", "bad"];
+    if (s.running) return ["Reading client chats…", ""];
+    if (s.error) return ["Last check failed: " + s.error.message, "bad"];
+    if (s.last) return [`Checked ${s.last.chats} chats ${when(s.last.at)} · every ${s.everyMin} min`, ""];
+    return ["The first check of the chats is coming up.", ""];
+  }
+  const age = (iso) => {
+    if (!iso) return "";
+    const d = (Date.now() - new Date(iso)) / 86400000;
+    return d < 1 ? "today" : d < 2 ? "1 day" : Math.floor(d) + " days";
+  };
+  function queueRequestCell(x) {
+    const body = String(x.text || "");
+    const long = body.length > 220 || body.split("\n").length > 3;
+    const notes = [];
+    if (x.chatAuthor) {
+      const words = String(x.chatText || "").replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 140);
+      notes.push(`<span class="note">${esc(firstName(x.chatAuthor))} in the chat${x.chatAt ? ", " + esc(when(x.chatAt)) : ""}${words ? `: “${esc(words)}”` : ""}`
+        + `${(x.chatMessageIds || []).length > 1 ? ` · linked ${x.chatMessageIds.length} times` : ""}${FROM[x.resolvedFrom] ? ` · the link is to the task, so this is ${FROM[x.resolvedFrom]}` : ""}</span>`);
+    }
+    for (const f of x.flags || []) notes.push(`<span class="note warn">⚠ ${esc(f)}</span>`);
+    if (x.images) notes.push(`<span class="note">${x.images} picture${x.images === 1 ? "" : "s"} in TED</span>`);
+    if (x.status === "manual") notes.push(`<span class="note good">Done manually${x.statusBy ? " by " + esc(x.statusBy) : ""}${x.statusAt ? ", " + esc(when(x.statusAt)) : ""}</span>`);
+    if (x.status === "answered") {
+      const who = x.answeredBy && x.answeredBy.author ? firstName(x.answeredBy.author) : "the team";
+      notes.push(`<span class="note good">Done manually - ${esc(who)} said so in the chat${x.answeredBy && x.answeredBy.at ? ", " + esc(when(x.answeredBy.at)) : ""}</span>`);
+    }
+    if (x.status === "dismissed") notes.push(`<span class="note">Ignored${x.statusBy ? " by " + esc(x.statusBy) : ""}${x.statusAt ? ", " + esc(when(x.statusAt)) : ""}</span>`);
+    return `<span class="who">${esc(x.author || "Someone")}${x.kind === "task" ? `<span class="tag">Task description</span>` : ""}</span>`
+      + `<span class="body">${esc(body)}</span>`
+      + (long ? `<button type="button" class="more" data-pmore="${esc(x.id)}">${popened.has(x.id) ? "Show less" : "Show more"}</button>` : "")
+      + notes.join("");
+  }
+  function queueActions(x) {
+    const out = [];
+    if (x.status === "pending") {
+      out.push(`<button type="button" class="btn primary sm" data-prun="${esc(x.id)}">Run automation</button>`);
+      out.push(`<button type="button" class="btn sm" data-pset="manual" data-pid="${esc(x.id)}" title="Someone made this change by hand">Done manually</button>`);
+      out.push(`<button type="button" class="btn sm" data-pset="dismissed" data-pid="${esc(x.id)}" title="Not a change to make">Ignore</button>`);
+    } else if (["manual", "answered", "dismissed"].includes(x.status)) {
+      out.push(`<button type="button" class="linkbtn" data-pset="pending" data-pid="${esc(x.id)}">Back to the queue</button>`);
+    }
+    out.push(`<a class="lnk" href="${esc(x.link)}" target="_blank" rel="noopener">TED ↗</a>`);
+    if (x.chatLink) out.push(`<a class="lnk" href="${esc(x.chatLink)}" target="_blank" rel="noopener">Chat ↗</a>`);
+    return `<div class="grp">${out.join("")}</div><div class="err" data-perr="${esc(x.id)}" hidden></div>`;
+  }
+  function renderQueue() {
+    const c = counted(PCOUNTS);
+    document.querySelectorAll("#pStatus [data-pn]").forEach((el) => { el.textContent = c[el.dataset.pn] || ""; });
+    const [txt, cls] = sweepText(SWEEP);
+    for (const id of ["pSweep", "oSweep"]) { $(id).textContent = txt; $(id).className = "right hint " + cls; }
+    document.querySelectorAll("[data-refresh]").forEach((b) => { b.disabled = !SWEEP || !SWEEP.on || SWEEP.running; });
+    const rows = QUEUE.filter((x) => !pview.q || [x.clientName, x.author, x.chatAuthor, x.taskId, x.threadTitle, x.text, x.chatText].join(" ").toLowerCase().includes(pview.q));
+    $("pRows").innerHTML = rows.length ? rows.map((x) => `<tr>
+        <td class="c-client"><b>${esc(x.clientName || "Unknown client")}</b>
+          <a class="sub mono" href="${esc(x.link)}" target="_blank" rel="noopener" title="Open in TED">TED ${esc(x.taskId)}${x.threadTitle ? " · " + esc(x.threadTitle) : ""} ↗</a></td>
+        <td class="req${popened.has(x.id) ? " open" : ""}">${queueRequestCell(x)}</td>
+        <td class="c-started">${esc(when(x.chatAt || x.requestedAt || x.firstSeen))}${x.status === "pending" && x.chatAt ? `<span class="sub">waiting ${esc(age(x.chatAt))}</span>` : ""}</td>
+        <td class="acts">${queueActions(x)}</td>
+      </tr>`).join("")
+      : `<tr><td colspan="4" class="empty">${pview.q ? "No requests match this search."
+        : pview.st === "todo" ? "Nothing waiting. Beta-site changes handed over in client chats show up here." : "None here yet."}</td></tr>`;
+    renderTabs();
+    renderOverview();
+  }
+  async function loadQueue() {
+    try {
+      // The to-do list feeds the Overview and the tab's number whatever the Queue shows.
+      const get = async (st) => {
+        const r = await fetch("/api/revision-tracker/pending?status=" + encodeURIComponent(QUERY[st]));
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      };
+      const todo = await get("todo");
+      TODO = todo.requests || []; PCOUNTS = todo.counts || {}; SWEEP = todo.sweep || null;
+      QUEUE = pview.st === "todo" ? TODO : ((await get(pview.st)).requests || []);
+      renderQueue();
+    } catch (e) {
+      $("pSweep").textContent = "Could not load requests: " + e.message; $("pSweep").className = "right hint bad";
+    }
+  }
+  const perr = (id, text) => { const el = document.querySelector(`[data-perr="${CSS.escape(id)}"]`); if (el) { el.textContent = text; el.hidden = !text; } };
+
+  function setQueueFilter(st) {
+    pview.st = QUERY[st] ? st : "todo"; pick("pStatus", "pst", pview.st);
+    $("pRows").innerHTML = `<tr><td colspan="4" class="empty"><span class="spin"></span>Loading requests…</td></tr>`;
+    loadQueue();
+  }
+  $("pStatus").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setQueueFilter(b.dataset.pst); });
+  $("pSearch").addEventListener("input", (e) => { pview.q = e.target.value.trim().toLowerCase(); renderQueue(); });
+  document.querySelectorAll("[data-refresh]").forEach((btn) => btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      const r = await fetch("/api/revision-tracker/pending/refresh", { method: "POST" });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok) showMsg("bad", esc(out.error || "Could not check TED (HTTP " + r.status + ")."));
+      else if (out.recent) showMsg("info", "TED was checked less than two minutes ago.");
+      if (out.sweep) { SWEEP = out.sweep; renderQueue(); }
+    } catch (err) { showMsg("bad", "Could not reach the tool: " + esc(err.message)); }
+    loadQueue();
+  }));
+  const ASK = {
+    manual: (x) => `Mark this as done by hand?\n\n${x.clientName || ""}: ${String(x.text || "").slice(0, 160)}`,
+    dismissed: (x) => `Ignore this request? It leaves the queue; you can put it back from "Ignored".\n\n${x.clientName || ""}: ${String(x.text || "").slice(0, 160)}`,
+  };
+  $("pRows").addEventListener("click", async (e) => {
+    const more = e.target.closest("[data-pmore]");
+    if (more) { const id = more.dataset.pmore; popened.has(id) ? popened.delete(id) : popened.add(id); renderQueue(); return; }
+    const set = e.target.closest("[data-pset]");
+    if (set) {
+      const x = QUEUE.find((p) => p.id === set.dataset.pid);
+      if (x && ASK[set.dataset.pset] && !window.confirm(ASK[set.dataset.pset](x))) return;
+      set.disabled = true;
+      try {
+        const r = await fetch("/api/revision-tracker/pending/status", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: set.dataset.pid, status: set.dataset.pset, by: me() }) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) { perr(set.dataset.pid, out.error || "Could not change it (HTTP " + r.status + ")."); set.disabled = false; return; }
+        loadQueue();
+      } catch (err) { perr(set.dataset.pid, "Could not reach the tool: " + err.message); set.disabled = false; }
+      return;
+    }
+    const run = e.target.closest("[data-prun]");
+    if (!run) return;
+    const x = QUEUE.find((p) => p.id === run.dataset.prun);
+    if (!x) return;
+    const warn = (x.flags || []).length ? "\n\nCheck first: " + x.flags.join("; ") + "." : "";
+    if (!window.confirm(`Run the automation for ${x.clientName || "this client"}?\n\nIt is checked against the beta site first; anything it cannot find is asked under Runs before anything changes. Nothing is posted in TED.${warn}`)) return;
+    const label = run.textContent;
+    run.disabled = true; run.textContent = "Starting…"; perr(x.id, "");
+    try {
+      const r = await fetch("/api/revision-tracker/run", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ link: x.link, by: me(), requestId: x.id }) });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok) { perr(x.id, out.error || "Could not start (HTTP " + r.status + ")."); run.disabled = false; run.textContent = label; return; }
+      if (out.dedupe) {
+        // Another request on the same task is checking or waiting for answers: this one stays.
+        perr(x.id, out.status === "awaiting-answers" ? "Another run on this task is waiting for answers under Runs. Answer it first, then run this." : "Another run on this task is still going. Run this once it has finished.");
+        run.disabled = false; run.textContent = label;
+        return;
+      }
+      showMsg("ok", `Checking the request for <b>${esc(out.businessName)}</b> against the site. It is at the top of <button type="button" class="linkbtn" data-go="runs:all">Runs</button>; any questions show there before anything changes.`);
+      loadQueue(); load();
+    } catch (err) { perr(x.id, "Could not reach the tool: " + err.message); run.disabled = false; run.textContent = label; }
+  });
+
+  // ---- overview: the numbers, each one opening the list behind it ------------
+  function tile(target, label, value, sub, cls = "") {
+    return `<button type="button" class="tile ${cls}" data-go="${target}"><span class="k">${esc(label)}</span><span class="v">${value}</span>${sub ? `<span class="s">${esc(sub)}</span>` : ""}</button>`;
+  }
+  function renderOverview() {
+    const c = counted(PCOUNTS);
+    const since = SWEEP && SWEEP.since ? new Date(SWEEP.since).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
+    $("oWindow").textContent = `Beta-site changes the account team handed over in a client's TED Chat${since ? `, since ${since}` : ""}.`;
+    const oldestAt = TODO.length ? TODO[TODO.length - 1].chatAt : "";
+    $("oRequests").innerHTML = tile("queue:todo", "To do", c.todo, c.todo ? `oldest waiting ${age(oldestAt)}` : "nothing waiting", c.todo ? "accent" : "")
+      + tile("runs:queue", "Sent to automation", c.automation, "run from the queue")
+      + tile("queue:manual", "Done manually", c.manual, c.inChat ? `${c.marked} marked here · ${c.inChat} said done in the chat` : "marked here", "good")
+      + tile("queue:ignored", "Ignored", c.ignored, "not a change to make");
+    const n = { running: 0, answer: 0, done: 0, failed: 0 };
+    for (const x of RUNS) n[statusOf(x)[2]]++;
+    $("oRuns").innerHTML = tile("runs:running", "Running", n.running, "checking or changing the site", n.running ? "accent" : "")
+      + tile("runs:answer", "Needs your answer", n.answer, n.answer ? "questions before it runs" : "nothing to answer", n.answer ? "warn" : "")
+      + tile("runs:done", "Done", n.done, "finished runs")
+      + tile("runs:failed", "Failed", n.failed, n.failed ? "see why under Runs" : "none", n.failed ? "bad" : "");
+    const oldest = TODO.slice(-5).reverse();
+    $("oOldest").innerHTML = oldest.length ? oldest.map((x) => `<li><span class="age">${esc(age(x.chatAt || x.firstSeen))}</span>`
+      + `<b>${esc(x.clientName || "")}</b><span class="what">${esc(firstName(x.chatAuthor))}: ${esc(String(x.text || "").replace(/\s+/g, " ").slice(0, 140))}</span></li>`).join("")
+      : `<li class="hint">Nothing waiting.</li>`;
+  }
+
+  // ---- views ----------------------------------------------------------------
+  // Overview, Queue and Runs on one page; the view (and a filter) live in the URL
+  // (#queue, #runs:answer) so a view can be bookmarked or sent.
+  const TABS = ["overview", "queue", "runs"];
+  function renderTabs() {
+    const c = counted(PCOUNTS);
+    $("tabQueueN").textContent = c.todo || ""; $("tabQueueN").className = "n" + (c.todo ? " hot" : "");
+    const ask = RUNS.filter((x) => statusOf(x)[2] === "answer").length;
+    $("tabRunsN").textContent = ask || ""; $("tabRunsN").className = "n" + (ask ? " hot" : "");
+    $("tabRunsN").title = ask ? `${ask} waiting for your answer` : "";
+  }
+  function show(tab, { focus = false } = {}) {
+    if (!TABS.includes(tab)) tab = "overview";
+    for (const t of TABS) {
+      const on = t === tab, b = $("tab-" + t);
+      b.setAttribute("aria-selected", on ? "true" : "false"); b.tabIndex = on ? 0 : -1;
+      $("view-" + t).hidden = !on;
+      if (on && focus) b.focus();
+    }
+    try { history.replaceState(null, "", "#" + tab); } catch (_) { /* file:// */ }
+  }
+  // "queue:manual", "runs:answer", "runs:queue": open a view with a filter set.
+  function go(target) {
+    const [tab, f] = String(target || "").split(":");
+    if (tab === "queue" && f) setQueueFilter(f);
+    if (tab === "runs" && f) {
+      if (["queue", "link"].includes(f)) { view.from = f; view.st = "all"; }
+      else { view.st = f; view.from = "all"; }
+      pick("status", "st", view.st); pick("from", "from", view.from); render();
+    }
+    show(tab);
+  }
+  document.querySelector(".tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) show(b.dataset.tab); });
+  document.querySelector(".tabs").addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    const i = TABS.findIndex((t) => $("tab-" + t).getAttribute("aria-selected") === "true");
+    show(TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length], { focus: true });
+  });
+  document.addEventListener("click", (e) => { const g = e.target.closest("[data-go]"); if (g) { e.preventDefault(); go(g.dataset.go); window.scrollTo({ top: 0 }); } });
+  // A link to #queue or #runs:answer on this page, and the browser's back and forward.
+  window.addEventListener("hashchange", () => go(String(location.hash || "").replace(/^#/, "")));
+
   // Refresh at once when the tab comes back into view: a hidden tab's timer is slowed down.
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { load(); loadQueue(); } });
+  go(String(location.hash || "").replace(/^#/, "") || "overview");
   load();
+  loadQueue();
   setInterval(load, 10000);
+  setInterval(loadQueue, 30000);
 })();
