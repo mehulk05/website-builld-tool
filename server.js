@@ -12145,6 +12145,25 @@ async function runRestyleShip(job) {
       // the design's own via the Elementor agent) and makes it the shared one, once this ship has merged.
       job.headerMissing = !chrome && !P.wave;
       job._headerMenu = prep ? prep.menu : [];
+      // New pages joining a built site (a page build, no home in this ship): the site already shows its shared header
+      // and footer on every page, so the pages' own marked copies go (Magnolia, 13 Nov 2026: two new service pages
+      // showed the footer twice). A wave does the same through waveGuard.
+      if (!chrome && !P.wave && src.type === "build-pages") {
+        const CHR = require("./lib/oneshot/chrome");
+        let stripped = 0;
+        for (const pg of pages) {
+          const s = stored[pg.slug];
+          if (!s || !s.doc) continue;
+          const before = (s.doc.elements || []).length;
+          s.doc = CHR.stripChrome(s.doc);
+          stripped += before - s.doc.elements.length;
+        }
+        if (stripped) {
+          fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(stored));
+          job.siteStandard = { ...(job.siteStandard || {}), chrome: `the site's shared header/footer kept; ${stripped} page copy(ies) removed` };
+          job.headerMissing = false;
+        }
+      }
     }
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const seo = restyleSeo(pages, live, renames);
