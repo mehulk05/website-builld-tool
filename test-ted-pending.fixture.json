@@ -1,0 +1,244 @@
+{
+ "note": "Fresh Faces RX (TED client 1507): its chat and TED 92810, read 12 Nov 2026 for test-ted-pending.js. Trimmed to the fields the rules read.",
+ "client": {
+  "id": "1507",
+  "name": "Fresh Faces RX"
+ },
+ "chat": [
+  {
+   "id": "361",
+   "authorName": "Sejal Vernekar",
+   "authorEmail": "sejal.vernekar@growth99.net",
+   "createdAt": "2026-10-08T12:32:44.270644Z",
+   "message": "<p>Hi&nbsp;<span>﻿<span>@Jefferson San Miguel</span>﻿</span>&nbsp;Please&nbsp;confirm&nbsp;this&nbsp;point&nbsp;rest&nbsp;of&nbsp;the&nbsp;changes&nbsp;are&nbsp;completed&nbsp;:&nbsp;https://ted.growth99.com/dashboard/tasks/87247?tab=details&amp;comment=13019&nbsp;Thank&nbsp;you!&nbsp;<span>﻿<span>@Bishakha Gupta</span>﻿</span>&nbsp;FYI</p>"
+  },
+  {
+   "id": "376",
+   "authorName": "Jefferson San Miguel",
+   "authorEmail": "jefferson.miguel@growth99.com",
+   "createdAt": "2026-10-08T12:46:39.297055Z",
+   "message": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span>&nbsp;Replied&nbsp;here&nbsp;https://ted.growth99.com/dashboard/tasks/87247?tab=details&amp;comment=13024&nbsp;thank&nbsp;you!&nbsp;\t</p>"
+  },
+  {
+   "id": "457",
+   "authorName": "Sejal Vernekar",
+   "authorEmail": "sejal.vernekar@growth99.net",
+   "createdAt": "2026-10-09T11:28:50.871357Z",
+   "message": "<p><span>﻿<span>@Jefferson San Miguel</span>﻿</span> Please check here : https://ted.growth99.com/dashboard/tasks/87247?tab=details&amp;comment=13242 Thanks! <span>﻿<span>@Bishakha Gupta</span>﻿</span> </p>"
+  },
+  {
+   "id": "607",
+   "authorName": "Bishakha Gupta",
+   "authorEmail": "bishakha.gupta@growth99.net",
+   "createdAt": "2026-10-12T13:26:53.000523Z",
+   "message": "<p>This is done <span>﻿<span>@Jefferson San Miguel</span>﻿</span>: <a href=\"https://ted.growth99.com/dashboard/tasks/87247?tab=details&amp;comment=13530\" rel=\"noopener noreferrer\" target=\"_blank\">https://ted.growth99.com/dashboard/tasks/87247?tab=details&amp;comment=13530</a></p>"
+  },
+  {
+   "id": "614",
+   "authorName": "Jefferson San Miguel",
+   "authorEmail": "jefferson.miguel@growth99.com",
+   "createdAt": "2026-10-12T14:44:49.455994Z",
+   "message": "<p><span>﻿<span>@Bishakha Gupta</span>﻿</span> <span>﻿<span>@Sejal Vernekar</span>﻿</span> Waiting for client's feedback or approval. Thanks!\t\t</p>"
+  },
+  {
+   "id": "852",
+   "authorName": "Jefferson San Miguel",
+   "authorEmail": "jefferson.miguel@growth99.com",
+   "createdAt": "2026-10-14T19:45:30.073818Z",
+   "message": "<p><span>﻿<span>@Bishakha Gupta</span>﻿</span> <span>﻿<span>@Sejal Vernekar</span>﻿</span> Please work on the Consultations page and add it as the <strong>first</strong> dropdown on the CONCERNS tab. https://3.basecamp.com/4023059/buckets/47315065/vaults/10405899504. Use the attached photo. <img src=\"/uploads/fixture.png\"> </p><p><br></p><p>then please work on updating the master pages https://3.basecamp.com/4023059/buckets/47315065/vaults/10405581637</p>"
+  },
+  {
+   "id": "935",
+   "authorName": "Bishakha Gupta",
+   "authorEmail": "bishakha.gupta@growth99.net",
+   "createdAt": "2026-10-15T13:51:12.498585Z",
+   "message": "<p>Hi <span>﻿<span>@Jefferson San Miguel</span>﻿</span>, </p><p><br></p><p>We are working on these. Thanks!</p>"
+  },
+  {
+   "id": "1043",
+   "authorName": "Bishakha Gupta",
+   "authorEmail": "bishakha.gupta@growth99.net",
+   "createdAt": "2026-10-16T13:39:35.056725Z",
+   "message": "<p>Hi <span>﻿<span>@Jefferson San Miguel</span>﻿</span>, We are working on adding the content, will finish it by Monday. Thanks!</p>"
+  },
+  {
+   "id": "1187",
+   "authorName": "Bishakha Gupta",
+   "authorEmail": "bishakha.gupta@growth99.net",
+   "createdAt": "2026-10-21T04:16:03.319613Z",
+   "message": "<p><span>﻿<span>@Jefferson San Miguel</span>﻿</span> The above request has been completed, please review. Thanks!</p>"
+  },
+  {
+   "id": "1483",
+   "authorName": "Sejal Vernekar",
+   "authorEmail": "sejal.vernekar@growth99.net",
+   "createdAt": "2026-10-23T03:33:35.153396Z",
+   "message": "<p>Hi <span>﻿<span>@Jefferson San Miguel</span>﻿</span> We are waiting for the next update. Thank you! <span>﻿<span>@Bishakha Gupta</span>﻿</span> FYI</p>"
+  },
+  {
+   "id": "1509",
+   "authorName": "Jefferson San Miguel",
+   "authorEmail": "jefferson.miguel@growth99.com",
+   "createdAt": "2026-10-23T09:50:18.353975Z",
+   "message": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> <span>﻿<span>@Bishakha Gupta</span>﻿</span> Waiting for client's feedback also. Thanks! I will follow up today\t\t</p>"
+  },
+  {
+   "id": "1711",
+   "authorName": "Sejal Vernekar",
+   "authorEmail": "sejal.vernekar@growth99.net",
+   "createdAt": "2026-10-27T03:35:59.457860Z",
+   "message": "<p><span>Hi </span><span><span>﻿<span>@Jefferson San Miguel</span>﻿</span></span><span> We are waiting for the next update. Thank you! </span><span><span>﻿<span>@Bishakha Gupta</span>﻿</span></span><span> FYI</span></p>"
+  },
+  {
+   "id": "1845",
+   "authorName": "Jefferson San Miguel",
+   "authorEmail": "jefferson.miguel@growth99.com",
+   "createdAt": "2026-10-27T17:14:52.196091Z",
+   "message": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> Please see changes for today https://ted.growth99.com/v2/dashboard/tasks/92810 thanks!\t</p>"
+  },
+  {
+   "id": "1890",
+   "authorName": "Sejal Vernekar",
+   "authorEmail": "sejal.vernekar@growth99.net",
+   "createdAt": "2026-10-28T10:36:53.436545Z",
+   "message": "<p><span>﻿<span>@Jefferson San Miguel</span>﻿</span> This task is completed : https://ted.growth99.com/dashboard/tasks/92810?tab=details&amp;comment=29846 <span>Thank you! </span><span><span>﻿<span>@Bishakha Gupta</span>﻿</span></span><span> FYI</span></p>"
+  },
+  {
+   "id": "1919",
+   "authorName": "Jefferson San Miguel",
+   "authorEmail": "jefferson.miguel@growth99.com",
+   "createdAt": "2026-10-28T12:37:03.745406Z",
+   "message": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> See comment here https://ted.growth99.com/dashboard/tasks/92810?tab=details&amp;comment=30384 thanks!\t</p>"
+  },
+  {
+   "id": "2031",
+   "authorName": "Sejal Vernekar",
+   "authorEmail": "sejal.vernekar@growth99.net",
+   "createdAt": "2026-10-29T11:30:16.996672Z",
+   "message": "<p><span>﻿<span>@Jefferson San Miguel</span>﻿</span> We have fixed the issue : https://ted.growth99.com/dashboard/tasks/92810?tab=details&amp;comment=32116 Please review. Thanks! <span>﻿<span>@Bishakha Gupta</span>﻿</span> FYI</p>"
+  },
+  {
+   "id": "2084",
+   "authorName": "Jefferson San Miguel",
+   "authorEmail": "jefferson.miguel@growth99.com",
+   "createdAt": "2026-10-29T13:59:02.988758Z",
+   "message": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> See new comment here https://ted.growth99.com/dashboard/tasks/92810?tab=details&amp;comment=33088 thanks!\t</p>"
+  },
+  {
+   "id": "2150",
+   "authorName": "Sejal Vernekar",
+   "authorEmail": "sejal.vernekar@growth99.net",
+   "createdAt": "2026-10-30T10:49:00.624038Z",
+   "message": "<p>Hi <span>﻿<span>@Jefferson San Miguel</span>﻿</span> This task is completed : https://ted.growth99.com/dashboard/tasks/92810?tab=details&amp;comment=34692 Thanks! <span>﻿<span>@Bishakha Gupta</span>﻿</span> FYI</p>"
+  },
+  {
+   "id": "2578",
+   "authorName": "Jefferson San Miguel",
+   "authorEmail": "jefferson.miguel@growth99.com",
+   "createdAt": "2026-11-04T13:24:13.249704Z",
+   "message": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> Please see changes for today https://ted.growth99.com/dashboard/tasks/92810?tab=details&amp;comment=49608 thanks!\t</p>"
+  },
+  {
+   "id": "2657",
+   "authorName": "Sejal Vernekar",
+   "authorEmail": "sejal.vernekar@growth99.net",
+   "createdAt": "2026-11-05T08:23:30.012326Z",
+   "message": "<p><span>﻿<span>@Jefferson San Miguel</span>﻿</span> This task is completed please review : https://ted.growth99.com/dashboard/tasks/92810?tab=details&amp;comment=51586 Thanks! <span>﻿<span>@Bishakha Gupta</span>﻿</span> FYI</p><p><br></p>"
+  },
+  {
+   "id": "2965",
+   "authorName": "Jefferson San Miguel",
+   "authorEmail": "jefferson.miguel@growth99.com",
+   "createdAt": "2026-11-09T15:15:17.653314Z",
+   "message": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span>  Please work on these changes and make sure to carefully review them https://ted.growth99.com/dashboard/tasks/92810?tab=details&amp;comment=63927\t</p>"
+  }
+ ],
+ "task": {
+  "id": "92810",
+  "title": "Changes today",
+  "status": "In Progress",
+  "parentId": "12552",
+  "clientName": "Fresh Faces RX",
+  "clientId": "1507",
+  "reporterName": "Jefferson San Miguel",
+  "description": "<p><br></p><p>1) Please update the service photos across the beta site. </p><p><br></p><p>Styku®</p><p><br></p><p><img src=\"/api/public/comment-media/8253b12f-921f-4e93-a8be-e9b2ad1f932b\"> </p><p><br></p><p><br></p><p>To ALL EMFACE pages, please <strong>add</strong> this photo to the section How EMFACE® Fits Into a Complete Plan</p><p><br></p><p><img src=\"/api/public/comment-media/52c164ef-9351-45b3-b85a-4d2ce791272f\"> </p><p><br></p><p><br></p><p><br></p><p>Emsculpt Neo® Wellness</p><p><br></p><p><img src=\"/api/public/comment-media/d44f857c-8c42-454d-a315-966a85e23991\"> </p><p><br></p><p><br></p><p><br></p><p>Emsella®</p><p><br></p><p><br></p><p><img src=\"/api/public/comment-media/fd49c9a1-816e-4643-9679-5eb4585faf81\"> </p><p><br></p><p><br></p><p>2) https://freshfacesrx.gogroth.com/about/</p><p><br></p><p>Please update this to </p><p><br></p><p>Owner, CEO, and Physician Injector</p><p><br></p><p>Dr. JoDee Anderson is a nationally recognized aesthetic physician and the Owner/CEO of Fresh Faces Rx, a physician-led medical aesthetics practice serving Portland and Lake Oswego, Oregon. With more than 25 years of clinical experience and over a decade devoted to aesthetic medicine, she is known for her sophisticated understanding of facial aging, natural-looking facial balancing, and unwavering commitment to patient safety.</p><p><br></p><p><img src=\"/api/public/comment-media/1008f916-b4c4-47d4-859f-11d68ad3b952\"> </p><p><br></p><p><br></p><p>2.1 Please update this to </p><p><br></p><p><span>You leave with a plan, not just options.</span></p><p><br></p><p><img src=\"/api/public/comment-media/be275464-c6e3-417b-819b-fec399c8b060\"> </p><p><br></p><p><br></p><p><br></p><p>3) https://freshfacesrx.gogroth.com/concern/hair-consultation-with-dermatoscope/ and https://freshfacesrx.gogroth.com/concern/hair-consultation-with-dermatoscope-in-portland-or/</p><p><br></p><p>Please update this to </p><p><br></p><p><strong>Free Consultation</strong></p><p> <img src=\"/api/public/comment-media/dcd5c941-5b9f-4856-a3fe-6556ebd4ef75\"> </p><p><br></p><p><br></p><p><br></p><p><br></p>",
+  "automation": null
+ },
+ "parent": {
+  "id": "12552",
+  "title": "Implement client beta site revision cycle",
+  "status": "In Progress",
+  "parentId": null,
+  "clientName": "Fresh Faces RX",
+  "clientId": "1507",
+  "automation": {
+   "templateKey": "beta_site.revision_cycle"
+  }
+ },
+ "comments": [
+  {
+   "id": "29846",
+   "html": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> </p><p><br></p><p><span>1) Please update the service photos across the beta site.</span></p><p><span>Styku®</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/8253b12f-921f-4e93-a8be-e9b2ad1f932b\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/ebb270ac-86b9-4e8d-bbdc-a9094eb71b90\"> </p><p><br></p><p><span>To ALL EMFACE pages, please </span><strong>add</strong><span> this photo to the section How EMFACE® Fits Into a Complete Plan</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/52c164ef-9351-45b3-b85a-4d2ce791272f\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/c6ed04a4-f7d5-4d0e-b120-9da3aefc9f70\"> </p><p><span>Emsculpt Neo® Wellness</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/d44f857c-8c42-454d-a315-966a85e23991\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/562002cb-db79-440e-ad74-6f65374ee7ea\"> </p><p><span>Emsella®</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/fd49c9a1-816e-4643-9679-5eb4585faf81\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/ae3c883f-346d-49f6-b248-f4092cf3c074\"> </p><p><span>2) </span><a href=\"https://freshfacesrx.gogroth.com/about/\" rel=\"noopener noreferrer\" target=\"_blank\">/about/</a></p><p><span>Please update this to</span></p><p><span>Owner, CEO, and Physician Injector</span></p><p><span>Dr. JoDee Anderson is a nationally recognized aesthetic physician and the Owner/CEO of Fresh Faces Rx, a physician-led medical aesthetics practice serving Portland and Lake Oswego, Oregon. With more than 25 years of clinical experience and over a decade devoted to aesthetic medicine, she is known for her sophisticated understanding of facial aging, natural-looking facial balancing, and unwavering commitment to patient safety.</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/1008f916-b4c4-47d4-859f-11d68ad3b952\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/7a1a0ca8-5908-4d2b-a24d-b3e07b91cb46\"> </p><p><span>2.1 Please update this to</span></p><p><span>You leave with a plan, not just options.</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/be275464-c6e3-417b-819b-fec399c8b060\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/13ee0ec4-e106-4079-b0d1-11bf613e4b16\"> </p><p><br></p><p><span>3) </span><a href=\"https://freshfacesrx.gogroth.com/concern/hair-consultation-with-dermatoscope/\" rel=\"noopener noreferrer\" target=\"_blank\">/concern/hair-consultation-with-dermatoscope/</a><span> and </span><a href=\"https://freshfacesrx.gogroth.com/concern/hair-consultation-with-dermatoscope-in-portland-or/\" rel=\"noopener noreferrer\" target=\"_blank\">/concern/hair-consultation-with-dermatoscope-…</a></p><p><span>Please update this to</span></p><p><strong>Free Consultation</strong></p><p><span><img src=\"/api/public/comment-media/32939285-acad-4f85-88c8-4010b3d87bd7\"></span> </p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/9ca5feb0-4239-4eee-8ef8-b285277b49c3\"> <img src=\"/api/public/comment-media/8cd0eebf-717b-46fb-8b3a-f77b72af7df2\"> </p>",
+   "text": "@Sejal Vernekar﻿ \n\n\n1) Please update the service photos across the beta site.\nStyku®\n\n-Done\n \n\n\nTo ALL EMFACE pages, please add this photo to the section How EMFACE® Fits Into a Complete Plan\n\n-Done\n \nEmsculpt Neo® Wellness\n\n-Done\n \nEmsella®\n\n-Done\n \n2) /about/\nPlease update this to\nOwner, CEO, and Physician Injector\nDr. JoDee Anderson is a nationally recognized aesthetic physician and the Owner/CEO of Fresh Faces Rx, a physician-led medical aesthetics practice serving Portland and Lake Oswego, Oregon. With more than 25 years of clinical experience and over a decade devoted to aesthetic medicine, she is known for her sophisticated understanding of facial aging, natural-looking facial balancing, and unwavering commitment to patient safety.\n\n-Done\n \n2.1 Please update this to\nYou leave with a plan, not just options.\n\n-Done\n \n\n\n3) /concern/hair-consultation-with-dermatoscope/ and /concern/hair-consultation-with-dermatoscope-…\nPlease update this to\nFree Consultation\n \n-Done",
+   "authorName": "Zakir Husain",
+   "aiGenerated": true,
+   "createdAt": "2026-10-28T08:50:34.814244Z"
+  },
+  {
+   "id": "30384",
+   "html": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> <span>﻿<span>@Zakir Husain</span>﻿</span> </p><p><br></p><p>Incorrect changes for point 1. </p><p><br></p><p>We need to use those photos as the main images <strong>except</strong> for the EMFACE pages, </p>",
+   "text": "@Sejal Vernekar﻿ ﻿@Zakir Husain﻿ \n\n\nIncorrect changes for point 1. \n\n\nWe need to use those photos as the main images except for the EMFACE pages,",
+   "authorName": "Jefferson San Miguel",
+   "aiGenerated": false,
+   "createdAt": "2026-10-28T12:36:48.288832Z"
+  },
+  {
+   "id": "32116",
+   "html": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> </p><p><br></p><p>1) <span>Incorrect changes for point 1.</span></p><p><span>We need to use those photos as the main images </span><strong>except</strong><span> for the EMFACE pages,</span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/8255da70-1fb0-4939-a13a-3d3b5495ebf6\"> <img src=\"/api/public/comment-media/708dd37f-5bfe-46c2-a567-462ecbb5887c\"> <img src=\"/api/public/comment-media/54121589-7cd8-48b6-a5b3-1d70c50bddab\"> <img src=\"/api/public/comment-media/3db3292c-49e6-4e00-983b-73251280a345\"> </p>",
+   "text": "@Sejal Vernekar﻿ \n\n\n1) Incorrect changes for point 1.\nWe need to use those photos as the main images except for the EMFACE pages,\n-Done",
+   "authorName": "Zakir Husain",
+   "aiGenerated": true,
+   "createdAt": "2026-10-29T06:37:18.062603Z"
+  },
+  {
+   "id": "33088",
+   "html": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> <span>﻿<span>@Zakir Husain</span>﻿</span> </p><p><br></p><p>https://freshfacesrx.gogroth.com/about/ and https://freshfacesrx.gogroth.com/about-dr-josie-schmidt/</p><p><br></p><p>Please update \tbio of Dr. Josie Schmidt, ND</p><p><br></p><p>Josie Schmidt, ND, is a licensed Naturopathic Physician and menopause wellness specialist. A 2001 graduate of the National University of Natural Medicine (NUNM), she practiced in Portland, Oregon, for 14 years before expanding her work into health education and wellness coaching.</p><p><br></p><p>Dr. Schmidt specializes in perimenopausal and menopausal health, combining evidence-based Menopausal Hormone Therapy (MHT) with targeted nutrition, herbal medicine, essential oils, and lifestyle strategies. Her goal is to help women achieve symptom relief, optimize long-term health, and thrive through every stage of midlife and beyond.</p>",
+   "text": "@Sejal Vernekar﻿ ﻿@Zakir Husain﻿ \n\n\nhttps://freshfacesrx.gogroth.com/about/ and https://freshfacesrx.gogroth.com/about-dr-josie-schmidt/\n\n\nPlease update bio of Dr. Josie Schmidt, ND\n\n\nJosie Schmidt, ND, is a licensed Naturopathic Physician and menopause wellness specialist. A 2001 graduate of the National University of Natural Medicine (NUNM), she practiced in Portland, Oregon, for 14 years before expanding her work into health education and wellness coaching.\n\n\nDr. Schmidt specializes in perimenopausal and menopausal health, combining evidence-based Menopausal Hormone Therapy (MHT) with targeted nutrition, herbal medicine, essential oils, and lifestyle strategies. Her goal is to help women achieve symptom relief, optimize long-term health, and thrive through every stage of midlife and beyond.",
+   "authorName": "Jefferson San Miguel",
+   "aiGenerated": false,
+   "createdAt": "2026-10-29T13:58:41.984636Z"
+  },
+  {
+   "id": "34692",
+   "html": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> </p><p><br></p><p><span>Please update bio of Dr. Josie Schmidt, ND</span></p><p><strong>-Done</strong></p><p>https://freshfacesrx.gogroth.com/about/</p><p>https://freshfacesrx.gogroth.com/about-dr-josie-schmidt/</p><p><br></p><p><img src=\"/api/public/comment-media/ba9c6c13-a0f0-4bda-8c4d-8d076525fb94\"> <img src=\"/api/public/comment-media/b2f84253-4ca6-445e-903a-753a1d1f30ef\"> </p>",
+   "text": "@Sejal Vernekar﻿ \n\n\nPlease update bio of Dr. Josie Schmidt, ND\n-Done\nhttps://freshfacesrx.gogroth.com/about/\nhttps://freshfacesrx.gogroth.com/about-dr-josie-schmidt/",
+   "authorName": "Zakir Husain",
+   "aiGenerated": true,
+   "createdAt": "2026-10-30T05:34:13.128084Z"
+  },
+  {
+   "id": "49608",
+   "html": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> </p><p><br></p><p>Please update ALL the service photos across the beta site accordingly: Make sure we update all the landing pages and all locations</p><p><br></p><p>Skinvive®</p><p><br></p><p><img src=\"/api/public/comment-media/fc7fc8b0-9c47-40a5-b754-ba2216b22baf\"> </p><p><br></p><p>Kybella®</p><p><br></p><p><img src=\"/api/public/comment-media/d398065f-8e4a-4690-97f0-246508a439e0\"> </p><p><br></p><p><br></p><p>BodyFX</p><p><br></p><p><img src=\"/api/public/comment-media/a5ccf238-df10-4f92-980f-bfc5afc8f1f4\"> </p><p><br></p><p><br></p><p>Forma® Facial</p><p><br></p><p><img src=\"/api/public/comment-media/f1412e50-ed40-49b0-b2ff-abf846bbf42a\"> </p><p><br></p><p><br></p><p>Folix® Hair Laser</p><p><br></p><p><img src=\"/api/public/comment-media/6c304f4c-e6f7-476c-9385-573165345305\"> </p><p><br></p><p><br></p><p>PRF</p><p><br></p><p><img src=\"/api/public/comment-media/5898766b-e32b-49cd-a2c6-b337cc4cbdec\"> </p><p><br></p><p><br></p><p>Scalp HydraFacial®</p><p><br></p><p><img src=\"/api/public/comment-media/e39fc85f-94c3-45e2-a498-f4a616d000f8\"> </p><p><br></p><p>\t</p>",
+   "text": "@Sejal Vernekar﻿ \n\n\nPlease update ALL the service photos across the beta site accordingly: Make sure we update all the landing pages and all locations\n\n\nSkinvive®\n\n\n \n\n\nKybella®\n\n\n \n\n\n\n\nBodyFX\n\n\n \n\n\n\n\nForma® Facial\n\n\n \n\n\n\n\nFolix® Hair Laser\n\n\n \n\n\n\n\nPRF\n\n\n \n\n\n\n\nScalp HydraFacial®",
+   "authorName": "Jefferson San Miguel",
+   "aiGenerated": false,
+   "createdAt": "2026-11-04T13:23:51.454300Z"
+  },
+  {
+   "id": "51586",
+   "html": "<p><span>﻿<span>@Sejal Vernekar</span>﻿</span> </p><p><br></p><p><span>Please update ALL the service photos across the beta site accordingly: Make sure we update all the landing pages and all locations</span></p><p><span>Skinvive®</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/fc7fc8b0-9c47-40a5-b754-ba2216b22baf\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/ec3829c4-d57a-4897-9e0e-32b434e35978\"> </p><p><br></p><p><span>Kybella®</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/d398065f-8e4a-4690-97f0-246508a439e0\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/533c803d-13b9-4232-bd0e-d25d351269d0\"> </p><p><br></p><p><span>BodyFX</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/a5ccf238-df10-4f92-980f-bfc5afc8f1f4\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/6a1f4dbb-eab0-43b1-b798-8e32e7264aaa\"> </p><p><br></p><p><span>Forma® Facial</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/f1412e50-ed40-49b0-b2ff-abf846bbf42a\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/16872d71-65d1-4317-ab05-06bf19c880e4\"> </p><p><br></p><p><span>Folix® Hair Laser</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/6c304f4c-e6f7-476c-9385-573165345305\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/2d236538-c729-4a9d-8546-48670a8e2a4b\"> </p><p><br></p><p><span>PRF</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/5898766b-e32b-49cd-a2c6-b337cc4cbdec\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/92320766-df22-4826-9304-3e4d803f8f3e\"> </p><p><br></p><p><span>Scalp HydraFacial®</span></p><p><span><img src=\"https://ted.growth99.com/api/public/comment-media/e39fc85f-94c3-45e2-a498-f4a616d000f8\"></span></p><p><strong>-Done</strong></p><p><img src=\"/api/public/comment-media/990428df-6cba-4d47-bf59-c4fbf4275415\"> </p><p><br></p>",
+   "text": "@Sejal Vernekar﻿ \n\n\nPlease update ALL the service photos across the beta site accordingly: Make sure we update all the landing pages and all locations\nSkinvive®\n\n-Done\n \n\n\nKybella®\n\n-Done\n \n\n\nBodyFX\n\n-Done\n \n\n\nForma® Facial\n\n-Done\n \n\n\nFolix® Hair Laser\n\n-Done\n \n\n\nPRF\n\n-Done\n \n\n\nScalp HydraFacial®\n\n-Done",
+   "authorName": "Zakir Husain",
+   "aiGenerated": true,
+   "createdAt": "2026-11-05T06:03:10.243509Z"
+  },
+  {
+   "id": "63927",
+   "html": "<p><span>﻿<span>﻿<span>@Sejal Vernekar</span>﻿</span>﻿</span> </p><p><br></p><p>1) Please add new team member https://freshfacesrx.gogroth.com/about/</p><p><br></p><p><strong>Emma Murphy</strong></p><p><strong>Advanced Esthetician</strong></p><p><br></p><p>Emma is a passionate Advanced Esthetician with a goal to help her clients feel confident in their skin through treatment plans and at home routines tailored to individual goals and needs. She earned her bachelor’s degree from the University of Oregon and then pursued her dream of becoming an Aesthetician. She loves talking with clients about their skin and its challenges, and helping them navigate the best path to achieve healthy glowing skin.</p><p><br></p><p>Outside of work, she loves to read (and is always looking for good recommendations), tend to her houseplants, and stay active with yoga or a long walk outside with her dog Georgia.</p><p><br></p><p>\t<img src=\"/api/public/comment-media/30dff28b-ce0e-4fab-861b-1f412ff5d51d\"> </p><p><br></p><p><br></p><p><br></p><p>2) Please remove ALL pages of PDRN/Exosome Add-On across the beta site. Please make sure no PDRN/Exosome Add-On service. </p><p><br></p><p>3) https://freshfacesrx.gogroth.com/pricing/ Please update description to </p><p><br></p><p>Deoxycholic acid which dissolves fat under the chin</p><p><br></p><p><img src=\"/api/public/comment-media/c8636c49-ca9e-47c8-8687-31146e1369ae\"> </p><p><br></p><p>3.1 Please remove this and add below content in the same box </p><p><br></p><p><br></p><p><img src=\"/api/public/comment-media/5784b23d-0a00-440e-aedc-d762e0c374f3\"> </p><p><br></p><p><strong>Styku</strong></p><p>$99 | Free for Members</p><p>3D body scanning technology used to measure body composition, monitor fat loss, and body transformation progress.</p><p><br></p><p><strong>VISIA </strong></p><p>$99 | Free for Members</p><p>Advanced facial skin analysis that evaluates skin conditions such as wrinkles, spots, and other signs of skin aging.</p><p><br></p><p><strong>Vectra</strong></p><p>$99 | Free for Members</p><p>3D imaging technology used to capture detailed images of facial and body features.</p><p><br></p><p><br></p><p>4) FOOTER, please update the content to </p><p><br></p><p>The information on this website is for general informational purposes and is not a substitute for individualized medical advice, diagnosis, or treatment. Consult a qualified healthcare professional about your medical concerns and whether a treatment is appropriate for you. Individual results vary and are not guaranteed.</p><p><br></p><p><img src=\"/api/public/comment-media/ada0056d-fc45-4004-8c77-074a730f8b4b\"> </p><p><br></p><p>5) https://freshfacesrx.gogroth.com/faq/</p><p><br></p><p>Please remove this</p><p> <img src=\"/api/public/comment-media/dafd25d0-2858-4089-aa4b-c5aec1baa62a\"> </p><p><br></p><p>5.1 Please update this content to </p><p><br></p><p>Products &amp; Services are not refundable.&nbsp;&nbsp;Gift cards purchased at face value do not expire or lose value because of time or inactivity.</p><p><br></p><p><img src=\"/api/public/comment-media/a52871d7-badd-4d55-9d0e-1b0c21aeb2cb\"> </p><p><br></p><p><br></p><p><span>Gift cards are not redeemable for cash except as required by law. Under Oregon law, eligible cardholders may request the remaining balance in money or by check when the balance is less than $5, and the card has been used for at least one purchase.</span></p><p><img src=\"/api/public/comment-media/c0d74ed3-300a-4f04-919f-c609743b3c46\"> </p><p><br></p><p><br></p><p>6) https://freshfacesrx.gogroth.com/appointment-policies/</p><p><br></p><p>Update this to </p><p><br></p><p>Products &amp; Services are not refundable.&nbsp;&nbsp;Gift cards purchased at face value do not expire or lose value because of time or inactivity.</p><p><img src=\"/api/public/comment-media/dc3e5408-5f31-498a-aba7-1292c0156d37\"> </p><p><br></p><p>update the whole content to </p><p><br></p><p>Gift cards purchased at face value do not expire or lose value because of time or inactivity. Gift cards are not redeemable for cash except as required by law. Eligible cardholders may request the remaining balance in money or by check when the balance has declined to less than $5 and the card has been used for at least one purchase, as provided by Oregon law.</p><p><br></p><p>Promotional offers, discounted gift cards, and treatment packages may have different terms. The applicable terms will be disclosed at purchase and are subject to applicable law.</p><p><br></p><p><img src=\"/api/public/comment-media/dfa03cb4-801e-4a99-a010-8b5f17bd8580\"> </p><p><br></p><p><br></p><p>7) https://freshfacesrx.gogroth.com/financing/</p><p><br></p><p><strong>Financing with Cherry</strong></p><p><br></p><p>Pay for eligible treatments at Fresh Faces Rx over time with Cherry.</p><p><br></p><p>- Check your options without affecting your credit score. Applying involves a soft credit check.</p><p>- Financing is subject to approval. Cherry’s published APR range is 0%–35.99%. Your available rates, loan amount, and repayment terms depend on eligibility and the options available through our practice. A 0% APR offer is not guaranteed.</p><p>- No early-payoff penalty. Late fees, returned-payment fees, and payment-method processing fees may apply.</p><p><br></p><p>Before accepting a plan, review your APR, down payment, payment schedule, total repayment amount, and applicable fees. A down payment is required at checkout. Promotional rates may depend on making payments on time.</p><p><br></p><p>Applying does not affect your credit score, but Cherry reports payment-plan activity to credit bureaus. Late or missed payments may negatively affect your credit.</p><p><br></p><p>(ADD THE APPLY WITH CHERRY BUTTON HERE)</p><p><br></p><p>8) https://freshfacesrx.gogroth.com/faq/ Lets remove this FAQ</p><p><br></p><p><br></p><p> <img src=\"/api/public/comment-media/8f76044e-2685-46fc-ab74-3b7bb2ba7d86\"> </p><p><br></p><p><br></p><p>9) client sent me this: Can you confirm and check? </p><p><br></p><p>Fix the verified template and navigation issues**</p><p><br></p><p>- **Staff-page placeholders:** All 17 individual biographies linked from [About](https://freshfacesrx.gogroth.com/about/) contain “Lorem ipsum” in the generic FAQ section below on each provider landing page. Please remove that faq section on each provider landing page. </p><p><br></p><p>9.1 Also on each provider landing page, when you click the SCHEDULE A CONSULTATION, it doesnt go anywhere, please make sure to use/link the online booking. </p><p><br></p><p>10) Why is it saying COMING SOON? Please add our self assessment feature here https://freshfacesrx.gogroth.com/self-assessment/</p><p><br></p><p>11) https://freshfacesrx.gogroth.com/portland/ and https://freshfacesrx.gogroth.com/lake-oswego/, social media icons are now directing to the right link, please link them accordingly </p><p><br></p><p>https://www.facebook.com/freshfacesrx1/</p><p>https://www.instagram.com/freshfacesrx/</p><p>REMOVE TWITTER ICON</p><p><br></p><p>12) https://freshfacesrx.gogroth.com/about/ and https://freshfacesrx.gogroth.com/about-dr-anderson/</p><p><br></p><p>Please update the title of Dr. Anderson to </p><p><br></p><p>Owner/CEO and Physician </p><p><br></p><p><br></p><p>10)&nbsp;&nbsp;On the https://freshfacesrx.gogroth.com/new-patient-form/, can we please add a navigation or option where the users can still have the option to go back to the main website? </p><p><br></p><p>10.1 and can we also add a small disclaimer here </p><p><br></p><p>Your information will be handled in accordance with our <a href=\"https://freshfacesrx.gogroth.com/privacy-policy/\" rel=\"noopener noreferrer\" target=\"_blank\">Privacy Policy</a>. We use appropriate safeguards to protect your information and may work with authorized service providers to support our website, scheduling, and communication services.</p><p><br></p><p><img src=\"/api/public/comment-media/312a28e3-9c43-4f36-be56-35113dca343e\"> </p><p><br></p><p><br></p><p>11) https://freshfacesrx.gogroth.com/appointment-policies/</p><p><br></p><p>Under the section of Service Animal &amp; Pet Policy, please add a new section </p><p><br></p><p>Pregnancy &amp; Breastfeeding Policy</p><p>At Fresh Faces Rx, the health and safety of our patients and their babies are our top priority.</p><p><br></p><p>We do not perform any aesthetic treatments or services on patients who are pregnant or currently breastfeeding. This policy applies to all treatments and services offered at both our Portland and Lake Oswego locations.</p><p><br></p><p>If you are pregnant, breastfeeding, or planning to receive treatment after having a baby, please inform our team before scheduling your appointment.</p><p><br></p><p>We understand that you may be eager to resume your aesthetic treatments, and we look forward to welcoming you back once you are no longer pregnant or breastfeeding.</p><p><br></p><p>Thank you for your understanding and for helping us maintain a safe and consistent approach to patient care.</p>",
+   "text": "@Sejal Vernekar﻿﻿ \n\n\n1) Please add new team member https://freshfacesrx.gogroth.com/about/\n\n\nEmma Murphy\nAdvanced Esthetician\n\n\nEmma is a passionate Advanced Esthetician with a goal to help her clients feel confident in their skin through treatment plans and at home routines tailored to individual goals and needs. She earned her bachelor’s degree from the University of Oregon and then pursued her dream of becoming an Aesthetician. She loves talking with clients about their skin and its challenges, and helping them navigate the best path to achieve healthy glowing skin.\n\n\nOutside of work, she loves to read (and is always looking for good recommendations), tend to her houseplants, and stay active with yoga or a long walk outside with her dog Georgia.\n\n\n \n\n\n\n\n\n\n2) Please remove ALL pages of PDRN/Exosome Add-On across the beta site. Please make sure no PDRN/Exosome Add-On service. \n\n\n3) https://freshfacesrx.gogroth.com/pricing/ Please update description to \n\n\nDeoxycholic acid which dissolves fat under the chin\n\n\n \n\n\n3.1 Please remove this and add below content in the same box \n\n\n\n\n \n\n\nStyku\n$99 | Free for Members\n3D body scanning technology used to measure body composition, monitor fat loss, and body transformation progress.\n\n\nVISIA \n$99 | Free for Members\nAdvanced facial skin analysis that evaluates skin conditions such as wrinkles, spots, and other signs of skin aging.\n\n\nVectra\n$99 | Free for Members\n3D imaging technology used to capture detailed images of facial and body features.\n\n\n\n\n4) FOOTER, please update the content to \n\n\nThe information on this website is for general informational purposes and is not a substitute for individualized medical advice, diagnosis, or treatment. Consult a qualified healthcare professional about your medical concerns and whether a treatment is appropriate for you. Individual results vary and are not guaranteed.\n\n\n \n\n\n5) https://freshfacesrx.gogroth.com/faq/\n\n\nPlease remove this\n \n\n\n5.1 Please update this content to \n\n\nProducts & Services are not refundable. Gift cards purchased at face value do not expire or lose value because of time or inactivity.\n\n\n \n\n\n\n\nGift cards are not redeemable for cash except as required by law. Under Oregon law, eligible cardholders may request the remaining balance in money or by check when the balance is less than $5, and the card has been used for at least one purchase.\n \n\n\n\n\n6) https://freshfacesrx.gogroth.com/appointment-policies/\n\n\nUpdate this to \n\n\nProducts & Services are not refundable. Gift cards purchased at face value do not expire or lose value because of time or inactivity.\n \n\n\nupdate the whole content to \n\n\nGift cards purchased at face value do not expire or lose value because of time or inactivity. Gift cards are not redeemable for cash except as required by law. Eligible cardholders may request the remaining balance in money or by check when the balance has declined to less than $5 and the card has been used for at least one purchase, as provided by Oregon law.\n\n\nPromotional offers, discounted gift cards, and treatment packages may have different terms. The applicable terms will be disclosed at purchase and are subject to applicable law.\n\n\n \n\n\n\n\n7) https://freshfacesrx.gogroth.com/financing/\n\n\nFinancing with Cherry\n\n\nPay for eligible treatments at Fresh Faces Rx over time with Cherry.\n\n\n- Check your options without affecting your credit score. Applying involves a soft credit check.\n- Financing is subject to approval. Cherry’s published APR range is 0%–35.99%. Your available rates, loan amount, and repayment terms depend on eligibility and the options available through our practice. A 0% APR offer is not guaranteed.\n- No early-payoff penalty. Late fees, returned-payment fees, and payment-method processing fees may apply.\n\n\nBefore accepting a plan, review your APR, down payment, payment schedule, total repayment amount, and applicable fees. A down payment is required at checkout. Promotional rates may depend on making payments on time.\n\n\nApplying does not affect your credit score, but Cherry reports payment-plan activity to credit bureaus. Late or missed payments may negatively affect your credit.\n\n\n(ADD THE APPLY WITH CHERRY BUTTON HERE)\n\n\n8) https://freshfacesrx.gogroth.com/faq/ Lets remove this FAQ\n\n\n\n\n \n\n\n\n\n9) client sent me this: Can you confirm and check? \n\n\nFix the verified template and navigation issues**\n\n\n- **Staff-page placeholders:** All 17 individual biographies linked from [About](https://freshfacesrx.gogroth.com/about/) contain “Lorem ipsum” in the generic FAQ section below on each provider landing page. Please remove that faq section on each provider landing page. \n\n\n9.1 Also on each provider landing page, when you click the SCHEDULE A CONSULTATION, it doesnt go anywhere, please make sure to use/link the online booking. \n\n\n10) Why is it saying COMING SOON? Please add our self assessment feature here https://freshfacesrx.gogroth.com/self-assessment/\n\n\n11) https://freshfacesrx.gogroth.com/portland/ and https://freshfacesrx.gogroth.com/lake-oswego/, social media icons are now directing to the right link, please link them accordingly \n\n\nhttps://www.facebook.com/freshfacesrx1/\nhttps://www.instagram.com/freshfacesrx/\nREMOVE TWITTER ICON\n\n\n12) https://freshfacesrx.gogroth.com/about/ and https://freshfacesrx.gogroth.com/about-dr-anderson/\n\n\nPlease update the title of Dr. Anderson to \n\n\nOwner/CEO and Physician \n\n\n\n\n10) On the https://freshfacesrx.gogroth.com/new-patient-form/, can we please add a navigation or option where the users can still have the option to go back to the main website? \n\n\n10.1 and can we also add a small disclaimer here \n\n\nYour information will be handled in accordance with our Privacy Policy. We use appropriate safeguards to protect your information and may work with authorized service providers to support our website, scheduling, and communication services.\n\n\n \n\n\n\n\n11) https://freshfacesrx.gogroth.com/appointment-policies/\n\n\nUnder the section of Service Animal & Pet Policy, please add a new section \n\n\nPregnancy & Breastfeeding Policy\nAt Fresh Faces Rx, the health and safety of our patients and their babies are our top priority.\n\n\nWe do not perform any aesthetic treatments or services on patients who are pregnant or currently breastfeeding. This policy applies to all treatments and services offered at both our Portland and Lake Oswego locations.\n\n\nIf you are pregnant, breastfeeding, or planning to receive treatment after having a baby, please inform our team before scheduling your appointment.\n\n\nWe understand that you may be eager to resume your aesthetic treatments, and we look forward to welcoming you back once you are no longer pregnant or breastfeeding.\n\n\nThank you for your understanding and for helping us maintain a safe and consistent approach to patient care.",
+   "authorName": "Jefferson San Miguel",
+   "aiGenerated": false,
+   "createdAt": "2026-11-09T15:14:49.312524Z"
+  }
+ ]
+}

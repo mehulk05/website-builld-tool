@@ -7080,7 +7080,9 @@ function refImageParts(refImages) {
 // between them wrapped in spans and inline styles. Title, description and each
 // person's comment are parsed as one document so the numbering runs straight
 // through; files attached to the task come after, numbered on.
-async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia = true } = {}) {
+// prefix: the saved files' name, so a second read of the same task (its earlier
+// comments, for a run on one comment) does not overwrite the first one's pictures.
+async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia = true, prefix = "shot" } = {}) {
   const plain = (v) => String(v || "").replace(/[<>&]/g, "");
   const html = [
     task.title ? `<p>${plain(task.title)}</p>` : "",
@@ -7091,7 +7093,7 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
   const media = [];
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   const keep = (n, mime, buf) => {
-    const name = `ted-${taskId}-shot-${n}${MEDIA_EXT[mime] || ".png"}`;
+    const name = `ted-${taskId}-${prefix}-${n}${MEDIA_EXT[mime] || ".png"}`;
     fs.writeFileSync(path.join(UPLOADS_DIR, name), buf);
     media.push({ id: `shot-${n}`, filename: `Screenshot ${n}`, contentType: mime, path: path.join(UPLOADS_DIR, name), url: "/uploads/" + name, bytes: buf.length, n });
   };
@@ -7514,7 +7516,8 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
 // that one comment is the request; without one, the task title, description
 // and people's comments are. Beta site only, like every edit run. Errors carry
 // .status 422 and a plain message the page shows as it is.
-async function startTedManualRun(taskId, commentId, { by = "" } = {}) {
+// from: the queue request it was run from ({requestId, chatAuthor, chatAt, clientId}), or null for a pasted link.
+async function startTedManualRun(taskId, commentId, { by = "", from = null } = {}) {
   const fail = (m) => Object.assign(new Error(m), { status: 422 });
   let task;
   try { task = await tedFetchJson("/api/tasks/" + encodeURIComponent(taskId)); }
@@ -7549,6 +7552,37 @@ async function startTedManualRun(taskId, commentId, { by = "" } = {}) {
     catch (e) { console.warn("ted manual " + taskId + ": live site not read for client " + task.clientId + " - " + e.message); }
   }
   const target = await resolveEditTarget(site);
+  // A comment often builds on earlier ones ("Incorrect changes for point 1", or the
+  // chat's "see new comment here"): it is read with the task's description, the
+  // previous run on the task and people's comments before it, as reference only -
+  // the context a tagged follow-up comment already gets (startTedCommentRun).
+  let followup;
+  const earlierShots = [];
+  if (commentId) {
+    try {
+      const c = comments.find((x) => x.id === String(commentId));
+      const runs = (await tedRunsOnTask(taskId)).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      const previous = TED_FOLLOWUP.previousRun(runs, c);
+      const ctx = JSON.parse(TED_FOLLOWUP.priorContext(task, previous, comments, c));
+      // The task as it stood before this comment - its description, people's last
+      // comments and the files attached to it, PICTURES INCLUDED - so "use the image
+      // I shared earlier" or "same as the pages in the description" is found in the
+      // task, not asked (user, 12 Nov 2026). Its pictures are numbered after this
+      // comment's own; the newest are kept when there are too many.
+      const before = commentsFromPeople(comments).filter((x) => String(x.createdAt) < String(c.createdAt)).slice(-10);
+      const earlier = await tedRequestFrom(taskId, { title: "", description: task.description || "" }, before, { includeTaskMedia: true, prefix: "earlier" });
+      const own = (request.media || []).length;
+      const kept = (earlier.media || []).slice(-Math.max(0, TED_INTAKE.MAX_IMAGES - own));
+      const num = new Map(kept.map((m, i) => [m.n, own + i + 1]));
+      for (const m of kept) earlierShots.push({ filename: `Screenshot ${num.get(m.n)} (earlier in the task)`, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes });
+      ctx.earlierInTask = String(earlier.instruction || "")
+        .replace(/\[Screenshot (\d+)\]/g, (s, n) => (num.has(Number(n)) ? `[Screenshot ${num.get(Number(n))}]` : "[a picture not passed on]")).slice(0, 12000);
+      delete ctx.originalDescription;      // it is in earlierInTask, with its pictures
+      delete ctx.earlierHumanComments;
+      followup = JSON.stringify(ctx);
+      if (previous) followup += `\nPREVIOUS PR DIFF (reference only; paths and Elementor IDs help locate elements):\n${await tedPreviousPrDiff(previous, site.githubRepo).catch(() => "")}`;
+    } catch (e) { console.warn("ted manual " + taskId + ": earlier context not read - " + e.message); }
+  }
   // Checked before it runs: everything the request leaves open is asked on the
   // page first, and the edit runs once, after the answers (user, 12 Nov 2026).
   const job = createEditJob({
@@ -7558,11 +7592,13 @@ async function startTedManualRun(taskId, commentId, { by = "" } = {}) {
     prompt: request.instruction, forceApproval: false,
     source: "ted-subtask", requestedBy: by || task.reporterName || "TED",
     tedSubtaskId: String(taskId), tedCommentId: commentId ? String(commentId) : undefined,
-    tedManual: true, tedManualBy: by || "",
+    tedManual: true, tedManualBy: by || "", tedFollowupContext: followup || undefined,
+    // Where the run came from, for the Runs list: the queue (and whose chat request) or a pasted link.
+    tedRunFrom: from ? "queue" : "link", tedQueue: from || undefined,
     liveUrl: site.liveUrl || "", existingSiteUrl: site.existingSiteUrl || "",
     tedTaskTitle: commentId ? "Comment " + commentId + " on " + (task.title || "task " + taskId) : (task.title || ""),
     tedAssignee: task.assignedToName || "", tedLinks: request.links || [],
-    refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
+    refImages: [...(request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })), ...earlierShots],
   }, "checking");
   if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job).catch(() => {});
   tedPreflight(job).catch((e) => console.warn("ted preflight " + job.draftId + ":", e.message));
@@ -7611,12 +7647,17 @@ async function tedPreflightOnce(job) {
   job.preflight ={ ...(job.preflight || {}), round: ((job.preflight && job.preflight.round) || 0) + 1, startedAt: new Date().toISOString(), error: null };
   saveJobs();
   try {
-    P.tedSiteFacts = await TED_SITE_FACTS.siteFacts(P.liveUrl).catch(() => ({ booking: [], ctas: [] }));
-    const { checklist } = await tedUnderstand({
+    // The pages the request points at are read again each round (the answers may
+    // name more), and kept on the run so the edit reads the same facts.
+    const { checklist, siteFacts } = await tedUnderstand({
       title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl, root: null,
       businessName: P.businessName, links: P.tedLinks, referenceContext: P.tedFollowupContext,
-      siteFacts: P.tedSiteFacts, relaxed: true,
+      siteFacts: { booking: [], ctas: [] }, relaxed: true, readSite: true,
     });
+    P.tedSiteFacts = siteFacts || { booking: [], ctas: [] };
+    // What it found by itself, with where it found it: shown on the page so a person can check it.
+    job.preflight.found = checklist.items.filter((i) => i.source && i.action === "do")
+      .slice(0, 15).map((i) => ({ item: String(i.title || "").slice(0, 160), source: i.source }));
     if (job.status !== "checking") return;            // stopped meanwhile
     const open = tedOpenQuestions(checklist);
     const counts = ["do", "person", "question"].map((a) => checklist.items.filter((i) => i.action === a).length);
@@ -7690,6 +7731,8 @@ async function answerTedPreflight(jobId, answers, { by = "" } = {}) {
   P.prompt = P.prompt + `\n\nANSWERS FROM THE TEAM${round > 1 ? ` (round ${round})` : ""} to the questions asked about this request (they settle those questions; act on them):\n` + qa;
   P.tedPreAnswers = [...(P.tedPreAnswers || []), ...given.map((x) => ({ q: x.q, a: x.type === "code" ? x.a.slice(0, 300) : x.a, type: x.type }))];
   if (by) P.tedManualBy = P.tedManualBy || by;
+  // Who answered, each round: shown with who ran it.
+  if (by && !(P.tedAnsweredBy || []).includes(by)) P.tedAnsweredBy = [...(P.tedAnsweredBy || []), by];
   job.preQuestions = [];
   job.status = "checking";
   saveJobs();
@@ -7824,12 +7867,220 @@ async function tedAutomationRuns(limit = 60) {
         // and the site's own booking links to offer for a link question.
         preQuestions: j.status === "awaiting-answers" ? (j.preQuestions || []) : [],
         preAnswers: P.tedPreAnswers || null, preflight: j.preflight || null,
+        // Where it came from and who answered its questions (who ran it is `by`).
+        runFrom: P.tedRunFrom || (P.tedAnswerOf ? "answers" : "link"), queue: P.tedQueue || null, answeredBy: P.tedAnsweredBy || [],
         bookingLinks: ((P.tedSiteFacts && P.tedSiteFacts.booking) || []).slice(0, 4).map((l) => ({ label: l.label, url: l.url, where: l.where })),
         stepNo: (Number(j.currentStep) || 0) + 1, stepTotal: (j.steps || []).length,
         // The pages the run changed (or was asked to), so the page can link straight to them.
         pages: [...new Set(((j.tedChecklist && j.tedChecklist.items) || []).filter((i) => i.action === "do").flatMap((i) => i.pages || []))].filter((x) => typeof x === "string" && x.startsWith("/")).slice(0, 5),
       };
     });
+}
+
+// ---- Pending requests from client chats (Run Automation page) ----------------
+// The account team hands beta-site changes to the developers in each client's TED
+// Chat, as links to TED tasks and comments ("Please work on these changes <link>",
+// Jefferson, Fresh Faces RX, 9 Nov). The page lists those links as pending rows to
+// check and run (lib/ted/pending.js says which count; PLAN-pending-requests.md).
+//
+// Found two ways: a sweep of every onboarding client's chat each
+// TED_PENDING_SWEEP_MIN minutes, and TED's CAMPFIRE_MESSAGE_* webhook events, which
+// re-read one client's chat. Reads only - a comment on a revision-cycle task advances
+// the client's workflow in TED, and nothing here posts. The token is shared with the
+// Content Agent under a 120/min limit, so calls wait TED_PENDING_GAP_MS apart.
+const TED_PENDING = require("./lib/ted/pending");
+const TED_PENDING_SWEEP_MIN = Number(process.env.TED_PENDING_SWEEP_MIN || 60);   // 0: no sweep, no webhook reads
+const TED_PENDING_GAP_MS = Math.max(250, Number(process.env.TED_PENDING_GAP_MS || 1200));
+const TED_PENDING_DAYS = Math.max(1, Number(process.env.TED_PENDING_DAYS || 14)); // older chat messages are history
+const TED_PENDING_STATE = { sweeping: false, last: null, error: null, timers: new Map(), store: null, requesters: null };
+function tedPendingStore() {
+  if (!TED_PENDING_STATE.store) {
+    TED_PENDING_STATE.store = require("./lib/ted/pending-store").createPendingStore(HISTORY_DB.enabled() ? { q: HISTORY_DB._internals.q } : {});
+  }
+  return TED_PENDING_STATE.store;
+}
+// Whose chat messages count: kept in code (lib/ted/pending.js DEFAULT_REQUESTERS),
+// or TED_REQUESTERS ("Name <email>, …") to change it without a release. Not edited
+// on the page (user, 12 Nov 2026).
+const TED_REQUESTERS = (() => { const env = TED_PENDING.parseRequesters(process.env.TED_REQUESTERS || ""); return env.length ? env : TED_PENDING.DEFAULT_REQUESTERS; })();
+// Chat messages are read from TED_PENDING_SINCE (a date) when set - 9 Nov 2026 by default (user, 12 Nov) -
+// else from the last TED_PENDING_DAYS days.
+const TED_PENDING_FROM = (() => { const d = new Date(process.env.TED_PENDING_SINCE || "2026-11-09T00:00:00Z"); return isNaN(d) ? null : d.toISOString(); })();
+const tedPendingSince = () => TED_PENDING_FROM || new Date(Date.now() - TED_PENDING_DAYS * 86400000).toISOString();
+
+// A read that failed on the way ("fetch failed", a reset connection), tried twice more:
+// one sweep lost 80 of 140 chats to it (local check, 12 Nov). An answer from TED -
+// an error status, the rate limit - is not retried.
+async function tedPendingRead(fn) {
+  for (let i = 0; ; i++) {
+    try { return await fn(); }
+    catch (e) {
+      if (i >= 2 || !/fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|terminated|aborted/i.test(String((e && e.message) || "") + " " + String((e && e.cause && e.cause.code) || ""))) throw e;
+      await sleep(i ? 10000 : 3000);
+    }
+  }
+}
+
+// Every edit run on one TED task: memory first, the stored runs behind it.
+async function tedRunsOnTask(taskId) {
+  const byId = new Map();
+  if (HISTORY_DB.enabled()) {
+    try { for (const j of await HISTORY_DB.tedSubtaskRuns(taskId)) if (j && j.draftId) byId.set(j.draftId, j); }
+    catch (e) { console.warn(`pending: stored runs of TED ${taskId} not read:`, e.message); }
+  }
+  for (const j of JOBS.values()) if (j && j.type === "edit" && j.payload && String(j.payload.tedSubtaskId) === String(taskId)) byId.set(j.draftId, j);
+  return [...byId.values()];
+}
+
+/**
+ * One client's chat: every requester's link in the window read in TED, and stored.
+ * `ctx` carries the sweep's caches and pace, so a task linked from three messages is
+ * read once. Returns how many rows were new and what was skipped (and why).
+ */
+async function tedPendingFromChat(client, messages, ctx) {
+  const store = tedPendingStore();
+  const requesters = ctx.requesters || TED_REQUESTERS;
+  const cands = TED_PENDING.chatCandidates({ messages, requesters, since: ctx.since || tedPendingSince() });
+  const out = { added: 0, skipped: [] };
+  if (!cands.length) return out;
+  const pace = ctx.pace || (async () => {});
+  const read = async (cache, key, path) => {
+    if (!cache.has(key)) { await pace(); cache.set(key, await tedPendingRead(() => tedFetchJson(path)).catch((e) => ({ __error: e.message }))); }
+    const v = cache.get(key);
+    return v && !v.__error ? v : null;
+  };
+  const tasks = ctx.tasks || new Map(), comments = ctx.comments || new Map();
+  let site;   // the client's beta site, looked up once and only when there is a beta request
+  for (const { message, link } of cands) {
+    const task = await read(tasks, link.taskId, `/api/tasks/${link.taskId}`);
+    if (!task || !TED_PENDING.isRealTask(task)) { out.skipped.push(`${link.taskId}: task not readable`); continue; }
+    const parent = task.parentId ? await read(tasks, String(task.parentId), `/api/tasks/${task.parentId}`) : null;
+    const cls = TED_PENDING.classifyTask(task, parent);
+    if (cls.kind === "block") continue;
+    if (site === undefined) {
+      // Listing needs only the beta address: TED's own record first (no GitHub or
+      // site-list check - a local run without gh found no site for anyone, 12 Nov),
+      // the full lookup when TED has none. Running it checks the rest.
+      site = null;
+      const hub = task.hubspotId || (parent && parent.hubspotId) || "";
+      try { const t = await tedSiteFields(client.name, hub); if (t && t.betaSiteUrl) site = { liveUrl: t.betaSiteUrl }; } catch (_) { /* the full lookup below */ }
+      if (!site) {
+        try { const s = await resolveClientSite(client.name, hub); site = s && s.liveUrl ? s : null; }
+        catch (e) { out.skipped.push(`${client.name}: ${e.message}`); }
+        if (!site && !out.skipped.some((x) => x.startsWith(client.name + ":"))) out.skipped.push(`${client.name}: no beta site`);
+      }
+    }
+    if (!site) continue;
+    if (!comments.has(link.taskId)) { await pace(); comments.set(link.taskId, await tedPendingRead(() => tedTaskComments(link.taskId)).catch(() => null)); }
+    const list = comments.get(link.taskId);
+    if (!list) { out.skipped.push(`${link.taskId}: comments not readable`); continue; }
+    const request = TED_PENDING.resolveRequest({ task, comments: list, link, chatMessage: message });
+    if (request.error) {
+      // A comment deleted in TED: a row already listed for it is gone.
+      if (link.commentId && /not on task/.test(request.error)) await store.setStatus(TED_PENDING.requestId(link.taskId, link.commentId), "gone").catch(() => null);
+      out.skipped.push(`${link.taskId}: ${request.error}`);
+      continue;
+    }
+    const row = TED_PENDING.buildRow({ client, message, link, task, parent, classification: cls, request });
+    row.answeredBy = TED_PENDING.answeredInChat({ taskId: row.taskId, chatAt: message.createdAt }, messages, requesters);
+    const { added } = await store.upsert([row], { source: ctx.source || "sweep" });
+    out.added += added;
+    // Run already (before this list existed, by the webhook, or pasted): started.
+    const run = (await tedRunsOnTask(row.taskId)).filter((j) => String((j.payload || {}).tedCommentId || "") === String(row.commentId || ""))
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+    if (run) await store.markStarted({ taskId: row.taskId, commentId: row.commentId, jobId: run.draftId, by: (run.payload || {}).tedManualBy || "" });
+  }
+  return out;
+}
+
+// Every onboarding client's chat. ~170 chats plus the linked tasks: several minutes.
+async function tedPendingSweep(reason = "sweep") {
+  if (!TED_API_TOKEN) throw new Error("TED_API_TOKEN is not set");
+  if (TED_PENDING_STATE.sweeping) return { busy: true };
+  TED_PENDING_STATE.sweeping = true;
+  const t0 = Date.now();
+  let calls = 0, chats = 0, added = 0;
+  const skipped = [];
+  const pace = async () => { if (calls) await sleep(TED_PENDING_GAP_MS); calls++; };
+  try {
+    await pace();
+    const d = await tedFetchJson("/api/clients");
+    const clients = (d.items || d.list || d.data || (Array.isArray(d) ? d : []))
+      .filter((c) => c && c.id && c.clientStage === "In Onboarding" && !c.isTest);
+    const ctx = { pace, since: tedPendingSince(), source: reason, tasks: new Map(), comments: new Map(), requesters: TED_REQUESTERS };
+    for (const c of clients) {
+      try {
+        await pace();
+        const messages = await tedPendingRead(() => tedFetchJson(`/api/clients/${encodeURIComponent(c.id)}/campfire`));
+        chats++;
+        const r = await tedPendingFromChat({ id: String(c.id), name: c.name }, Array.isArray(messages) ? messages : [], ctx);
+        added += r.added;
+        skipped.push(...r.skipped);
+      } catch (e) {
+        if (/rate/i.test(e.message)) throw e;   // the shared limit: stop, the next sweep picks it up
+        console.warn(`pending: chat of TED client ${c.id} not read -`, e.message);
+      }
+    }
+    TED_PENDING_STATE.last = { at: new Date().toISOString(), reason, clients: clients.length, chats, added, calls,
+      skipped: skipped.length, skippedSample: [...new Set(skipped)].slice(0, 20), ms: Date.now() - t0 };
+    TED_PENDING_STATE.error = null;
+    console.log(`pending: ${reason} sweep - ${chats} chat(s), ${added} new request(s), ${skipped.length} skipped, ${calls} TED call(s), ${Math.round((Date.now() - t0) / 1000)}s`);
+    return TED_PENDING_STATE.last;
+  } catch (e) {
+    TED_PENDING_STATE.error = { at: new Date().toISOString(), message: String(e.message).slice(0, 300) };
+    console.warn("pending: sweep failed -", e.message);
+    throw e;
+  } finally {
+    TED_PENDING_STATE.sweeping = false;
+  }
+}
+
+// TED's CAMPFIRE_MESSAGE_POSTED / _UPDATED / _DELETED: that client's chat is read
+// again after 20s of quiet, so a burst of messages is one read. Any author: the
+// team's "completed" message is what answers a request.
+function tedPendingOnChatEvent(body) {
+  if (!TED_API_TOKEN || TED_PENDING_SWEEP_MIN <= 0) return null;
+  const b = body && typeof body === "object" ? body : {};
+  const obj = (v) => (v && typeof v === "object" ? v : {});
+  const d = obj(b.data), t = obj(b.trigger);
+  const clientId = String(d.clientId || t.clientId || (d.message && d.message.clientId) || obj(b.client).clientId || obj(b.client).id || b.clientId || "").trim();
+  if (!/^\d+$/.test(clientId)) return null;
+  clearTimeout(TED_PENDING_STATE.timers.get(clientId));
+  TED_PENDING_STATE.timers.set(clientId, setTimeout(() => {
+    TED_PENDING_STATE.timers.delete(clientId);
+    (async () => {
+      const name = d.clientName || t.clientName || ((await tedClients()).find((c) => String(c.id) === clientId) || {}).name || "";
+      const messages = await tedFetchJson(`/api/clients/${clientId}/campfire`);
+      const r = await tedPendingFromChat({ id: clientId, name }, Array.isArray(messages) ? messages : [], { source: "webhook" });
+      if (r.added) console.log(`pending: ${r.added} new request(s) from TED client ${clientId}'s chat`);
+    })().catch((e) => console.warn(`pending: chat of TED client ${clientId} not read after the webhook -`, e.message));
+  }, 20000));
+  return clientId;
+}
+
+// A run created for a TED task, by any path (this page, the webhook, a follow-up
+// comment): the request it answers leaves Pending - at creation, not when it is
+// queued, since an ask-first run waits for answers first.
+function tedPendingMarkStarted(job) {
+  const P = (job && job.payload) || {};
+  if (P.source !== "ted-subtask" || !P.tedSubtaskId) return;
+  tedPendingStore().markStarted({
+    taskId: P.tedSubtaskId, commentId: P.tedCommentId || null, jobId: job.draftId, by: P.tedManualBy || "",
+    text: P.prompt || "", clientName: P.businessName || null, threadTitle: P.tedTaskTitle || null,
+  }).catch((e) => console.warn(`pending: run ${job.draftId} not recorded -`, e.message));
+}
+
+// What the page shows for one request: its TED and chat links, and the run started for it.
+function tedPendingView(r) {
+  const j = r.jobId ? JOBS.get(r.jobId) : null;
+  return { ...r, link: TED_PENDING.tedLink(r.taskId, r.commentId), chatLink: r.clientId ? TED_PENDING.chatLink(r.clientId) : null,
+    job: r.jobId ? { id: r.jobId, status: j ? j.status : null } : null };
+}
+function tedPendingSweepInfo() {
+  return {
+    on: !!TED_API_TOKEN && TED_PENDING_SWEEP_MIN > 0, everyMin: TED_PENDING_SWEEP_MIN, days: TED_PENDING_DAYS, since: tedPendingSince(),
+    running: TED_PENDING_STATE.sweeping, last: TED_PENDING_STATE.last, error: TED_PENDING_STATE.error,
+  };
 }
 
 // Which TED event types have arrived this process, for the log: an event type
@@ -8262,9 +8513,16 @@ async function tedPostHtml(taskId, html, eventKey) {
 // (what the sender was looking at), or the repository when the site says nothing.
 // siteFacts: the site's booking and button links (lib/ted/site-facts.js).
 // relaxed: a run a person started from the Run Automation page (lib/ted/guardrails.js).
-async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links, referenceContext, siteFacts, relaxed = false }) {
+// readSite: read the pages the request points at (lib/ted/site-facts.js siteFactsFor)
+// so what the site already shows answers the request instead of a question; the
+// facts read come back for the run to keep (P.tedSiteFacts).
+async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links, referenceContext, siteFacts, relaxed = false, readSite = false }) {
   let pages = await TED_INV.fromLiveSite(liveUrl).catch(() => []);
   if (!pages.length && root) pages = TED_INV.fromRepo(root);
+  if (readSite) {
+    siteFacts = await TED_SITE_FACTS.siteFactsFor(liveUrl, { pages, text: [title, text, referenceContext].filter(Boolean).join("\n") })
+      .catch((e) => { console.warn("ted: site facts not read -", e.message); return siteFacts; });
+  }
   const images = (refImages || []).map((im) => {
     try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path) }; } catch (e) { return null; }
   }).filter(Boolean);
@@ -8275,7 +8533,7 @@ async function tedUnderstand({ title, text, refImages, liveUrl, root, businessNa
   checklist.model = usedModel;
   checklist.imageCount = images.length;
   checklist.pageCount = pages.length;
-  return { checklist, pages };
+  return { checklist, pages, siteFacts };
 }
 
 // The repository views one item may change: each page's editable text, its
@@ -12609,6 +12867,8 @@ function createEditJob(payload, status) {
   if (status) job.status = status;
   JOBS.set(job.draftId, job);
   saveJobs();
+  // Its TED request leaves the Run Automation page's pending list (any run path).
+  tedPendingMarkStarted(job);
   return job;
 }
 function queueEditJob(job) {
@@ -31453,6 +31713,15 @@ const server = http.createServer(async (req, res) => {
       {
         const evt = String(body.event || body.eventType || body.type || (body.trigger && (body.trigger.event || body.trigger.eventType)) || "unknown");
         if (!TED_WEBHOOK_EVENTS_SEEN.has(evt)) console.log(`ted-subtask webhook: first ${evt} event this process`);
+        // A client-chat message carries no task: it feeds the Run Automation page's
+        // pending list (tedPendingOnChatEvent) and nothing else. The first one's shape
+        // is logged so the client id path can be checked.
+        if (/^CAMPFIRE_MESSAGE_/i.test(evt)) {
+          if (!TED_WEBHOOK_EVENTS_SEEN.has(evt)) console.log(`ted-subtask webhook: ${evt} payload:`, JSON.stringify(body).slice(0, 1200));
+          TED_WEBHOOK_EVENTS_SEEN.add(evt);
+          const clientId = tedPendingOnChatEvent(body);
+          return json(res, 200, clientId ? { accepted: true, clientId, reading: "chat" } : { ignored: true, reason: clientId === null && TED_PENDING_SWEEP_MIN > 0 ? "no client id in the chat event" : "chat reading is off here" });
+        }
         TED_WEBHOOK_EVENTS_SEEN.add(evt);
       }
       const { taskId, dat, isPing } = tedSubtaskIdFromPayload(body);
@@ -31768,13 +32037,46 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/revision-tracker/runs" && req.method === "GET") {
       return json(res, 200, { runs: await tedAutomationRuns() });
     }
+    // Requests from client chats (tedPendingSweep): ?status=pending|answered|started|manual|dismissed|all,
+    // or several joined by commas ("manual,answered": done by hand).
+    if (p === "/api/revision-tracker/pending" && req.method === "GET") {
+      const status = String(u.searchParams.get("status") || "pending");
+      const ok = ["pending", "answered", "started", "manual", "dismissed"];
+      if (status !== "all" && !status.split(",").every((s) => ok.includes(s.trim()))) return json(res, 422, { error: `status must be all, or one or more of ${ok.join(", ")}` });
+      const store = tedPendingStore();
+      const [rows, counts] = await Promise.all([store.list({ status }), store.counts()]);
+      return json(res, 200, { requests: rows.map(tedPendingView), counts, sweep: tedPendingSweepInfo(), stored: store.db });
+    }
+    // A person's choice on a request: { id, status: "manual" (done by hand) | "dismissed" (ignored) | "pending" (back to the queue), by }.
+    if (p === "/api/revision-tracker/pending/status" && req.method === "POST") {
+      let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      if (!["pending", "manual", "dismissed"].includes(b.status)) return json(res, 422, { error: "status must be manual, dismissed or pending" });
+      const row = await tedPendingStore().setStatus(String(b.id || ""), b.status, String(b.by || "").slice(0, 80));
+      return row ? json(res, 200, { request: tedPendingView(row) }) : json(res, 404, { error: "That request is not in the list." });
+    }
+    // "Check TED now": a sweep, unless one is running or finished in the last two minutes.
+    if (p === "/api/revision-tracker/pending/refresh" && req.method === "POST") {
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set on this server, so TED cannot be read." });
+      if (TED_PENDING_SWEEP_MIN <= 0) return json(res, 503, { error: "Reading client chats is turned off here (TED_PENDING_SWEEP_MIN=0)." });
+      const last = TED_PENDING_STATE.last;
+      if (TED_PENDING_STATE.sweeping) return json(res, 202, { running: true, sweep: tedPendingSweepInfo() });
+      if (last && Date.now() - new Date(last.at).getTime() < 120000) return json(res, 200, { recent: true, sweep: tedPendingSweepInfo() });
+      tedPendingSweep("manual").catch(() => {});
+      return json(res, 202, { running: true, sweep: { ...tedPendingSweepInfo(), running: true } });
+    }
     if (p === "/api/revision-tracker/run" && req.method === "POST") {
       let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
       const link = require("./lib/ted/run-link").parseTedRunLink(b.link);
       if (link.error) return json(res, 422, { error: link.error });
       if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set on this server, so TED cannot be read." });
+      // Run from the queue: the request it came from (who asked, in which chat) rides on the run.
+      let from = null;
+      if (b.requestId) {
+        const r = await tedPendingStore().get(String(b.requestId)).catch(() => null);
+        if (r) from = { requestId: r.id, chatAuthor: r.chatAuthor || null, chatAt: r.chatAt || null, clientId: r.clientId || null };
+      }
       try {
-        const out = await startTedManualRun(link.taskId, link.commentId, { by: String(b.by || "").slice(0, 80) });
+        const out = await startTedManualRun(link.taskId, link.commentId, { by: String(b.by || "").slice(0, 80), from });
         return json(res, out.dedupe ? 200 : 202, out);
       } catch (e) {
         if (e && e.status === 422) return json(res, 422, { error: e.message });
@@ -35703,6 +36005,17 @@ if (require.main === module) {
   })();
 
   server.listen(PORT, () => console.log(`G99 Website Build Tool → http://localhost:${PORT}`));
+  // Pending requests from client chats (Run Automation page): the first sweep once
+  // the history database has migrated and a rolling deploy's old task has gone,
+  // then every TED_PENDING_SWEEP_MIN minutes. LOCAL_SAFE: a local run leaves TED to the server.
+  if (TED_API_TOKEN && TED_PENDING_SWEEP_MIN > 0 && process.env.LOCAL_SAFE !== "1") {
+    const sweep = () => tedPendingSweep("sweep").catch(() => {});
+    setTimeout(sweep, Number(process.env.TED_PENDING_BOOT_DELAY_MS || 120000)).unref();
+    setInterval(sweep, TED_PENDING_SWEEP_MIN * 60000).unref();
+    console.log(`pending: client chats read every ${TED_PENDING_SWEEP_MIN} min (messages since ${tedPendingSince().slice(0, 10)})`);
+  } else {
+    console.log("pending: client chats are not read here" + (!TED_API_TOKEN ? " (no TED_API_TOKEN)" : TED_PENDING_SWEEP_MIN <= 0 ? " (TED_PENDING_SWEEP_MIN=0)" : " (LOCAL_SAFE)"));
+  }
   // Always on, quiet until the container passes 40% of its memory limit: then one line a minute with
   // the top processes (lib/memory-snapshot.js). The 2026-11-05 OOM kills also happened with no ship running.
   // What this process holds and is doing, for the [memory] lines: 2026-11-06 03:39-03:44 UTC node server.js

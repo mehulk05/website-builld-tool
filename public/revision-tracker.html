@@ -112,6 +112,55 @@
   .g99panel.ask .pf { align-items: center; }
   .g99panel.ask .pf .amsg { margin-right: auto; font-size: 12.5px; color: var(--bad-ink); }
 
+  /* Pending requests */
+  .card-h [data-refresh] { margin-left: 8px; }
+
+  /* Views: the tab bar switches what the page shows; the .seg rows below filter it. */
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: -6px; }
+  .tabs button { border: 0; background: none; padding: 10px 14px; font: 600 14px var(--sans); color: var(--muted); cursor: pointer;
+    border-bottom: 2px solid transparent; margin-bottom: -1px; display: inline-flex; align-items: center; gap: 6px; }
+  .tabs button:hover { color: var(--ink); }
+  .tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+  .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
+  .tabs .n { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--line-2); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .tabs .n:empty { display: none; }
+  .tabs .n.hot { background: var(--accent-soft); color: var(--accent); }
+  .view { display: flex; flex-direction: column; gap: 20px; }
+  .view[hidden] { display: none; }
+
+  /* Overview tiles: each number opens the list behind it. */
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+  .tile { text-align: left; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); padding: 14px 16px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 4px; font: inherit; color: var(--ink); }
+  .tile:hover { border-color: var(--accent); }
+  .tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tile .k { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .tile .v { font-size: 28px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .tile .s { font-size: 12px; color: var(--muted); }
+  .tile.accent .v { color: var(--accent); }
+  .tile.good .v { color: var(--good-ink); }
+  .tile.warn .v { color: var(--warn-ink); }
+  .tile.bad .v { color: var(--bad-ink); }
+  ul.oldest { list-style: none; margin: 6px 0 0; padding: 0; }
+  ul.oldest li { display: flex; gap: 12px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--line-2); font-size: 13px; }
+  ul.oldest li:last-child { border-bottom: 0; }
+  ul.oldest .age { width: 90px; flex-shrink: 0; color: var(--warn-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  ul.oldest .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+  td.c-started .by { display: block; font-weight: 600; color: var(--ink); }
+  .ptbl td.req .who { display: block; color: var(--ink); font-weight: 600; margin-bottom: 3px; }
+  .ptbl td.req .who .tag { margin-left: 6px; font-size: 11px; font-weight: 600; color: var(--ink-3); background: var(--line-2); border-radius: 6px; padding: 1px 6px; }
+  .ptbl td.req .body { white-space: pre-line; }
+  .ptbl td.req .note { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .ptbl td.req .note.good { color: var(--good-ink); }
+  .ptbl td.c-client .sub { overflow-wrap: anywhere; }
+  .ptbl td.acts { width: 210px; }
+  #pSweep.bad { color: var(--bad-ink); }
+  .ptbl td.req .note.warn { color: var(--warn-ink); font-weight: 600; }
+  td.result details.found { margin-top: 8px; font-size: 12px; }
+  td.result details.found summary { cursor: pointer; color: var(--good-ink); font-weight: 600; }
+  td.result details.found ul { margin: 4px 0 0; padding-left: 16px; line-height: 1.4; }
+  td.result details.found .sub { overflow-wrap: anywhere; }
+
   @media (prefers-reduced-motion: reduce) { .prog i { transition: none; } }
 
   /* Phone: the form stacks, filters wrap, and each run becomes a card. */
@@ -157,6 +206,12 @@
     tr.child td.c-client { padding-left: 0; }
     form.answers textarea { font-size: 16px; }
     form.answers .btn { align-self: stretch; justify-content: center; min-height: 44px; }
+    .ptbl tr { grid-template-areas: "client started" "req req" "acts acts"; }
+    .ptbl td.acts { width: auto; }
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tabs { overflow-x: auto; }
+    .tabs button { flex-shrink: 0; }
+    ul.oldest .age { width: 70px; }
   }
 </style>
 <link rel="stylesheet" href="/dark.css?v=3">
@@ -166,46 +221,96 @@
   <div class="page-h">
     <div>
       <h1>Run Automation</h1>
-      <p>Paste a TED task or comment link. The website change runs on the client's beta site.</p>
+      <p>Beta-site changes from TED in one place: what is waiting, what ran, and how each one was done.</p>
     </div>
   </div>
 
-  <div class="card pad">
-    <div class="card-h"><h2>Run a TED task</h2></div>
-    <div class="hint">Any task works: a parent task, a sub-task, or one comment (a link with <span class="mono">comment=</span>). Nothing is posted in TED: the result and the Undo button are here.</div>
-    <form class="run-row" id="runForm">
-      <label for="link" class="vh">TED task or comment link</label>
-      <input id="link" type="text" autocomplete="off" placeholder="https://ted.growth99.com/dashboard/tasks/12345?tab=details&amp;comment=67890">
-      <button class="btn primary" id="runBtn" type="submit">Run Automation</button>
-    </form>
-    <div id="msg" hidden></div>
+  <div class="tabs" role="tablist" aria-label="Views">
+    <button role="tab" id="tab-overview" data-tab="overview" aria-controls="view-overview" aria-selected="true">Overview</button>
+    <button role="tab" id="tab-queue" data-tab="queue" aria-controls="view-queue" aria-selected="false" tabindex="-1">Queue<span class="n" id="tabQueueN"></span></button>
+    <button role="tab" id="tab-runs" data-tab="runs" aria-controls="view-runs" aria-selected="false" tabindex="-1">Runs<span class="n" id="tabRunsN"></span></button>
   </div>
+  <div id="msg" hidden></div>
 
-  <div class="card pad">
-    <div class="card-h"><h2>Runs</h2><span class="pill" id="count">0</span><span class="right hint" id="updated"></span></div>
-    <div class="filters">
-      <div class="seg" id="who" role="group" aria-label="Whose runs">
-        <button data-who="all" class="on" aria-pressed="true">All</button>
-        <button data-who="mine" aria-pressed="false">Mine</button>
-      </div>
-      <div class="seg" id="status" role="group" aria-label="Run status">
-        <button data-st="all" class="on" aria-pressed="true">All<span class="n" data-n="all"></span></button>
-        <button data-st="running" aria-pressed="false">Running<span class="n" data-n="running"></span></button>
-        <button data-st="answer" aria-pressed="false">Needs answer<span class="n" data-n="answer"></span></button>
-        <button data-st="done" aria-pressed="false">Done<span class="n" data-n="done"></span></button>
-        <button data-st="failed" aria-pressed="false">Failed<span class="n" data-n="failed"></span></button>
-      </div>
-      <label for="search" class="vh">Search runs</label>
-      <div class="search">
-        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/></svg>
-        <input id="search" type="search" placeholder="Client, task id or request…">
-      </div>
+  <!-- Overview: the numbers, each one a way into the list behind it. -->
+  <section class="view" id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
+    <div class="card pad">
+      <div class="card-h"><h2>Requests from client chats</h2><span class="right hint" id="oSweep"></span>
+        <button class="btn sm" type="button" data-refresh>Check TED now</button></div>
+      <div class="hint" id="oWindow">Beta-site changes the account team handed over in a client's TED Chat.</div>
+      <div class="tiles" id="oRequests"></div>
     </div>
-    <div class="tbl"><table>
-      <thead><tr><th>Client</th><th>Request</th><th>Status</th><th>Result</th><th>Started</th><th></th></tr></thead>
-      <tbody id="rows"><tr><td colspan="6" class="empty"><span class="spin"></span>Loading runs…</td></tr></tbody>
-    </table></div>
-  </div>
+    <div class="card pad">
+      <div class="card-h"><h2>Automation runs</h2></div>
+      <div class="tiles" id="oRuns"></div>
+    </div>
+    <div class="card pad">
+      <div class="card-h"><h2>Waiting longest</h2><button class="linkbtn right" type="button" data-go="queue:todo">Open the queue</button></div>
+      <ul class="oldest" id="oOldest"><li class="hint">Loading…</li></ul>
+    </div>
+  </section>
+
+  <!-- Queue: requests to do something about. One decision per row: run it, done by hand, or ignore. -->
+  <section class="view" id="view-queue" role="tabpanel" aria-labelledby="tab-queue" hidden>
+    <div class="card pad">
+      <div class="card-h"><h2>Queue</h2><span class="right hint" id="pSweep"></span>
+        <button class="btn sm" type="button" data-refresh>Check TED now</button></div>
+      <div class="hint">From client chats: a requester's link to a TED task or comment in a beta-site task. Check each one, then run the automation, mark it done by hand, or ignore it. Nothing is posted in TED.</div>
+      <div class="filters">
+        <div class="seg" id="pStatus" role="group" aria-label="Which requests">
+          <button data-pst="todo" class="on" aria-pressed="true">To do<span class="n" data-pn="todo"></span></button>
+          <button data-pst="manual" aria-pressed="false">Done manually<span class="n" data-pn="manual"></span></button>
+          <button data-pst="ignored" aria-pressed="false">Ignored<span class="n" data-pn="ignored"></span></button>
+        </div>
+        <label for="pSearch" class="vh">Search requests</label>
+        <div class="search"><svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/></svg><input id="pSearch" type="search" placeholder="Client, person or request…"></div>
+      </div>
+      <div class="tbl"><table class="ptbl">
+        <thead><tr><th>Client</th><th>Request</th><th>Asked</th><th></th></tr></thead>
+        <tbody id="pRows"><tr><td colspan="4" class="empty"><span class="spin"></span>Loading requests…</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <!-- Runs: everything the automation ran, from the queue or a pasted link, and who ran it. -->
+  <section class="view" id="view-runs" role="tabpanel" aria-labelledby="tab-runs" hidden>
+    <div class="card pad">
+      <div class="card-h"><h2>Run a TED link</h2></div>
+      <div class="hint">For anything not in the queue: a parent task, a sub-task, or one comment (a link with <span class="mono">comment=</span>). It is checked first and asks what it cannot find; nothing is posted in TED.</div>
+      <form class="run-row" id="runForm">
+        <label for="link" class="vh">TED task or comment link</label>
+        <input id="link" type="text" autocomplete="off" placeholder="https://ted.growth99.com/dashboard/tasks/12345?tab=details&amp;comment=67890">
+        <button class="btn primary" id="runBtn" type="submit">Run Automation</button>
+      </form>
+    </div>
+    <div class="card pad">
+      <div class="card-h"><h2>Runs</h2><span class="pill" id="count">0</span><span class="right hint" id="updated"></span></div>
+      <div class="filters">
+        <div class="seg" id="status" role="group" aria-label="Run status">
+          <button data-st="all" class="on" aria-pressed="true">All<span class="n" data-n="all"></span></button>
+          <button data-st="running" aria-pressed="false">Running<span class="n" data-n="running"></span></button>
+          <button data-st="answer" aria-pressed="false">Needs answer<span class="n" data-n="answer"></span></button>
+          <button data-st="done" aria-pressed="false">Done<span class="n" data-n="done"></span></button>
+          <button data-st="failed" aria-pressed="false">Failed<span class="n" data-n="failed"></span></button>
+        </div>
+        <div class="seg" id="from" role="group" aria-label="Where the run came from">
+          <button data-from="all" class="on" aria-pressed="true">Any source</button>
+          <button data-from="queue" aria-pressed="false">From the queue</button>
+          <button data-from="link" aria-pressed="false">Pasted link</button>
+        </div>
+        <div class="seg" id="who" role="group" aria-label="Whose runs">
+          <button data-who="all" class="on" aria-pressed="true">Everyone</button>
+          <button data-who="mine" aria-pressed="false">Mine</button>
+        </div>
+        <label for="search" class="vh">Search runs</label>
+        <div class="search"><svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/></svg><input id="search" type="search" placeholder="Client, task id, person or request…"></div>
+      </div>
+      <div class="tbl"><table>
+        <thead><tr><th>Client</th><th>Request</th><th>Status</th><th>Result</th><th>Run by</th><th></th></tr></thead>
+        <tbody id="rows"><tr><td colspan="6" class="empty"><span class="spin"></span>Loading runs…</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
 </main>
 <div class="toast" id="toast"></div>
 <script src="/nav.js?v=4"></script>
