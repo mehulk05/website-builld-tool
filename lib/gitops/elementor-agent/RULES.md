@@ -107,7 +107,11 @@ the same values the source uses. The number of titles and of child containers mu
 - Image widget: `"image": {"url": "<absolute URL from the source>", "id": ""}`.
 - CSS background images → the container's `background_background: "classic"`,
   `background_image: {"url": "...", "id": ""}`, `background_size`,
-  `background_position`. Dark overlays → `background_overlay_*`.
+  `background_position`. Any colour wash over a background photo — dark or light, e.g. a
+  `::before` with `background-color` and an `--overlay-opacity` / `opacity` on the section — →
+  `background_overlay_background: "classic"`, `background_overlay_color`, `background_overlay_opacity`
+  (`{"unit":"px","size":0.935,"sizes":[]}`), with the source's colour and strength. Never drop a wash: the photo
+  then draws at full strength behind the text and nobody can read it.
 - Never leave a relative path. Never invent an image.
 - The reference files use `"id": "media:<ref>"` image tokens because that
   site's photos were uploaded into WordPress separately. Your page's photos
