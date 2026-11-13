@@ -33,6 +33,7 @@ let LIVE_FROM_TED = false;
 let FILTER = "all";
 let QUERY = "";
 const SEL = new Set();          // ticked paths
+const OSEL = new Set();         // ticked onboarding services (slugs) — built as new pages from the answers
 const CLOSED = new Set();       // collapsed section names
 const OPEN_ALL = new Set();     // sections showing every row
 let POLL = null;
@@ -288,7 +289,11 @@ function onboardingSection() {
   const o = SCAN && SCAN.onboarding;
   if (!o || !o.total) return "";
   const left = o.services.filter((s) => s.status !== "built");
-  const rows = [...left, ...o.services.filter((s) => s.status === "built")].map((s) => `<div class="row"><span></span>
+  // A not-started service can be ticked and built like a missing live page (as a NEW page from the onboarding
+  // answers, in the service template). Magnolia, 13 Nov 2026: 2 of its 8 services had no way to be built.
+  const rows = [...left, ...o.services.filter((s) => s.status === "built")].map((s) => `<div class="row ${OSEL.has(s.slug) ? "sel" : ""}">${s.status === "built"
+      ? `<input type="checkbox" disabled title="Already on the beta site">`
+      : `<input type="checkbox" data-oslug="${esc(s.slug)}" ${OSEL.has(s.slug) ? "checked" : ""} aria-label="Build ${esc(s.name)}">`}
     <span class="t"><b>${esc(s.name)}</b>${s.betaPath ? link(SCAN.betaUrl ? new URL(SCAN.betaUrl).origin : "", s.betaPath) : `<span class="to">/${esc(s.slug)}/ — not on the beta site yet</span>`}</span>
     <span class="to">onboarding form</span>${stBadge(s.status === "built" ? "Built" : "Not started", s.status === "built" ? "built" : "missing")}</div>`).join("");
   return `<h3 class="src-h">From the onboarding form <span>services named in the answers (typed or pre-filled)</span></h3>
@@ -559,12 +564,13 @@ function redrawSections() {
 
 function selbar() {
   const bar = $("selbar");
-  if (!SEL.size || !isDone()) { bar.hidden = true; return; }
-  const over = SEL.size > MAX_BUILD;
+  const n = SEL.size + OSEL.size;
+  if (!n || !isDone()) { bar.hidden = true; return; }
+  const over = n > MAX_BUILD;
   bar.hidden = false;
-  bar.innerHTML = `<span><b class="num">${SEL.size}</b> page${SEL.size === 1 ? "" : "s"} selected${over ? ` · max ${MAX_BUILD} per run` : ""}</span>
+  bar.innerHTML = `<span><b class="num">${n}</b> page${n === 1 ? "" : "s"} selected${OSEL.size ? ` <span class="sub2">· ${OSEL.size} from the onboarding form</span>` : ""}${over ? ` · max ${MAX_BUILD} per run` : ""}</span>
     <button class="lnk" data-act="clear">Clear</button>
-    <button class="btn2 sm" data-act="buildsel" ${over || BUILDS.length ? "disabled" : ""}>${I.build}Build ${SEL.size} page${SEL.size === 1 ? "" : "s"}</button>`;
+    <button class="btn2 sm" data-act="buildsel" ${over || BUILDS.length ? "disabled" : ""}>${I.build}Build ${n} page${n === 1 ? "" : "s"}</button>`;
 }
 
 // ---------- dialogs ----------
@@ -587,21 +593,34 @@ function scanDialog() {
       <button type="button" class="btn2" data-act="close">Cancel</button><button class="btn2 dark">${I.play}Start scan</button></footer></form>`);
 }
 
-function buildDialog(paths) {
+// The client's service template: the base page its last migration followed (e.g. Magnolia's /services/), else none.
+function serviceTemplateGuess() {
+  const ref = THEME && THEME.migration && THEME.migration.reference;
+  const u = ref && Array.isArray(ref.urls) && ref.urls[0] && (typeof ref.urls[0] === "string" ? ref.urls[0] : ref.urls[0].url);
+  return u ? String(u).replace(/^https?:\/\/[^/]+/i, "") || "/" : "";
+}
+
+function buildDialog(paths, oslugs = []) {
   const res = SCAN.result;
   const rows = buildableRows().filter((r) => paths.includes(r.path));
-  const mins = Math.max(3, Math.round(rows.length * 2.5));
-  openDlg(`<header><span class="tile t-indigo">${I.build}</span><div><h3>Build ${rows.length} page${rows.length === 1 ? "" : "s"}?</h3><p>On ${esc(host(betaOf()))}</p></div></header>
+  const svc = ((SCAN.onboarding && SCAN.onboarding.services) || []).filter((s) => oslugs.includes(s.slug) && s.status !== "built");
+  const n = rows.length + svc.length;
+  const mins = Math.max(3, Math.round(n * 2.5));
+  const tpl = serviceTemplateGuess();
+  openDlg(`<header><span class="tile t-indigo">${I.build}</span><div><h3>Build ${n} page${n === 1 ? "" : "s"}?</h3><p>On ${esc(host(betaOf()))}</p></div></header>
     <div class="in">
-      <div class="box plist"><h4>Pages</h4><ol>${rows.map((r) => `<li>${esc(r.title || r.path)} <span style="color:#a1a1aa;font-family:var(--mono);font-size:12px">${esc(r.path)}</span></li>`).join("")}</ol></div>
+      <div class="box plist"><h4>Pages</h4><ol>${rows.map((r) => `<li>${esc(r.title || r.path)} <span style="color:#a1a1aa;font-family:var(--mono);font-size:12px">${esc(r.path)}</span></li>`).join("")}${svc.map((s) => `<li>${esc(s.name)} <span style="color:#a1a1aa;font-family:var(--mono);font-size:12px">/${esc(s.slug)}/ · from the onboarding form</span></li>`).join("")}</ol></div>
+      <label>Service template <small>The base page every service page copies its design from (all its sections, banner photo, motion). Empty = the beta site's general design.</small>
+        <input class="field" id="dlgtpl" type="text" placeholder="/services/" value="${esc(tpl)}"></label>
       <div class="box"><h4>What will run</h4><ul>
-        <li>Claude reads each live page's content from ${esc(host(res.liveOrigin))}</li>
-        <li>Writes the page in the beta site's current design</li>
+        ${rows.length ? `<li>Claude reads each live page's content from ${esc(host(res.liveOrigin))}</li>` : ""}
+        ${svc.length ? `<li>A page for each onboarding service, written from the onboarding answers (no invented facts)</li>` : ""}
+        <li>Written in the service template's design when one is set, else the beta site's current design; checked against the template</li>
         <li>You get a preview first; nothing is pushed without approval</li></ul></div>
     </div>
     <footer><span class="note">About ${mins} min · limit ${MAX_BUILD} pages per run</span>
       <button type="button" class="btn2" data-act="close">Cancel</button>
-      <button type="button" class="btn2 dark" data-act="confirmbuild" data-paths="${esc(JSON.stringify(rows.map((r) => r.path)))}">${I.build}Start build</button></footer>`);
+      <button type="button" class="btn2 dark" data-act="confirmbuild" data-paths="${esc(JSON.stringify(rows.map((r) => r.path)))}" data-oslugs="${esc(JSON.stringify(svc.map((s) => s.slug)))}">${I.build}Start build</button></footer>`);
 }
 
 // ---------- actions ----------
@@ -619,11 +638,13 @@ async function startScan(live) {
   await load();
 }
 
-async function startBuild(paths, btn) {
+async function startBuild(paths, btn, oslugs = [], template = "") {
   if (btn) { btn.disabled = true; btn.textContent = "Starting…"; }
   try {
     const body = { client: betaOf(), business: CLIENT.name };
-    if (paths) { body.paths = paths; body.count = paths.length; }
+    if (paths && paths.length) { body.paths = paths; body.count = paths.length; }
+    if (oslugs.length) body.onboarding = oslugs;
+    if (template) body.template = { url: template };
     const r = await postJSON("/api/build-pages/next", body);
     location.href = r.jobUrl;
   } catch (e) {
@@ -654,8 +675,8 @@ document.addEventListener("click", async (e) => {
   if (act === "close") return closeDlg();
   if (act === "rescan" || act === "change") return scanDialog();
   if (act === "retry") return startScan(liveOf());
-  if (act === "clear") { SEL.clear(); return redrawSections(); }
-  if (act === "buildsel") return buildDialog([...SEL]);
+  if (act === "clear") { SEL.clear(); OSEL.clear(); return render(); }
+  if (act === "buildsel") return buildDialog([...SEL], [...OSEL]);
   if (act === "buildnext") {
     // The server's own pick: the next missing pages in build order.
     const ORDER = ["Treatments", "Offers & memberships", "Proof & trust", "Locations", "Service hubs", "Forms & booking", "Pre / post care", "Core", "Legal", "Other", "Blog"];
@@ -663,7 +684,10 @@ document.addEventListener("click", async (e) => {
     const next = buildableRows().slice().sort((x, y) => rank(x) - rank(y)).slice(0, 6).map((r) => r.path);
     return buildDialog(next);
   }
-  if (act === "confirmbuild") return startBuild(JSON.parse(a.dataset.paths || "[]"), a);
+  if (act === "confirmbuild") {
+    const tplField = $("dlgtpl");
+    return startBuild(JSON.parse(a.dataset.paths || "[]"), a, JSON.parse(a.dataset.oslugs || "[]"), tplField ? tplField.value.trim() : "");
+  }
   if (act === "migrate") {
     a.disabled = true; a.textContent = "Starting dry run…";
     try {
@@ -678,6 +702,13 @@ document.addEventListener("change", (e) => {
   if (rb) {
     if (rb.checked) RSEL.add(rb.dataset.rslug); else RSEL.delete(rb.dataset.rslug);
     render();
+    return;
+  }
+  const ob = e.target.closest("input[type=checkbox][data-oslug]");
+  if (ob) {
+    if (ob.checked) OSEL.add(ob.dataset.oslug); else OSEL.delete(ob.dataset.oslug);
+    ob.closest(".row").classList.toggle("sel", ob.checked);
+    selbar();
     return;
   }
   const cb = e.target.closest("input[type=checkbox][data-path]");
