@@ -17939,6 +17939,19 @@ function cleanServiceList(raw) {
 // opts.has(slug) -> true skips a service the site already has, so a second run builds the NEXT ones
 // instead of the same first few again; opts.only = [slugs] builds exactly those. Slugs are worked out
 // over the whole list first, so a service keeps the same slug whichever run builds it.
+/**
+ * The brief for a service page built from the onboarding answers alone (no live page): the service's name and what
+ * the client told us about the practice. The page writer may use only this (BUILD.md: no invented facts).
+ */
+function onboardingServiceBrief(name, A) {
+  A = A || {};
+  const line = (label, v) => { const t = Array.isArray(v) ? v.join(", ") : String(v || "").trim(); return t ? `- ${label}: ${t}` : ""; };
+  return [`A service page for "${name}", one of the services the client listed in onboarding.`,
+    "Write it from the facts below only: what the service is in general terms and how this practice approaches care. No prices, statistics, reviews or claims that are not here.",
+    line("Business", A.business_name), line("Location", A.location), line("About the practice", A.business_description),
+    line("Why patients choose them", A.why_patients_choose), line("Ideal patient", A.ideal_patient), line("Main call to action", A.primary_cta),
+    line("Phone", A.phone_for_website), line("All services", A.services_offered)].filter(Boolean).join("\n");
+}
 function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
   A = A || {};
   const norm = (s) => String(s).replace(/\s+/g, " ").trim();
@@ -32307,15 +32320,38 @@ const server = http.createServer(async (req, res) => {
         .replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "page";
       // Pages only: a blog post is copied as a post by "Migrate blog" (/api/blog-migrate), not rebuilt as a page.
       // paths: the pages someone ticked on the scan screen; without it, the next missing ones in build order.
+      // Onboarding services (the scan's "From the onboarding form" rows): services the client listed with no page
+      // yet. Built as NEW pages from the onboarding answers (no live page). Magnolia, 13 Nov 2026: 2 of 8 were never
+      // built (one services batch of 6, 27 Sep) and nothing on the scan could build them.
+      const onboarding = Array.isArray(body.onboarding) ? [...new Set(body.onboarding.map(String))].filter((sl) => SAFE_SLUG.test(sl)) : [];
+      // The base service template (BUILD.md "Template"): a beta path or a page of the beta site.
+      const template = body.template && typeof body.template.url === "string" && body.template.url.trim() ? { url: body.template.url.trim() } : null;
+      if (template) { try { require("./lib/theme-migration/references").normalizeReference({ urls: [template.url] }); } catch (e) { return json(res, 400, { error: e.message }); } }
       const picked = Array.isArray(body.paths) && body.paths.length ? new Set(body.paths.map(String)) : null;
       const want = (res0.rows || []).filter((r) => r.kind === "page" && r.status === "missing" && r.path !== "/" && (!picked || picked.has(r.path)))
         .sort((a, b) => rank(a) - rank(b))
         .slice(0, Math.max(1, Math.min(12, Number(body.count) || 6)))
         .map((r) => ({ slug: (body.slugAs && SAFE_SLUG.test(String(body.slugAs[r.path] || "")) && String(body.slugAs[r.path])) || slugOf(r.path), title: r.title, category: r.category, liveUrl: res0.liveOrigin + r.path,
           ...(body.notes ? { notes: String(body.notes).slice(0, 12000) } : {}) }));
+      if (onboarding.length) {
+        const builds = (await HISTORY_DB.listJobRuns({ clientKey: key, limit: 200 }).catch(() => []))
+          .filter((j) => j.type === "build" && j.status === "done" && j.payload && j.payload.answers)
+          .sort((a, b) => String(b.finishedAt || b.createdAt || "").localeCompare(String(a.finishedAt || a.createdAt || "")));
+        const A = builds[0] && builds[0].payload.answers;
+        if (!A) return json(res, 409, { error: "no build with onboarding answers for this site" });
+        const all = selectServices(A, Infinity).all;
+        const unknown = onboarding.filter((sl) => !all.some((x) => x.slug === sl));
+        if (unknown.length) return json(res, 400, { error: `not services in the onboarding answers: ${unknown.join(", ")}` });
+        for (const sl of onboarding) {
+          const svc = all.find((x) => x.slug === sl);
+          if (want.some((w) => w.slug === sl)) continue;
+          want.push({ slug: sl, title: svc.name, category: "Onboarding services", isNew: true, section: "services",
+            brief: onboardingServiceBrief(svc.name, A), ...(body.notes ? { notes: String(body.notes).slice(0, 12000) } : {}) });
+        }
+      }
       if (!want.length) return json(res, 409, { error: "nothing is missing — every page is on the beta site" });
       const job = designAgent().newBuildJob({ clientKey: key, betaUrl: scan.beta_url, repo: scan.repo || "",
-        businessName: body.business || key, pages: want, requestedBy: req.headers["x-user-email"] || "" });
+        businessName: body.business || key, pages: want, requestedBy: req.headers["x-user-email"] || "", ...(template ? { template } : {}) });
       if (body.forTed === true) await prepareForShip(job, body.tedClientId);
       JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), pages: want });

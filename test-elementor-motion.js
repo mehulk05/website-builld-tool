@@ -18,6 +18,11 @@ const SRC = `<html><head><style>@keyframes mfm-settle{from{transform:scale(1.07)
 t("the source's animated elements are counted (header and footer left out), with keyframes and the reveal script", () => {
   assert.deepStrictEqual(M.motionInSource(SRC), { elements: 4, keyframes: 1, revealScript: true });
 });
+t("elements a reveal script marks at runtime from its selector list are counted (once each)", () => {
+  const page = `<body><section><h1 class="mfm-banner-title">T</h1><div class="mfm-card">A</div><div class="mfm-card mfm-reveal">B</div><p class="other">x</p></section>
+    <script>(function(){var sel=[".mfm-banner-title",".mfm-card",".does-not-exist"];var io=new IntersectionObserver(function(es){es.forEach(function(e){e.target.classList.add("is-visible")})});})();</script></body>`;
+  assert.strictEqual(M.motionInSource(page).elements, 3);
+});
 t("a page without motion counts nothing", () => {
   assert.deepStrictEqual(M.motionInSource("<html><body><section><h1 class='title'>x</h1></section></body></html>"), { elements: 0, keyframes: 0, revealScript: false });
 });

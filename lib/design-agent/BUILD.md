@@ -21,7 +21,8 @@ the content of the matching page on the client's live site.
   tidy them into good sections, but do not invent facts, prices, reviews, statistics,
   people or claims that are not in it. If the live page is thin, the new page is short.
 - **Design comes from `DESIGN.md` and the home page**: same header, footer, colours, fonts,
-  buttons and section patterns. Pick the patterns that suit this page's content.
+  buttons and section patterns. Pick the patterns that suit this page's content. (A page whose
+  `BATCH.md` line says "TEMPLATE: template.html" follows the template instead — see "Template".)
 - Photos: use the live page's images listed in `live/<slug>.md` (absolute URLs), or the
   photos already used on the beta pages. Never a stock or made-up image URL.
 - The page's main call to action books a consultation, like the home page's.
@@ -60,6 +61,28 @@ Some pages are not on the live site at all: the content team asked for them. For
   consultation"). This overrides the mockup's own text.
 - **"no mockup"**: design from `DESIGN.md` and the beta pages, like any other page; pick the
   section patterns that suit the brief.
+
+## Template (a `BATCH.md` line that says "TEMPLATE: template.html")
+
+The team chose a base page for every page of its kind (all service pages share one design; only the words and
+the page's own photos change — like ruma.com's service pages). `template.html` is that base page as the live site
+renders it, with its stylesheets inline. For such a page the template decides the design, not `DESIGN.md`, the
+home page or a mockup; the home page gives only the header and footer.
+
+- **The template's sections, one for one, in its order.** Copy each section's markup structure and class names
+  (keep them, e.g. `mfm-banner`, `mfm-story`), its layout, backgrounds, overlays, dividers, icons, and the CSS
+  those classes need (into the page's own `<style>`), and its motion (`@keyframes`, reveal classes) as CSS.
+- **Banner:** the template's banner exactly — its height, its own background photo (not another photo), overlay,
+  layout and type. Only the words change: this page's title, and the breadcrumb ending in this page's name. No
+  button or line the template's banner does not have.
+- **Content** still comes only from `live/<slug>.md` (the live page, or for a NEW page its brief and what the
+  client told us). Put each part into the template section with the same job (intro, cards, steps, questions,
+  call to action). A part with no section of the same job goes into the closest section, never into a section of
+  its own. A template section this page has nothing of its own for: copy it from the template when it is shared
+  across the practice (meet the providers, a patient review, why patients choose the practice, the closing call
+  to action); otherwise fill it from this page's content, never with invented facts.
+- A program compares the sections with the template's, one for one, and checks the banner photo; what does not
+  match comes back to you to fix.
 
 ## The menu (only when `MENU.md` exists)
 
