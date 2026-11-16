@@ -1,0 +1,40 @@
+# G99 read-only abilities for Novamira
+
+`g99-read-abilities.php` adds seven read-only WordPress Abilities to a client site
+that has Novamira. Novamira's MCP server lists them, so the build tool (or a
+person) can read what WordPress really holds after an edit instead of guessing
+from the rendered page.
+
+| Ability | Answers |
+|---|---|
+| `g99-read/deploy-status` | Which commit the g99 plugin last deployed, the latest deploy's state, repo and branch |
+| `g99-read/menus` | Every menu (or one) as a tree: title, URL, order, children |
+| `g99-read/post` | One post/page/portfolio item/template by `id`, `path` or `slug`: status, template, featured image, Elementor info |
+| `g99-read/posts` | Posts of a type with status and slug, newest first |
+| `g99-read/elementor-elements` | Elements of a document by `ids`, by `text` they show, or by `widget_type`; their words, settings, ancestors, embedded templates |
+| `g99-read/media` | Media files by file name or title |
+| `g99-read/render-check` | For up to 10 texts: in the saved data? in Elementor's render? on the live page? past the cache? plus a plain reading |
+
+Nothing here writes, takes code or file paths from the caller, or returns a
+credential. Callbacks are named functions and are offered to Novamira's read
+mode (`novamira_read_mode_abilities`, optional), so they keep working on a
+connection an administrator has put in read mode.
+
+## Install on a site
+
+The file lives in Novamira's sandbox, which loads every `*.php` there on each
+request. A fatal error in any sandbox file puts all of them in safe mode, so
+check the syntax before the file gets a `.php` name:
+
+1. `novamira/create-upload-link` with path
+   `wp-content/novamira-sandbox/tmp/g99-read-abilities.php.txt`, then
+   `curl -X PUT -H "X-Novamira-Upload-Token: …" --data-binary @lib/novamira/g99-read-abilities.php <upload_url>`.
+2. `novamira/execute-php`: `token_get_all(file_get_contents($tmp), TOKEN_PARSE)`;
+   on success `copy()` it to `wp-content/novamira-sandbox/g99-read-abilities.php`
+   and delete the `.txt`.
+3. Check: `g99-read/deploy-status` answers through `execute-ability`, and
+   `wp-content/novamira-sandbox/.crashed` does not exist.
+
+Update the same way; bump `G99_READ_ABILITIES_VERSION` when the file changes.
+
+Installed: Gentle Giant Care (16 Nov 2026, 1.0.0).
