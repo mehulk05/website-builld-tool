@@ -64,6 +64,33 @@ t("a move still uses the order check", () => {
   assert.strictEqual(V.verifyItem(item, menu(BEFORE), menu(AFTER)).status, "done");
 });
 
+// The client's sentence is never a menu label (Beauty Co footer, 14 Oct; swaps, 13 Oct).
+t("no label recorded: the client's short sentence is not looked for", () => {
+  const item = { kind: "menu", quote: "arrange the menu order the same as the header", literal: "", pages: ["header"] };
+  const r = V.verifyItem(item, menu(BEFORE), menu(AFTER));
+  assert.notStrictEqual(r.status, "not_done", r.note);
+});
+const move = (label, under) => ({ kind: "menu", quote: "Move HRT as the 1st on the list", literal: "", pages: ["header"], menu: { op: "move", label, under } });
+t("dropdown move with no recorded order: new place is done", () => {
+  const r = V.verifyItem(move("Hormone Replacement Therapy", "Wellness"), menu(BEFORE), menu(AFTER));
+  assert.strictEqual(r.status, "done", r.note);
+});
+t("dropdown move with no recorded order: same place is not done", () => {
+  const r = V.verifyItem(move("Hormone Replacement Therapy", "Wellness"), menu(BEFORE), menu(BEFORE));
+  assert.strictEqual(r.status, "not_done", r.note);
+});
+t("dropdown move with only top-level orders recorded still reads the dropdown", () => {
+  const item = { ...move("Hormone Replacement Therapy", "Wellness"), menuOrder: { m: ["Wellness", "Regenerative Medicine", "Sexual Health"] }, moved: ["Hormone Replacement Therapy"] };
+  assert.strictEqual(V.verifyItem(item, menu(BEFORE), menu(BEFORE)).status, "not_done");
+  assert.strictEqual(V.verifyItem(item, menu(BEFORE), menu(AFTER)).status, "done");
+});
+t("add: the recorded label must show", () => {
+  const item = { kind: "menu", quote: "add stem cell IV", literal: "", pages: ["header"], menu: { op: "add", label: "Stem Cell IV", under: "Regenerative Medicine" } };
+  assert.strictEqual(V.verifyItem(item, menu(BEFORE), menu(AFTER)).status, "done");
+  const gone = [BEFORE[0], ["Regenerative Medicine", ["Exosome Nebulizer & IV"]], BEFORE[2]];
+  assert.strictEqual(V.verifyItem(item, menu(BEFORE), menu(gone)).status, "not_done");
+});
+
 // Service cards: the edited list widget keeps its place, its words change.
 const card = (items) => ({ views: { desktop: { elements: [
   { i: 0, tag: "div", id: "1c71584", ids: ["1c71584", "sec"], kind: "widget", widget: "text-editor", visible: true, doc: PAGE, fold: "", box: { x: 100, y: 900, w: 300, h: 200 }, style: {} },
