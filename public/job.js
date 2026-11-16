@@ -836,6 +836,30 @@ function blogCard(j) {
   </section>`;
 }
 
+// Build blog page: what was built (or why nothing was), and after a dry run the button that pushes it.
+function blogPageCard(j) {
+  const b = j.blogPage, base = String(j.liveUrl || "").replace(/\/+$/, "");
+  const push = b.dryRun && j.status === "done" && (b.changed || []).length
+    ? `<button type="button" class="btn primary" id="blogpagepush">Push the blog page</button>` : "";
+  const line = (k, v) => `<div class="brow"><span></span><div class="bmain"><span class="bt">${esc(k)}</span><span class="bp">${v}</span></div><span></span></div>`;
+  return `<section class="card blogcard">
+    <div class="bc-head">
+      <div class="card-h"><h2>Blog page</h2><span class="card-sub">${b.skipped ? "nothing built" : esc(b.path) + (b.created ? " · new page" : "")}</span>${push ? `<span class="right">${push}</span>` : ""}</div>
+      ${b.dryRun && !b.skipped ? `<p class="blog-hint">Built in a copy of the site's repository; nothing is on the beta site yet.</p>` : ""}
+    </div>
+    <div class="blogrows">
+      ${b.skipped ? line("Not built", esc(b.skipped)) : [
+        line("Posts", b.pro ? `Elementor Pro Posts widget — the latest posts, 12 a page, 3/2/1 columns, paginated (${b.posts} on the beta now)` : `${b.posts} static card${b.posts === 1 ? "" : "s"}, newest first, 3/2/1 columns — re-run after adding posts`),
+        line("Header and footer", b.frame === "theme-builder" ? "the site's Elementor Theme Builder header/footer (default page template)" : "copied from the front page (canvas page)"),
+        line("Heading", esc(b.heading) + (b.headingFrom === "fallback" ? " · the live blog page could not be read" : " · copied from the live blog page")),
+        line("Files", (b.changed || []).length ? b.changed.map(esc).join("<br>") : "already up to date"),
+        ...((b.navMissing || []).length ? [line("Header link", `no link to ${esc(b.path)} in the header of ${b.navMissing.length} page(s)`)] : []),
+        ...(!b.dryRun && base ? [line("On the beta", `<a href="${esc(base + b.path)}" target="_blank" rel="noopener">${esc(base + b.path)}</a>`)] : []),
+      ].join("")}
+    </div>
+  </section>`;
+}
+
 // Product migration: the counts, every product held back with its reason, and the first products as they
 // will be sent (name, price, images). Converted by code, so there is no word check to show.
 function productCard(j) {
@@ -1172,7 +1196,7 @@ function render() {
         <span class="ava lg" style="width:44px;height:44px;border-radius:50%;font-size:15px;font-weight:600;background:${pastelOf(j.businessName)[0]};color:${pastelOf(j.businessName)[1]}">${esc(initials(j.businessName))}</span>
         <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : j.type === "blog-migrate" ? (j.blog && j.blog.dryRun ? "Blog dry run — " : "Blog migration — ") + j.businessName : j.type === "product-migrate" ? (j.products && j.products.dryRun ? "Products dry run — " : "Product migration — ") + j.businessName : "Build " + j.businessName))}</h1>
+            <h1>${esc(isAgentJob(j) ? agentTitle(j) : j.editSummary || (isEdit ? "Website edit" : isEnrich ? "Service pages + brand guide" : j.type === "services" ? "Service pages — " + j.businessName : j.type === "seo" ? "SEO — " + j.businessName : j.type === "pre-release" ? "Pre-release — " + j.businessName : j.type === "blog-migrate" ? (j.blog && j.blog.dryRun ? "Blog dry run — " : "Blog migration — ") + j.businessName : j.type === "blog-page" ? ((j.payload || {}).dryRun ? "Blog page dry run — " : "Blog page — ") + j.businessName : j.type === "product-migrate" ? (j.products && j.products.dryRun ? "Products dry run — " : "Product migration — ") + j.businessName : "Build " + j.businessName))}</h1>
             <span class="pill ${st.cls}">${esc(st.label)}</span>
           </div>
           <div class="meta">${isAgentJob(j) ? "Content Agent" : TYPE_LABEL[j.type] || "Build"} · ${esc(j.businessName)} · ${esc(window.JobTimes ? JobTimes.headerTime(j, relTime) : "started " + relTime(j.startedAt || j.createdAt))}${j.aiServedBy ? ` · AI: <b title="${esc(j.aiFallback || "")}">${esc(j.aiServedBy === "claude" ? "Claude" : j.aiServedBy === "gemini" ? "Gemini" : j.aiServedBy)}</b>${j.aiFallback ? " (fallback)" : ""}` : ""} · ${c.gemini || 0} AI planning · ${c.stitch || 0} generation calls · ${esc(jobCost(j))} est.</div>
@@ -1185,17 +1209,17 @@ function render() {
     ${j.status === "paused" ? pausedBanner(j) : ""}
     ${j.status === "queued" && j.waitReason ? `<div class="banner">${svg("refresh", 18)}<div style="flex:1"><div class="bt">Queued</div><div class="bd">${esc(j.waitReason[0].toUpperCase() + j.waitReason.slice(1))}</div></div></div>` : ""}
     ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div><div class="bd brieftext">${esc(j.error || "")}</div></div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
-    ${j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.type === "product-migrate" ? (j.status === "done" && j.products ? productBanner(j) : "") : j.type === "restyle" ? (j.status === "done" ? restyleShipBanner(j) : "") : j.type === "build-pages" ? (j.status === "error" ? "" : j.status === "done" || j.ship ? restyleShipBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
+    ${j.type === "blog-page" ? "" : j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.type === "product-migrate" ? (j.status === "done" && j.products ? productBanner(j) : "") : j.type === "restyle" ? (j.status === "done" ? restyleShipBanner(j) : "") : j.type === "build-pages" ? (j.status === "error" ? "" : j.status === "done" || j.ship ? restyleShipBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
 
-    ${j.type === "blog-migrate" && j.blog ? blogKpis(j) : j.type === "product-migrate" ? (j.products ? productKpis(j) : "") : kpiStrip(j)}
+    ${j.type === "blog-page" ? "" : j.type === "blog-migrate" && j.blog ? blogKpis(j) : j.type === "product-migrate" ? (j.products ? productKpis(j) : "") : kpiStrip(j)}
 
     <div class="jd-grid">
     <div class="jd-main">
 
-    ${j.type === "blog-migrate" && j.blog ? blogCard(j) : ""}
+    ${j.type === "blog-migrate" && j.blog ? blogCard(j) : ""}${j.type === "blog-page" && j.blogPage ? blogPageCard(j) : ""}
     ${j.type === "product-migrate" && j.products ? productCard(j) : ""}
 
-    ${(j.type === "blog-migrate" && (!j.blog || j.blog.dryRun)) || (j.type === "product-migrate" && (!j.products || j.products.dryRun)) ? "" : outputsCard(j)}
+    ${j.type === "blog-page" || (j.type === "blog-migrate" && (!j.blog || j.blog.dryRun)) || (j.type === "product-migrate" && (!j.products || j.products.dryRun)) ? "" : outputsCard(j)}
 
     ${j.type === "services" && j.status === "done" ? sitePreviewCard(j) : ""}
 
@@ -1891,6 +1915,17 @@ document.addEventListener("click", async (e) => {
     const r = await postJSON("/api/blog-migrate/push", { jobId: ID });
     location.href = r.jobUrl;
   } catch (err) { b.disabled = false; b.textContent = "Push to the beta site"; toast(err.message || "could not start the push", true); }
+});
+
+// Blog page dry run → Push: sends exactly the files the dry run wrote.
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("#blogpagepush");
+  if (!b || b.disabled) return;
+  b.disabled = true; b.textContent = "Starting the push…";
+  try {
+    const r = await postJSON("/api/blog-page/push", { jobId: ID });
+    location.href = r.jobUrl;
+  } catch (err) { b.disabled = false; b.textContent = "Push the blog page"; toast(err.message || "could not start the push", true); }
 });
 
 // Restyle preview → Ship: the same as TED's Approve, from this page (/api/restyle/ship).

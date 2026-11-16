@@ -10864,7 +10864,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "blog-page": runBlogPageJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
   try {
     await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job));
     if (job && job.status === "done" && PRESENCE_AFTER.has(job.type)) schedulePresenceCheck(job);
@@ -11245,7 +11245,7 @@ async function afterJobReminders(job) {
 function categoryLabel(type) {
   return ({ build: "Beta site build", services: "Service pages", restyle: "Restyle from mockup",
     enhancement: "Designer upload", edit: "Website edit", "perform-pr": "TED change request", restore: "Undo a change",
-    "content-plan": "Content plan", "blog-migrate": "Blog migration", "product-migrate": "Product migration", "build-pages": "Build pages" })[type] || ("Run · " + type);
+    "content-plan": "Content plan", "blog-migrate": "Blog migration", "blog-page": "Blog page", "product-migrate": "Product migration", "build-pages": "Build pages" })[type] || ("Run · " + type);
 }
 
 // ---- The Design Agent (lib/design-agent) --------------------------------------
@@ -12607,6 +12607,133 @@ async function betaHasElementorPro(betaUrl) {
     if (!r.ok) { try { await r.body?.cancel(); } catch (_) { /* drained */ } return null; }
     return ((await r.json()).namespaces || []).some((n) => /^elementor-pro\//.test(n));
   } catch (e) { return null; }
+}
+
+// ---- Build blog page (lib/blog/page.js) ------------------------------------------------------
+// Only the blog listing page, for a beta whose posts are already there (Migrate blog, or added by other means).
+// The site's own header/footer, the live blog page's heading and intro (else "Blog"), and the posts: Pro's Posts
+// widget (a live query) or, without Pro, a static card per beta post. A dry run builds it in a clone and stops;
+// "Push" (/api/blog-page/push) sends exactly what the dry run wrote.
+const BLOG_PAGE = require("./lib/blog/page");
+const BLOG_PAGE_STEPS = ["Read the beta site", "Build the blog page", "Push, merge, deploy"];
+
+function newBlogPageJob(p) {
+  return { type: "blog-page", draftId: `blogpage-${uniqueStamp()}`, businessName: p.businessName || "Client",
+    status: "queued", currentStep: 0, steps: BLOG_PAGE_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
+    repo: p.repo, liveUrl: p.betaUrl, payload: p, error: null, cost: { claude: 0 }, cancelRequested: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
+}
+
+// The beta's published posts over its public REST (up to 500). [] when the site does not answer.
+async function betaRestPosts(betaUrl) {
+  const base = String(betaUrl || "").replace(/\/+$/, "");
+  const out = [];
+  for (let page = 1; page <= 5; page++) {
+    try {
+      const r = await fetch(`${base}/wp-json/wp/v2/posts?per_page=100&page=${page}&_embed=1`, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0 G99BlogPage/1.0" } });
+      if (!r.ok) { try { await r.body?.cancel(); } catch (_) { /* drained */ } break; }
+      const raw = await r.text();
+      // Some plugins print markup before the JSON (see BLOG.readPosts).
+      const at = raw.indexOf("[");
+      const list = at >= 0 ? JSON.parse(raw.slice(at)) : [];
+      out.push(...list);
+      if (list.length < 100) break;
+    } catch (e) { break; }
+  }
+  return out;
+}
+
+async function runBlogPageJob(job) {
+  const P = job.payload;
+  job.status = "running"; job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
+  const work = path.join(GEN, "exports", job.draftId);
+  const repoDir = path.join(work, "repo");
+  try {
+    await refuseTeamRepo(job, P.repo);
+    const base = await resolveDeployBranch(P.repo);
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.mkdirSync(work, { recursive: true });
+    await cloneDeployBranch(P.repo, repoDir, base);
+    const prev = P.fromJobId ? (JOBS.get(P.fromJobId) || await HISTORY_DB.readJobRun(P.fromJobId)) : null;
+    let out;
+    if (prev) {
+      // "Push" after a dry run: the files that dry run wrote, as they were.
+      const prevRepo = path.join(GEN, "exports", prev.draftId, "repo");
+      const files = (prev.blogPage && prev.blogPage.changed) || [];
+      if (!files.length || !files.every((f) => fs.existsSync(path.join(prevRepo, f)))) throw new Error(`dry run ${prev.draftId}'s files are gone — run the dry run again`);
+      for (const f of files) { fs.mkdirSync(path.dirname(path.join(repoDir, f)), { recursive: true }); fs.copyFileSync(path.join(prevRepo, f), path.join(repoDir, f)); }
+      out = { ...prev.blogPage, dryRun: false };
+      jobStep(job, 0, "done", `From dry run ${prev.draftId}`);
+      jobStep(job, 1, "done", `${out.path} — ${files.length} file(s) from the dry run`);
+    } else {
+      jobStep(job, 0, "running", "Posts, Elementor Pro and the live blog page…");
+      const [rest, pro] = await Promise.all([betaRestPosts(P.betaUrl), betaHasElementorPro(P.betaUrl)]);
+      const slug = P.slug || (P.liveOrigin ? await liveBlogSlug(P.liveOrigin) : "blog");
+      // The live blog page, read as the design agent reads pages; a Cloudflare-protected site gives nothing back.
+      const live = P.liveOrigin ? BLOG_PAGE.liveHeading(await designAgentFetchText(String(P.liveOrigin).replace(/\/+$/, "") + "/" + slug + "/")) : null;
+      jobStep(job, 0, "done", `${rest.length} published post(s) on the beta (WordPress REST) · Elementor Pro ${pro ? "on" : pro === null ? "unknown (treated as off)" : "off"}`
+        + ` · live blog page ${live ? `"${live.heading}"` : "not readable"}`);
+      jobStep(job, 1, "running", "Building…");
+      out = BLOG_PAGE.buildBlogPage({ repoDir, slug, restPosts: rest, live, pro: pro === true });
+      out.dryRun = !!P.dryRun;
+      job.blogPage = out;
+      if (out.notes.length) job.agentWarnings = [...(job.agentWarnings || []), ...out.notes];
+      if (out.skipped) {
+        jobStep(job, 1, "skipped", out.skipped);
+        jobStep(job, 2, "skipped", "Nothing built — nothing to push.");
+        job.status = "done";
+        job.finishedAt = new Date().toISOString(); COST_SINK = null; saveJobs();
+        return;
+      }
+      if (!out.ok) throw new Error("the built page fails its check: " + out.problems.join("; "));
+      // Not added to the header here (Migrate blog's agent does that); the job says which pages have no link yet.
+      // A Theme Builder header shows a WordPress menu (resources/menus.json); a copied header carries its own links.
+      out.navMissing = out.frame === "theme-builder" ? (BLOG_PAGE.inMenu(repoDir, out.dir, out.path) ? [] : ["the site menu"])
+        : BLOG.pagesWithoutLink(repoDir, out.path).filter((d) => d !== out.dir);
+      jobStep(job, 1, "done", `${out.path}${out.created ? " (new page)" : ""} · ${out.pro ? "Elementor Pro Posts widget (latest posts, paginated)" : `${out.posts} static card(s)`}`
+        + ` · ${out.frame === "theme-builder" ? "header/footer from the Theme Builder templates" : "the front page's header/footer"}`
+        + ` · heading "${out.heading}"${out.headingFrom === "fallback" ? " (live page not readable)" : ""}`
+        + ` · ${out.changed.length ? out.changed.join(", ") : "already up to date"}`
+        + (out.navMissing.length ? ` · no header link to ${out.path} on ${out.navMissing.length} page(s)` : ""));
+    }
+    job.blogPage = out;
+    if (P.dryRun) {
+      jobStep(job, 2, "skipped", out.changed.length ? "Dry run — nothing pushed. Press Push to send the blog page to the beta site." : "Dry run — the beta's blog page is already up to date.");
+      job.status = "done";
+    } else {
+      const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await sh(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
+      const branch = `g99/blog-page-${Date.now()}`;
+      let r = await sh(["git", "checkout", "-b", branch], repoDir);
+      await sh(["git", "add", "-A", "resources/pages"], repoDir);
+      const staged = (await sh(`git diff --cached --name-only`, repoDir)).stdout.trim();
+      if (!staged) { jobStep(job, 2, "done", "The beta's blog page is already as built — nothing to push"); job.status = "done"; }
+      else {
+        const title = `Blog page ${out.path} for ${job.businessName}`;
+        r = await sh([...BOT_GIT, "commit", "-m", title.replace(/"/g, "'")], repoDir);
+        if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-160));
+        r = await runRetry(["git", "push", "-u", "origin", branch], repoDir);
+        if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
+        const bodyFile = path.join(work, "pr-body.md");
+        fs.writeFileSync(bodyFile, `Blog page ${out.path}${out.created ? " (new)" : ""} built by the build tool (job ${job.draftId}).\n\n`
+          + (out.pro ? "Elementor Pro Posts widget: latest posts, 3/2/1 columns, paginated.\n" : `${out.posts} static post card(s), newest first.\n`)
+          + `Heading: ${out.heading}${out.headingFrom === "fallback" ? " (live blog page not readable)" : ""}\n\nFiles:\n${staged.split("\n").map((f) => "- " + f).join("\n")}\n`);
+        r = await runRetry(["gh", "pr", "create", "--repo", P.repo, "--base", base, "--head", branch, "--title", title.replace(/"/g, "'"), "--body-file", bodyFile], repoDir);
+        job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
+        if (!job.prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
+        jobStep(job, 2, "running", `Merging ${job.prUrl}…`);
+        await localApi("/api/pr-merge", { prUrl: job.prUrl });
+        await awaitRevisionDeploy(job, 2, P.betaUrl, base);
+        job.status = "done";
+      }
+    }
+  } catch (e) {
+    job.status = "error"; job.error = String(e.message || e).slice(0, 2000);
+    const at = Math.max(0, job.steps.findIndex((s) => s.status === "running"));
+    jobStep(job, at, "error", job.error);
+  }
+  job.finishedAt = new Date().toISOString();
+  COST_SINK = null;
+  saveJobs();
 }
 
 // Where the old site lists its posts, so the beta blog page keeps the same address: /blog/ followed through its
@@ -31127,7 +31254,7 @@ const server = http.createServer(async (req, res) => {
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
     // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status. And the theme
     // status read (GET /api/theme): TED's migration banner counts every beta page from it.
-    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue"].includes(p)
+    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
       || (p === "/api/theme" && req.method === "GET")
       // TED's review step plans the migration before it starts (read-only).
       || (p === "/api/theme/plan" && req.method === "POST")) && !!process.env.WEBHOOK_SECRET
@@ -32912,6 +33039,53 @@ const server = http.createServer(async (req, res) => {
       const job = newBlogJob({ ...P, dryRun: false, fromJobId: src.draftId });
       JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
+    }
+    // Build blog page: only the /blog listing page (lib/blog/page.js), dry run first. Body: {client} (from the
+    // client's scan) or {betaUrl, repo, liveUrl?, businessName?}; slug optional. TED may call it, its status and its
+    // push with X-Webhook-Secret (tedServiceCall above).
+    if (p === "/api/blog-page" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const url = (v) => { try { return /^https?:$/.test(new URL(v).protocol) ? new URL(v).origin : ""; } catch (e) { return ""; } };
+      let betaUrl = url(body.betaUrl), repo = String(body.repo || "").trim(), liveOrigin = url(body.liveUrl), slug = "", key = "";
+      if (!betaUrl || !repo) {
+        key = HISTORY_DB.clientKey(body.client || "");
+        const scan = key ? await HISTORY_DB.latestScan(key) : null;
+        if (!scan || scan.status !== "done") return json(res, 409, { error: "scan the site first, or send betaUrl and repo" });
+        const r0 = scan.result || {};
+        betaUrl = betaUrl || url(scan.beta_url);
+        repo = repo || scan.repo || await repoFromTed(key);
+        liveOrigin = liveOrigin || r0.liveOrigin || "";
+        const index = (r0.rows || []).find((r) => r.kind === "blog" && r.source !== "post");
+        if (index) slug = String(index.betaPath || index.path || "").split("/").filter(Boolean)[0] || "";
+      }
+      repo = parseRepoSlug(repo) || repo;
+      if (!betaUrl || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return json(res, 400, { error: "betaUrl and repo (owner/name) are required — set the client's GitHub repository in TED" });
+      if (body.slug) slug = String(body.slug);
+      const job = newBlogPageJob({ clientKey: key || HISTORY_DB.clientKey(betaUrl), betaUrl, repo, liveOrigin, slug,
+        businessName: body.business || body.businessName || key || betaUrl, dryRun: true,
+        ...(body.tedClientId ? { tedClientId: String(body.tedClientId) } : {}), requestedBy: req.headers["x-user-email"] || "" });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), statusUrl: "/api/blog-page/status?id=" + encodeURIComponent(job.draftId) });
+    }
+    if (p === "/api/blog-page/push" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
+      if (!src || src.type !== "blog-page" || src.status !== "done" || !src.blogPage || !src.blogPage.dryRun || !(src.blogPage.changed || []).length) {
+        return json(res, 404, { error: "no finished blog page dry run with changes under that id" });
+      }
+      const job = newBlogPageJob({ ...src.payload, dryRun: false, fromJobId: src.draftId });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), statusUrl: "/api/blog-page/status?id=" + encodeURIComponent(job.draftId) });
+    }
+    if (p === "/api/blog-page/status" && req.method === "GET") {
+      const j = JOBS.get(u.searchParams.get("id")) || await HISTORY_DB.readJobRun(u.searchParams.get("id"));
+      if (!j || j.type !== "blog-page") return json(res, 404, { error: "no blog page job with that id" });
+      const b = j.blogPage || null;
+      return json(res, 200, { jobId: j.draftId, status: j.status, dryRun: !!(j.payload || {}).dryRun, error: j.error || null, prUrl: j.prUrl || null,
+        steps: (j.steps || []).map((s) => ({ label: s.label, status: s.status, detail: s.detail })),
+        blogPage: b && { path: b.path, created: b.created, pro: b.pro, frame: b.frame || "", posts: b.posts, heading: b.heading, headingFrom: b.headingFrom,
+          changed: b.changed, notes: b.notes, skipped: b.skipped || null, navMissing: b.navMissing || [] },
+        canPush: j.status === "done" && !!b && !!b.dryRun && (b.changed || []).length > 0, startedAt: j.startedAt, finishedAt: j.finishedAt });
     }
     // Product migration: the live site's WooCommerce products, dry run first. Body {liveUrl, betaUrl, repo,
     // businessName, limit?}. "Push" (below) sends what a finished dry run wrote, nothing else.

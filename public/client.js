@@ -24,7 +24,7 @@ const KEY = new URLSearchParams(location.search).get("key") || "";
 const CATEGORIES = [
   { id: "beta", label: "Beta site", what: "the site itself, generated and deployed", types: ["build"] },
   { id: "service-pages", label: "Service pages", what: "one page per treatment", types: ["services", "enrich"] },
-  { id: "content", label: "Content", what: "copy written, revised or migrated", types: ["content-plan", "feedback", "blog-migrate", "product-migrate"] },
+  { id: "content", label: "Content", what: "copy written, revised or migrated", types: ["content-plan", "feedback", "blog-migrate", "blog-page", "product-migrate"] },
   { id: "revision", label: "Revisions", what: "edits, restores and designer work", types: ["edit", "restore", "enhancement", "perform-pr", "pre-release", "seo", "mockup-capture", "wireframe-audit"] },
   { id: "redesign", label: "Redesign", what: "a new design from a mockup, and its ship", types: ["restyle", "restyle-ship"] },
   { id: "other", label: "Other", what: "runs with no category yet", types: [] },
@@ -86,6 +86,7 @@ function runTitle(j) {
     "restyle-ship": "Ship the new design",
     "build-pages": "Build missing pages",
     "blog-migrate": "Migrate blog posts",
+    "blog-page": "Build blog page",
     "product-migrate": "Migrate products",
     "perform-pr": "Performance pass",
     "pre-release": "Pre-release check",
