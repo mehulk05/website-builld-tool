@@ -223,10 +223,16 @@
   ];
 
   let DATA = null, CUR = null, TEXT = "", spy = null;
+  const tedApplies = (g) => { const v = Array.isArray(g.verticals) ? g.verticals : String(g.verticals || "").split(",").map((x) => x.trim()).filter(Boolean); return v.length ? v.join(", ") : "every client"; };
+  const tedDate = (g) => { const t = Date.parse(g.updatedAt || g.uploadedAt || g.createdAt || ""); return Number.isFinite(t) ? new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—"; };
 
   function items() {
     return [
       { key: "overview", title: "Overview", sub: "How the documents fit together", icon: "🧭" },
+      // TED's Content guidelines: what every agent reads (Content Agent, page builds, restyles, edits, services).
+      ...(DATA.ted && Array.isArray(DATA.ted.list) && DATA.ted.list.length ? [{ sep: "In TED · read by every agent" },
+        ...DATA.ted.list.map((g) => ({ key: "ted" + g.id, title: g.name, icon: g.kind === "instructions" ? "🧾" : "📘", ted: g,
+          sub: `${g.kind === "instructions" ? "Agent instructions" : (g.category || "Document")} · ${tedApplies(g)} · updated ${tedDate(g)}` }))] : []),
       { sep: "What the writer receives" },
       ...DATA.rules.map((r, i) => ({ key: "rule" + i, title: r.title, sub: "Condensed from " + r.source, icon: i ? "🛡️" : "✍️", rule: r })),
       { sep: "Source documents" },
@@ -342,6 +348,16 @@
     try { history.replaceState(null, "", "#" + encodeURIComponent(key)); } catch (e) { /* ignore */ }
     const it = items().find((x) => x.key === key);
     if (!it || key === "overview") return overview();
+    if (it.ted) {
+      $("pane").innerHTML = '<div class="ov"><span class="spin"></span></div>';
+      const r = await fetch("/api/guidelines/ted-text?id=" + encodeURIComponent(it.ted.id));
+      if (!r.ok) { $("pane").innerHTML = '<div class="ov">Could not load this guideline from TED.</div>'; return; }
+      TEXT = await r.text();
+      const words = TEXT.split(/\s+/).length;
+      return frame(it, `${words.toLocaleString()} words · updated ${esc(tedDate(it.ted))}`,
+        `${it.ted.kind === "instructions" ? "<b>Agent instructions</b>: every agent reads this first." : "Given to every agent that writes for"} ${esc(tedApplies(it.ted))}. Managed in TED → Content → Guidelines; switching it off there stops it here.`,
+        md(TEXT));
+    }
     if (it.rule) {
       TEXT = it.rule.text;
       return frame(it, `${it.rule.text.split(/\n/).length} lines`,
@@ -374,6 +390,7 @@
   fetch("/api/guidelines").then((r) => r.json()).then((d) => {
     DATA = d;
     $("stat").innerHTML = `<span class="chip ${d.enabled ? "on" : "off"}"><span class="d"></span>${d.enabled ? "On for new builds" : "Off on this server"}</span>`
+      + (d.ted && Array.isArray(d.ted.list) ? `<span class="chip on"><span class="d"></span>${d.ted.list.length} in TED</span>` : `<span class="chip off" title="${esc((d.ted && d.ted.error) || "")}"><span class="d"></span>TED list not loaded</span>`)
       + `<span class="chip">${d.docs.length} documents</span><span class="chip">${d.rules.length} rule sets sent to the writer</span>`;
     const want = decodeURIComponent((location.hash || "").slice(1));
     show(items().some((x) => x.key === want) ? want : "overview");
