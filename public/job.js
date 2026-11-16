@@ -332,6 +332,7 @@ function agentCard(j) {
       ${gGiven.length ? `<p class="ag-muted">Given to the AI: ${gGiven.map((g) => esc(g)).join(" · ")}</p>` : ""}
       ${gMissing.length ? `<p class="ag-muted">Not available: ${gMissing.map((m) => `${esc(m.name)} (${esc(m.reason)})`).join("; ")}</p>` : ""}
       ${gNote ? `<p class="ag-warn">${esc(gNote)}</p>` : ""}
+      ${plan && plan.compliance ? `<p><b>Compliance: ${esc(plan.compliance.verdict)}</b></p>${(plan.compliance.changes || []).length ? `<ul>${plan.compliance.changes.map((c) => `<li>${esc(asText(c))}</li>`).join("")}</ul>` : ""}` : ""}
     </div>` : "";
   const row = (c) => {
     const before = asText(c.before), after = asText(c.after);

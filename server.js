@@ -11317,6 +11317,35 @@ async function clientKeyOfTed(tedClientId) {
   const r = await HISTORY_DB._internals.q("SELECT client_key FROM clients WHERE ted_client_id = $1 ORDER BY id DESC LIMIT 1", [tedClientId]);
   return r && r.rows[0] ? r.rows[0].client_key : null;
 }
+// The content guidelines that are on in TED for one client (TED filters them by the client's vertical; no id = all of them).
+// Every writer gets them as files in its work folder: lib/ted/content-agent/guidelines.js.
+const GUIDELINE_CACHE = path.join(os.tmpdir(), "g99-content-guidelines");
+function tedGuidelinesList(clientId) {
+  return tedFetchJson(`/api/content-agent/guidelines${clientId ? `?clientId=${encodeURIComponent(String(clientId))}` : ""}`);
+}
+/** Puts the guidelines for a job's client in <work>/guidelines/; never throws. Used by page builds, restyles, edits, services. */
+async function writerGuidelines(job, work) {
+  if (!TED_API_TOKEN) return { files: [], missing: [], note: "Guidelines not loaded: this server has no TED API token." };
+  const P = (job && job.payload) || {};
+  const key = P.clientKey || P.client || null;
+  const clientId = P.tedClientId || (P.ted && P.ted.clientId) || (key ? await tedClientOfKey(key).catch(() => null) : null);
+  return require("./lib/ted/content-agent/guidelines").loadForWriter({ listTed: tedGuidelinesList, fetchRaw: tedFetchRaw, clientId, workDir: work, cacheDir: GUIDELINE_CACHE });
+}
+/**
+ * The agent instructions as prompt text for an edit (edit models get text, not a folder). Empty when TED has none.
+ * Quoted client text and anything copied stays verbatim: the rules shape only wording the edit writes new.
+ */
+async function editWritingRules(job) {
+  const work = path.join(os.tmpdir(), "g99-edit-guidelines", String(job.draftId || Date.now()));
+  try {
+    const g = await writerGuidelines(job, work);
+    job.guidelines = { given: (g.files || []).map((f) => f.name), missing: g.missing || [], note: g.note || null };
+    const instr = (g.files || []).find((f) => f.kind === "instructions" && f.text);
+    if (!instr) return "";
+    const text = fs.readFileSync(path.join(work, "guidelines", instr.text), "utf8").slice(0, 8000);
+    return `HOW TO WRITE — the team's agent instructions. They apply to wording you write new; text the client quoted or asked to keep stays exactly as given:\n-----\n${text}\n-----`;
+  } finally { try { fs.rmSync(work, { recursive: true, force: true }); } catch (e) { /* temp folder */ } }
+}
 async function tedClientOfKey(key) {
   const r = await HISTORY_DB._internals.q("SELECT ted_client_id FROM clients WHERE client_key = $1", [key]);
   return r && r.rows[0] && r.rows[0].ted_client_id ? Number(r.rows[0].ted_client_id) : null;
@@ -11333,6 +11362,7 @@ function queueWaveShip(w) {
 }
 function designAgent() {
   return DESIGN_AGENT ||= DESIGN_AGENT_KIT.createDesignAgent({
+    guidelines: writerGuidelines,
     claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
     db: HISTORY_DB,
     // Wrap jobStep so a TED-linked design job streams its live steps back to the TED card
@@ -15061,7 +15091,8 @@ async function runJob(job) {
           call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
           callJSON: async (parts, schema) => { const t = await CLAUDE.claudeCallJSON(parts, schema, {}); bumpUsage("claude"); return t; },
           // The guidelines that are on in TED, as files — the same list and download the Content Agent uses.
-          ...(TED_API_TOKEN ? { listTedGuidelines: () => tedFetchJson("/api/content-agent/guidelines"), fetchRaw: tedFetchRaw } : {}),
+          // Filtered by this client's vertical in TED (a dental client never gets the Med Spa personas).
+          ...(TED_API_TOKEN ? { listTedGuidelines: async () => tedGuidelinesList((job.payload || {}).tedClientId || await tedClientOfKey(clientKey).catch(() => null)), fetchRaw: tedFetchRaw } : {}),
         } : undefined,
         liveUrl, referenceUrl: layoutRefUrl, referenceUrl2: layoutRefUrl2,
         siteDir, client: agentClient, services: knownServices,
@@ -16214,6 +16245,7 @@ async function editPlan(manifest, req, ai) {
     req.evidence ? "\n" + req.evidence : "",
     `\nCHANGE REQUEST, VERBATIM:\n-----\n${req.prompt}\n-----`,
     req.workOrder ? "\n" + req.workOrder : "",
+    req.writingRules ? "\n" + req.writingRules : "",
     `\nEvery item in the request needs a file entry, and nothing that was not asked for gets one. Each "instruction" must stand on its own — the model writing that file sees only it — and must repeat any exact wording the sender gave.`,
     req.imageCount ? `\n${req.imageCount} REFERENCE IMAGE(S) ARE ATTACHED. They are screenshots of the CURRENT site, marked up to show what to change — an arrow, circle or box points at the element the request is about. Use them to identify WHICH element is meant. They are not artwork: never add them to the site, and never reference their filenames.` : "",
     `\nReturn ONLY minified JSON: {"summary":"one line of what you'll change","files":[{"path":"web/app/…","op":"create|modify|delete","instruction":"precise instruction for THIS file"}]}`,
@@ -16274,6 +16306,7 @@ async function editFileContent(op, path_, instruction, currentContent, planConte
     // the client dictated from being quietly reworded on the way to the file.
     (req && req.prompt) ? `\nWHAT THE CLIENT ASKED FOR, VERBATIM. Anything they put in quotes is literal — reproduce it character-for-character rather than writing your own version:\n-----\n${String(req.prompt).slice(0, 4000)}\n-----` : "",
     (req && req.workOrder) ? "\n" + req.workOrder : "",
+    (req && req.writingRules) ? "\n" + req.writingRules : "",
     op === "modify" ? `\nCURRENT CONTENT:\n-----\n${currentContent}\n-----` : "",
     `\nDO THIS TO ${path_}:\n${instruction}`,
     (req && req.imageCount) ? `\n${req.imageCount} REFERENCE IMAGE(S) ARE ATTACHED — screenshots of the current site marked up (arrow, circle or box) to show which element the request means. Read them to locate the element. They are not artwork: do not add them to the page and do not reference their filenames.` : "",
@@ -17243,7 +17276,11 @@ async function runEditJob(job) {
     // chat's attachments, where an image is artwork to place ON the page. Both
     // prompts below say which of the two this is, because a model told only
     // "reference image" will cheerfully embed the screenshot into the site.
-    const brief = { prompt: P.prompt, businessName: P.businessName, workOrder: workOrderText(forAi), gitops, conventions,
+    // The team's agent instructions (TED Content guidelines, kind "instructions"): how any wording this edit writes
+    // must read. Only the instructions travel in the prompt; an edit model has no folder to open the documents from.
+    // Not for a Content Agent apply: it puts approved text word for word; its plan already followed the guidelines.
+    const writingRules = P.contentAgent ? "" : await editWritingRules(job).catch(() => "");
+    const brief = { prompt: P.prompt, businessName: P.businessName, workOrder: workOrderText(forAi), gitops, conventions, writingRules,
       // A text-only editing model is not sent pictures it would reject; on a
       // checklist run each item's instruction already says what they show.
       images: tedItems && !SEES_IMAGES.test(job.aiModel) ? [] : refImageParts(P.refImages),
@@ -19849,6 +19886,8 @@ async function runServicesJob(job) {
         jobStep(job, 1, "running", `One-shot: writing ${services.length} service page(s) in the site's own layout…`);
         const r = await require("./lib/oneshot/run").addServicePages({
           work: fwd(kitDir), siteDir, existing: kitParent.oneshotPushPages, facts: A, node: fwd(process.execPath),
+          // Today's agent instructions from TED (the build's guideline files in kitDir may be older).
+          writingRules: await editWritingRules(job).catch(() => ""),
           services: services.map((s) => ({ ...s, notes: String((P.pageNotes || {})[s.slug] || "").slice(0, 2000) })),
           // Today's approvals (they change between runs); the build's guideline files stay in its folder.
           approvedPages: await HISTORY_DB.registry.approvedContent(HISTORY_DB.clientKey(P.betaSiteUrl || kitParent.liveUrl || "")).catch(() => undefined),
@@ -34094,10 +34133,25 @@ const server = http.createServer(async (req, res) => {
     // Content guidelines: the docs in /content-guidelines and the rules the page
     // writer is actually given (lib/sitegen/guidelines.js), read-only.
     if (p === "/guidelines" || p === "/guidelines.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "guidelines.html")));
+    // A TED guideline's text, for reading it on /guidelines (the same text the agents are given).
+    if (p === "/api/guidelines/ted-text") {
+      const id = Number(u.searchParams.get("id"));
+      if (!Number.isSafeInteger(id) || id <= 0 || !TED_API_TOKEN) return json(res, 400, { error: "bad id or no TED connection" });
+      const r = await tedFetchRaw(`/api/content-agent/guidelines/${id}/text`).catch((e) => ({ status: 502, body: Buffer.from(String(e.message || e)) }));
+      res.writeHead(r.status === 200 ? 200 : r.status, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end(r.body);
+    }
     if (p === "/api/guidelines") {
       const G = require("./lib/sitegen/guidelines.js");
+      // TED's Content guidelines: the list every agent reads (instructions first), with kind, verticals and dates.
+      let ted = { list: null, error: TED_API_TOKEN ? null : "this server has no TED API token" };
+      if (TED_API_TOKEN) {
+        try { const l = await tedGuidelinesList(null); ted.list = Array.isArray(l) ? l : []; }
+        catch (e) { ted.error = String(e.message || e).slice(0, 160); }
+      }
       return json(res, 200, {
         enabled: G.guidelinesEnabled(null),
+        ted,
         docs: G.DOCS,
         rules: [
           { title: "Writing and SEO rules", source: "seo-content-writing-guidelines.md", text: G.WRITER_RULES },

@@ -32,6 +32,16 @@ So the plan must be precise enough to apply without you.
    voice guide) and say so in `notApplied`.
 6. List what shaped the plan in `guidelinesUsed`, each as "<guideline name>: <rule>", using the
    names in `guidelines/INDEX.md`. Leave it empty when there are no guidelines or none applied.
+7. `guidelines/INSTRUCTIONS.md` (when it is there) is the team's agent instructions: read it before
+   the other guidelines; it decides how you work. Where it says to ask the user something, ask
+   in `question` only when the page and the request cannot answer it (TED already knows the client
+   and its vertical).
+8. Compliance: check every wording you write against the compliance rules in the guidelines
+   (LegitScript, FTC, FDA, CDC; restricted claims). Fix what breaks a rule before you write the plan,
+   then record `compliance`: `verdict` "PASS", "PROVISIONAL PASS" (you could not check something,
+   e.g. a claim that needs a web source) or "BLOCK" (a requested wording breaks a rule; say which
+   in `notApplied`), and `changes`: one short line per wording you changed for compliance and why.
+   No guidelines given: leave `compliance` out.
 
 ## House rules (always, for wording you write or change)
 
@@ -157,7 +167,8 @@ Write exactly one file, `out/result.json`, and nothing else. Either a plan:
         "before": "Botox Treatments in Irvine", "after": "Smooth, natural results with Botox at NUVO" }
     ],
     "notApplied": ["The 'Pricing table' part of the file has no matching section on the page."],
-    "guidelinesUsed": ["Brand voice: no 'Book a Consultation' — use 'Schedule your visit'"]
+    "guidelinesUsed": ["Brand voice: no 'Book a Consultation' — use 'Schedule your visit'"],
+    "compliance": { "verdict": "PASS", "changes": ["'Permanent results' → 'long-lasting results': no permanence claims"] }
   }
 }
 ```
