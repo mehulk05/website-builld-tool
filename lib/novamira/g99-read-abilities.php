@@ -33,7 +33,7 @@ if (!defined('ABSPATH')) {
 if (defined('G99_READ_ABILITIES_VERSION')) {
     return;
 }
-define('G99_READ_ABILITIES_VERSION', '1.0.0');
+define('G99_READ_ABILITIES_VERSION', '1.1.0');
 
 // ---- shared helpers ---------------------------------------------------------------------
 
@@ -170,6 +170,8 @@ function g99_read_deploy_status($input = null)
         }
     }
     return [
+        // The build tool reads this to know when to install a newer copy of this file.
+        'abilities_version' => G99_READ_ABILITIES_VERSION,
         'plugin_present' => is_array($settings),
         'repo' => is_array($settings) ? (string) ($settings['repo_full_name'] ?? '') : '',
         'branch' => is_array($settings) ? (string) ($settings['branch'] ?? '') : '',

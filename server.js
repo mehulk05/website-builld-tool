@@ -9867,6 +9867,18 @@ async function poolExtrasCached(key, load, ttlMs = 60000) {
   return value;
 }
 const HISTORY_DB = require("./lib/history/db");
+// Novamira connections (lib/novamira/): made on first use, after the history database has migrated.
+let NOVAMIRA = null;
+function novamiraService() {
+  if (!NOVAMIRA) {
+    const store = require("./lib/novamira/store").createConnectionStore({
+      q: HISTORY_DB.enabled() ? HISTORY_DB._internals.q : null,
+      secretKey: process.env.NOVAMIRA_SECRET_KEY || "",
+    });
+    NOVAMIRA = require("./lib/novamira").createNovamira({ store });
+  }
+  return NOVAMIRA;
+}
 // Page registry events (pages added / changed / removed / edited outside) go to TED.
 HISTORY_DB.registry.setOnEvent(sendContentEvent);
 const HISTORY_PREVIEW = require("./lib/history/preview");
@@ -31081,6 +31093,12 @@ const server = http.createServer(async (req, res) => {
       const internal = safeEq(req.headers["x-internal-key"], INTERNAL_KEY);
       if (!internal && ADMIN_CLOSED) return json(res, 503, { error: CLOSED_MSG });
       if (ADMIN && !internal && !safeEq(req.headers["x-admin-key"], ADMIN)) return json(res, 401, { error: "unauthorized" });
+    }
+
+    // Novamira connections to client sites (lib/novamira/README.md). Admin-only: the gate above covers it.
+    if (p.startsWith("/api/novamira/")) {
+      await require("./lib/novamira/routes").handleNovamira({ req, res, p, u, json, readBody, novamira: novamiraService() });
+      return;
     }
 
     // "/" is the Studio overview; the original 6-step build wizard lives on at /wizard.

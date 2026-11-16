@@ -20,11 +20,42 @@ credential. Callbacks are named functions and are offered to Novamira's read
 mode (`novamira_read_mode_abilities`, optional), so they keep working on a
 connection an administrator has put in read mode.
 
-## Install on a site
+## Connect a site (installs the abilities)
+
+One manual step per site, by someone with WordPress admin access:
+
+1. Install and activate the Novamira plugin.
+2. Users → your admin user → Application Passwords → add one named
+   `G99 build tool`.
+
+Then, from the build tool (admin key required, as for all `/api/*`):
+
+```
+POST /api/novamira/connect   {"siteUrl": "https://site.gogroth.com", "username": "<wp user>", "appPassword": "<app password>"}
+```
+
+It signs in, installs (or upgrades) `g99-read-abilities.php` with the checks
+below, confirms the site answers `g99-read/deploy-status`, and only then saves
+the connection, with the password encrypted under `NOVAMIRA_SECRET_KEY`.
+
+| Route | Does |
+|---|---|
+| `GET /api/novamira/sites` | Connections (never the password) and this build's abilities version |
+| `POST /api/novamira/connect` | Verify, install, save |
+| `POST /api/novamira/ensure` `{siteUrl, force?}` | Re-check; upgrade when this build's file is newer |
+| `POST /api/novamira/read` `{siteUrl, ability, params}` | Run one `g99-read/*` ability (nothing else is allowed) |
+| `DELETE /api/novamira/site?siteUrl=` | Forget a connection |
+
+Code: `client.js` (MCP over HTTP), `install.js`, `store.js` (encrypted,
+`migrations/023-novamira-connections.sql`), `index.js`, `routes.js`; tests in
+`test-novamira.js`.
+
+## Install by hand
 
 The file lives in Novamira's sandbox, which loads every `*.php` there on each
 request. A fatal error in any sandbox file puts all of them in safe mode, so
-check the syntax before the file gets a `.php` name:
+check the syntax before the file gets a `.php` name (`install.js` does exactly
+this):
 
 1. `novamira/create-upload-link` with path
    `wp-content/novamira-sandbox/tmp/g99-read-abilities.php.txt`, then
@@ -37,4 +68,5 @@ check the syntax before the file gets a `.php` name:
 
 Update the same way; bump `G99_READ_ABILITIES_VERSION` when the file changes.
 
-Installed: Gentle Giant Care (16 Nov 2026, 1.0.0).
+Installed: Gentle Giant Care (16 Nov 2026, 1.0.0 by hand; the first connect
+upgrades it to 1.1.0, which reports its version).
