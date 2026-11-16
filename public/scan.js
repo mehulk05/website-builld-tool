@@ -245,8 +245,11 @@ function row(r, res) {
     <span class="to">${r.betaPath ? link(res.betaOrigin, r.betaPath) : r.placeholder ? `${link(res.betaOrigin, r.placeholderPath)} <small>empty page</small>` : "not on the beta site"}</span>
     ${r.placeholder ? `<span class="st s-empty" title="The beta page has no content of its own. Tick it to build it from the live page."><i></i>Page is empty</span>` : stBadge(r.status)}
     ${r.note ? `<span class="note">${esc(r.note)}</span>` : ""}
+    ${r.kind === "blog" && r.source !== "post" ? `<span class="rowact">${blogPageBtn()}<small>Builds only this listing page from the posts already on the beta site. Dry run first.</small></span>` : ""}
   </div>`;
 }
+// "Build blog page": only the listing page, from the posts the beta already has (/api/blog-page, dry run first).
+const blogPageBtn = () => `<button type="button" class="btn2 sm" data-act="blogpage">Build blog page</button>`;
 
 function section(name, rows, res, t, extra) {
   const all = OPEN_ALL.has(name);
@@ -275,8 +278,10 @@ function sections(res, t) {
     const isBlog = real.some((r) => r.category === c && r.kind === "blog");
     if (!isBlog) return section(c, mine, res, t);
     const left = real.filter((r) => r.kind === "blog" && r.source === "post" && r.status !== "built").length;
+    // No blog index row to put the button on, but posts on the beta: the button goes in the header.
+    const pageBtn = !real.some((r) => r.kind === "blog" && r.source !== "post") && real.some((r) => r.kind === "blog" && r.source === "post" && r.status === "built") ? blogPageBtn() : "";
     return section(c, mine, res, t, {
-      head: left ? `<button type="button" class="btn2 sm" data-act="migrate" data-n="${left}">Migrate blog · ${left} post${left === 1 ? "" : "s"}</button>` : `<span class="tag">all posts on the beta site</span>`,
+      head: pageBtn + (left ? `<button type="button" class="btn2 sm" data-act="migrate" data-n="${left}">Migrate blog · ${left} post${left === 1 ? "" : "s"}</button>` : `<span class="tag">all posts on the beta site</span>`),
       note: `<p class="blognote">Migrate blog copies every post word for word, with its image, categories, date and SEO. It starts as a dry run; nothing reaches the beta site until you press Push.</p>`,
     });
   }).join("");
@@ -728,6 +733,14 @@ document.addEventListener("click", async (e) => {
   if (act === "confirmbuild") {
     const tplField = $("dlgtpl");
     return startBuild(JSON.parse(a.dataset.paths || "[]"), a, JSON.parse(a.dataset.oslugs || "[]"), tplField ? tplField.value.trim() : "");
+  }
+  if (act === "blogpage") {
+    a.disabled = true; a.textContent = "Starting dry run…";
+    try {
+      const r = await postJSON("/api/blog-page", { client: betaOf(), business: CLIENT.name });
+      location.href = r.jobUrl;
+    } catch (err) { a.disabled = false; a.textContent = "Build blog page"; toast(err.message || "could not start", true); }
+    return;
   }
   if (act === "migrate") {
     a.disabled = true; a.textContent = "Starting dry run…";
