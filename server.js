@@ -33081,7 +33081,10 @@ const server = http.createServer(async (req, res) => {
       const j = JOBS.get(u.searchParams.get("id")) || await HISTORY_DB.readJobRun(u.searchParams.get("id"));
       if (!j || j.type !== "blog-page") return json(res, 404, { error: "no blog page job with that id" });
       const b = j.blogPage || null;
+      // betaUrl and repo: the site this job writes to, so a caller (TED) can check the job is its client's
+      // before showing it or pushing it.
       return json(res, 200, { jobId: j.draftId, status: j.status, dryRun: !!(j.payload || {}).dryRun, error: j.error || null, prUrl: j.prUrl || null,
+        betaUrl: (j.payload || {}).betaUrl || j.liveUrl || null, repo: j.repo || null,
         steps: (j.steps || []).map((s) => ({ label: s.label, status: s.status, detail: s.detail })),
         blogPage: b && { path: b.path, created: b.created, pro: b.pro, frame: b.frame || "", posts: b.posts, heading: b.heading, headingFrom: b.headingFrom,
           changed: b.changed, notes: b.notes, skipped: b.skipped || null, navMissing: b.navMissing || [] },
