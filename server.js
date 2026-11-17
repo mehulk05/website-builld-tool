@@ -12233,6 +12233,8 @@ async function runRestyleShip(job) {
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Readability check failed: ${String(e.message || e).slice(0, 200)}`]; }
     try { await restyleShipParity(job, STEP, src, onSite); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Preview-vs-live check failed: ${String(e.message || e).slice(0, 200)}`]; }
+    try { await restyleShipDesignMatch(job, STEP, src, designDir, onSite); }
+    catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Design check failed: ${String(e.message || e).slice(0, 200)}`]; }
     job.status = "done";
     if (P.restyleJobId) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
     // A page shipped in the design a person picked over its changed words: store it as the site's latest
@@ -12296,6 +12298,37 @@ async function restyleShipParity(job, step, src, pages) {
   const lines = RP.describe(results);
   if (lines.length) job.agentWarnings = [...(job.agentWarnings || []), ...lines];
   jobStep(job, step, "done", lines.length ? `Live differs from the preview: ${lines.join(" · ")}` : `Live matches the preview: ${results.filter((r) => !r.unchecked).length}/${results.length}`);
+}
+
+/**
+ * Does each shipped exact copy look like the DESIGN the client approved (lib/qa/design-match.js)? The design's
+ * own file and the live page, both in a browser at 1440px: sections, header links, lost styling, pictures,
+ * empty form boxes, sideways scroll, phone. Reports only; never fails the ship (Yashwant's audit, Nov 2026:
+ * three ships ended "done" while their pages had lost CSS, the menu and design pictures).
+ */
+async function restyleShipDesignMatch(job, step, src, designDir, pages) {
+  if (!designDir || !src.liveUrl) return;
+  const copies = (src.payload && src.payload.copies) || [];
+  const list = pages.map((pg) => {
+    const c = copies.find((x) => String(x.slug) === pg.slug);
+    const file = c && path.join(designDir, String(c.file));
+    if (!file || !fs.existsSync(file)) return null;
+    return { slug: pg.slug, designUrl: require("url").pathToFileURL(file).href,
+      liveUrl: src.liveUrl.replace(/\/$/, "") + (pg.slug === "home" ? "/" : `/${pg.wpSlug || pg.slug}/`) };
+  }).filter(Boolean);
+  if (!list.length) return;
+  if (!require("./lib/browser/inspector").available()) {
+    job.agentWarnings = [...(job.agentWarnings || []), "Design check: not run (no browser on this server)."];
+    return;
+  }
+  const DM = require("./lib/qa/design-match");
+  jobStep(job, step, "running", `Comparing ${list.length} page(s) with the approved design…`);
+  const results = await DM.checkPages(list);
+  job.designMatch = results;
+  const d = DM.describe(results);
+  job.agentWarnings = [...(job.agentWarnings || []), ...d.action, ...d.info];
+  const bad = results.filter((r) => !r.ok).map((r) => r.slug);
+  jobStep(job, step, "done", bad.length ? `Differs from the approved design: ${bad.join(", ")} (${d.action.length} item(s) to fix)` : `Matches the approved design: ${results.filter((r) => !r.unchecked).length}/${results.length}`);
 }
 
 /**
@@ -36524,6 +36557,7 @@ if (require.main === module) {
 // against a stub product-service without running a real build.
 module.exports = {
   sh,
+  restyleShipDesignMatch,   // test-ship-design-match.js
   selectServices, liveOnlyServices, liveServiceName, MAX_SERVICE_PAGES,
   tedSubtaskIdFromPayload,
   fileOutline,
