@@ -34,9 +34,12 @@ the scope is already decided.
     nothing from `site/<anchor>.html` into the body. For an HTML mockup, copy its markup and
     CSS; for an image or PDF mockup, rebuild what you see and transcribe its text word for word
     (colours by eye into hex, fonts by their look — name the closest Google Font).
-  - **Only the header and the footer are the site's**: keep the mockup's header and footer
-    design, but their menu items, links, logo, phone and footer text come from
-    `site/<anchor>.html` (the site's own menu, so every page shares it).
+  - **The header and the footer are the mockup's too, when it has them**: copy them as they are —
+    the same menu items in the same order, button labels, logo, tagline, hours, social icons,
+    columns and footer text. Only their links change: point each one at the site's real page
+    for it (`site/<anchor>.html` shows the site's URLs: "About" → its About page). A link with
+    no real page keeps the mockup's address. Keep the menu inside a `<nav>` element.
+    When the mockup has no header or footer of its own, use the site's from `site/<anchor>.html`.
   - A program compares the visible words of the mockup's body with yours; a difference sends
     the page back to you with the words it found.
   In `out/DESIGN.md`, describe this design as the theme every other selected page follows.
@@ -89,7 +92,7 @@ With a mockup there is no scope: a new mockup is a new design for every page, so
 home page must not change.)
 
 For an exact copy (`Mode: replica`), follow Mode above instead: the body is the mockup's,
-word for word, and only the header and footer carry the site's menu and footer content.
+word for word, and so are its header and footer when it has them (links pointed at the site's real pages).
 Where the mockup's own script builds part of the body (a quiz, tabs), write that part as HTML
 in the state the page shows on load: see "Everything a visitor sees is in the HTML" below.
 

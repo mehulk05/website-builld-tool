@@ -12120,9 +12120,12 @@ async function runRestyleShip(job) {
     const shipMedia = await restyleShipPackageMedia(job, src, siteDir, pages, { designDir, logo });
     if (shipMedia) jobStep(job, STEP, "running", shipMedia);
     if (standard) {
-      const menu = live && live.menu && live.menu.length ? require("./lib/gitops/liveUrls").betaMenu(live) : prep.menu;
+      // The design's own menu first (Mehul, 17 Nov 2026: a design with a header is followed, its links pointed at
+      // real pages); the live site's only when the design's header has none.
+      const designMenu = prep && Array.isArray(prep.menu) && prep.menu.length ? prep.menu : null;
+      const menu = designMenu || (live && live.menu && live.menu.length ? require("./lib/gitops/liveUrls").betaMenu(live) : (prep ? prep.menu : []));
       fs.writeFileSync(path.join(siteDir, "assets", require("./lib/gitops/siteStandard").MARK), JSON.stringify({
-        pages, wave: !!P.wave, businessName: job.businessName || "", menu, menuFrom: live && live.menu && live.menu.length ? live.origin : "the redesigned header",
+        pages, wave: !!P.wave, businessName: job.businessName || "", menu, menuFrom: designMenu ? "the design's header" : live && live.menu && live.menu.length ? live.origin : "the redesigned header",
         renames, stickyBar: prep.stickyBar, logo, form: job.siteStandard.form,
         // For the audit fixes after the push's standard pass (lib/gitops/auditFixes.js): the site's phone and the
         // Growth99 form's embed, for a contact page that has no form.
@@ -12132,7 +12135,26 @@ async function runRestyleShip(job) {
     }
     // Native Elementor widgets, as the main build ships (convertSiteToElementor): the Claude agent
     // converts each page; a page it cannot convert keeps its html-widget version.
-    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP, chrome: standard }); }
+    // Before the conversion: what the beta site can show. Without Elementor Pro the shared header, footer and
+    // WordPress menu cannot exist (Theme Builder and the Nav Menu widget are Pro): each page keeps the design's
+    // header and footer with their links as written (Contour, 13 Nov 2026: a Pro menu widget on a site without
+    // Pro showed no menu at all). A site whose repo says Pro but which has none was reinstalled: stop.
+    let livePro = null;
+    if (standard && !P.wave && src.liveUrl) {
+      livePro = await betaHasElementorPro(new URL(src.liveUrl).origin);
+      const base = await resolveDeployBranch(src.repo).catch(() => null);
+      const ext = base ? await repoExtensions(src.repo, base).catch(() => null) : null;
+      const why = require("./lib/gitops/site-guard").siteReinstalled(ext, livePro);
+      if (why) throw new Error(why);
+      if (livePro === false) job.agentWarnings = [...(job.agentWarnings || []), "The beta site has no Elementor Pro: each page keeps the design's header and footer with their links (no shared header, footer or WordPress menu)."];
+    }
+    const chromeOn = standard && livePro !== false;
+    // An empty menu is a site nobody can move around (one of the three reasons a ship stops, Mehul 17 Nov 2026).
+    if (chromeOn && !P.wave && pages.some((pg) => pg.slug === "home") && !((prep && prep.menu) || []).length) {
+      throw new Error("The header menu is empty: no menu was found in the design's header or on the live site — nothing was pushed. "
+        + "Check that the design's header has its menu links, then ship again.");
+    }
+    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP, chrome: chromeOn }); }
     catch (e) { console.warn(`[restyle-ship ${job.draftId}] Elementor conversion skipped: ${e.message}`); }
     // The agent could not run (Claude's usage limit, a crash, a timeout): a page that "fell back" for that
     // reason is not a page the gate refused, and shipping its html widgets replaces native pages already
@@ -12185,7 +12207,7 @@ async function runRestyleShip(job) {
       if (!chrome) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
       // Not a failure: the converted pages are good. A separate job finds the header (the shipped pages, or
       // the design's own via the Elementor agent) and makes it the shared one, once this ship has merged.
-      job.headerMissing = !chrome && !P.wave;
+      job.headerMissing = !chrome && !P.wave && chromeOn;
       job._headerMenu = prep ? prep.menu : [];
       // New pages joining a built site (a page build, no home in this ship): the site already shows its shared header
       // and footer on every page, so the pages' own marked copies go (Magnolia, 13 Nov 2026: two new service pages
@@ -12653,6 +12675,14 @@ async function blogInSiteChrome(job, { repoDir, work, slugs, blogDir }) {
   if (indexRow && indexRow.problems.length && blogDir) fs.rmSync(path.join(repoDir, "resources", "pages", blogDir, "elementor.json"), { force: true });
   return { wrapped: slugs.length - reverted.length, index: !!indexRow && !indexRow.problems.length, reverted, skipped: "",
     problems: rows.filter((r) => r.problems.length).map((r) => `${r.file}: ${r.problems.join("; ")}`) };
+}
+
+/** The repo's resources/extensions.json on `branch` (the plugins WordPress last reported), or null. */
+async function repoExtensions(repo, branch) {
+  if (!repo || !branch) return null;
+  const r = await sh(["gh", "api", `repos/${repo}/contents/resources/extensions.json?ref=${branch}`, "-H", "Accept: application/vnd.github.raw"]);
+  if (r.code !== 0) return null;
+  try { return JSON.parse(String(r.stdout || "")); } catch (e) { return null; }
 }
 
 // Elementor Pro on the beta site: its REST namespace is listed at /wp-json/. null when the site does not answer.
