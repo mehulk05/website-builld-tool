@@ -28,7 +28,8 @@ t("fake consultation form → the Growth99 embed, keeping its id; newsletter for
   const r = RP.replaceFakeForms(PAGE, FORM);
   assert.deepStrictEqual(r.replaced, ["consultForm → Growth99 contact form"]);
   assert.strictEqual(r.removed.length, 1);
-  assert.ok(r.html.includes('<div class="g99-form-embed" id="consultForm" data-g99-form="contact"><script src="https://app.growth99.com/assets/js/form-tracking.js">'));
+  // The design's card (the form's class) stays around the embed, as a block (form card rule, 17 Nov 2026).
+  assert.ok(r.html.includes('<div class="g99-form-embed form" id="consultForm" data-g99-form="contact" style="display:block"><script src="https://app.growth99.com/assets/js/form-tracking.js">'), r.html);
   assert.ok(!/<form\b/.test(r.html), "no fake form left");
   assert.ok(r.html.includes("Tell Us a Little"), "the section's own words stay");
 });
