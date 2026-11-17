@@ -12290,7 +12290,16 @@ async function runRestyleShip(job) {
     // A wave keeps its own bookkeeping (theme migration: keptOld), so only its result is recorded.
     const SR = require("./lib/gitops/ship-result");
     job.shipResult = SR.shipResult({ pages, skippedRevised: push.skippedRevised, skippedApproved: push.skippedApproved });
-    if (job.shipResult.outcome === "nothing" && !P.wave) throw new Error(SR.line(job.shipResult));
+    if (job.shipResult.outcome === "nothing" && !P.wave) {
+      // The push opened its PR before the pages were found kept: close it, so nobody merges a PR that ships none
+      // of this request's pages (White Orchid live test, 17 Nov 2026: PR #8 stayed open, unmerged).
+      if (push.prUrl) {
+        const m = String(push.prUrl).match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
+        const c = m ? await sh(["gh", "pr", "close", m[2], "--repo", m[1], "--delete-branch", "--comment", "Closed by the build tool: none of the requested pages was replaced, so nothing ships."]) : null;
+        job.agentWarnings = [...(job.agentWarnings || []), c && c.code === 0 ? `Closed ${push.prUrl}: it shipped none of the requested pages.` : `Close ${push.prUrl} by hand: it ships none of the requested pages (${c ? String(c.stderr || c.stdout || "").slice(0, 120) : "not a GitHub PR address"}).`];
+      }
+      throw new Error(SR.line(job.shipResult));
+    }
     if (Array.isArray(push.menuNotes) && push.menuNotes.length) job.menuNotes = push.menuNotes;
     if (push.siteStandard) {
       job.siteStandard = { ...(job.siteStandard || {}), shipped: push.siteStandard.notes };
