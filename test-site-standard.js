@@ -254,6 +254,33 @@ t("the push hook: kit written to the repo's active kit, pages on Default with th
   fs.rmSync(site, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true });
 });
 
+// Magnolia / White Orchid, 9 Nov 2026: a repo with no active kit. Styles became g99-* kit classes whose rules were
+// never written anywhere; the pages lost the gold button marks, breadcrumb, hours and membership styling.
+t("no active kit: inline styles and page CSS stay where they are, no class without a rule", () => {
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), "g99-std-nokit-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "g99-std-nokit-repo-"));
+  fs.mkdirSync(path.join(site, "assets"), { recursive: true });
+  fs.writeFileSync(path.join(site, "index.html"), PAGE);
+  fs.writeFileSync(path.join(site, "assets", SS.MARK), JSON.stringify({ pages: [{ file: "index.html", slug: "home" }], businessName: "Magnolia" }));
+  fs.mkdirSync(path.join(repo, "resources"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "resources", "site.json"), JSON.stringify({ blogname: "magnolia", show_on_front: "page" }));
+  const d0 = doc();
+  d0.elements[0].elements.push({ id: "t1", elType: "widget", widgetType: "text-editor", elements: [],
+    settings: { editor: '<p><span style="display:block;white-space:nowrap">Monday – Friday</span><span style="color:#8a7d6b">8:00 am – 5:00 pm</span></p>' } });
+  d0.document_settings.custom_css = ".elementor-element-b1 .elementor-button::after{content:'';width:6px;height:6px;background:#B8945A}";
+  const files = new Map([
+    ["resources/pages/home/elementor.json", JSON.stringify(d0)],
+    ["resources/pages/home/resource.json", JSON.stringify({ slug: "home", page_template: "elementor_header_footer" })],
+  ]);
+  const r = SS.applySiteStandard(files, site, { repoDir: repo, topLevelChunks });
+  const out = files.get("resources/pages/home/elementor.json");
+  assert.ok(!/g99-[a-z]/.test(out.replace(/g99-(?:sec|form-embed)/g, "")), "no g99-* class was made: " + (out.match(/g99-[\w-]+/g) || []).join(", "));
+  assert.ok(/style=\\"display:block;white-space:nowrap\\"/.test(out), "the inline style is still on the text");
+  assert.ok(/elementor-button::after/.test(JSON.parse(out).document_settings.custom_css), "the page CSS is still on the page");
+  assert.ok(r.warnings.some((w) => /No active kit: inline styles and page CSS were left where they are/.test(w)), r.warnings.join(" | "));
+  fs.rmSync(site, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true });
+});
+
 t("no _standard.json: the push hook does nothing (other flows unchanged)", () => {
   const site = fs.mkdtempSync(path.join(os.tmpdir(), "g99-std-none-"));
   const files = new Map([["resources/pages/home/resource.json", JSON.stringify({ page_template: "elementor_header_footer" })]]);
