@@ -12107,6 +12107,21 @@ async function runRestyleShip(job) {
       prep = RP.prepareRestylePages(siteDir, pages, { copies: src.payload.copies || [], form, renames, logo,
         businessName: String(job.businessName || "").replace(/\s+[-–|]\s+.*$/, ""), liveLinks: (live && live.links) || [] });
       if (prep.notes.length) jobStep(job, STEP, "running", `Prepared: ${prep.notes.join(" · ")}`);
+      // Placeholder text in the design ("Lorem ipsum", "Placeholder Headline"): Claude writes the copy; reviews and
+      // facts (titles, benefits, prices) are removed and reported, never made up (lib/gitops/placeholder-copy.js).
+      // Mehul, 17 Nov 2026: no lorem ipsum on a site, and no silent deletion.
+      const PCP = require("./lib/gitops/placeholder-copy");
+      for (const pg of pages) {
+        const file = path.join(siteDir, pg.file);
+        if (!fs.existsSync(file)) continue;
+        const html = fs.readFileSync(file, "utf8");
+        if (!PCP.LOREM.test(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " "))) continue;
+        jobStep(job, STEP, "running", `${pg.slug}: Claude is writing the copy for the design's placeholder text…`);
+        const r = await PCP.replacePlaceholders(html, { businessName: String(job.businessName || "").replace(/\s+[-–|]\s+.*$/, ""), pageTitle: pg.title || pg.slug,
+          call: async (text) => { const t = await CLAUDE.claudeCall([{ text }], { timeoutMs: 5 * 60 * 1000 }); bumpUsage("claude"); return t; } });
+        fs.writeFileSync(file, r.html);
+        job.agentWarnings = [...(job.agentWarnings || []), ...PCP.describe(pg.slug, r)];
+      }
       // The live site's phone over the mockup's; placeholder text reported (restylePrep useSiteFacts).
       const facts = RP.useSiteFacts(siteDir, pages, live, tedPhone);
       if (facts.notes.length) jobStep(job, STEP, "running", `Site facts: ${facts.notes.join(" · ")}`);
