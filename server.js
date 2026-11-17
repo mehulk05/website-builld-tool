@@ -8451,6 +8451,9 @@ const TED_SHOTS = new Map();
 // Promise<Map<url, snapshot>>). Kept in memory, not in jobs.json: a snapshot is
 // thousands of element records per viewport.
 const BEFORE_SNAPSHOTS = new Map();
+// Novamira: the site's menus as WordPress held them at the plan step, by job (lib/novamira/run.js).
+const NOVAMIRA_BEFORE = new Map();
+const NOVAMIRA_RUN = require("./lib/novamira/run");
 const browserCheckOn = () => String(process.env.TED_BROWSER_CHECK || "").toLowerCase() !== "off" && BROWSER.available();
 // The live pages a checklist's items are on, at most the photo check's cap.
 function tedItemUrls(liveUrl, items) {
@@ -8872,6 +8875,17 @@ async function tedVisualCheck(job) {
   }
   items = items.filter((i) => !i.headVerificationTag && !i.headVerificationRemovedTag && !i.newPageUrl && !i.seoChecked);
   if (!items.length) return;
+  // WordPress first, on a site connected through Novamira: menu changes and exact
+  // words are read from the database, not guessed from the page. What it cannot
+  // settle goes on to the browser check below (lib/novamira/run.js).
+  {
+    const wp = await NOVAMIRA_RUN.verify(novamiraService(), P.liveUrl, items, NOVAMIRA_BEFORE.get(job.draftId))
+      .catch((e) => ({ decided: 0, rest: items, error: e.message }));
+    NOVAMIRA_BEFORE.delete(job.draftId);
+    if (wp.decided || wp.error) job.novamiraChecked = { decided: wp.decided, ...(wp.error ? { error: String(wp.error).slice(0, 200) } : {}) };
+    items = wp.rest;
+    if (!items.length) { BEFORE_SNAPSHOTS.delete(job.draftId); return; }
+  }
   if (browserCheckOn()) {
     try { items = await tedBrowserCheck(job, items); }
     catch (e) { console.warn(`edit job ${job.draftId}: browser check failed, using the photo check —`, e.message); job.tedBrowserError = String(e.message).slice(0, 160); }
@@ -16312,7 +16326,7 @@ function gitLiveDrift(it, here, liveSnapshot) {
 }
 function liveVerificationMisses(items) {
   return (items || []).filter((it) => it.result && it.result.status === "not_done"
-    && ["browser", "screenshot", "page source"].includes(it.result.how));
+    && ["browser", "screenshot", "page source", "wordpress"].includes(it.result.how));
 }
 function editFailureCopy(job, message) {
   if (job && job.deployedSha) return `The PR merged into ${job.baseBranch || "the deploy branch"}, but the requested change is not confirmed on the live site. ${message}`;
@@ -16722,10 +16736,21 @@ async function runEditJob(job) {
     if (tedChecklistRun) {
       jobStep(job, 1, "running", `Reading the request and ${(P.refImages || []).length} screenshot(s)… (${TED_UNDERSTAND_MODEL})`);
       try {
+        // A site connected through Novamira: what WordPress holds (menus, the pages the
+        // request links to) goes to the planner, and the menus are kept for the check
+        // after the deploy (lib/novamira/run.js). Not connected: nothing changes.
+        const wpSite = gitops && P.liveUrl ? await NOVAMIRA_RUN.readSite(novamiraService(), P.liveUrl, { text: P.prompt, links: P.tedLinks }).catch((e) => ({ connected: false, error: e.message })) : { connected: false };
+        if (wpSite.connected || wpSite.error) job.novamira = { connected: !!wpSite.connected, menus: (wpSite.menus || []).length, pages: (wpSite.pages || []).length, ...(wpSite.error ? { error: String(wpSite.error).slice(0, 200) } : {}) };
+        if (wpSite.connected) {
+          // A run that fails before its check never takes its entry out: keep the newest 30.
+          while (NOVAMIRA_BEFORE.size >= 30) NOVAMIRA_BEFORE.delete(NOVAMIRA_BEFORE.keys().next().value);
+          NOVAMIRA_BEFORE.set(job.draftId, { menus: wpSite.menus || null });
+        }
         const { checklist, pages } = await tedUnderstand({
           title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl,
           root: tmp, businessName: P.businessName, links: P.tedLinks, referenceContext: P.tedFollowupContext,
-          siteFacts: P.tedSiteFacts, relaxed: !!P.tedManual,
+          siteFacts: wpSite.connected ? { ...(P.tedSiteFacts || {}), wordpressText: NOVAMIRA_RUN.factsText(wpSite) } : P.tedSiteFacts,
+          relaxed: !!P.tedManual,
         });
         if (gitops) HEAD_VERIFICATION.promoteTedItems(P.prompt, checklist.items);
         for (const it of checklist.items) {

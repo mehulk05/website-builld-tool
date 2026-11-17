@@ -46,7 +46,24 @@ the connection, with the password encrypted under `NOVAMIRA_SECRET_KEY`.
 | `POST /api/novamira/read` `{siteUrl, ability, params}` | Run one `g99-read/*` ability (nothing else is allowed) |
 | `DELETE /api/novamira/site?siteUrl=` | Forget a connection |
 
-Code: `client.js` (MCP over HTTP), `install.js`, `store.js` (encrypted,
+## In an edit run (`run.js`)
+
+On a connected site, `server.js` runEdit uses it twice. A site that is not
+connected (or a read that fails) runs exactly as before.
+
+1. **Plan the edit:** `readSite()` reads every menu and the pages the request
+   links to (type, status, featured image, shared templates shown). `factsText()`
+   adds that to the planner's prompt as "WHAT WORDPRESS HOLDS", including the
+   rule that "all locations" means every menu that has the item. The menus are
+   kept as the "before".
+2. **Sync registry (after deploy), before the browser check:** `verify()`
+   decides menu changes (remove/add/move/rename, before vs after, every menu
+   that has the parent; all of them when the request says all/every) and
+   exact-word items (`g99-read/render-check`). Their result is `how:
+   "wordpress"` and a "not done" fails the run like a browser miss. Everything
+   else goes to the browser check as before.
+
+Code: `run.js` (tests: `test-novamira-run.js`), `client.js` (MCP over HTTP), `install.js`, `store.js` (encrypted,
 `migrations/023-novamira-connections.sql`), `index.js`, `routes.js`; tests in
 `test-novamira.js`.
 
