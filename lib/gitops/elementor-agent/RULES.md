@@ -72,7 +72,7 @@ Write exactly one file: `out/elementor.json`
 | icon + label lists, nav link rows, bullet lists | `icon-list` (`view: "inline"` for horizontal rows) |
 | icon + title + text tile | `icon-box` |
 | photo + title (+ text) card | `image-box`, or a container with `image` + `heading` + `text-editor` when the card has more parts |
-| star rating + quote + name | `testimonial` or container with `heading`/`text-editor` |
+| star rating + quote + name | `testimonial` (set `testimonial_job`, "" when there is none — unset shows "Designer") or container with `heading`/`text-editor`; stars as text ★★★★★ in a `text-editor`, never `star-rating` (its icon font may not load: empty boxes) |
 | thin rule / accent line | `divider` |
 | social links | `social-icons` |
 | tab chips + panels (`role="tab"`, a selector that swaps a panel) | `nested-tabs` (see Interactive widgets) |
