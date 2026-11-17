@@ -584,9 +584,10 @@ t("an anchor is a structured ref, because a raw one does not resolve", () => {
   assert.match(w.settings.image.url, /^\{\{SITE_URL\}\}\/wp-content\/uploads\//);
 });
 
-t("svg is left alone — WordPress refuses the upload", () => {
-  // Converting it would put a broken image where a working file used to be.
-  assert.ok(!MEDIA.CONVERTIBLE.has(".svg"));
+t("svg is drawn as a WebP — WordPress refuses an SVG upload, and leaving it lost every design mark", () => {
+  // White Orchid, 9 Nov 2026: "skipped: assets/mark-gold.svg (.svg is not converted)" — the marks went missing.
+  // test-design-media.js checks the drawn file.
+  assert.ok(MEDIA.CONVERTIBLE.has(".svg"));
   assert.ok(MEDIA.CONVERTIBLE.has(".png") && MEDIA.CONVERTIBLE.has(".jpg"));
 });
 

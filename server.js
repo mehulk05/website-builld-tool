@@ -11650,12 +11650,16 @@ function tedShipProgress(job) {
 // Tell TED how an approved ship ended. Status and message only: the card keeps the restyle's own
 // steps, which a one-step ship snapshot would otherwise replace.
 async function tedShipCallback(ted, job) {
+  const SR = require("./lib/gitops/ship-result");
   try {
     if (new URL(ted.callbackUrl).origin !== new URL(TED_BASE).origin) throw new Error("callback is not on TED");
     const u = new URL(ted.callbackUrl);
     await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
+      // result: which pages were replaced and which were kept; warnings: what a person still has to look at.
+      // TED versions that do not read them ignore them.
       body: JSON.stringify({ status: job.status === "done" ? "shipped" : "failed", jobId: job.draftId,
-        message: job.status === "done" ? "" : String(job.error || "the push did not finish") }) });
+        message: job.status === "done" ? SR.line(job.shipResult) : String(job.error || "the push did not finish"),
+        result: job.shipResult || null, warnings: SR.warningsFor(job) }) });
   } catch (e) { console.warn(`design-agent: TED ship callback for ${job.draftId} failed:`, e.message); }
 }
 
@@ -12098,7 +12102,7 @@ async function runRestyleShip(job) {
     // header/footer templates or kit: siteStandard.js runs its page-level part only (MARK "wave").
     const standard = (process.env.RESTYLE_SITE_STANDARD || "on").toLowerCase() !== "off";
     const designDir = await restyleDesignDir(src);
-    let prep = null, live = null, renames = {}, logo = null, tedPhone = null;
+    let prep = null, live = null, renames = {}, logo = null, tedPhone = null, siteMismatch = null;
     if (standard) {
       const LU = require("./lib/gitops/liveUrls"), RP = require("./lib/gitops/restylePrep");
       let form = null;
@@ -12118,7 +12122,13 @@ async function runRestyleShip(job) {
         const info = src.payload.tedClientId ? await tedGetClientInfo(src.payload.tedClientId) : null;
         tedPhone = info && info.contactPhone;
         const liveSite = info && String(info.liveSiteUrl || "").trim();
-        if (liveSite) {
+        // A different business's site in TED stops the ship (lib/gitops/site-guard.js); checked after this try,
+        // which turns any error into a warning.
+        if (liveSite && HISTORY_DB.enabled()) {
+          const stored = await HISTORY_DB.existingSiteOf(key).catch(() => null);
+          siteMismatch = require("./lib/gitops/site-guard").wrongSite(liveSite, stored);
+        }
+        if (liveSite && !siteMismatch) {
           live = await LU.readLiveSite(liveSite);
           const m = LU.mapPagesToLive(pages.map((pg) => ({ ...pg, html: fs.readFileSync(path.join(siteDir, pg.file), "utf8") })), live);
           renames = m.map;
@@ -12126,10 +12136,26 @@ async function runRestyleShip(job) {
           if (m.notes.length) jobStep(job, STEP, "running", `Live site ${live.origin}: ${m.notes.join(" · ")}`);
         } else job.agentWarnings = [...(job.agentWarnings || []), "No live site in TED for this client: the menu comes from the redesigned header and page URLs stay as they are."];
       } catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Live site not read (${String(e.message || e).slice(0, 120)}): the menu comes from the redesigned header and page URLs stay as they are.`]; live = null; }
+      if (siteMismatch) throw new Error(siteMismatch);
       logo = designDir ? RP.designLogo(designDir) : null;
       prep = RP.prepareRestylePages(siteDir, pages, { copies: src.payload.copies || [], form, renames, logo,
         businessName: String(job.businessName || "").replace(/\s+[-–|]\s+.*$/, ""), liveLinks: (live && live.links) || [] });
       if (prep.notes.length) jobStep(job, STEP, "running", `Prepared: ${prep.notes.join(" · ")}`);
+      // Placeholder text in the design ("Lorem ipsum", "Placeholder Headline"): Claude writes the copy; reviews and
+      // facts (titles, benefits, prices) are removed and reported, never made up (lib/gitops/placeholder-copy.js).
+      // Mehul, 17 Nov 2026: no lorem ipsum on a site, and no silent deletion.
+      const PCP = require("./lib/gitops/placeholder-copy");
+      for (const pg of pages) {
+        const file = path.join(siteDir, pg.file);
+        if (!fs.existsSync(file)) continue;
+        const html = fs.readFileSync(file, "utf8");
+        if (!PCP.LOREM.test(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " "))) continue;
+        jobStep(job, STEP, "running", `${pg.slug}: Claude is writing the copy for the design's placeholder text…`);
+        const r = await PCP.replacePlaceholders(html, { businessName: String(job.businessName || "").replace(/\s+[-–|]\s+.*$/, ""), pageTitle: pg.title || pg.slug,
+          call: async (text) => { const t = await CLAUDE.claudeCall([{ text }], { timeoutMs: 5 * 60 * 1000 }); bumpUsage("claude"); return t; } });
+        fs.writeFileSync(file, r.html);
+        job.agentWarnings = [...(job.agentWarnings || []), ...PCP.describe(pg.slug, r)];
+      }
       // The live site's phone over the mockup's; placeholder text reported (restylePrep useSiteFacts).
       const facts = RP.useSiteFacts(siteDir, pages, live, tedPhone);
       if (facts.notes.length) jobStep(job, STEP, "running", `Site facts: ${facts.notes.join(" · ")}`);
@@ -12143,9 +12169,12 @@ async function runRestyleShip(job) {
     const shipMedia = await restyleShipPackageMedia(job, src, siteDir, pages, { designDir, logo });
     if (shipMedia) jobStep(job, STEP, "running", shipMedia);
     if (standard) {
-      const menu = live && live.menu && live.menu.length ? require("./lib/gitops/liveUrls").betaMenu(live) : prep.menu;
+      // The design's own menu first (Mehul, 17 Nov 2026: a design with a header is followed, its links pointed at
+      // real pages); the live site's only when the design's header has none.
+      const designMenu = prep && Array.isArray(prep.menu) && prep.menu.length ? prep.menu : null;
+      const menu = designMenu || (live && live.menu && live.menu.length ? require("./lib/gitops/liveUrls").betaMenu(live) : (prep ? prep.menu : []));
       fs.writeFileSync(path.join(siteDir, "assets", require("./lib/gitops/siteStandard").MARK), JSON.stringify({
-        pages, wave: !!P.wave, businessName: job.businessName || "", menu, menuFrom: live && live.menu && live.menu.length ? live.origin : "the redesigned header",
+        pages, wave: !!P.wave, businessName: job.businessName || "", menu, menuFrom: designMenu ? "the design's header" : live && live.menu && live.menu.length ? live.origin : "the redesigned header",
         renames, stickyBar: prep.stickyBar, logo, form: job.siteStandard.form,
         // For the audit fixes after the push's standard pass (lib/gitops/auditFixes.js): the site's phone and the
         // Growth99 form's embed, for a contact page that has no form.
@@ -12155,7 +12184,26 @@ async function runRestyleShip(job) {
     }
     // Native Elementor widgets, as the main build ships (convertSiteToElementor): the Claude agent
     // converts each page; a page it cannot convert keeps its html-widget version.
-    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP, chrome: standard }); }
+    // Before the conversion: what the beta site can show. Without Elementor Pro the shared header, footer and
+    // WordPress menu cannot exist (Theme Builder and the Nav Menu widget are Pro): each page keeps the design's
+    // header and footer with their links as written (Contour, 13 Nov 2026: a Pro menu widget on a site without
+    // Pro showed no menu at all). A site whose repo says Pro but which has none was reinstalled: stop.
+    let livePro = null;
+    if (standard && !P.wave && src.liveUrl) {
+      livePro = await betaHasElementorPro(new URL(src.liveUrl).origin);
+      const base = await resolveDeployBranch(src.repo).catch(() => null);
+      const ext = base ? await repoExtensions(src.repo, base).catch(() => null) : null;
+      const why = require("./lib/gitops/site-guard").siteReinstalled(ext, livePro);
+      if (why) throw new Error(why);
+      if (livePro === false) job.agentWarnings = [...(job.agentWarnings || []), "The beta site has no Elementor Pro: each page keeps the design's header and footer with their links (no shared header, footer or WordPress menu)."];
+    }
+    const chromeOn = standard && livePro !== false;
+    // An empty menu is a site nobody can move around (one of the three reasons a ship stops, Mehul 17 Nov 2026).
+    if (chromeOn && !P.wave && pages.some((pg) => pg.slug === "home") && !((prep && prep.menu) || []).length) {
+      throw new Error("The header menu is empty: no menu was found in the design's header or on the live site — nothing was pushed. "
+        + "Check that the design's header has its menu links, then ship again.");
+    }
+    try { await convertSiteToElementor(job, { siteDir, pages, step: STEP, chrome: chromeOn }); }
     catch (e) { console.warn(`[restyle-ship ${job.draftId}] Elementor conversion skipped: ${e.message}`); }
     // The agent could not run (Claude's usage limit, a crash, a timeout): a page that "fell back" for that
     // reason is not a page the gate refused, and shipping its html widgets replaces native pages already
@@ -12208,7 +12256,7 @@ async function runRestyleShip(job) {
       if (!chrome) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
       // Not a failure: the converted pages are good. A separate job finds the header (the shipped pages, or
       // the design's own via the Elementor agent) and makes it the shared one, once this ship has merged.
-      job.headerMissing = !chrome && !P.wave;
+      job.headerMissing = !chrome && !P.wave && chromeOn;
       job._headerMenu = prep ? prep.menu : [];
       // New pages joining a built site (a page build, no home in this ship): the site already shows its shared header
       // and footer on every page, so the pages' own marked copies go (Magnolia, 13 Nov 2026: two new service pages
@@ -12237,6 +12285,12 @@ async function runRestyleShip(job) {
       format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo, menuAdd: P.menuAdd,
     }, 15 * 60 * 1000);
     const kept = keptRevisedNote(job, push);
+    // What this ship really replaced (lib/gitops/ship-result.js). A ship that replaced no page is not a
+    // ship: it ends as an error naming the pages, and TED hands the preview back (Contour, 13 Nov 2026).
+    // A wave keeps its own bookkeeping (theme migration: keptOld), so only its result is recorded.
+    const SR = require("./lib/gitops/ship-result");
+    job.shipResult = SR.shipResult({ pages, skippedRevised: push.skippedRevised, skippedApproved: push.skippedApproved });
+    if (job.shipResult.outcome === "nothing" && !P.wave) throw new Error(SR.line(job.shipResult));
     if (Array.isArray(push.menuNotes) && push.menuNotes.length) job.menuNotes = push.menuNotes;
     if (push.siteStandard) {
       job.siteStandard = { ...(job.siteStandard || {}), shipped: push.siteStandard.notes };
@@ -12251,10 +12305,14 @@ async function runRestyleShip(job) {
       await awaitRevisionDeploy(job, STEP, src.liveUrl, base);
       if (kept) jobStep(job, STEP, "done", kept);
     }
-    try { await restyleShipReadable(job, STEP, src, siteDir, pages); }
+    // Only the pages this ship put on the site are checked: a kept page is not the preview's page.
+    const onSite = pages.filter((pg) => job.shipResult.replaced.includes(pg.slug));
+    try { await restyleShipReadable(job, STEP, src, siteDir, onSite); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Readability check failed: ${String(e.message || e).slice(0, 200)}`]; }
-    try { await restyleShipParity(job, STEP, src, pages); }
+    try { await restyleShipParity(job, STEP, src, onSite); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Preview-vs-live check failed: ${String(e.message || e).slice(0, 200)}`]; }
+    try { await restyleShipDesignMatch(job, STEP, src, designDir, onSite); }
+    catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Design check failed: ${String(e.message || e).slice(0, 200)}`]; }
     job.status = "done";
     if (P.restyleJobId) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
     // A page shipped in the design a person picked over its changed words: store it as the site's latest
@@ -12281,7 +12339,9 @@ async function runRestyleShip(job) {
     if (P.migrationId) await themeMigration().shipEnded(P.migrationId, job.draftId, { status: job.status, error: job.error, unreadable, keptOld: job.keptOld || [] });
     else if (job.status === "done" && job._shipSrc && job._shipSrc.designJobId && job._shipSrc.slugs.length) {
       const bad = new Set(unreadable.map((r) => r.slug));
-      const slugs = job._shipSrc.slugs.filter((s) => !bad.has(s));
+      // Only pages this ship replaced are in the new design (a kept page still shows the old one).
+      const replaced = job.shipResult ? new Set(job.shipResult.replaced) : null;
+      const slugs = job._shipSrc.slugs.filter((s) => !bad.has(s) && (!replaced || replaced.has(s)));
       if (slugs.length) await themeMigration().recordShipped(job._shipSrc.key, slugs, job._shipSrc.designJobId, job.draftId);
     }
   } catch (e) { console.warn(`[restyle-ship ${job.draftId}] could not record the pages' design: ${e.message}`); }
@@ -12316,6 +12376,37 @@ async function restyleShipParity(job, step, src, pages) {
   const lines = RP.describe(results);
   if (lines.length) job.agentWarnings = [...(job.agentWarnings || []), ...lines];
   jobStep(job, step, "done", lines.length ? `Live differs from the preview: ${lines.join(" · ")}` : `Live matches the preview: ${results.filter((r) => !r.unchecked).length}/${results.length}`);
+}
+
+/**
+ * Does each shipped exact copy look like the DESIGN the client approved (lib/qa/design-match.js)? The design's
+ * own file and the live page, both in a browser at 1440px: sections, header links, lost styling, pictures,
+ * empty form boxes, sideways scroll, phone. Reports only; never fails the ship (Yashwant's audit, Nov 2026:
+ * three ships ended "done" while their pages had lost CSS, the menu and design pictures).
+ */
+async function restyleShipDesignMatch(job, step, src, designDir, pages) {
+  if (!designDir || !src.liveUrl) return;
+  const copies = (src.payload && src.payload.copies) || [];
+  const list = pages.map((pg) => {
+    const c = copies.find((x) => String(x.slug) === pg.slug);
+    const file = c && path.join(designDir, String(c.file));
+    if (!file || !fs.existsSync(file)) return null;
+    return { slug: pg.slug, designUrl: require("url").pathToFileURL(file).href,
+      liveUrl: src.liveUrl.replace(/\/$/, "") + (pg.slug === "home" ? "/" : `/${pg.wpSlug || pg.slug}/`) };
+  }).filter(Boolean);
+  if (!list.length) return;
+  if (!require("./lib/browser/inspector").available()) {
+    job.agentWarnings = [...(job.agentWarnings || []), "Design check: not run (no browser on this server)."];
+    return;
+  }
+  const DM = require("./lib/qa/design-match");
+  jobStep(job, step, "running", `Comparing ${list.length} page(s) with the approved design…`);
+  const results = await DM.checkPages(list);
+  job.designMatch = results;
+  const d = DM.describe(results);
+  job.agentWarnings = [...(job.agentWarnings || []), ...d.action, ...d.info];
+  const bad = results.filter((r) => !r.ok).map((r) => r.slug);
+  jobStep(job, step, "done", bad.length ? `Differs from the approved design: ${bad.join(", ")} (${d.action.length} item(s) to fix)` : `Matches the approved design: ${results.filter((r) => !r.unchecked).length}/${results.length}`);
 }
 
 /**
@@ -12633,6 +12724,14 @@ async function blogInSiteChrome(job, { repoDir, work, slugs, blogDir }) {
   if (indexRow && indexRow.problems.length && blogDir) fs.rmSync(path.join(repoDir, "resources", "pages", blogDir, "elementor.json"), { force: true });
   return { wrapped: slugs.length - reverted.length, index: !!indexRow && !indexRow.problems.length, reverted, skipped: "",
     problems: rows.filter((r) => r.problems.length).map((r) => `${r.file}: ${r.problems.join("; ")}`) };
+}
+
+/** The repo's resources/extensions.json on `branch` (the plugins WordPress last reported), or null. */
+async function repoExtensions(repo, branch) {
+  if (!repo || !branch) return null;
+  const r = await sh(["gh", "api", `repos/${repo}/contents/resources/extensions.json?ref=${branch}`, "-H", "Accept: application/vnd.github.raw"]);
+  if (r.code !== 0) return null;
+  try { return JSON.parse(String(r.stdout || "")); } catch (e) { return null; }
 }
 
 // Elementor Pro on the beta site: its REST namespace is listed at /wp-json/. null when the site does not answer.
@@ -33218,7 +33317,8 @@ const server = http.createServer(async (req, res) => {
         if (!ted || Number(ted.requestId) !== requestId) return json(res, 409, { error: `restyle ${src.draftId} does not belong to request ${requestId}` });
         // TED records the person's choice for each page whose words changed: "new" ships its rebuild.
         const choices = work.textChoices || {};
-        const job = queueRestyleShip(src, { useNew: Object.keys(choices).filter((s) => choices[s] === "new") });
+        // "Replace pages the team changed": the person's choice on Approve, read back from TED like everything else.
+        const job = queueRestyleShip(src, { useNew: Object.keys(choices).filter((s) => choices[s] === "new"), overwriteRevised: work.overwriteRevised === true });
         return json(res, 202, { ok: true, jobId: job.draftId });
       } catch (e) {
         console.warn(`ted-ship webhook: request ${requestId}: ${e.message}`);
@@ -35857,11 +35957,12 @@ const server = http.createServer(async (req, res) => {
           // page instead of regenerating over it. Only an explicit overwriteRevised replaces it.
           let skippedRevised = [];
           if (!body.overwriteRevised) {
-            const { findRevisedPages, githubLastSubject } = require("./lib/gitops/revised-pages");
+            const { findRevisedPages, githubLastSubject, githubSameAsGenerated } = require("./lib/gitops/revised-pages");
             const existing = pages.filter((pslug) => fs.existsSync(path.join(tmpG, "resources", "pages", pslug, "elementor.json")));
             const { revised } = await findRevisedPages({
               slugs: existing,
               lastSubject: githubLastSubject({ repo, branch: baseG, token: await ghToken("write") }),
+              sameAsGenerated: githubSameAsGenerated({ repo, branch: baseG, token: await ghToken("write") }),
             });
             skippedRevised = revised;
             for (const { slug: rslug } of revised) {
@@ -36562,6 +36663,7 @@ if (require.main === module) {
 // against a stub product-service without running a real build.
 module.exports = {
   sh,
+  restyleShipDesignMatch,   // test-ship-design-match.js
   selectServices, liveOnlyServices, liveServiceName, MAX_SERVICE_PAGES,
   tedSubtaskIdFromPayload,
   fileOutline,
