@@ -33227,11 +33227,24 @@ const server = http.createServer(async (req, res) => {
         const betaUrl = info && (info.betaSiteUrl || info.betaUrl);
         if (!betaUrl) return json(res, 409, { error: "TED has no beta site URL for this client" });
         const key = HISTORY_DB.clientKey(betaUrl);
-        if (!(await HISTORY_DB.clientIdOf(key))) return json(res, 404, { error: "no pages have been built for " + key + " yet" });
+        // A beta the build tool did not build (made in WordPress by hand, an old build) has no history yet:
+        // its published pages are imported as version 1, then it syncs like any other (Revitalize, 17 Nov 2026).
+        let imported = null;
+        if (!(await HISTORY_DB.clientIdOf(key))) {
+          imported = await require("./lib/history/beta-import").importBeta({
+            betaUrl, tedClientId, db: HISTORY_DB,
+            betaPageList: (u) => COVERAGE_SCAN.betaPageList(u),
+            fetchText: (u) => designAgentFetchText(u),
+          });
+          console.log(`ted-content-sync: imported ${imported.imported.length} beta page(s) for ${key} (TED client ${tedClientId})`
+            + (imported.failed.length ? `; could not read ${imported.failed.join(", ")}` : ""));
+        }
         await HISTORY_DB.registry.linkTedClient(key, tedClientId);
         const recorded = await HISTORY_DB.registry.backfill(key);
         const scan = await HISTORY_DB.registry.reconcile(key, fetchLiveHtml, { threshold: Number(process.env.CONTENT_OUTSIDE_EDIT_THRESHOLD) || 0.5 });
         return json(res, 200, { ok: true, clientKey: key,
+          ...(imported ? { imported: imported.imported.length, importedPages: imported.imported,
+            skippedPlaceholders: imported.skipped, skippedLegalPages: imported.utility, couldNotRead: imported.failed } : {}),
           recorded: recorded.filter((r) => r.kind !== "unchanged").map((r) => ({ slug: r.slug, kind: r.kind })),
           removed: scan.removed, outsideEdits: scan.outside, matching: scan.same.length, notLive: scan.notLive });
       } catch (e) {
