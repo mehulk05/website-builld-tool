@@ -832,12 +832,13 @@ async function aiCall(parts, opts = {}) {
       return txt;
     } catch (e) {
       console.warn("claude failed — falling back:", e.message);
-      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, opts.ownAgentFallback ? (writerConfigured() ? WRITER_LLM.model : TED_FALLBACK_MODEL) : "Gemini");
+      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, opts.ownAgentFallback ? (opts.g99Writer && writerConfigured() ? WRITER_LLM.model : TED_FALLBACK_MODEL) : "Gemini");
     }
   }
   // Content Agent work tries our own model before Gemini: Gemini is the last resort there,
-  // not the next step (its 429s failed whole requests on Oct 6-7).
-  if (opts.ownAgentFallback && writerConfigured()) {
+  // not the next step (its 429s failed whole requests on Oct 6-7). The G99 Writer is that model only
+  // when the job asked for it (opts.g99Writer): Claude writes everything else, Kimi backs it up (Nov 2026).
+  if (opts.ownAgentFallback && opts.g99Writer && writerConfigured()) {
     try {
       const txt = await ollamaCall(parts, { ...opts, model: WRITER_LLM.model, baseUrl: WRITER_LLM.baseUrl,
         apiKey: WRITER_LLM.apiKey, maxTokensCap: WRITER_LLM.maxTokens });
@@ -10890,7 +10891,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "blog-page": runBlogPageJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
   try {
     await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job));
     if (job && job.status === "done" && PRESENCE_AFTER.has(job.type)) schedulePresenceCheck(job);
@@ -11271,7 +11272,7 @@ async function afterJobReminders(job) {
 function categoryLabel(type) {
   return ({ build: "Beta site build", services: "Service pages", restyle: "Restyle from mockup",
     enhancement: "Designer upload", edit: "Website edit", "perform-pr": "TED change request", restore: "Undo a change",
-    "content-plan": "Content plan", "blog-migrate": "Blog migration", "product-migrate": "Product migration", "build-pages": "Build pages" })[type] || ("Run · " + type);
+    "content-plan": "Content plan", "blog-migrate": "Blog migration", "blog-page": "Blog page", "product-migrate": "Product migration", "build-pages": "Build pages" })[type] || ("Run · " + type);
 }
 
 // ---- The Design Agent (lib/design-agent) --------------------------------------
@@ -11343,6 +11344,35 @@ async function clientKeyOfTed(tedClientId) {
   const r = await HISTORY_DB._internals.q("SELECT client_key FROM clients WHERE ted_client_id = $1 ORDER BY id DESC LIMIT 1", [tedClientId]);
   return r && r.rows[0] ? r.rows[0].client_key : null;
 }
+// The content guidelines that are on in TED for one client (TED filters them by the client's vertical; no id = all of them).
+// Every writer gets them as files in its work folder: lib/ted/content-agent/guidelines.js.
+const GUIDELINE_CACHE = path.join(os.tmpdir(), "g99-content-guidelines");
+function tedGuidelinesList(clientId) {
+  return tedFetchJson(`/api/content-agent/guidelines${clientId ? `?clientId=${encodeURIComponent(String(clientId))}` : ""}`);
+}
+/** Puts the guidelines for a job's client in <work>/guidelines/; never throws. Used by page builds, restyles, edits, services. */
+async function writerGuidelines(job, work) {
+  if (!TED_API_TOKEN) return { files: [], missing: [], note: "Guidelines not loaded: this server has no TED API token." };
+  const P = (job && job.payload) || {};
+  const key = P.clientKey || P.client || null;
+  const clientId = P.tedClientId || (P.ted && P.ted.clientId) || (key ? await tedClientOfKey(key).catch(() => null) : null);
+  return require("./lib/ted/content-agent/guidelines").loadForWriter({ listTed: tedGuidelinesList, fetchRaw: tedFetchRaw, clientId, workDir: work, cacheDir: GUIDELINE_CACHE });
+}
+/**
+ * The agent instructions as prompt text for an edit (edit models get text, not a folder). Empty when TED has none.
+ * Quoted client text and anything copied stays verbatim: the rules shape only wording the edit writes new.
+ */
+async function editWritingRules(job) {
+  const work = path.join(os.tmpdir(), "g99-edit-guidelines", String(job.draftId || Date.now()));
+  try {
+    const g = await writerGuidelines(job, work);
+    job.guidelines = { given: (g.files || []).map((f) => f.name), missing: g.missing || [], note: g.note || null };
+    const instr = (g.files || []).find((f) => f.kind === "instructions" && f.text);
+    if (!instr) return "";
+    const text = fs.readFileSync(path.join(work, "guidelines", instr.text), "utf8").slice(0, 8000);
+    return `HOW TO WRITE — the team's agent instructions. They apply to wording you write new; text the client quoted or asked to keep stays exactly as given:\n-----\n${text}\n-----`;
+  } finally { try { fs.rmSync(work, { recursive: true, force: true }); } catch (e) { /* temp folder */ } }
+}
 async function tedClientOfKey(key) {
   const r = await HISTORY_DB._internals.q("SELECT ted_client_id FROM clients WHERE client_key = $1", [key]);
   return r && r.rows[0] && r.rows[0].ted_client_id ? Number(r.rows[0].ted_client_id) : null;
@@ -11359,6 +11389,7 @@ function queueWaveShip(w) {
 }
 function designAgent() {
   return DESIGN_AGENT ||= DESIGN_AGENT_KIT.createDesignAgent({
+    guidelines: writerGuidelines,
     claude: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
     db: HISTORY_DB,
     // Wrap jobStep so a TED-linked design job streams its live steps back to the TED card
@@ -12171,6 +12202,25 @@ async function runRestyleShip(job) {
       // the design's own via the Elementor agent) and makes it the shared one, once this ship has merged.
       job.headerMissing = !chrome && !P.wave;
       job._headerMenu = prep ? prep.menu : [];
+      // New pages joining a built site (a page build, no home in this ship): the site already shows its shared header
+      // and footer on every page, so the pages' own marked copies go (Magnolia, 13 Nov 2026: two new service pages
+      // showed the footer twice). A wave does the same through waveGuard.
+      if (!chrome && !P.wave && src.type === "build-pages") {
+        const CHR = require("./lib/oneshot/chrome");
+        let stripped = 0;
+        for (const pg of pages) {
+          const s = stored[pg.slug];
+          if (!s || !s.doc) continue;
+          const before = (s.doc.elements || []).length;
+          s.doc = CHR.stripChrome(s.doc);
+          stripped += before - s.doc.elements.length;
+        }
+        if (stripped) {
+          fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(stored));
+          job.siteStandard = { ...(job.siteStandard || {}), chrome: `the site's shared header/footer kept; ${stripped} page copy(ies) removed` };
+          job.headerMissing = false;
+        }
+      }
     }
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const seo = restyleSeo(pages, live, renames);
@@ -12586,6 +12636,133 @@ async function betaHasElementorPro(betaUrl) {
   } catch (e) { return null; }
 }
 
+// ---- Build blog page (lib/blog/page.js) ------------------------------------------------------
+// Only the blog listing page, for a beta whose posts are already there (Migrate blog, or added by other means).
+// The site's own header/footer, the live blog page's heading and intro (else "Blog"), and the posts: Pro's Posts
+// widget (a live query) or, without Pro, a static card per beta post. A dry run builds it in a clone and stops;
+// "Push" (/api/blog-page/push) sends exactly what the dry run wrote.
+const BLOG_PAGE = require("./lib/blog/page");
+const BLOG_PAGE_STEPS = ["Read the beta site", "Build the blog page", "Push, merge, deploy"];
+
+function newBlogPageJob(p) {
+  return { type: "blog-page", draftId: `blogpage-${uniqueStamp()}`, businessName: p.businessName || "Client",
+    status: "queued", currentStep: 0, steps: BLOG_PAGE_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
+    repo: p.repo, liveUrl: p.betaUrl, payload: p, error: null, cost: { claude: 0 }, cancelRequested: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
+}
+
+// The beta's published posts over its public REST (up to 500). [] when the site does not answer.
+async function betaRestPosts(betaUrl) {
+  const base = String(betaUrl || "").replace(/\/+$/, "");
+  const out = [];
+  for (let page = 1; page <= 5; page++) {
+    try {
+      const r = await fetch(`${base}/wp-json/wp/v2/posts?per_page=100&page=${page}&_embed=1`, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0 G99BlogPage/1.0" } });
+      if (!r.ok) { try { await r.body?.cancel(); } catch (_) { /* drained */ } break; }
+      const raw = await r.text();
+      // Some plugins print markup before the JSON (see BLOG.readPosts).
+      const at = raw.indexOf("[");
+      const list = at >= 0 ? JSON.parse(raw.slice(at)) : [];
+      out.push(...list);
+      if (list.length < 100) break;
+    } catch (e) { break; }
+  }
+  return out;
+}
+
+async function runBlogPageJob(job) {
+  const P = job.payload;
+  job.status = "running"; job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
+  const work = path.join(GEN, "exports", job.draftId);
+  const repoDir = path.join(work, "repo");
+  try {
+    await refuseTeamRepo(job, P.repo);
+    const base = await resolveDeployBranch(P.repo);
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.mkdirSync(work, { recursive: true });
+    await cloneDeployBranch(P.repo, repoDir, base);
+    const prev = P.fromJobId ? (JOBS.get(P.fromJobId) || await HISTORY_DB.readJobRun(P.fromJobId)) : null;
+    let out;
+    if (prev) {
+      // "Push" after a dry run: the files that dry run wrote, as they were.
+      const prevRepo = path.join(GEN, "exports", prev.draftId, "repo");
+      const files = (prev.blogPage && prev.blogPage.changed) || [];
+      if (!files.length || !files.every((f) => fs.existsSync(path.join(prevRepo, f)))) throw new Error(`dry run ${prev.draftId}'s files are gone — run the dry run again`);
+      for (const f of files) { fs.mkdirSync(path.dirname(path.join(repoDir, f)), { recursive: true }); fs.copyFileSync(path.join(prevRepo, f), path.join(repoDir, f)); }
+      out = { ...prev.blogPage, dryRun: false };
+      jobStep(job, 0, "done", `From dry run ${prev.draftId}`);
+      jobStep(job, 1, "done", `${out.path} — ${files.length} file(s) from the dry run`);
+    } else {
+      jobStep(job, 0, "running", "Posts, Elementor Pro and the live blog page…");
+      const [rest, pro] = await Promise.all([betaRestPosts(P.betaUrl), betaHasElementorPro(P.betaUrl)]);
+      const slug = P.slug || (P.liveOrigin ? await liveBlogSlug(P.liveOrigin) : "blog");
+      // The live blog page, read as the design agent reads pages; a Cloudflare-protected site gives nothing back.
+      const live = P.liveOrigin ? BLOG_PAGE.liveHeading(await designAgentFetchText(String(P.liveOrigin).replace(/\/+$/, "") + "/" + slug + "/")) : null;
+      jobStep(job, 0, "done", `${rest.length} published post(s) on the beta (WordPress REST) · Elementor Pro ${pro ? "on" : pro === null ? "unknown (treated as off)" : "off"}`
+        + ` · live blog page ${live ? `"${live.heading}"` : "not readable"}`);
+      jobStep(job, 1, "running", "Building…");
+      out = BLOG_PAGE.buildBlogPage({ repoDir, slug, restPosts: rest, live, pro: pro === true });
+      out.dryRun = !!P.dryRun;
+      job.blogPage = out;
+      if (out.notes.length) job.agentWarnings = [...(job.agentWarnings || []), ...out.notes];
+      if (out.skipped) {
+        jobStep(job, 1, "skipped", out.skipped);
+        jobStep(job, 2, "skipped", "Nothing built — nothing to push.");
+        job.status = "done";
+        job.finishedAt = new Date().toISOString(); COST_SINK = null; saveJobs();
+        return;
+      }
+      if (!out.ok) throw new Error("the built page fails its check: " + out.problems.join("; "));
+      // Not added to the header here (Migrate blog's agent does that); the job says which pages have no link yet.
+      // A Theme Builder header shows a WordPress menu (resources/menus.json); a copied header carries its own links.
+      out.navMissing = out.frame === "theme-builder" ? (BLOG_PAGE.inMenu(repoDir, out.dir, out.path) ? [] : ["the site menu"])
+        : BLOG.pagesWithoutLink(repoDir, out.path).filter((d) => d !== out.dir);
+      jobStep(job, 1, "done", `${out.path}${out.created ? " (new page)" : ""} · ${out.pro ? "Elementor Pro Posts widget (latest posts, paginated)" : `${out.posts} static card(s)`}`
+        + ` · ${out.frame === "theme-builder" ? "header/footer from the Theme Builder templates" : "the front page's header/footer"}`
+        + ` · heading "${out.heading}"${out.headingFrom === "fallback" ? " (live page not readable)" : ""}`
+        + ` · ${out.changed.length ? out.changed.join(", ") : "already up to date"}`
+        + (out.navMissing.length ? ` · no header link to ${out.path} on ${out.navMissing.length} page(s)` : ""));
+    }
+    job.blogPage = out;
+    if (P.dryRun) {
+      jobStep(job, 2, "skipped", out.changed.length ? "Dry run — nothing pushed. Press Push to send the blog page to the beta site." : "Dry run — the beta's blog page is already up to date.");
+      job.status = "done";
+    } else {
+      const runRetry = async (cmd, cwd, n = 3) => { let r; for (let i = 1; i <= n; i++) { r = await sh(cmd, cwd); if (!r.code) return r; await sleep(3000 * i); } return r; };
+      const branch = `g99/blog-page-${Date.now()}`;
+      let r = await sh(["git", "checkout", "-b", branch], repoDir);
+      await sh(["git", "add", "-A", "resources/pages"], repoDir);
+      const staged = (await sh(`git diff --cached --name-only`, repoDir)).stdout.trim();
+      if (!staged) { jobStep(job, 2, "done", "The beta's blog page is already as built — nothing to push"); job.status = "done"; }
+      else {
+        const title = `Blog page ${out.path} for ${job.businessName}`;
+        r = await sh([...BOT_GIT, "commit", "-m", title.replace(/"/g, "'")], repoDir);
+        if (r.code) throw new Error("commit failed: " + (r.stderr || r.stdout).slice(-160));
+        r = await runRetry(["git", "push", "-u", "origin", branch], repoDir);
+        if (r.code) throw new Error("push failed: " + r.stderr.slice(-200));
+        const bodyFile = path.join(work, "pr-body.md");
+        fs.writeFileSync(bodyFile, `Blog page ${out.path}${out.created ? " (new)" : ""} built by the build tool (job ${job.draftId}).\n\n`
+          + (out.pro ? "Elementor Pro Posts widget: latest posts, 3/2/1 columns, paginated.\n" : `${out.posts} static post card(s), newest first.\n`)
+          + `Heading: ${out.heading}${out.headingFrom === "fallback" ? " (live blog page not readable)" : ""}\n\nFiles:\n${staged.split("\n").map((f) => "- " + f).join("\n")}\n`);
+        r = await runRetry(["gh", "pr", "create", "--repo", P.repo, "--base", base, "--head", branch, "--title", title.replace(/"/g, "'"), "--body-file", bodyFile], repoDir);
+        job.prUrl = (r.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
+        if (!job.prUrl) throw new Error("PR create failed: " + r.stderr.slice(-200));
+        jobStep(job, 2, "running", `Merging ${job.prUrl}…`);
+        await localApi("/api/pr-merge", { prUrl: job.prUrl });
+        await awaitRevisionDeploy(job, 2, P.betaUrl, base);
+        job.status = "done";
+      }
+    }
+  } catch (e) {
+    job.status = "error"; job.error = String(e.message || e).slice(0, 2000);
+    const at = Math.max(0, job.steps.findIndex((s) => s.status === "running"));
+    jobStep(job, at, "error", job.error);
+  }
+  job.finishedAt = new Date().toISOString();
+  COST_SINK = null;
+  saveJobs();
+}
+
 // Where the old site lists its posts, so the beta blog page keeps the same address: /blog/ followed through its
 // redirects (nuvo: /blog/ -> /blogs/). "blog" when it does not answer.
 async function liveBlogSlug(origin) {
@@ -12815,6 +12992,8 @@ let CONTENT_AGENT = null;
 function contentAgent() {
   return CONTENT_AGENT ||= createContentAgent({
     tedFetchRaw,
+    // G99 Writer: writes the new words when TED picks it as the writing agent.
+    writer: require("./lib/llm/writer-call.js"),
     tedBase: TED_BASE, tedFetchJson,
     resolveSite: async (clientId, clientName) => {
       let site = null;
@@ -14941,7 +15120,8 @@ async function runJob(job) {
           call: async (parts, opts) => { const t = await CLAUDE.claudeCall(parts, opts); bumpUsage("claude"); return t; },
           callJSON: async (parts, schema) => { const t = await CLAUDE.claudeCallJSON(parts, schema, {}); bumpUsage("claude"); return t; },
           // The guidelines that are on in TED, as files — the same list and download the Content Agent uses.
-          ...(TED_API_TOKEN ? { listTedGuidelines: () => tedFetchJson("/api/content-agent/guidelines"), fetchRaw: tedFetchRaw } : {}),
+          // Filtered by this client's vertical in TED (a dental client never gets the Med Spa personas).
+          ...(TED_API_TOKEN ? { listTedGuidelines: async () => tedGuidelinesList((job.payload || {}).tedClientId || await tedClientOfKey(clientKey).catch(() => null)), fetchRaw: tedFetchRaw } : {}),
         } : undefined,
         liveUrl, referenceUrl: layoutRefUrl, referenceUrl2: layoutRefUrl2,
         siteDir, client: agentClient, services: knownServices,
@@ -16094,6 +16274,7 @@ async function editPlan(manifest, req, ai) {
     req.evidence ? "\n" + req.evidence : "",
     `\nCHANGE REQUEST, VERBATIM:\n-----\n${req.prompt}\n-----`,
     req.workOrder ? "\n" + req.workOrder : "",
+    req.writingRules ? "\n" + req.writingRules : "",
     `\nEvery item in the request needs a file entry, and nothing that was not asked for gets one. Each "instruction" must stand on its own — the model writing that file sees only it — and must repeat any exact wording the sender gave.`,
     req.imageCount ? `\n${req.imageCount} REFERENCE IMAGE(S) ARE ATTACHED. They are screenshots of the CURRENT site, marked up to show what to change — an arrow, circle or box points at the element the request is about. Use them to identify WHICH element is meant. They are not artwork: never add them to the site, and never reference their filenames.` : "",
     `\nReturn ONLY minified JSON: {"summary":"one line of what you'll change","files":[{"path":"web/app/…","op":"create|modify|delete","instruction":"precise instruction for THIS file"}]}`,
@@ -16154,6 +16335,7 @@ async function editFileContent(op, path_, instruction, currentContent, planConte
     // the client dictated from being quietly reworded on the way to the file.
     (req && req.prompt) ? `\nWHAT THE CLIENT ASKED FOR, VERBATIM. Anything they put in quotes is literal — reproduce it character-for-character rather than writing your own version:\n-----\n${String(req.prompt).slice(0, 4000)}\n-----` : "",
     (req && req.workOrder) ? "\n" + req.workOrder : "",
+    (req && req.writingRules) ? "\n" + req.writingRules : "",
     op === "modify" ? `\nCURRENT CONTENT:\n-----\n${currentContent}\n-----` : "",
     `\nDO THIS TO ${path_}:\n${instruction}`,
     (req && req.imageCount) ? `\n${req.imageCount} REFERENCE IMAGE(S) ARE ATTACHED — screenshots of the current site marked up (arrow, circle or box) to show which element the request means. Read them to locate the element. They are not artwork: do not add them to the page and do not reference their filenames.` : "",
@@ -17134,7 +17316,11 @@ async function runEditJob(job) {
     // chat's attachments, where an image is artwork to place ON the page. Both
     // prompts below say which of the two this is, because a model told only
     // "reference image" will cheerfully embed the screenshot into the site.
-    const brief = { prompt: P.prompt, businessName: P.businessName, workOrder: workOrderText(forAi), gitops, conventions,
+    // The team's agent instructions (TED Content guidelines, kind "instructions"): how any wording this edit writes
+    // must read. Only the instructions travel in the prompt; an edit model has no folder to open the documents from.
+    // Not for a Content Agent apply: it puts approved text word for word; its plan already followed the guidelines.
+    const writingRules = P.contentAgent ? "" : await editWritingRules(job).catch(() => "");
+    const brief = { prompt: P.prompt, businessName: P.businessName, workOrder: workOrderText(forAi), gitops, conventions, writingRules,
       // A text-only editing model is not sent pictures it would reject; on a
       // checklist run each item's instruction already says what they show.
       images: tedItems && !SEES_IMAGES.test(job.aiModel) ? [] : refImageParts(P.refImages),
@@ -19740,6 +19926,8 @@ async function runServicesJob(job) {
         jobStep(job, 1, "running", `One-shot: writing ${services.length} service page(s) in the site's own layout…`);
         const r = await require("./lib/oneshot/run").addServicePages({
           work: fwd(kitDir), siteDir, existing: kitParent.oneshotPushPages, facts: A, node: fwd(process.execPath),
+          // Today's agent instructions from TED (the build's guideline files in kitDir may be older).
+          writingRules: await editWritingRules(job).catch(() => ""),
           services: services.map((s) => ({ ...s, notes: String((P.pageNotes || {})[s.slug] || "").slice(0, 2000) })),
           // Today's approvals (they change between runs); the build's guideline files stay in its folder.
           approvedPages: await HISTORY_DB.registry.approvedContent(HISTORY_DB.clientKey(P.betaSiteUrl || kitParent.liveUrl || "")).catch(() => undefined),
@@ -31106,7 +31294,7 @@ const server = http.createServer(async (req, res) => {
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
     // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status. And the theme
     // status read (GET /api/theme): TED's migration banner counts every beta page from it.
-    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue"].includes(p)
+    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
       || (p === "/api/theme" && req.method === "GET")
       // TED's review step plans the migration before it starts (read-only).
       || (p === "/api/theme/plan" && req.method === "POST")) && !!process.env.WEBHOOK_SECRET
@@ -32898,6 +33086,56 @@ const server = http.createServer(async (req, res) => {
       JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
       return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
     }
+    // Build blog page: only the /blog listing page (lib/blog/page.js), dry run first. Body: {client} (from the
+    // client's scan) or {betaUrl, repo, liveUrl?, businessName?}; slug optional. TED may call it, its status and its
+    // push with X-Webhook-Secret (tedServiceCall above).
+    if (p === "/api/blog-page" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const url = (v) => { try { return /^https?:$/.test(new URL(v).protocol) ? new URL(v).origin : ""; } catch (e) { return ""; } };
+      let betaUrl = url(body.betaUrl), repo = String(body.repo || "").trim(), liveOrigin = url(body.liveUrl), slug = "", key = "";
+      if (!betaUrl || !repo) {
+        key = HISTORY_DB.clientKey(body.client || "");
+        const scan = key ? await HISTORY_DB.latestScan(key) : null;
+        if (!scan || scan.status !== "done") return json(res, 409, { error: "scan the site first, or send betaUrl and repo" });
+        const r0 = scan.result || {};
+        betaUrl = betaUrl || url(scan.beta_url);
+        repo = repo || scan.repo || await repoFromTed(key);
+        liveOrigin = liveOrigin || r0.liveOrigin || "";
+        const index = (r0.rows || []).find((r) => r.kind === "blog" && r.source !== "post");
+        if (index) slug = String(index.betaPath || index.path || "").split("/").filter(Boolean)[0] || "";
+      }
+      repo = parseRepoSlug(repo) || repo;
+      if (!betaUrl || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return json(res, 400, { error: "betaUrl and repo (owner/name) are required — set the client's GitHub repository in TED" });
+      if (body.slug) slug = String(body.slug);
+      const job = newBlogPageJob({ clientKey: key || HISTORY_DB.clientKey(betaUrl), betaUrl, repo, liveOrigin, slug,
+        businessName: body.business || body.businessName || key || betaUrl, dryRun: true,
+        ...(body.tedClientId ? { tedClientId: String(body.tedClientId) } : {}), requestedBy: req.headers["x-user-email"] || "" });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), statusUrl: "/api/blog-page/status?id=" + encodeURIComponent(job.draftId) });
+    }
+    if (p === "/api/blog-page/push" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const src = JOBS.get(body.jobId) || await HISTORY_DB.readJobRun(body.jobId);
+      if (!src || src.type !== "blog-page" || src.status !== "done" || !src.blogPage || !src.blogPage.dryRun || !(src.blogPage.changed || []).length) {
+        return json(res, 404, { error: "no finished blog page dry run with changes under that id" });
+      }
+      const job = newBlogPageJob({ ...src.payload, dryRun: false, fromJobId: src.draftId });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), statusUrl: "/api/blog-page/status?id=" + encodeURIComponent(job.draftId) });
+    }
+    if (p === "/api/blog-page/status" && req.method === "GET") {
+      const j = JOBS.get(u.searchParams.get("id")) || await HISTORY_DB.readJobRun(u.searchParams.get("id"));
+      if (!j || j.type !== "blog-page") return json(res, 404, { error: "no blog page job with that id" });
+      const b = j.blogPage || null;
+      // betaUrl and repo: the site this job writes to, so a caller (TED) can check the job is its client's
+      // before showing it or pushing it.
+      return json(res, 200, { jobId: j.draftId, status: j.status, dryRun: !!(j.payload || {}).dryRun, error: j.error || null, prUrl: j.prUrl || null,
+        betaUrl: (j.payload || {}).betaUrl || j.liveUrl || null, repo: j.repo || null,
+        steps: (j.steps || []).map((s) => ({ label: s.label, status: s.status, detail: s.detail })),
+        blogPage: b && { path: b.path, created: b.created, pro: b.pro, frame: b.frame || "", posts: b.posts, heading: b.heading, headingFrom: b.headingFrom,
+          changed: b.changed, notes: b.notes, skipped: b.skipped || null, navMissing: b.navMissing || [] },
+        canPush: j.status === "done" && !!b && !!b.dryRun && (b.changed || []).length > 0, startedAt: j.startedAt, finishedAt: j.finishedAt });
+    }
     // Product migration: the live site's WooCommerce products, dry run first. Body {liveUrl, betaUrl, repo,
     // businessName, limit?}. "Push" (below) sends what a finished dry run wrote, nothing else.
     if (p === "/api/product-migrate" && req.method === "POST") {
@@ -33032,11 +33270,29 @@ const server = http.createServer(async (req, res) => {
         const betaUrl = info && (info.betaSiteUrl || info.betaUrl);
         if (!betaUrl) return json(res, 409, { error: "TED has no beta site URL for this client" });
         const key = HISTORY_DB.clientKey(betaUrl);
-        if (!(await HISTORY_DB.clientIdOf(key))) return json(res, 404, { error: "no pages have been built for " + key + " yet" });
+        // A beta the build tool did not build (made in WordPress by hand, an old build) has no history yet:
+        // its published pages are imported as version 1, then it syncs like any other (Revitalize, 17 Nov 2026).
+        let imported = null;
+        const known = await HISTORY_DB.clientIdOf(key);
+        // Known and started by a beta import: pages added on the beta since (or missed: Astra Portfolio service
+        // pages before 17 Nov) are imported now. A site the build tool built is left to its builds.
+        const reImport = known && (await HISTORY_DB.firstEngineOf(key)) === "beta-import";
+        if (!known || reImport) {
+          imported = await require("./lib/history/beta-import").importBeta({
+            betaUrl, tedClientId, db: HISTORY_DB,
+            betaPageList: (u) => COVERAGE_SCAN.betaPageList(u),
+            fetchText: (u) => designAgentFetchText(u),
+            existing: reImport ? await HISTORY_DB.latestSlugs(key) : null,
+          });
+          console.log(`ted-content-sync: imported ${imported.imported.length} beta page(s) for ${key} (TED client ${tedClientId})`
+            + (imported.failed.length ? `; could not read ${imported.failed.join(", ")}` : ""));
+        }
         await HISTORY_DB.registry.linkTedClient(key, tedClientId);
         const recorded = await HISTORY_DB.registry.backfill(key);
         const scan = await HISTORY_DB.registry.reconcile(key, fetchLiveHtml, { threshold: Number(process.env.CONTENT_OUTSIDE_EDIT_THRESHOLD) || 0.5 });
         return json(res, 200, { ok: true, clientKey: key,
+          ...(imported && (imported.imported.length || !known) ? { imported: imported.imported.length, importedPages: imported.imported,
+            skippedPlaceholders: imported.skipped, skippedLegalPages: imported.utility, couldNotRead: imported.failed } : {}),
           recorded: recorded.filter((r) => r.kind !== "unchanged").map((r) => ({ slug: r.slug, kind: r.kind })),
           removed: scan.removed, outsideEdits: scan.outside, matching: scan.same.length, notLive: scan.notLive });
       } catch (e) {
@@ -33944,10 +34200,25 @@ const server = http.createServer(async (req, res) => {
     // Content guidelines: the docs in /content-guidelines and the rules the page
     // writer is actually given (lib/sitegen/guidelines.js), read-only.
     if (p === "/guidelines" || p === "/guidelines.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "guidelines.html")));
+    // A TED guideline's text, for reading it on /guidelines (the same text the agents are given).
+    if (p === "/api/guidelines/ted-text") {
+      const id = Number(u.searchParams.get("id"));
+      if (!Number.isSafeInteger(id) || id <= 0 || !TED_API_TOKEN) return json(res, 400, { error: "bad id or no TED connection" });
+      const r = await tedFetchRaw(`/api/content-agent/guidelines/${id}/text`).catch((e) => ({ status: 502, body: Buffer.from(String(e.message || e)) }));
+      res.writeHead(r.status === 200 ? 200 : r.status, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end(r.body);
+    }
     if (p === "/api/guidelines") {
       const G = require("./lib/sitegen/guidelines.js");
+      // TED's Content guidelines: the list every agent reads (instructions first), with kind, verticals and dates.
+      let ted = { list: null, error: TED_API_TOKEN ? null : "this server has no TED API token" };
+      if (TED_API_TOKEN) {
+        try { const l = await tedGuidelinesList(null); ted.list = Array.isArray(l) ? l : []; }
+        catch (e) { ted.error = String(e.message || e).slice(0, 160); }
+      }
       return json(res, 200, {
         enabled: G.guidelinesEnabled(null),
+        ted,
         docs: G.DOCS,
         rules: [
           { title: "Writing and SEO rules", source: "seo-content-writing-guidelines.md", text: G.WRITER_RULES },
