@@ -41,7 +41,7 @@ const site = (pages) => {
 t("ship: TED's phone wins over the live site's, and every page's mockup number is replaced", () => {
   const s = site([["home", "<section>Visit us · 703-677-1103</section>"], ["botox", '<a href="tel:7036771103">Call</a>']]);
   const r = RP.useSiteFacts(s.dir, s.pages, { phone: "2025550100" }, "(571) 539-7006");
-  assert.ok(/703-677-1103 replaced by the site's 571-539-7006/.test(r.notes[0]), r.notes.join());
+  assert.ok(/703-677-1103 replaced by TED's phone 571-539-7006/.test(r.notes[0]), r.notes.join());
   assert.ok(fs.readFileSync(path.join(s.dir, "home.html"), "utf8").includes("571-539-7006"));
   assert.ok(fs.readFileSync(path.join(s.dir, "botox.html"), "utf8").includes("tel:5715397006"));
 });
