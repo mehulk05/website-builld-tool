@@ -175,6 +175,14 @@ test("parity: a section the live page shows far less of is reported, small ones 
   const p = compare(preview, live);
   assert.deepStrictEqual(p.map((x) => [x.heading, x.live, x.preview]), [["choose what feels closest", 41, 173]]);
   assert.deepStrictEqual(compare([{ heading: "faq", words: 80 }], []).map((x) => x.why), ["not on the live page"]);
+  // A live block that holds several of the preview's sections answers for each of their headings.
+  assert.deepStrictEqual(compare([{ heading: "our team", words: 60 }], [{ heading: "about us", also: ["our team"], words: 200 }]), []);
+});
+
+test("parity: the line says what was measured and guesses no cause", () => {
+  const { describe } = require("./lib/qa/rendered-parity");
+  assert.deepStrictEqual(describe([{ slug: "contact", problems: [{ heading: "have any questions?", preview: 63, live: 0, why: "not on the live page" }] }]),
+    ['contact: "have any questions?" not on the live page (0 of 63 words)']);
 });
 
 test("prompts tell Claude that script-built content must be HTML", () => {

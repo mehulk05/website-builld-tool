@@ -11616,12 +11616,16 @@ function tedShipProgress(job) {
 // Tell TED how an approved ship ended. Status and message only: the card keeps the restyle's own
 // steps, which a one-step ship snapshot would otherwise replace.
 async function tedShipCallback(ted, job) {
+  const SR = require("./lib/gitops/ship-result");
   try {
     if (new URL(ted.callbackUrl).origin !== new URL(TED_BASE).origin) throw new Error("callback is not on TED");
     const u = new URL(ted.callbackUrl);
     await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
+      // result: which pages were replaced and which were kept; warnings: what a person still has to look at.
+      // TED versions that do not read them ignore them.
       body: JSON.stringify({ status: job.status === "done" ? "shipped" : "failed", jobId: job.draftId,
-        message: job.status === "done" ? "" : String(job.error || "the push did not finish") }) });
+        message: job.status === "done" ? SR.line(job.shipResult) : String(job.error || "the push did not finish"),
+        result: job.shipResult || null, warnings: SR.warningsFor(job) }) });
   } catch (e) { console.warn(`design-agent: TED ship callback for ${job.draftId} failed:`, e.message); }
 }
 
@@ -12203,6 +12207,12 @@ async function runRestyleShip(job) {
       format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo, menuAdd: P.menuAdd,
     }, 15 * 60 * 1000);
     const kept = keptRevisedNote(job, push);
+    // What this ship really replaced (lib/gitops/ship-result.js). A ship that replaced no page is not a
+    // ship: it ends as an error naming the pages, and TED hands the preview back (Contour, 13 Nov 2026).
+    // A wave keeps its own bookkeeping (theme migration: keptOld), so only its result is recorded.
+    const SR = require("./lib/gitops/ship-result");
+    job.shipResult = SR.shipResult({ pages, skippedRevised: push.skippedRevised, skippedApproved: push.skippedApproved });
+    if (job.shipResult.outcome === "nothing" && !P.wave) throw new Error(SR.line(job.shipResult));
     if (Array.isArray(push.menuNotes) && push.menuNotes.length) job.menuNotes = push.menuNotes;
     if (push.siteStandard) {
       job.siteStandard = { ...(job.siteStandard || {}), shipped: push.siteStandard.notes };
@@ -12217,9 +12227,11 @@ async function runRestyleShip(job) {
       await awaitRevisionDeploy(job, STEP, src.liveUrl, base);
       if (kept) jobStep(job, STEP, "done", kept);
     }
-    try { await restyleShipReadable(job, STEP, src, siteDir, pages); }
+    // Only the pages this ship put on the site are checked: a kept page is not the preview's page.
+    const onSite = pages.filter((pg) => job.shipResult.replaced.includes(pg.slug));
+    try { await restyleShipReadable(job, STEP, src, siteDir, onSite); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Readability check failed: ${String(e.message || e).slice(0, 200)}`]; }
-    try { await restyleShipParity(job, STEP, src, pages); }
+    try { await restyleShipParity(job, STEP, src, onSite); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Preview-vs-live check failed: ${String(e.message || e).slice(0, 200)}`]; }
     job.status = "done";
     if (P.restyleJobId) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
@@ -12247,7 +12259,9 @@ async function runRestyleShip(job) {
     if (P.migrationId) await themeMigration().shipEnded(P.migrationId, job.draftId, { status: job.status, error: job.error, unreadable, keptOld: job.keptOld || [] });
     else if (job.status === "done" && job._shipSrc && job._shipSrc.designJobId && job._shipSrc.slugs.length) {
       const bad = new Set(unreadable.map((r) => r.slug));
-      const slugs = job._shipSrc.slugs.filter((s) => !bad.has(s));
+      // Only pages this ship replaced are in the new design (a kept page still shows the old one).
+      const replaced = job.shipResult ? new Set(job.shipResult.replaced) : null;
+      const slugs = job._shipSrc.slugs.filter((s) => !bad.has(s) && (!replaced || replaced.has(s)));
       if (slugs.length) await themeMigration().recordShipped(job._shipSrc.key, slugs, job._shipSrc.designJobId, job.draftId);
     }
   } catch (e) { console.warn(`[restyle-ship ${job.draftId}] could not record the pages' design: ${e.message}`); }
@@ -35804,11 +35818,12 @@ const server = http.createServer(async (req, res) => {
           // page instead of regenerating over it. Only an explicit overwriteRevised replaces it.
           let skippedRevised = [];
           if (!body.overwriteRevised) {
-            const { findRevisedPages, githubLastSubject } = require("./lib/gitops/revised-pages");
+            const { findRevisedPages, githubLastSubject, githubSameAsGenerated } = require("./lib/gitops/revised-pages");
             const existing = pages.filter((pslug) => fs.existsSync(path.join(tmpG, "resources", "pages", pslug, "elementor.json")));
             const { revised } = await findRevisedPages({
               slugs: existing,
               lastSubject: githubLastSubject({ repo, branch: baseG, token: await ghToken("write") }),
+              sameAsGenerated: githubSameAsGenerated({ repo, branch: baseG, token: await ghToken("write") }),
             });
             skippedRevised = revised;
             for (const { slug: rslug } of revised) {
