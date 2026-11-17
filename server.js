@@ -33230,11 +33230,16 @@ const server = http.createServer(async (req, res) => {
         // A beta the build tool did not build (made in WordPress by hand, an old build) has no history yet:
         // its published pages are imported as version 1, then it syncs like any other (Revitalize, 17 Nov 2026).
         let imported = null;
-        if (!(await HISTORY_DB.clientIdOf(key))) {
+        const known = await HISTORY_DB.clientIdOf(key);
+        // Known and started by a beta import: pages added on the beta since (or missed: Astra Portfolio service
+        // pages before 17 Nov) are imported now. A site the build tool built is left to its builds.
+        const reImport = known && (await HISTORY_DB.firstEngineOf(key)) === "beta-import";
+        if (!known || reImport) {
           imported = await require("./lib/history/beta-import").importBeta({
             betaUrl, tedClientId, db: HISTORY_DB,
             betaPageList: (u) => COVERAGE_SCAN.betaPageList(u),
             fetchText: (u) => designAgentFetchText(u),
+            existing: reImport ? await HISTORY_DB.latestSlugs(key) : null,
           });
           console.log(`ted-content-sync: imported ${imported.imported.length} beta page(s) for ${key} (TED client ${tedClientId})`
             + (imported.failed.length ? `; could not read ${imported.failed.join(", ")}` : ""));
@@ -33243,7 +33248,7 @@ const server = http.createServer(async (req, res) => {
         const recorded = await HISTORY_DB.registry.backfill(key);
         const scan = await HISTORY_DB.registry.reconcile(key, fetchLiveHtml, { threshold: Number(process.env.CONTENT_OUTSIDE_EDIT_THRESHOLD) || 0.5 });
         return json(res, 200, { ok: true, clientKey: key,
-          ...(imported ? { imported: imported.imported.length, importedPages: imported.imported,
+          ...(imported && (imported.imported.length || !known) ? { imported: imported.imported.length, importedPages: imported.imported,
             skippedPlaceholders: imported.skipped, skippedLegalPages: imported.utility, couldNotRead: imported.failed } : {}),
           recorded: recorded.filter((r) => r.kind !== "unchanged").map((r) => ({ slug: r.slug, kind: r.kind })),
           removed: scan.removed, outsideEdits: scan.outside, matching: scan.same.length, notLive: scan.notLive });

@@ -96,8 +96,9 @@ test("S2/S8/S9: sync endpoint imports only when the site is unknown; guards stay
   const imp = ep.indexOf("importBeta(");
   assert.ok(guard > 0 && other > 0 && noBeta > 0 && imp > 0, "all present");
   assert.ok(guard < imp && other < imp && noBeta < imp, "every guard runs before the import");
-  assert.match(ep, /if \(!\(await HISTORY_DB\.clientIdOf\(key\)\)\) \{\s*\n\s*imported = await require\("\.\/lib\/history\/beta-import"\)\.importBeta\(/,
-    "import only when the history has no client (a known site syncs as before; a second press finds the row)");
+  assert.match(ep, /const reImport = known && \(await HISTORY_DB\.firstEngineOf\(key\)\) === "beta-import";/,
+    "a known site re-imports only when its history began with a beta import (a built site syncs as before)");
+  assert.match(ep, /existing: reImport \? await HISTORY_DB\.latestSlugs\(key\) : null,/, "a re-sync imports only missing pages");
   assert.doesNotMatch(ep, /no pages have been built for/, "the dead-end 404 is gone");
 });
 
@@ -117,4 +118,45 @@ test("legal / system pages are left out (TED's 'other' list), and named", async 
   });
   assert.deepStrictEqual(r.imported.sort(), ["about", "home"]);
   assert.deepStrictEqual(r.utility.sort(), ["custom-404", "privacy-policy", "terms-of-use", "thank-you"]);
+});
+
+test("portfolio: published Astra Portfolio items are imported with the pages (Goldman: 19 service pages)", async () => {
+  const db = fakeDb();
+  const r = await importBeta({
+    betaUrl: beta, db,
+    betaPageList: async () => ({ ok: true, pages: [{ path: "/" }, { path: "/about/" }] }),
+    fetchText: async (u) => (u.includes("/wp-json/wp/v2/astra-portfolio")
+      ? JSON.stringify([{ link: beta + "/botox-in-miami-fl/", title: { rendered: "Botox<sup>®</sup> in Miami" }, status: "publish" },
+          { link: beta + "/draft-thing/", title: { rendered: "Draft" }, status: "draft" }])
+      : page(u)),
+  });
+  assert.deepStrictEqual(r.imported.sort(), ["about", "botox-in-miami-fl", "home"]);
+  assert.strictEqual(r.listed, 3, "the draft portfolio item is not listed");
+});
+
+test("portfolio: a site without the post type (404/HTML) is not an error", async () => {
+  const db = fakeDb();
+  const r = await importBeta({ betaUrl: beta, db, betaPageList: async () => ({ ok: true, pages: [{ path: "/" }] }),
+    fetchText: async (u) => (u.includes("astra-portfolio") ? "<html>404</html>" : page(u)) });
+  assert.deepStrictEqual(r.imported, ["home"]);
+});
+
+test("re-sync: only pages missing from the history are imported, in a new version", async () => {
+  const db = fakeDb();
+  const r = await importBeta({
+    betaUrl: beta, db, existing: ["home", "about"],
+    betaPageList: async () => ({ ok: true, pages: [{ path: "/" }, { path: "/about/" }] }),
+    fetchText: async (u) => (u.includes("astra-portfolio") ? JSON.stringify([{ link: beta + "/fillers-in-miami-fl/", title: { rendered: "Fillers" }, status: "publish" }]) : page(u)),
+  });
+  assert.deepStrictEqual(r.imported, ["fillers-in-miami-fl"]);
+  assert.deepStrictEqual(db.calls.pages.map((x) => x.slug), ["fillers-in-miami-fl"], "existing pages are not re-imported");
+});
+
+test("re-sync with nothing new: no version written, no error", async () => {
+  const db = fakeDb();
+  const r = await importBeta({ betaUrl: beta, db, existing: ["home"], betaPageList: async () => ({ ok: true, pages: [{ path: "/" }] }),
+    fetchText: async (u) => (u.includes("astra-portfolio") ? "[]" : page(u)) });
+  assert.deepStrictEqual(r.imported, []);
+  assert.strictEqual(db.calls.gens.length, 0);
+  assert.strictEqual(db.calls.clients.length, 0);
 });
