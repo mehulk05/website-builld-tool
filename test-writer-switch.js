@@ -11,11 +11,29 @@ test("default writer is Claude; only 'g99-writer' by name switches", () => {
   assert.strictEqual(W.writerOf({ writer: "gpt" }), "claude");
 });
 
-test("build/services pages default to Claude (CONTENT_SOURCE unset)", () => {
-  delete process.env.CONTENT_SOURCE;
+test("B1a: beta/services pages are Claude even when CONTENT_SOURCE=writer-first is set on the server", () => {
+  process.env.CONTENT_SOURCE = "writer-first";
   const { resolveMode } = require("./lib/content/pack.js");
   assert.strictEqual(resolveMode({}).mode, "claude");
   assert.strictEqual(resolveMode({ contentSource: "bogus" }).mode, "claude");
+  delete process.env.CONTENT_SOURCE;
+});
+
+test("B1b: only a job that names writer-first gets it (falls back to Claude without a Writer key)", () => {
+  const { resolveMode } = require("./lib/content/pack.js");
+  const saved = process.env.WRITER_API_KEY;
+  process.env.WRITER_API_KEY = "x";
+  assert.strictEqual(resolveMode({ contentSource: "writer-first" }).mode, "writer-first");
+  delete process.env.WRITER_API_KEY;
+  assert.strictEqual(resolveMode({ contentSource: "writer-first" }).mode, "claude");
+  if (saved) process.env.WRITER_API_KEY = saved;
+});
+
+test("B3: edit / revision / apply jobs never fall back to the G99 Writer unless the job asked for it", () => {
+  const src = require("fs").readFileSync(require("path").join(__dirname, "server.js"), "utf8");
+  assert.match(src, /if \(opts\.ownAgentFallback && opts\.g99Writer && writerConfigured\(\)\) \{/);
+  assert.doesNotMatch(src, /if \(opts\.ownAgentFallback && writerConfigured\(\)\) \{/);
+  assert.doesNotMatch(src, /g99Writer: true/, "no job turns it on by itself");
 });
 
 test("Writer text with a made-up number or runaway length keeps Claude's words", () => {
