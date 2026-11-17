@@ -33212,7 +33212,8 @@ const server = http.createServer(async (req, res) => {
         if (!ted || Number(ted.requestId) !== requestId) return json(res, 409, { error: `restyle ${src.draftId} does not belong to request ${requestId}` });
         // TED records the person's choice for each page whose words changed: "new" ships its rebuild.
         const choices = work.textChoices || {};
-        const job = queueRestyleShip(src, { useNew: Object.keys(choices).filter((s) => choices[s] === "new") });
+        // "Replace pages the team changed": the person's choice on Approve, read back from TED like everything else.
+        const job = queueRestyleShip(src, { useNew: Object.keys(choices).filter((s) => choices[s] === "new"), overwriteRevised: work.overwriteRevised === true });
         return json(res, 202, { ok: true, jobId: job.draftId });
       } catch (e) {
         console.warn(`ted-ship webhook: request ${requestId}: ${e.message}`);
