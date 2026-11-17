@@ -12965,6 +12965,8 @@ let CONTENT_AGENT = null;
 function contentAgent() {
   return CONTENT_AGENT ||= createContentAgent({
     tedFetchRaw,
+    // G99 Writer: writes the new words when TED picks it as the writing agent.
+    writer: require("./lib/llm/writer-call.js"),
     tedBase: TED_BASE, tedFetchJson,
     resolveSite: async (clientId, clientName) => {
       let site = null;
