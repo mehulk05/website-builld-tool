@@ -12068,7 +12068,7 @@ async function runRestyleShip(job) {
     // header/footer templates or kit: siteStandard.js runs its page-level part only (MARK "wave").
     const standard = (process.env.RESTYLE_SITE_STANDARD || "on").toLowerCase() !== "off";
     const designDir = await restyleDesignDir(src);
-    let prep = null, live = null, renames = {}, logo = null, tedPhone = null;
+    let prep = null, live = null, renames = {}, logo = null, tedPhone = null, siteMismatch = null;
     if (standard) {
       const LU = require("./lib/gitops/liveUrls"), RP = require("./lib/gitops/restylePrep");
       let form = null;
@@ -12088,7 +12088,13 @@ async function runRestyleShip(job) {
         const info = src.payload.tedClientId ? await tedGetClientInfo(src.payload.tedClientId) : null;
         tedPhone = info && info.contactPhone;
         const liveSite = info && String(info.liveSiteUrl || "").trim();
-        if (liveSite) {
+        // A different business's site in TED stops the ship (lib/gitops/site-guard.js); checked after this try,
+        // which turns any error into a warning.
+        if (liveSite && HISTORY_DB.enabled()) {
+          const stored = await HISTORY_DB.existingSiteOf(key).catch(() => null);
+          siteMismatch = require("./lib/gitops/site-guard").wrongSite(liveSite, stored);
+        }
+        if (liveSite && !siteMismatch) {
           live = await LU.readLiveSite(liveSite);
           const m = LU.mapPagesToLive(pages.map((pg) => ({ ...pg, html: fs.readFileSync(path.join(siteDir, pg.file), "utf8") })), live);
           renames = m.map;
@@ -12096,6 +12102,7 @@ async function runRestyleShip(job) {
           if (m.notes.length) jobStep(job, STEP, "running", `Live site ${live.origin}: ${m.notes.join(" · ")}`);
         } else job.agentWarnings = [...(job.agentWarnings || []), "No live site in TED for this client: the menu comes from the redesigned header and page URLs stay as they are."];
       } catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Live site not read (${String(e.message || e).slice(0, 120)}): the menu comes from the redesigned header and page URLs stay as they are.`]; live = null; }
+      if (siteMismatch) throw new Error(siteMismatch);
       logo = designDir ? RP.designLogo(designDir) : null;
       prep = RP.prepareRestylePages(siteDir, pages, { copies: src.payload.copies || [], form, renames, logo,
         businessName: String(job.businessName || "").replace(/\s+[-–|]\s+.*$/, ""), liveLinks: (live && live.links) || [] });
