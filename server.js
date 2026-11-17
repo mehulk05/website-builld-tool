@@ -832,12 +832,13 @@ async function aiCall(parts, opts = {}) {
       return txt;
     } catch (e) {
       console.warn("claude failed — falling back:", e.message);
-      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, opts.ownAgentFallback ? (writerConfigured() ? WRITER_LLM.model : TED_FALLBACK_MODEL) : "Gemini");
+      if (typeof opts.onFallback === "function") opts.onFallback("claude", e.message, opts.ownAgentFallback ? (opts.g99Writer && writerConfigured() ? WRITER_LLM.model : TED_FALLBACK_MODEL) : "Gemini");
     }
   }
   // Content Agent work tries our own model before Gemini: Gemini is the last resort there,
-  // not the next step (its 429s failed whole requests on Oct 6-7).
-  if (opts.ownAgentFallback && writerConfigured()) {
+  // not the next step (its 429s failed whole requests on Oct 6-7). The G99 Writer is that model only
+  // when the job asked for it (opts.g99Writer): Claude writes everything else, Kimi backs it up (Nov 2026).
+  if (opts.ownAgentFallback && opts.g99Writer && writerConfigured()) {
     try {
       const txt = await ollamaCall(parts, { ...opts, model: WRITER_LLM.model, baseUrl: WRITER_LLM.baseUrl,
         apiKey: WRITER_LLM.apiKey, maxTokensCap: WRITER_LLM.maxTokens });
@@ -12965,6 +12966,8 @@ let CONTENT_AGENT = null;
 function contentAgent() {
   return CONTENT_AGENT ||= createContentAgent({
     tedFetchRaw,
+    // G99 Writer: writes the new words when TED picks it as the writing agent.
+    writer: require("./lib/llm/writer-call.js"),
     tedBase: TED_BASE, tedFetchJson,
     resolveSite: async (clientId, clientName) => {
       let site = null;
