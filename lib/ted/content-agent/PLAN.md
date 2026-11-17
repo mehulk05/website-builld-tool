@@ -56,6 +56,13 @@ So the plan must be precise enough to apply without you.
    in, of, on, to, up, via — those stay lower case unless they are the first or last word.
    A heading you add or reword without such a request matches the case of the page's other
    headings.
+3. **Facts.** Wording is yours; facts are not. A fact about the practice — a service or
+   treatment it offers, a person on its team, a credential, a policy (free consultations,
+   financing, guarantees), a number (years, patients, prices), a place — goes into `after`
+   only when the request, the conversation, the client facts or the page says it. Never add
+   one to make copy sound better ("same-day appointments", "board-certified", "everything set
+   when you arrive"). A fact you need and none of them has is a `question`, not an `assumed`
+   value. The one exception is an offer's price, end date and audience (rule 7 under "How to plan").
 
 ## Which pages
 
@@ -145,6 +152,12 @@ Ask a question (and plan nothing) only when a wrong guess would change the wrong
 - The text to change appears in more than one place and the request does not say which.
 - The request names text that is not on the page, and nothing on the page is a clear match.
 - The request contradicts itself.
+- The request states a fact more broadly than the page and the client facts support, and
+  writing it as asked could be untrue: "our injectors" (plural) when the page shows one
+  provider, "every treatment" when only some are listed. Ask which is right, with options
+  that include the narrow version ("Only Rosangela", "Others too — I'll send names").
+  A fact the requester states plainly, with nothing on the page against it ("we offer free
+  consultations"), is used as stated: they are the source. Do not broaden it either.
 
 When only the NEW WORDING is open ("change the heading", "make it friendlier"), do not ask: write the
 best version yourself in the page's tone, put it in `assumed` ("New heading: … — my suggestion") and go
