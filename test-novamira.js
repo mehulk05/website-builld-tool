@@ -20,7 +20,7 @@ const USER = "g99-tool", PASS = "abcd EFGH ijkl MNOP";
 const SECRET = "test-secret-key-0123456789";
 
 function fakeSite() {
-  const st = { installed: null, crashed: false, readMode: false, uploaded: null, calls: [] };
+  const st = { staleReads: 0, installed: null, crashed: false, readMode: false, uploaded: null, calls: [] };
   const server = http.createServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
     const raw = Buffer.concat(chunks);
@@ -50,6 +50,8 @@ function fakeSite() {
     const ab = args.ability_name, p = args.parameters || {};
     if (ab.startsWith("g99-read/")) {
       if (!st.installed) return reply({ success: false, error: { message: `Ability "${ab}" not found` } }, true);
+      // opcache: the old copy for a few reads after an install
+      if (ab === "g99-read/deploy-status" && st.staleReads > 0 && st.previous) { st.staleReads--; return reply({ success: true, data: { ...(st.previous.version === "1.0.0" ? {} : { abilities_version: st.previous.version }) } }); }
       if (ab === "g99-read/deploy-status") return reply({ success: true, data: { ...(st.installed.version === "1.0.0" ? {} : { abilities_version: st.installed.version }), repo: "G99agency/x", branch: "beta", last_deployed_sha: "abc" } });
       if (ab === "g99-read/menus") return reply({ success: true, data: { menus: [{ name: "Master Menu", items: [] }] } });
     }
@@ -66,6 +68,7 @@ function fakeSite() {
         const want = /md5\(\$src\) !== '([a-f0-9]{32})'/.exec(code)[1];
         const got = crypto.createHash("md5").update(st.uploaded || "").digest("hex");
         if (got !== want) return reply({ success: true, data: { success: true, return_value: { ok: false, error: "checksum" } } });
+        st.previous = st.installed;
         st.installed = { version: /G99_READ_ABILITIES_VERSION', '([^']+)'/.exec(st.uploaded.toString("utf8"))[1], md5: got };
         return reply({ success: true, data: { success: true, return_value: { ok: true, md5: got } } });
       }
@@ -109,6 +112,22 @@ function fakeSite() {
     assert.strictEqual(r.install.action, "upgraded");
     assert.strictEqual(r.install.previous, "1.0.0");
     assert.strictEqual(r.connection.abilitiesVersion, local.version);
+  });
+  await t("an upgrade waits out PHP's cache serving the old copy (Gentle Giant, 17 Nov)", async () => {
+    site.st.installed = { version: "1.0.0", md5: "old" };
+    site.st.staleReads = 2;
+    const nmq = createNovamira({ store, allowHttp: true, installOptions: { settleMs: 10 } });
+    const r = await nmq.ensure(site.url);
+    assert.strictEqual(r.install.action, "upgraded");
+    assert.strictEqual(r.install.version, local.version);
+    assert.strictEqual(site.st.staleReads, 0);
+  });
+  await t("a site that keeps serving the old copy fails with a clear reason", async () => {
+    site.st.installed = { version: "1.0.0", md5: "old" };
+    site.st.staleReads = 99;
+    const nmq = createNovamira({ store, allowHttp: true, installOptions: { settleMs: 5, settleTries: 3 } });
+    await assert.rejects(nmq.ensure(site.url), /still reports version 1.0.0/);
+    site.st.staleReads = 0;
   });
   await t("read runs a g99-read ability", async () => {
     const d = await nm.read(site.url, "g99-read/menus", {});
