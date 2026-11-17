@@ -70,18 +70,30 @@ Write exactly one file: `out/elementor.json`
 | `<img>` | `image` |
 | CTA links styled as buttons | `button` |
 | icon + label lists, nav link rows, bullet lists | `icon-list` (`view: "inline"` for horizontal rows) |
-| icon + title + text tile | `icon-box` |
+| icon + title + text tile | `icon-box`; but when the source draws its own icon, keep THAT icon, never a Font Awesome one in its place (outline icons became solid: Magnolia, Nov 2026): an `<img>` of the icon → an `image` widget (or `image-box`) with that upload; an inline `<svg>` → a small `html` widget holding the `<svg>` exactly as written (with its own stroke/fill colours made explicit from the CSS, e.g. `stroke="#B8945A"` for `currentColor`), and the title and text as `heading` / `text-editor` beside it |
 | photo + title (+ text) card | `image-box`, or a container with `image` + `heading` + `text-editor` when the card has more parts |
 | star rating + quote + name | `testimonial` (set `testimonial_job`, "" when there is none — unset shows "Designer") or container with `heading`/`text-editor`; stars as text ★★★★★ in a `text-editor`, never `star-rating` (its icon font may not load: empty boxes) |
 | thin rule / accent line | `divider` |
 | social links | `social-icons` |
 | tab chips + panels (`role="tab"`, a selector that swaps a panel) | `nested-tabs` (see Interactive widgets) |
-| FAQ, `<details>`, any open/close list | `nested-accordion` (see Interactive widgets) |
+| FAQ, `<details>`, any open/close list | `nested-accordion` (see Interactive widgets) — style its titles exactly as the source draws the toggle: a small underlined "Read bio +" link stays a small underlined link (`title_*` typography and colour, no border, no background, no padding), never Elementor's default boxed bar |
+| a slider / carousel (cards in a track with prev/next arrows or dots, `[class*=slide]`, `[class*=carousel]`) | `nested-carousel` (one child container per slide, `slides_to_show` as the source shows them, arrows and dots on when the source has them) — never a fixed row of all slides |
 | `<video>` | `video` with `video_type: "hosted"` and `hosted_url: {"url": "<the src>", "id": ""}` |
 | `<div class="g99-form-embed">` (the client's Growth99 form) | `html` with that div **exactly as it is** (script + iframe) |
 | maps/iframes, animated tickers/marquees, anything with no native equivalent | `html` (last resort) |
 
 Target: **≥ 85% of widgets native**. Use `html` only where no widget fits.
+
+## Sizes that follow the screen
+
+The design's own sizing carries over; a fixed number in its place changes the page at other widths.
+- `clamp(a, b, c)`, `vw`, `vh` (font sizes, hero heights): keep the unit (`{"unit": "vw", "size": 3.5}`, `min_height`
+  in `vh`), or give the desktop / tablet / mobile values the clamp works out to at 1440 / 1024 / 390px — never one fixed px.
+- A hero with `min-height: clamp(720px, 100vh, 980px)` under a header laid over it is `min_height: {"unit": "vh", "size": 100}`.
+- `aspect-ratio` on a photo or its frame (team cards, `figure { aspect-ratio: 4/5 }`) → the image widget's
+  `image_custom_dimension` or a container with that ratio and `object-fit: cover` (`image_object_fit: "cover"` with a
+  fixed height per breakpoint): every card's photo the same height, so names and titles line up.
+- Columns that share a row (`5fr 7fr`) keep their share (`width` 41.6% / 58.3%), not rounded to a fixed px.
 
 ## Interactive widgets
 

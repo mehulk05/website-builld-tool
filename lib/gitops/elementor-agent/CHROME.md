@@ -13,6 +13,10 @@ menu. Every page you convert marks them, so the build can move them into the sit
 - The **last** top-level container is the footer: `"_title": "Site footer"`. Its copyright line is one
   `text-editor` with the text exactly as the source has it ("© 2026 …"): the build makes the year dynamic.
 - A top bar above the header belongs inside the "Site header" container.
+- A header the source lays OVER the hero (`position: absolute` / `fixed` with a transparent background, the hero starting at
+  the top of the page) stays transparent and over the hero: `position: "absolute"` (Advanced → Position), `z_index` above
+  the hero, no background colour; a background only from the scroll state the source gives it. Never turn it into a solid
+  bar that pushes the hero down (White Orchid, Nov 2026).
 
 Self-audit, in addition to RULES.md: the first top-level container's `_title` is "Site header" and holds
 the `nav-menu` widget with `"menu": "9001"`; the last one's is "Site footer".
