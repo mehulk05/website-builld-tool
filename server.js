@@ -8455,6 +8455,14 @@ const BEFORE_SNAPSHOTS = new Map();
 // Novamira: the site's menus as WordPress held them at the plan step, by job (lib/novamira/run.js).
 const NOVAMIRA_BEFORE = new Map();
 const NOVAMIRA_RUN = require("./lib/novamira/run");
+// A menu change made in code (lib/gitops/menu-ops.js), in every menu that has the item:
+// remove, rename and relink always; a move when the sender's words say where it goes
+// ("to the top", "last", "after X"). A move that does not say where is left to the editor.
+function menuOpInCode(it) {
+  const op = it && it.menu && it.menu.op;
+  if (["remove", "rename", "relink"].includes(op)) return true;
+  return op === "move" && !!require("./lib/gitops/menu-ops").movePlace(it.quote, it.instruction);
+}
 const browserCheckOn = () => String(process.env.TED_BROWSER_CHECK || "").toLowerCase() !== "off" && BROWSER.available();
 // The live pages a checklist's items are on, at most the photo check's cap.
 function tedItemUrls(liveUrl, items) {
@@ -17355,7 +17363,7 @@ async function runEditJob(job) {
         const itemBrief = { ...brief, prompt: itemPrompt, workOrder: workOrderText(one), checkFirst: true };
         // A menu item removed, renamed or relinked by name needs no plan: the apply step
         // finds it in menus.json::doc in code (lib/gitops/menu-ops.js).
-        if (gitops && it.menu && ["remove", "rename", "relink"].includes(it.menu.op) && srcExists("resources/menus.json::doc")) {
+        if (gitops && it.menu && menuOpInCode(it) && srcExists("resources/menus.json::doc")) {
           plan.files.push({ op: "modify", path: "resources/menus.json::doc", item: it.n, brief: itemBrief, instruction: it.instruction || it.title });
           continue;
         }
@@ -17439,13 +17447,15 @@ async function runEditJob(job) {
         // menu NAMED "Injectables" instead of the header item "Injectables" and changed
         // nothing. Not found, or in two places with nothing saying which: reported, not guessed.
         const menuIt = gitops && f.op === "modify" && f.path === "resources/menus.json::doc" && f.item && tedItems
-          ? tedItems.find((i) => i.n === f.item && i.menu && ["remove", "rename", "relink"].includes(i.menu.op)) : null;
+          ? tedItems.find((i) => i.n === f.item && i.menu && menuOpInCode(i)) : null;
         let content;
         if (menuIt) {
-          const r = require("./lib/gitops/menu-ops").editMenuView(cur, menuIt.menu);
+          const MO = require("./lib/gitops/menu-ops");
+          const r = MO.editMenuView(cur, { ...menuIt.menu, place: menuIt.menu.op === "move" ? MO.movePlace(menuIt.quote, menuIt.instruction) : null });
           if (r.error) { menuIt.checked = (menuIt.checked || []).concat(r.error); continue; }
           content = r.content;
-          console.log(`edit job ${job.draftId}: menu ${menuIt.menu.op} by name - ${r.changed.map((c) => `"${c.title}" in ${c.menu}`).join(", ")}`);
+          if ((r.already || []).length && !r.changed.length) { menuIt.alreadySeen = (menuIt.alreadySeen || []).concat(`"${menuIt.menu.label}" is already there in ${r.already.map((a) => a.menu).join(", ")}`); continue; }
+          console.log(`edit job ${job.draftId}: menu ${menuIt.menu.op} by name - ${r.changed.map((c) => `"${c.title}" in ${c.menu}`).join(", ")}${(r.already || []).length ? `; already in place in ${r.already.map((a) => a.menu).join(", ")}` : ""}`);
         } else content = await editFileContent(f.op, f.path, f.instruction || pl.summary, cur, planContext, ai, f.brief || wr || brief);
         // The editor checked the request against the file and found it does not
         // fit: nothing is written, and what it found goes back to the thread.
