@@ -24,6 +24,10 @@ const NEW_PAGE = require("./lib/ted/new-page");
 const ADD_ITEM = require("./lib/ted/add-item");
 const ATTACH = require("./lib/ted/attachments");
 const ARCHIVE_PHOTOS = require("./lib/ted/archive-photos");
+// A public Loom in a request is watched (lib/ted/loom.js). TED_READ_LOOM=0 brings back
+// the old rule: its changes are the assigned developer's (3 Nov 2026).
+const LOOM = require("./lib/ted/loom");
+const TED_READ_LOOM = process.env.TED_READ_LOOM !== "0";
 const SEO_FIELDS = require("./lib/ted/seo-fields");
 const LIVE_COPY = require("./lib/ted/live-copy");
 // TED requests: read properly, understood first, done item by item, reported per item.
@@ -7161,6 +7165,35 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
         driveDone.push(link);
       }
     } catch (e) { console.warn(`ted ${taskId}: Drive file ${link} not downloaded — ${e.message}`); }
+  }
+  // A Loom video: Gemini watches a small copy and says what is asked, with the moments;
+  // ffmpeg cuts a full-size frame at each, and those are screenshots like any other
+  // (lib/ted/loom.js). Read before the zip photos, so its frames are numbered with the
+  // screenshots. Private, or not readable: it stays "a person makes these changes".
+  const looms = TED_READ_LOOM ? [...new Set(req.links.filter((l) => LOOM.loomId(l)))].slice(0, 3) : [];
+  for (const link of looms) {
+    try {
+      const r = await LOOM.readLoom(link, {
+        fetch: async (url, init) => {
+          const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(180000), ...(init || {}) });
+          return { ok: res.ok, status: res.status, type: String(res.headers.get("content-type") || ""), buf: Buffer.from(await res.arrayBuffer()) };
+        },
+        ffmpeg: (args) => sh(["ffmpeg", "-hide_banner", "-loglevel", "error", ...args]),
+        gemini: (parts, opts) => geminiCall(parts, opts),
+        parseJson: TED_UNDERSTAND.parseJsonLoose,
+        tmpRoot: GEN,
+      });
+      let n = media.length ? Math.max(...media.map((m) => m.n)) : 0;
+      const nums = r.frames.map((f) => {
+        if (!f.buf) return null;
+        keep(++n, "image/jpeg", f.buf);
+        media[media.length - 1].filename = `Loom frame at ${LOOM.clock(f.t)} (${r.title || r.url})`;
+        return n;
+      });
+      text += LOOM.loomText(r, nums);
+      driveDone.push(link);   // read: not "a Loom video the tool does not do"
+      console.log(`ted ${taskId}: Loom ${r.url} read - ${r.changes.length} change(s), ${nums.filter(Boolean).length} frame(s)`);
+    } catch (e) { console.warn(`ted ${taskId}: Loom ${link} not read — ${e.message}`); }
   }
   // Photos in bulk: a .zip attached to the task or a comment, or a Google Drive folder
   // shared by link (lib/ted/archive-photos.js). Each photo is a numbered picture the
