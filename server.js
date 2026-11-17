@@ -23,6 +23,11 @@ const HEAD_VERIFICATION = require("./lib/gitops/head-verification");
 const NEW_PAGE = require("./lib/ted/new-page");
 const ADD_ITEM = require("./lib/ted/add-item");
 const ATTACH = require("./lib/ted/attachments");
+const ARCHIVE_PHOTOS = require("./lib/ted/archive-photos");
+// A public Loom in a request is watched (lib/ted/loom.js). TED_READ_LOOM=0 brings back
+// the old rule: its changes are the assigned developer's (3 Nov 2026).
+const LOOM = require("./lib/ted/loom");
+const TED_READ_LOOM = process.env.TED_READ_LOOM !== "0";
 const SEO_FIELDS = require("./lib/ted/seo-fields");
 const LIVE_COPY = require("./lib/ted/live-copy");
 // TED requests: read properly, understood first, done item by item, reported per item.
@@ -7028,7 +7033,7 @@ const MEDIA_EXT = { "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jp
 // docs: when given, documents attached to the task (Word, PDF, text) are put in
 // it as { name, mime, buf }, read from the same list - it can hold videos, so it
 // is fetched once.
-async function tedTaskMedia(taskId, docs) {
+async function tedTaskMedia(taskId, docs, zips) {
   if (!TED_API_TOKEN) return [];
   let items;
   try { items = await tedFetchJson(`/api/tasks/${taskId}/media`); }
@@ -7044,6 +7049,12 @@ async function tedTaskMedia(taskId, docs) {
     if (docs && ATTACH.isDocument(m.filename, mime)) {
       const at = uri.indexOf(",");
       if (at > -1) docs.push({ name: String(m.filename || m.id || "document"), mime, buf: Buffer.from(uri.slice(at + 1), "base64") });
+      continue;
+    }
+    // A zip of photos attached to the task: opened with the others (lib/ted/archive-photos.js).
+    if (zips && (/\.zip$/i.test(String(m.filename || "")) || /^application\/(x-)?zip(-compressed)?$/.test(mime))) {
+      const at = uri.indexOf(",");
+      if (at > -1) zips.push({ name: String(m.filename || m.id || "photos.zip"), buf: Buffer.from(uri.slice(at + 1), "base64") });
       continue;
     }
     if (!/^image\//.test(mime)) { console.log(`ted media: skipping ${m.filename || m.id} on ${taskId} — ${mime || "unknown type"} is not an image`); continue; }
@@ -7070,7 +7081,8 @@ function refImageParts(refImages) {
   const parts = [];
   for (const im of (refImages || [])) {
     try {
-      if (!im || !im.path || !fs.existsSync(im.path)) continue;
+      // A photo from a zip or Drive folder: its contact sheet stands in for it.
+      if (!im || im.inSheet || !im.path || !fs.existsSync(im.path)) continue;
       parts.push({ inlineData: { mimeType: im.contentType || "image/png", data: fs.readFileSync(im.path).toString("base64") } });
     } catch (e) { console.warn(`ref image ${im && im.filename} unreadable: ${e.message}`); }
   }
@@ -7123,8 +7135,8 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
   }
   let text = req.text;
   const inline = req.images.length + req.imageUrls.length;
-  const taskDocs = [];
-  const attached = includeTaskMedia ? await tedTaskMedia(taskId, taskDocs) : [];
+  const taskDocs = [], taskZips = [];
+  const attached = includeTaskMedia ? await tedTaskMedia(taskId, taskDocs, taskZips) : [];
   attached.forEach((a, i) => media.push({ ...a, n: inline + i + 1 }));
   if (attached.length) {
     text += "\n\nFiles attached to the task: " + attached.map((a, i) => `[Screenshot ${inline + i + 1}] ${a.filename || ""}`.trim()).join(", ");
@@ -7153,6 +7165,69 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
         driveDone.push(link);
       }
     } catch (e) { console.warn(`ted ${taskId}: Drive file ${link} not downloaded — ${e.message}`); }
+  }
+  // A Loom video: Gemini watches a small copy and says what is asked, with the moments;
+  // ffmpeg cuts a full-size frame at each, and those are screenshots like any other
+  // (lib/ted/loom.js). Read before the zip photos, so its frames are numbered with the
+  // screenshots. Private, or not readable: it stays "a person makes these changes".
+  const looms = TED_READ_LOOM ? [...new Set(req.links.filter((l) => LOOM.loomId(l)))].slice(0, 3) : [];
+  for (const link of looms) {
+    try {
+      const r = await LOOM.readLoom(link, {
+        fetch: async (url, init) => {
+          const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(180000), ...(init || {}) });
+          return { ok: res.ok, status: res.status, type: String(res.headers.get("content-type") || ""), buf: Buffer.from(await res.arrayBuffer()) };
+        },
+        ffmpeg: (args) => sh(["ffmpeg", "-hide_banner", "-loglevel", "error", ...args]),
+        gemini: (parts, opts) => geminiCall(parts, opts),
+        parseJson: TED_UNDERSTAND.parseJsonLoose,
+        tmpRoot: GEN,
+      });
+      let n = media.length ? Math.max(...media.map((m) => m.n)) : 0;
+      const nums = r.frames.map((f) => {
+        if (!f.buf) return null;
+        keep(++n, "image/jpeg", f.buf);
+        media[media.length - 1].filename = `Loom frame at ${LOOM.clock(f.t)} (${r.title || r.url})`;
+        return n;
+      });
+      text += LOOM.loomText(r, nums);
+      driveDone.push(link);   // read: not "a Loom video the tool does not do"
+      console.log(`ted ${taskId}: Loom ${r.url} read - ${r.changes.length} change(s), ${nums.filter(Boolean).length} frame(s)`);
+    } catch (e) { console.warn(`ted ${taskId}: Loom ${link} not read — ${e.message}`); }
+  }
+  // Photos in bulk: a .zip attached to the task or a comment, or a Google Drive folder
+  // shared by link (lib/ted/archive-photos.js). Each photo is a numbered picture the
+  // publish step can place; the models see one contact sheet per zip or folder, not
+  // every photo. Numbered after everything else, so no earlier number moves.
+  const zipChips = ATTACH.attachmentChips(html).filter((c) => /\.zip$/i.test(c.name))
+    .map((c) => ({ name: c.name, url: /^https?:/i.test(c.url) ? c.url : TED_BASE + c.url }));
+  const folders = [...new Set(req.links.filter((l) => ARCHIVE_PHOTOS.driveFolderId(l)))].slice(0, 4);
+  if (zipChips.length || taskZips.length || folders.length) {
+    try {
+      const sharp = imageCodec();
+      const got = await ARCHIVE_PHOTOS.gatherPhotos({
+        zips: [...taskZips, ...zipChips].slice(0, 6), folders, sharp, apiKey: process.env.GOOGLE_DRIVE_API_KEY || "",
+        fetch: async (url) => {
+          const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(180000) });
+          return { ok: r.ok, status: r.status, type: String(r.headers.get("content-type") || ""), buf: Buffer.from(await r.arrayBuffer()) };
+        },
+      });
+      const last = media.length ? Math.max(...media.map((m) => m.n)) : 0;
+      const numbered = await ARCHIVE_PHOTOS.numberPhotos(got.groups, last, sharp);
+      for (const s of numbered.sheets) {
+        keep(s.n, "image/jpeg", s.buf);
+        media[media.length - 1].filename = `Contact sheet: ${s.title}`;
+      }
+      for (const p of numbered.photos) {
+        keep(p.n, p.mime, p.buf);
+        Object.assign(media[media.length - 1], { filename: `Photo ${p.n} (${p.name}, from ${p.source.replace(/^the /, "")})`, inSheet: numbered.sheets.length > 0 });
+      }
+      if (numbered.text) text += "\n\n" + numbered.text;
+      if (got.problems.length) text += `\n\nAbout those photos: ${got.problems.join("; ")}.`;
+      // A folder read is not "a Google Drive file the tool cannot open".
+      driveDone.push(...folders.filter((f) => got.groups.some((g) => g.source.includes(f))));
+      console.log(`ted ${taskId}: ${numbered.photos.length} photo(s) from ${zipChips.length + taskZips.length} zip(s) and ${folders.length} Drive folder(s), ${numbered.sheets.length} contact sheet(s)${got.problems.length ? ` - ${got.problems.join("; ")}` : ""}`);
+    } catch (e) { console.warn(`ted ${taskId}: zip / Drive folder photos not read — ${e.message}`); }
   }
   // "Update the content as per this document", "please check this Sheet": the
   // words of attached documents and shared Google Docs, and a plain list of what
@@ -7398,7 +7473,7 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
   if (dryRun) {
     return { dryRun: true, taskId, parentId: r.task.parentId, businessName: r.site.businessName,
       themeSlug: target.themeSlug, instruction: r.instruction,
-      refImages: (r.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, bytes: m.bytes })) };
+      refImages: (r.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, bytes: m.bytes, ...(m.inSheet ? { inSheet: true } : {}) })) };
   }
   const job = enqueueEditJob({
     jobId: "edit-" + Date.now(),
@@ -7418,7 +7493,7 @@ async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
     tedTaskTitle: r.task.title || "", tedAssignee: r.task.assignedToName || "", tedLinks: r.links || [],
     // Paths, not bytes — see tedTaskMedia. The files live in generated/uploads/
     // and are read back only at the moment a model call is made.
-    refImages: (r.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
+    refImages: (r.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes, ...(m.inSheet ? { inSheet: true } : {}) })),
   });
   // Says the request was picked up, and — because TED flags the AI Agent's
   // comments (aiGenerated), and a named fallback carries the automation mark —
@@ -7512,7 +7587,7 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
     prompt: instruction, forceApproval: false, source: "ted-subtask", requestedBy: task.reporterName || "TED",
     tedSubtaskId: String(taskId), tedCommentId: String(commentId), tedFollowupContext: context,
     liveUrl: site.liveUrl || "", existingSiteUrl: site.existingSiteUrl || "", tedTaskTitle: "Follow-up revision", tedAssignee: task.assignedToName || "",
-    tedLinks: request.links || [], refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })),
+    tedLinks: request.links || [], refImages: (request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes, ...(m.inSheet ? { inSheet: true } : {}) })),
   });
   if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job);
   await tedPostHtml(taskId, tedPickedUpHtml(job, instruction), `ted-followup-start:${taskId}:${commentId}`);
@@ -7609,7 +7684,7 @@ async function startTedManualRun(taskId, commentId, { by = "", from = null } = {
     liveUrl: site.liveUrl || "", existingSiteUrl: site.existingSiteUrl || "",
     tedTaskTitle: commentId ? "Comment " + commentId + " on " + (task.title || "task " + taskId) : (task.title || ""),
     tedAssignee: task.assignedToName || "", tedLinks: request.links || [],
-    refImages: [...(request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes })), ...earlierShots],
+    refImages: [...(request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes, ...(m.inSheet ? { inSheet: true } : {}) })), ...earlierShots],
   }, "checking");
   if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job).catch(() => {});
   tedPreflight(job).catch((e) => console.warn("ted preflight " + job.draftId + ":", e.message));
@@ -8545,13 +8620,16 @@ async function tedUnderstand({ title, text, refImages, liveUrl, root, businessNa
     siteFacts = await TED_SITE_FACTS.siteFactsFor(liveUrl, { pages, text: [title, text, referenceContext].filter(Boolean).join("\n") })
       .catch((e) => { console.warn("ted: site facts not read -", e.message); return siteFacts; });
   }
-  const images = (refImages || []).map((im) => {
-    try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path) }; } catch (e) { return null; }
+  // Photos from a zip or Drive folder are seen on their contact sheet, not one by one
+  // (lib/ted/archive-photos.js); each picture keeps its number (n) either way.
+  const images = (refImages || []).map((im, i) => {
+    if (im && im.inSheet) return null;
+    try { return { mime: im.contentType || "image/png", buf: fs.readFileSync(im.path), n: i + 1 }; } catch (e) { return null; }
   }).filter(Boolean);
   let usedModel = TED_UNDERSTAND_MODEL;
   const call = (parts, opts) => aiCall(parts, { ...opts, aiModel: TED_UNDERSTAND_MODEL,
     onFallback: (m, why, to) => { usedModel = `${String(to || "gemini").toLowerCase()} (${m} failed: ${String(why).slice(0, 80)})`; } });
-  const checklist = await TED_UNDERSTAND.understand({ title, text, images, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl, referenceContext, siteFacts, relaxed }, call);
+  const checklist = await TED_UNDERSTAND.understand({ title, text, images, maxPicture: (refImages || []).length, links, pages, inventory: TED_INV.inventoryText(pages), businessName, liveUrl, referenceContext, siteFacts, relaxed }, call);
   checklist.model = usedModel;
   checklist.imageCount = images.length;
   checklist.pageCount = pages.length;
@@ -17440,7 +17518,7 @@ async function runEditJob(job) {
       // A text-only editing model is not sent pictures it would reject; on a
       // checklist run each item's instruction already says what they show.
       images: tedItems && !SEES_IMAGES.test(job.aiModel) ? [] : refImageParts(P.refImages),
-      imageCount: tedItems && !SEES_IMAGES.test(job.aiModel) ? 0 : (P.refImages || []).length };
+      imageCount: tedItems && !SEES_IMAGES.test(job.aiModel) ? 0 : (P.refImages || []).filter((im) => !(im && im.inSheet)).length };
     const allowed = (rel) => rel === P.muPath || rel.startsWith(P.themePath + "/");
 
     // With no work order there is only the raw prompt, so the model still runs.
@@ -32629,7 +32707,8 @@ const server = http.createServer(async (req, res) => {
           site: site ? { businessName: site.businessName, githubRepo: site.githubRepo } : null,
           siteNote: site ? "" : "this client is not linked to a site in the tool — a real run would stop before editing",
           requestText: instruction, screenshots: media.length, checklist,
-          planComment: TED_REPORT.planComment(checklist, { jobId: "(practice run)", businessName: (site && site.businessName) || task.clientName, liveUrl, mention, imageCount: checklist.imageCount }),
+          // report.js no longer has a plan comment (the practice route outlived it): the checklist is the answer.
+          planComment: typeof TED_REPORT.planComment !== "function" ? null : TED_REPORT.planComment(checklist, { jobId: "(practice run)", businessName: (site && site.businessName) || task.clientName, liveUrl, mention, imageCount: checklist.imageCount }),
         });
       } catch (e) {
         return json(res, 502, { error: e.message });

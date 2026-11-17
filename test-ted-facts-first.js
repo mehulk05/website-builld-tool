@@ -164,7 +164,7 @@ t("the check reads the site and keeps what it found; a run on one comment gets t
   assert.match(src, /readSite: true,[\s\S]{0,200}P\.tedSiteFacts = siteFacts/, "the pre-run check reads the pages the request names");
   assert.match(src, /job\.preflight\.found = checklist\.items\.filter\(\(i\) => i\.source/, "what it found, with where, for the page");
   assert.match(src, /tedRequestFrom\(taskId, \{ title: "", description: task\.description \|\| "" \}, before, \{ includeTaskMedia: true, prefix: "earlier" \}\)/);
-  assert.match(src, /refImages: \[\.\.\.\(request\.media \|\| \[\]\)[\s\S]{0,140}\.\.\.earlierShots\]/);
+  assert.match(src, /refImages: \[\.\.\.\(request\.media \|\| \[\]\)[\s\S]{0,220}\.\.\.earlierShots\]/);
   assert.match(src, /const name = `ted-\$\{taskId\}-\$\{prefix\}-\$\{n\}/, "earlier pictures do not overwrite the request's own");
 });
 
