@@ -7603,15 +7603,54 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
 // and people's comments are. Beta site only, like every edit run. Errors carry
 // .status 422 and a plain message the page shows as it is.
 // from: the queue request it was run from ({requestId, chatAuthor, chatAt, clientId}), or null for a pasted link.
-async function startTedManualRun(taskId, commentId, { by = "", from = null } = {}) {
+// saved: the answers the team saved on that request ahead of the run ([{n, q, a, type}]).
+async function startTedManualRun(taskId, commentId, { by = "", from = null, saved = [] } = {}) {
+  const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
+    && String(j.payload.tedSubtaskId) === String(taskId) && TED_RUN_BUSY.includes(j.status));
+  if (running) return { dedupe: true, jobId: running.draftId, taskId, businessName: running.businessName, status: running.status };
+  const { task, site, request, followup, earlierShots } = await tedPrepareRequest(taskId, commentId);
+  const target = await resolveEditTarget(site);
+  const payload = {
+    jobId: "edit-" + Date.now(),
+    siteId: site.siteId, businessName: site.businessName, githubRepo: site.githubRepo,
+    kind: target.kind, themeSlug: target.themeSlug, themePath: target.themePath, muPath: target.muPath,
+    prompt: request.instruction, forceApproval: false,
+    source: "ted-subtask", requestedBy: by || task.reporterName || "TED",
+    tedSubtaskId: String(taskId), tedCommentId: commentId ? String(commentId) : undefined,
+    tedManual: true, tedManualBy: by || "", tedFollowupContext: followup || undefined,
+    // Where the run came from, for the Runs list: the queue (and whose chat request) or a pasted link.
+    tedRunFrom: from ? "queue" : "link", tedQueue: from || undefined,
+    liveUrl: site.liveUrl || "", existingSiteUrl: site.existingSiteUrl || "",
+    tedTaskTitle: commentId ? "Comment " + commentId + " on " + (task.title || "task " + taskId) : (task.title || ""),
+    tedAssignee: task.assignedToName || "", tedLinks: request.links || [],
+    refImages: tedRefImages(request, earlierShots),
+  };
+  // Answers the team saved on the queue ahead of the run (lib/ted/grade.js): in the
+  // request from the start, so the check before the edit normally has nothing to ask.
+  if ((saved || []).length) applyTedAnswers(payload, saved, 1, by);
+  // Checked before it runs: everything the request leaves open is asked on the
+  // page first, and the edit runs once, after the answers (user, 12 Nov 2026).
+  const job = createEditJob(payload, "checking");
+  if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job).catch(() => {});
+  tedPreflight(job).catch((e) => console.warn("ted preflight " + job.draftId + ":", e.message));
+  // No TED comments for a run started from this page (user, 5 Nov 2026): no picked-up,
+  // no result, no undo link. The page shows the run, its result and an Undo button.
+  notify("▶️ Run Automation: TED " + taskId + (commentId ? " comment " + commentId : "") + " → *" + site.businessName + "*" + (by ? " (by " + by + ")" : "") + ": " + request.instruction.slice(0, 140));
+  return { jobId: job.draftId, taskId, commentId: commentId || null, businessName: site.businessName, instruction: request.instruction, status: job.status };
+}
+
+// Everything a run reads before it starts, and the grader on the queue reads the
+// same way: the task, the request (that comment, or the task and people's
+// comments) with its pictures and Drive photos, the client's site, and for a
+// comment the task as it stood before it. Errors carry .status 422.
+// siteOptional: no site found is not an error (site null) - the grader still
+// reads a request whose client is missing its beta site in TED.
+async function tedPrepareRequest(taskId, commentId, { siteOptional = false } = {}) {
   const fail = (m) => Object.assign(new Error(m), { status: 422 });
   let task;
   try { task = await tedFetchJson("/api/tasks/" + encodeURIComponent(taskId)); }
   catch (e) { throw fail("Could not read task " + taskId + " in TED (" + e.message + "). Check the link, or that the tool can see the task."); }
   if (!task || !task.id) throw fail("Could not read task " + taskId + " in TED.");
-  const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
-    && String(j.payload.tedSubtaskId) === String(taskId) && TED_RUN_BUSY.includes(j.status));
-  if (running) return { dedupe: true, jobId: running.draftId, taskId, businessName: running.businessName, status: running.status };
   const parent = task.parentId ? await tedFetchJson("/api/tasks/" + task.parentId).catch(() => null) : null;
   const usable = (n) => n && String(n).trim() && String(n).trim() !== "[]";
   const clientName = usable(task.clientName) ? task.clientName : (parent && usable(parent.clientName) ? parent.clientName : "");
@@ -7630,14 +7669,18 @@ async function startTedManualRun(taskId, commentId, { by = "", from = null } = {
     request = await tedRequestFrom(taskId, task, commentsFromPeople(comments));
   }
   if (!String(request.instruction || "").trim()) throw fail("Nothing to act on in that " + (commentId ? "comment" : "task") + ".");
-  let site;
+  let site = null;
   try { site = await resolveClientSite(clientName, task.hubspotId || (parent && parent.hubspotId) || ""); }
-  catch (e) { throw fail(clientName + ": " + e.message); }
-  if (!site.existingSiteUrl && task.clientId) {
+  catch (e) {
+    if (!siteOptional) throw fail(clientName + ": " + e.message);
+    // Reading only: the beta address TED holds is enough (the queue lists by it too).
+    const t = await tedSiteFields(clientName, task.hubspotId || (parent && parent.hubspotId) || "").catch(() => null);
+    if (t && t.betaSiteUrl) site = { liveUrl: t.betaSiteUrl, businessName: clientName, githubRepo: t.githubRepo || "" };
+  }
+  if (site && !site.existingSiteUrl && task.clientId) {
     try { const info = await tedGetClientInfo(task.clientId); site.existingSiteUrl = String((info && info.liveSiteUrl) || "").trim(); }
     catch (e) { console.warn("ted manual " + taskId + ": live site not read for client " + task.clientId + " - " + e.message); }
   }
-  const target = await resolveEditTarget(site);
   // A comment often builds on earlier ones ("Incorrect changes for point 1", or the
   // chat's "see new comment here"): it is read with the task's description, the
   // previous run on the task and people's comments before it, as reference only -
@@ -7666,32 +7709,10 @@ async function startTedManualRun(taskId, commentId, { by = "", from = null } = {
       delete ctx.originalDescription;      // it is in earlierInTask, with its pictures
       delete ctx.earlierHumanComments;
       followup = JSON.stringify(ctx);
-      if (previous) followup += `\nPREVIOUS PR DIFF (reference only; paths and Elementor IDs help locate elements):\n${await tedPreviousPrDiff(previous, site.githubRepo).catch(() => "")}`;
+      if (previous && site) followup += `\nPREVIOUS PR DIFF (reference only; paths and Elementor IDs help locate elements):\n${await tedPreviousPrDiff(previous, site.githubRepo).catch(() => "")}`;
     } catch (e) { console.warn("ted manual " + taskId + ": earlier context not read - " + e.message); }
   }
-  // Checked before it runs: everything the request leaves open is asked on the
-  // page first, and the edit runs once, after the answers (user, 12 Nov 2026).
-  const job = createEditJob({
-    jobId: "edit-" + Date.now(),
-    siteId: site.siteId, businessName: site.businessName, githubRepo: site.githubRepo,
-    kind: target.kind, themeSlug: target.themeSlug, themePath: target.themePath, muPath: target.muPath,
-    prompt: request.instruction, forceApproval: false,
-    source: "ted-subtask", requestedBy: by || task.reporterName || "TED",
-    tedSubtaskId: String(taskId), tedCommentId: commentId ? String(commentId) : undefined,
-    tedManual: true, tedManualBy: by || "", tedFollowupContext: followup || undefined,
-    // Where the run came from, for the Runs list: the queue (and whose chat request) or a pasted link.
-    tedRunFrom: from ? "queue" : "link", tedQueue: from || undefined,
-    liveUrl: site.liveUrl || "", existingSiteUrl: site.existingSiteUrl || "",
-    tedTaskTitle: commentId ? "Comment " + commentId + " on " + (task.title || "task " + taskId) : (task.title || ""),
-    tedAssignee: task.assignedToName || "", tedLinks: request.links || [],
-    refImages: [...(request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes, ...(m.inSheet ? { inSheet: true } : {}) })), ...earlierShots],
-  }, "checking");
-  if (HISTORY_DB.enabled()) await HISTORY_DB.saveJobRun(job).catch(() => {});
-  tedPreflight(job).catch((e) => console.warn("ted preflight " + job.draftId + ":", e.message));
-  // No TED comments for a run started from this page (user, 5 Nov 2026): no picked-up,
-  // no result, no undo link. The page shows the run, its result and an Undo button.
-  notify("▶️ Run Automation: TED " + taskId + (commentId ? " comment " + commentId : "") + " → *" + site.businessName + "*" + (by ? " (by " + by + ")" : "") + ": " + request.instruction.slice(0, 140));
-  return { jobId: job.draftId, taskId, commentId: commentId || null, businessName: site.businessName, instruction: request.instruction, status: job.status };
+  return { task, parent, clientName, site, request, followup, earlierShots };
 }
 
 // ---- Ask first, then run once (Run Automation page, user 12 Nov 2026) ----------
@@ -7704,20 +7725,10 @@ async function startTedManualRun(taskId, commentId, { by = "", from = null } = {
 const TED_RUN_BUSY = ["queued", "running", "resuming", "checking", "awaiting-answers"];
 const TED_PREFLIGHT_ROUNDS = 3;
 // What the team must answer: every question, and every person item the model
-// says an answer would settle (a photo, a link, the words). Blocked items stay a person's.
-function tedOpenQuestions(checklist) {
-  return ((checklist && checklist.items) || [])
-    .filter((i) => i.action === "question" || (i.action === "person" && i.needs && !i.blocked))
-    .slice(0, 30)
-    .map((i, k) => ({
-      n: k + 1,
-      q: String(i.action === "question" ? (i.question || i.title) : (i.needs.what ? `${i.title}: please provide ${i.needs.what}` : i.reason || i.title)).slice(0, 400),
-      needs: i.needs || { type: "text", what: "", options: [] },
-      item: String(i.title || "").slice(0, 160),
-      quote: String(i.quote || "").slice(0, 300),
-      pages: (i.pages || []).slice(0, 4),
-    }));
-}
+// says an answer would settle (a photo, a link, the words). Blocked items stay a
+// person's. Shared with the grader on the queue (lib/ted/grade.js).
+const TED_GRADE = require("./lib/ted/grade");
+const tedOpenQuestions = TED_GRADE.openQuestions;
 // One check per run at a time: the restart timer below found a run another
 // check had just started on, and both went on to queue it (local test, 12 Nov).
 const TED_PREFLIGHT_ACTIVE = new Set();
@@ -7735,11 +7746,15 @@ async function tedPreflightOnce(job) {
   try {
     // The pages the request points at are read again each round (the answers may
     // name more), and kept on the run so the edit reads the same facts.
+    const wordpressText = await tedWordPressFacts(P.liveUrl, P.prompt, P.tedLinks);
+    if (wordpressText) job.preflight.wordpress = true;
     const { checklist, siteFacts } = await tedUnderstand({
       title: P.tedTaskTitle, text: P.prompt, refImages: P.refImages, liveUrl: P.liveUrl, root: null,
       businessName: P.businessName, links: P.tedLinks, referenceContext: P.tedFollowupContext,
-      siteFacts: { booking: [], ctas: [] }, relaxed: true, readSite: true,
+      siteFacts: { booking: [], ctas: [], wordpressText }, relaxed: true, readSite: true,
     });
+    // The edit reads WordPress again itself; the facts kept for it are the pages'.
+    if (siteFacts) delete siteFacts.wordpressText;
     P.tedSiteFacts = siteFacts || { booking: [], ctas: [] };
     // What it found by itself, with where it found it: shown on the page so a person can check it.
     job.preflight.found = checklist.items.filter((i) => i.source && i.action === "do")
@@ -7782,20 +7797,16 @@ setTimeout(() => {
 // screenshots it may publish, embed code kept for the safety check. Then the
 // request is read again - and runs once nothing is left to ask.
 const TED_ANSWER_MAX = { link: 1000, text: 4000, choice: 400, code: 20000, photo: 300 };
-async function answerTedPreflight(jobId, answers, { by = "" } = {}) {
+// The answers to these questions, checked: [{q, a, type, photo?}] - a photo's
+// answer is its /uploads/ address. Errors carry .status 422 and a plain message.
+// Used for a run's questions and for a queue request's, saved ahead of its run.
+function validateTedAnswers(questions, answers) {
   const fail = (m) => Object.assign(new Error(m), { status: 422 });
-  const id = String(jobId || "");
-  let job = JOBS.get(id);
-  if (!job && HISTORY_DB.enabled()) { job = await HISTORY_DB.readJobRun(id).catch(() => null); if (job) JOBS.set(job.draftId, job); }
-  if (job && job.status === "checking") throw fail("Still checking the request with the answers already given. Any further questions will show here.");
-  if (!job || job.status !== "awaiting-answers") return null;     // not one of these: the old answer run
-  const P = job.payload;
-  const qs = job.preQuestions || [];
   const given = [];
-  for (const q of qs) {
+  for (const q of questions || []) {
     const raw = (answers || []).find((x) => Number(x && x.n) === q.n) || {};
     const type = (q.needs && q.needs.type) || "text";
-    let a = String(raw.a == null ? "" : raw.a).trim();
+    const a = String(raw.a == null ? "" : raw.a).trim();
     if (!a) throw fail("Answer every question before starting.");
     if (a.length > TED_ANSWER_MAX[type]) throw fail(`The answer to question ${q.n} is too long (${TED_ANSWER_MAX[type]} characters at most).`);
     if (type === "link" && !/^(https?:\/\/\S+|\/\S*|tel:\S+|mailto:\S+)$/i.test(a)) throw fail(`Question ${q.n} needs a link: a full address (https://…) or a page on the site (/page/).`);
@@ -7806,19 +7817,46 @@ async function answerTedPreflight(jobId, answers, { by = "" } = {}) {
       if (!file || !fs.existsSync(file)) throw fail(`Upload a photo for question ${q.n}.`);
       const ext = path.extname(name).slice(1).toLowerCase();
       if (!["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) throw fail(`Question ${q.n} needs a photo (PNG, JPEG, GIF or WebP).`);
+    }
+    given.push({ n: q.n, q: q.q, a, type });
+  }
+  return given;
+}
+// Checked answers into a run's request: the words into its prompt, a photo as a
+// screenshot it may publish, embed code kept for the safety check.
+function applyTedAnswers(P, given, round = 1, by = "") {
+  const out = [];
+  for (const [k, g] of (given || []).entries()) {
+    let a = String(g.a || "");
+    if (g.type === "photo") {
+      const name = (a.match(/^\/uploads\/([A-Za-z0-9_.-]+)$/) || [])[1];
+      const file = name && path.join(UPLOADS_DIR, name);
+      if (!file || !fs.existsSync(file)) { console.warn(`ted answers: photo ${a} is gone - left out`); continue; }
+      const ext = path.extname(name).slice(1).toLowerCase();
       P.refImages = [...(P.refImages || []), { filename: name, contentType: ext === "jpg" ? "image/jpeg" : "image/" + ext, path: file, url: a, bytes: fs.statSync(file).size }];
       a = `the photo attached as [Screenshot ${P.refImages.length}] - use this photo on the site for it`;
     }
-    if (type === "code") P.tedAnswerCode = [...(P.tedAnswerCode || []), { n: q.n, code: a }];
-    given.push({ q: q.q, a, type });
+    if (g.type === "code") P.tedAnswerCode = [...(P.tedAnswerCode || []), { n: g.n || k + 1, code: a }];
+    out.push({ q: g.q, a, type: g.type });
   }
-  const round = (job.preflight && job.preflight.round) || 1;
-  const qa = given.map((x) => "- Question: " + x.q + "\n  Answer" + (x.type === "code" ? " (embed code - place it exactly as given)" : "") + ": " + x.a).join("\n");
-  P.prompt = P.prompt + `\n\nANSWERS FROM THE TEAM${round > 1 ? ` (round ${round})` : ""} to the questions asked about this request (they settle those questions; act on them):\n` + qa;
-  P.tedPreAnswers = [...(P.tedPreAnswers || []), ...given.map((x) => ({ q: x.q, a: x.type === "code" ? x.a.slice(0, 300) : x.a, type: x.type }))];
+  if (!out.length) return P;
+  P.prompt = P.prompt + TED_GRADE.answersPrompt(out, round);
+  P.tedPreAnswers = [...(P.tedPreAnswers || []), ...out.map((x) => ({ q: x.q, a: x.type === "code" ? x.a.slice(0, 300) : x.a, type: x.type }))];
   if (by) P.tedManualBy = P.tedManualBy || by;
   // Who answered, each round: shown with who ran it.
   if (by && !(P.tedAnsweredBy || []).includes(by)) P.tedAnsweredBy = [...(P.tedAnsweredBy || []), by];
+  return P;
+}
+async function answerTedPreflight(jobId, answers, { by = "" } = {}) {
+  const fail = (m) => Object.assign(new Error(m), { status: 422 });
+  const id = String(jobId || "");
+  let job = JOBS.get(id);
+  if (!job && HISTORY_DB.enabled()) { job = await HISTORY_DB.readJobRun(id).catch(() => null); if (job) JOBS.set(job.draftId, job); }
+  if (job && job.status === "checking") throw fail("Still checking the request with the answers already given. Any further questions will show here.");
+  if (!job || job.status !== "awaiting-answers") return null;     // not one of these: the old answer run
+  const P = job.payload;
+  const given = validateTedAnswers(job.preQuestions || [], answers);
+  applyTedAnswers(P, given, (job.preflight && job.preflight.round) || 1, by);
   job.preQuestions = [];
   job.status = "checking";
   saveJobs();
@@ -8037,6 +8075,7 @@ async function tedPendingFromChat(client, messages, ctx) {
   };
   const tasks = ctx.tasks || new Map(), comments = ctx.comments || new Map();
   let site;   // the client's beta site, looked up once and only when there is a beta request
+  let setup = null;   // no site: what the client is missing in TED - its requests are listed with it, not dropped
   for (const { message, link } of cands) {
     const task = await read(tasks, link.taskId, `/api/tasks/${link.taskId}`);
     if (!task || !TED_PENDING.isRealTask(task)) { out.skipped.push(`${link.taskId}: task not readable`); continue; }
@@ -8051,12 +8090,16 @@ async function tedPendingFromChat(client, messages, ctx) {
       const hub = task.hubspotId || (parent && parent.hubspotId) || "";
       try { const t = await tedSiteFields(client.name, hub); if (t && t.betaSiteUrl) site = { liveUrl: t.betaSiteUrl }; } catch (_) { /* the full lookup below */ }
       if (!site) {
+        let lookupError = "";
         try { const s = await resolveClientSite(client.name, hub); site = s && s.liveUrl ? s : null; }
-        catch (e) { out.skipped.push(`${client.name}: ${e.message}`); }
-        if (!site && !out.skipped.some((x) => x.startsWith(client.name + ":"))) out.skipped.push(`${client.name}: no beta site`);
+        catch (e) { lookupError = e.message; }
+        if (!site) {
+          await pace();
+          const info = await tedGetClientInfo(client.id || task.clientId).catch(() => null);
+          setup = TED_PENDING.siteSetupNeeded(info, lookupError);
+        }
       }
     }
-    if (!site) continue;
     if (!comments.has(link.taskId)) { await pace(); comments.set(link.taskId, await tedPendingRead(() => tedTaskComments(link.taskId)).catch(() => null)); }
     const list = comments.get(link.taskId);
     if (!list) { out.skipped.push(`${link.taskId}: comments not readable`); continue; }
@@ -8067,10 +8110,12 @@ async function tedPendingFromChat(client, messages, ctx) {
       out.skipped.push(`${link.taskId}: ${request.error}`);
       continue;
     }
-    const row = TED_PENDING.buildRow({ client, message, link, task, parent, classification: cls, request });
+    const row = TED_PENDING.buildRow({ client, message, link, task, parent, classification: cls, request, setup });
     row.answeredBy = TED_PENDING.answeredInChat({ taskId: row.taskId, chatAt: message.createdAt }, messages, requesters);
     const { added } = await store.upsert([row], { source: ctx.source || "sweep" });
     out.added += added;
+    // Graded when listed, and again when its words change (the grader skips the rest).
+    if (!row.answeredBy) tedGradeKick([row.id]);
     // Run already (before this list existed, by the webhook, or pasted): started.
     const run = (await tedRunsOnTask(row.taskId)).filter((j) => String((j.payload || {}).tedCommentId || "") === String(row.commentId || ""))
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
@@ -8111,6 +8156,8 @@ async function tedPendingSweep(reason = "sweep") {
       skipped: skipped.length, skippedSample: [...new Set(skipped)].slice(0, 20), ms: Date.now() - t0 };
     TED_PENDING_STATE.error = null;
     console.log(`pending: ${reason} sweep - ${chats} chat(s), ${added} new request(s), ${skipped.length} skipped, ${calls} TED call(s), ${Math.round((Date.now() - t0) / 1000)}s`);
+    // Every pending request not yet graded (the list as it stood before grading existed, too).
+    tedGradeBackfill().catch((e) => console.warn("grade: backfill not started -", e.message));
     return TED_PENDING_STATE.last;
   } catch (e) {
     TED_PENDING_STATE.error = { at: new Date().toISOString(), message: String(e.message).slice(0, 300) };
@@ -8119,6 +8166,116 @@ async function tedPendingSweep(reason = "sweep") {
   } finally {
     TED_PENDING_STATE.sweeping = false;
   }
+}
+
+// ---- Easy / Medium / Hard, and the questions, when a request is listed --------
+// (lib/ted/grade.js; user, 18 Nov 2026.) Each pending request is read the way a
+// run's check reads it - the request and its pictures, the earlier task, the
+// live site and WordPress when Novamira is connected - but nothing is cloned or
+// changed. The grade and the open questions are kept on the request; the team
+// answers them on the queue, the answers are kept too, and the request is read
+// again with them. One request at a time; TED_GRADE_MAX_PER_HOUR caps the cost
+// (each is one reading, as a run's check is).
+const TED_GRADE_ON = !!TED_API_TOKEN && process.env.TED_GRADE_ON !== "0";
+const TED_GRADE_MAX_PER_HOUR = Math.max(1, Number(process.env.TED_GRADE_MAX_PER_HOUR || 60));
+const TED_GRADE_RETRY_MS = 6 * 3600000;    // a request whose reading failed waits this long, unless asked again
+const TED_GRADE_STATE = { running: false, queue: [], forced: new Set(), current: null, times: [], last: null };
+
+// The pictures a run would carry, from a prepared request (tedPrepareRequest).
+function tedRefImages(request, earlierShots) {
+  return [...(request.media || []).map((m) => ({ filename: m.filename, contentType: m.contentType, path: m.path, url: m.url, bytes: m.bytes, ...(m.inSheet ? { inSheet: true } : {}) })), ...(earlierShots || [])];
+}
+
+/** Queue requests for grading. force: read again even if nothing changed (the page's Re-grade). */
+function tedGradeKick(ids, { force = false } = {}) {
+  if (!TED_GRADE_ON) return false;
+  for (const id of ids || []) {
+    if (!id) continue;
+    if (force) TED_GRADE_STATE.forced.add(String(id));
+    if (TED_GRADE_STATE.current !== String(id) && !TED_GRADE_STATE.queue.includes(String(id))) {
+      // Forced first: someone is looking at it.
+      if (force) TED_GRADE_STATE.queue.unshift(String(id)); else TED_GRADE_STATE.queue.push(String(id));
+    }
+  }
+  if (!TED_GRADE_STATE.running) tedGradeWorker().catch((e) => console.warn("grade: worker stopped -", e.message));
+  return true;
+}
+async function tedGradeBackfill() {
+  if (!TED_GRADE_ON) return;
+  const rows = await tedPendingStore().list({ status: "pending", limit: 1000 });
+  const due = rows.filter((r) => tedGradeDue(r, false));
+  if (due.length) console.log(`grade: ${due.length} pending request(s) to grade`);
+  tedGradeKick(due.map((r) => r.id));
+}
+function tedGradeDue(r, force) {
+  if (!r || r.status !== "pending") return false;
+  if (force) return true;
+  const hash = TED_GRADE.requestHash(r.text, r.images, r.answers);
+  // The last reading failed: again once the request changed, or the wait is over.
+  if (r.gradeError) return r.gradeHash !== hash || !r.gradeErrorAt || Date.now() - new Date(r.gradeErrorAt).getTime() >= TED_GRADE_RETRY_MS;
+  return !r.grade || r.gradeHash !== hash;
+}
+async function tedGradeWorker() {
+  TED_GRADE_STATE.running = true;
+  try {
+    while (TED_GRADE_STATE.queue.length) {
+      const hourAgo = Date.now() - 3600000;
+      TED_GRADE_STATE.times = TED_GRADE_STATE.times.filter((t) => t > hourAgo);
+      if (TED_GRADE_STATE.times.length >= TED_GRADE_MAX_PER_HOUR) {
+        // The cap: wait for the oldest reading to leave the hour, then go on.
+        const wait = TED_GRADE_STATE.times[0] + 3600000 - Date.now() + 1000;
+        console.log(`grade: ${TED_GRADE_MAX_PER_HOUR}/hour reached - ${TED_GRADE_STATE.queue.length} waiting, next in ${Math.round(wait / 60000)} min`);
+        await sleep(wait);
+        continue;
+      }
+      const id = TED_GRADE_STATE.queue.shift();
+      const force = TED_GRADE_STATE.forced.delete(id);
+      const store = tedPendingStore();
+      const r = await store.get(id).catch(() => null);
+      if (!tedGradeDue(r, force)) continue;
+      TED_GRADE_STATE.current = id;
+      TED_GRADE_STATE.times.push(Date.now());
+      await tedGradeOne(r).catch((e) => console.warn(`grade ${id}: ${e.message}`));
+      TED_GRADE_STATE.current = null;
+      await sleep(TED_PENDING_GAP_MS);
+    }
+  } finally {
+    TED_GRADE_STATE.running = false;
+    TED_GRADE_STATE.current = null;
+  }
+}
+// One request: read it as a run's check would, with the answers saved so far.
+async function tedGradeOne(r) {
+  const store = tedPendingStore();
+  const hash = TED_GRADE.requestHash(r.text, r.images, r.answers);
+  const t0 = Date.now();
+  try {
+    const prep = await tedPrepareRequest(r.taskId, r.commentId, { siteOptional: true });
+    const P = { prompt: prep.request.instruction, refImages: tedRefImages(prep.request, prep.earlierShots) };
+    if ((r.answers || []).length) applyTedAnswers(P, r.answers, 1);
+    const liveUrl = (prep.site && prep.site.liveUrl) || "";
+    // Read without the site, every page it names looks missing and the grade says
+    // Hard for the wrong reason: no grade until the beta site is known.
+    if (!liveUrl) throw new Error("No beta site found for this client, so the request cannot be read against it yet");
+    const wordpressText = await tedWordPressFacts(liveUrl, P.prompt, prep.request.links);
+    const { checklist } = await tedUnderstand({
+      title: prep.task.title || "", text: P.prompt, refImages: P.refImages, liveUrl, root: null,
+      businessName: (prep.site && prep.site.businessName) || prep.clientName, links: prep.request.links || [],
+      referenceContext: prep.followup, siteFacts: { booking: [], ctas: [], wordpressText }, relaxed: true, readSite: !!liveUrl,
+    });
+    const g = TED_GRADE.gradeChecklist(checklist);
+    const questions = TED_GRADE.openQuestions(checklist);
+    await store.setGrade(r.id, { grade: g.grade, counts: g.counts, items: g.items, why: g.why, questions, hash });
+    TED_GRADE_STATE.last = { id: r.id, at: new Date().toISOString(), grade: g.grade, ms: Date.now() - t0 };
+    console.log(`grade ${r.id}: ${g.grade} (${g.why}) - ${questions.length} question(s)${wordpressText ? ", WordPress read" : ""}${liveUrl ? "" : ", no site"}, ${Math.round((Date.now() - t0) / 1000)}s`);
+  } catch (e) {
+    await store.setGrade(r.id, { error: e.message, hash });
+    throw e;
+  }
+}
+function tedGradeInfo() {
+  return { on: TED_GRADE_ON, perHour: TED_GRADE_MAX_PER_HOUR, running: TED_GRADE_STATE.running, current: TED_GRADE_STATE.current,
+    waiting: TED_GRADE_STATE.queue.length, queue: TED_GRADE_STATE.queue.slice(0, 200), last: TED_GRADE_STATE.last };
 }
 
 // TED's CAMPFIRE_MESSAGE_POSTED / _UPDATED / _DELETED: that client's chat is read
@@ -8172,8 +8329,12 @@ function tedSinceParam(u) {
 }
 function tedPendingView(r) {
   const j = r.jobId ? JOBS.get(r.jobId) : null;
+  // Being read right now, or waiting for the grader.
+  const grading = TED_GRADE_STATE.current === r.id ? "now" : TED_GRADE_STATE.queue.includes(r.id) ? "queued" : null;
   return { ...r, link: TED_PENDING.tedLink(r.taskId, r.commentId), chatLink: r.clientId ? TED_PENDING.chatLink(r.clientId) : null,
-    job: r.jobId ? { id: r.jobId, status: j ? j.status : null } : null };
+    job: r.jobId ? { id: r.jobId, status: j ? j.status : null } : null, grading,
+    // Photos are kept as their /uploads/ address; the page shows them as links.
+    answers: (r.answers || []).map((a) => ({ q: a.q, a: a.type === "code" ? String(a.a).slice(0, 300) : a.a, type: a.type, by: a.by || null, at: a.at || null })) };
 }
 function tedPendingSweepInfo() {
   return {
@@ -8626,12 +8787,30 @@ async function tedPostHtml(taskId, html, eventKey) {
 // readSite: read the pages the request points at (lib/ted/site-facts.js siteFactsFor)
 // so what the site already shows answers the request instead of a question; the
 // facts read come back for the run to keep (P.tedSiteFacts).
+// What WordPress holds for a site connected through Novamira (its menus, the pages
+// the request links to), as text for the reading of a request - so the check
+// before a run and the grader on the queue know what the edit will know. "" when
+// the site is not connected or the read fails: the reading goes on without it.
+async function tedWordPressFacts(liveUrl, text, links) {
+  if (!liveUrl) return "";
+  try {
+    const wp = await NOVAMIRA_RUN.readSite(novamiraService(), liveUrl, { text, links });
+    return wp && wp.connected ? NOVAMIRA_RUN.factsText(wp) : "";
+  } catch (e) {
+    console.warn("ted: WordPress not read for " + liveUrl + " -", e.message);
+    return "";
+  }
+}
+
 async function tedUnderstand({ title, text, refImages, liveUrl, root, businessName, links, referenceContext, siteFacts, relaxed = false, readSite = false }) {
   let pages = await TED_INV.fromLiveSite(liveUrl).catch(() => []);
   if (!pages.length && root) pages = TED_INV.fromRepo(root);
   if (readSite) {
+    const wordpressText = siteFacts && siteFacts.wordpressText;
     siteFacts = await TED_SITE_FACTS.siteFactsFor(liveUrl, { pages, text: [title, text, referenceContext].filter(Boolean).join("\n") })
       .catch((e) => { console.warn("ted: site facts not read -", e.message); return siteFacts; });
+    // What WordPress holds (Novamira) stays with the facts read from the pages.
+    if (wordpressText && siteFacts) siteFacts = { ...siteFacts, wordpressText };
   }
   // Photos from a zip or Drive folder are seen on their contact sheet, not one by one
   // (lib/ted/archive-photos.js); each picture keeps its number (n) either way.
@@ -32631,7 +32810,42 @@ const server = http.createServer(async (req, res) => {
         for (const r of every) if (r.status in wc && inside(r)) wc[r.status]++;
         window = { since: since.toISOString(), counts: wc };
       }
-      return json(res, 200, { requests: shown.map(tedPendingView), counts, window, sweep: tedPendingSweepInfo(), stored: store.db });
+      return json(res, 200, { requests: shown.map(tedPendingView), counts, window, sweep: tedPendingSweepInfo(), grader: tedGradeInfo(), stored: store.db });
+    }
+    // Read a request again now and grade it (lib/ted/grade.js): { id }.
+    if (p === "/api/revision-tracker/pending/grade" && req.method === "POST") {
+      let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      if (!TED_GRADE_ON) return json(res, 503, { error: TED_API_TOKEN ? "Grading is turned off here (TED_GRADE_ON=0)." : "TED_API_TOKEN is not set on this server, so TED cannot be read." });
+      const row = await tedPendingStore().get(String(b.id || ""));
+      if (!row) return json(res, 404, { error: "That request is not in the list." });
+      if (row.status !== "pending") return json(res, 422, { error: "Only requests still to do are graded." });
+      tedGradeKick([row.id], { force: true });
+      return json(res, 202, { request: tedPendingView(row) });
+    }
+    // The team's answers to a request's open questions, saved ahead of its run:
+    // { id, answers: [{n, a}], by }. Checked like a run's answers; the request is
+    // then read again with them, and asks again only if something is still open.
+    if (p === "/api/revision-tracker/pending/answers" && req.method === "POST") {
+      let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      const store = tedPendingStore();
+      const row = await store.get(String(b.id || ""));
+      if (!row) return json(res, 404, { error: "That request is not in the list." });
+      if (row.status !== "pending") return json(res, 422, { error: "This request is no longer to do." });
+      if (!(row.questions || []).length) return json(res, 422, { error: "There are no open questions on this request." });
+      let given;
+      try { given = validateTedAnswers(row.questions, b.answers); }
+      catch (e) { return json(res, e.status || 422, { error: e.message }); }
+      const saved = await store.saveAnswers(row.id, given, String(b.by || "").slice(0, 80));
+      tedGradeKick([row.id], { force: true });
+      return json(res, 200, { request: tedPendingView(saved) });
+    }
+    // Drop every saved answer on a request (they no longer fit it): { id }.
+    if (p === "/api/revision-tracker/pending/answers/clear" && req.method === "POST") {
+      let b; try { b = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
+      const row = await tedPendingStore().clearAnswers(String(b.id || ""));
+      if (!row) return json(res, 404, { error: "That request is not in the list." });
+      tedGradeKick([row.id], { force: true });
+      return json(res, 200, { request: tedPendingView(row) });
     }
     // A person's choice on a request: { id, status: "manual" (done by hand) | "dismissed" (ignored) | "pending" (back to the queue), by }.
     if (p === "/api/revision-tracker/pending/status" && req.method === "POST") {
@@ -32656,13 +32870,15 @@ const server = http.createServer(async (req, res) => {
       if (link.error) return json(res, 422, { error: link.error });
       if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set on this server, so TED cannot be read." });
       // Run from the queue: the request it came from (who asked, in which chat) rides on the run.
-      let from = null;
+      let from = null, saved = [];
       if (b.requestId) {
         const r = await tedPendingStore().get(String(b.requestId)).catch(() => null);
         if (r) from = { requestId: r.id, chatAuthor: r.chatAuthor || null, chatAt: r.chatAt || null, clientId: r.clientId || null };
+        // Answers saved on the queue go in with it (lib/ted/grade.js).
+        if (r) saved = r.answers || [];
       }
       try {
-        const out = await startTedManualRun(link.taskId, link.commentId, { by: String(b.by || "").slice(0, 80), from });
+        const out = await startTedManualRun(link.taskId, link.commentId, { by: String(b.by || "").slice(0, 80), from, saved });
         return json(res, out.dedupe ? 200 : 202, out);
       } catch (e) {
         if (e && e.status === 422) return json(res, 422, { error: e.message });

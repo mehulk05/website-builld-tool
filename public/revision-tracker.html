@@ -157,6 +157,21 @@
   .ptbl td.acts { width: 210px; }
   #pSweep.bad { color: var(--bad-ink); }
   .ptbl td.req .note.warn { color: var(--warn-ink); font-weight: 600; }
+  .ptbl td.req .note.setup { color: var(--bad-ink); background: var(--bad-soft); font-weight: 600; padding: 6px 8px; border-radius: 6px; }
+  .ptbl td.acts .cant { display: inline-block; font-size: 12px; font-weight: 600; color: var(--bad-ink); margin-right: 6px; }
+  /* The grade, its split and the saved answers (lib/ted/grade.js) */
+  .ptbl td.req .grade { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  .ptbl td.req .grade .split { font-size: 12px; color: var(--muted); }
+  .ptbl td.req .grade .pill { text-transform: none; }
+  .ptbl td.req details.gi { margin-top: 6px; font-size: 12px; }
+  .ptbl td.req details.gi summary { cursor: pointer; font-weight: 600; color: var(--ink-3); }
+  .ptbl td.req details.gi ul { margin: 4px 0 0; padding-left: 16px; line-height: 1.45; }
+  .ptbl td.req details.gi li.cant { color: var(--bad-ink); }
+  .ptbl td.req details.gi li.ask { color: var(--warn-ink); }
+  .ptbl td.req details.gi li .sub { margin-top: 1px; overflow-wrap: anywhere; }
+  .ptbl td.req .note.stale { color: var(--warn-ink); background: var(--warn-soft); font-weight: 600; padding: 6px 8px; border-radius: 6px; }
+  .ptbl td.acts .grp .btn.ask { margin-bottom: 4px; }
+  #pGrader { margin-top: 4px; }
   td.result details.found { margin-top: 8px; font-size: 12px; }
   td.result details.found summary { cursor: pointer; color: var(--good-ink); font-weight: 600; }
   td.result details.found ul { margin: 4px 0 0; padding-left: 16px; line-height: 1.4; }
@@ -280,9 +295,18 @@
           <button data-pst="manual" aria-pressed="false">Done manually<span class="n" data-pn="manual"></span></button>
           <button data-pst="ignored" aria-pressed="false">Ignored<span class="n" data-pn="ignored"></span></button>
         </div>
+        <!-- How much the tool can do, decided when a request is listed (lib/ted/grade.js). -->
+        <div class="seg" id="pGrade" role="group" aria-label="How much the tool can do">
+          <button data-pg="all" class="on" aria-pressed="true">All</button>
+          <button data-pg="easy" aria-pressed="false" title="The tool can do it, perhaps after a question or two">Easy<span class="n" data-pgn="easy"></span></button>
+          <button data-pg="medium" aria-pressed="false" title="More of it needs an answer first than the tool can run">Medium<span class="n" data-pgn="medium"></span></button>
+          <button data-pg="hard" aria-pressed="false" title="Mostly a person's work, or nothing the tool can run">Hard<span class="n" data-pgn="hard"></span></button>
+          <button data-pg="ask" aria-pressed="false" title="Questions to answer before it runs">Needs answers<span class="n" data-pgn="ask"></span></button>
+        </div>
         <label for="pSearch" class="vh">Search requests</label>
         <div class="search"><svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.3-4.3M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/></svg><input id="pSearch" type="search" placeholder="Client, person or request…"></div>
       </div>
+      <div class="hint" id="pGrader"></div>
       <div class="tbl"><table class="ptbl">
         <thead><tr><th>Client</th><th>Request</th><th>Asked</th><th></th></tr></thead>
         <tbody id="pRows"><tr><td colspan="4" class="empty"><span class="spin"></span>Loading requests…</td></tr></tbody>

@@ -309,15 +309,34 @@
   function openAsk(jobId) {
     const x = RUNS.find((r) => r.jobId === jobId);
     if (!x || !isWaiting(x)) return;
-    const d = drafts.get(jobId) || {};
-    drafts.set(jobId, d);
-    const qs = x.preQuestions;
+    openAskPanel({
+      key: jobId, ctx: x, questions: x.preQuestions,
+      title: `${x.businessName}: ${x.preQuestions.length} question${x.preQuestions.length > 1 ? "s" : ""} before it runs`,
+      lead: "Nothing has changed on the site yet. Answer these and the run starts once; anything your answers leave open is asked here again first.",
+      submitLabel: "Send answers and start",
+      submit: async (answers) => {
+        const r = await fetch("/api/revision-tracker/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId, by: me(), answers }) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) return out.error || "Could not send (HTTP " + r.status + ").";
+        showMsg("ok", `Answers sent for <b>${esc(x.businessName)}</b>. It checks the request once more with them and starts as soon as nothing is left to ask.`);
+        load();
+        return "";
+      },
+    });
+  }
+  // One panel for every open question: a run's (above) or a queue request's,
+  // answered ahead of its run (openQueueAsk). submit(answers) -> "" or an error.
+  function openAskPanel({ key, ctx, questions, title, lead, submitLabel, submit }) {
+    const x = ctx || {};
+    const d = drafts.get(key) || {};
+    drafts.set(key, d);
+    const qs = questions;
     const scrim = document.createElement("div");
     scrim.className = "g99scrim";
     scrim.innerHTML = `<form class="g99panel ask" role="dialog" aria-modal="true" aria-labelledby="askTitle" novalidate>
       <div class="pb">
-        <div><h2 id="askTitle">${esc(x.businessName)}: ${qs.length} question${qs.length > 1 ? "s" : ""} before it runs</h2>
-        <p class="lead">Nothing has changed on the site yet. Answer these and the run starts once; anything your answers leave open is asked here again first.</p></div>
+        <div><h2 id="askTitle">${esc(title)}</h2>
+        <p class="lead">${esc(lead)}</p></div>
         ${qs.map((q) => `<div class="askq" data-q="${q.n}">
           <div class="it"><span>${q.n}. ${esc(q.item || "")}</span><span class="kind">${esc(NEEDS_LABEL[(q.needs && q.needs.type) || "text"] || "")}</span></div>
           <label class="qt" for="ask-${q.n}">${esc(q.q)}</label>
@@ -328,7 +347,7 @@
       </div>
       <div class="pf"><span class="amsg" role="alert"></span>
         <button type="button" class="btn" data-x="close">Close</button>
-        <button type="submit" class="btn primary">Send answers and start</button></div>
+        <button type="submit" class="btn primary">${esc(submitLabel)}</button></div>
     </form>`;
     const form = scrim.querySelector("form");
     const close = () => { window.removeEventListener("keydown", onKey, true); scrim.remove(); };
@@ -387,16 +406,13 @@
       const btn = form.querySelector("button[type=submit]");
       btn.disabled = true; btn.textContent = "Sending…";
       try {
-        const r = await fetch("/api/revision-tracker/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId, by: me(), answers }) });
-        const out = await r.json().catch(() => ({}));
-        if (!r.ok) { msg.textContent = out.error || "Could not send (HTTP " + r.status + ")."; btn.disabled = false; btn.textContent = "Send answers and start"; return; }
-        drafts.delete(jobId);
+        const bad = await submit(answers);
+        if (bad) { msg.textContent = bad; btn.disabled = false; btn.textContent = submitLabel; return; }
+        drafts.delete(key);
         close();
-        showMsg("ok", `Answers sent for <b>${esc(x.businessName)}</b>. It checks the request once more with them and starts as soon as nothing is left to ask.`);
-        load();
       } catch (err) {
         msg.textContent = "Could not reach the tool: " + err.message;
-        btn.disabled = false; btn.textContent = "Send answers and start";
+        btn.disabled = false; btn.textContent = submitLabel;
       }
     });
     window.addEventListener("keydown", onKey, true);
@@ -447,8 +463,10 @@
   // /api/revision-tracker/run as a pasted link, and remembers the request.
   // TODO and PCOUNTS: every day (the tab's number, Waiting longest). QUEUE and
   // QCOUNTS: what the Queue shows, for its chosen days.
-  let TODO = [], QUEUE = [], PCOUNTS = {}, QCOUNTS = {}, SWEEP = null;
-  const pview = { st: "todo", q: "", when: storedPeriod("g99QueueWhen", "today") };
+  let TODO = [], QUEUE = [], PCOUNTS = {}, QCOUNTS = {}, SWEEP = null, GRADER = null;
+  const PGRADES = ["all", "easy", "medium", "hard", "ask"];
+  const pview = { st: "todo", q: "", grade: PGRADES.includes(store.get("g99QueueGrade", "all")) ? store.get("g99QueueGrade", "all") : "all",
+    when: storedPeriod("g99QueueWhen", "today") };
   const popened = new Set();
   const QUERY = { todo: "pending", manual: "manual,answered", ignored: "dismissed" };
   const FROM = { "latest-comment": "their latest comment on the task", "latest-person-comment": "the latest comment on the task", description: "the task description" };
@@ -477,6 +495,7 @@
       notes.push(`<span class="note">${esc(firstName(x.chatAuthor))} in the chat${x.chatAt ? ", " + esc(when(x.chatAt)) : ""}${words ? `: “${esc(words)}”` : ""}`
         + `${(x.chatMessageIds || []).length > 1 ? ` · linked ${x.chatMessageIds.length} times` : ""}${FROM[x.resolvedFrom] ? ` · the link is to the task, so this is ${FROM[x.resolvedFrom]}` : ""}</span>`);
     }
+    if (x.setup) notes.push(`<span class="note setup">Can't run yet: ${esc(x.setup)}${x.status === "pending" ? ". It runs from here once that is added (the next check of the chats picks it up)." : ""}</span>`);
     for (const f of x.flags || []) notes.push(`<span class="note warn">⚠ ${esc(f)}</span>`);
     if (x.images) notes.push(`<span class="note">${x.images} picture${x.images === 1 ? "" : "s"} in TED</span>`);
     if (x.status === "manual") notes.push(`<span class="note good">Done manually${x.statusBy ? " by " + esc(x.statusBy) : ""}${x.statusAt ? ", " + esc(when(x.statusAt)) : ""}</span>`);
@@ -485,15 +504,81 @@
       notes.push(`<span class="note good">Done manually - ${esc(who)} said so in the chat${x.answeredBy && x.answeredBy.at ? ", " + esc(when(x.answeredBy.at)) : ""}</span>`);
     }
     if (x.status === "dismissed") notes.push(`<span class="note">Ignored${x.statusBy ? " by " + esc(x.statusBy) : ""}${x.statusAt ? ", " + esc(when(x.statusAt)) : ""}</span>`);
-    return `<span class="who">${esc(x.author || "Someone")}${x.kind === "task" ? `<span class="tag">Task description</span>` : ""}</span>`
+    return (x.status === "pending" ? gradeLine(x) : "")
+      + `<span class="who">${esc(x.author || "Someone")}${x.kind === "task" ? `<span class="tag">Task description</span>` : ""}</span>`
       + `<span class="body">${esc(body)}</span>`
       + (long ? `<button type="button" class="more" data-pmore="${esc(x.id)}">${popened.has(x.id) ? "Show less" : "Show more"}</button>` : "")
-      + notes.join("");
+      + notes.join("") + (x.status === "pending" ? gradeDetails(x) : "");
+  }
+
+  // ---- Easy / Medium / Hard, read when the request was listed (lib/ted/grade.js) ----
+  const GRADE = { easy: ["Easy", "good"], medium: ["Medium", "warn"], hard: ["Hard", "bad"] };
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  function gradeLine(x) {
+    let pill;
+    if (x.grading === "now") pill = `<span class="pill accent"><span class="spin"></span>Grading…</span>`;
+    else if (x.grade) pill = `<span class="pill ${GRADE[x.grade][1]}" title="${esc(x.gradeWhy || "")}">${GRADE[x.grade][0]}</span>`;
+    else if (x.grading === "queued") pill = `<span class="pill">Waiting to be graded</span>`;
+    else if (x.gradeError) pill = `<span class="pill" title="${esc(x.gradeError)}">Not graded</span>`;
+    else if (GRADER && GRADER.on) pill = `<span class="pill">Not graded yet</span>`;
+    else return "";
+    const c = x.gradeCounts, parts = [];
+    if (x.grade && c) {
+      parts.push(`Tool does ${c.runs}`);
+      if (c.ask) parts.push(plural(c.ask, "needs an answer", "need answers"));
+      if (c.cant) parts.push(`${c.cant} for a person`);
+    }
+    const regrade = x.grading ? "" : `<button type="button" class="linkbtn" data-pgrade="${esc(x.id)}" title="Read the request again now">${x.grade || x.gradeError ? "Re-grade" : "Grade now"}</button>`;
+    const err = x.grading && x.grade ? `<span class="split">· ${x.grading === "now" ? "reading it again" : "waiting to be read again"}${(x.answers || []).length ? " with the saved answers" : ""}</span>`
+      : !x.gradeError || x.grading ? "" : x.grade ? `<span class="split" title="${esc(x.gradeError)}">· last re-read failed</span>`
+      : `<span class="split">${esc(x.gradeError)}</span>`;
+    return `<div class="grade">${pill}${parts.length ? `<span class="split">${esc(parts.join(" · "))}</span>` : ""}${err}${regrade}</div>`;
+  }
+  function gradeDetails(x) {
+    const out = [];
+    const items = (x.gradeItems || []).filter((i) => i.bucket !== "runs");
+    const cant = items.filter((i) => i.bucket === "cant");
+    if (items.length) {
+      out.push(`<details class="gi"${x.grade === "hard" ? " open" : ""}><summary>${cant.length ? plural(cant.length, "item", "items") + " for a person" : ""}${cant.length && items.length > cant.length ? " · " : ""}${items.length > cant.length ? plural(items.length - cant.length, "question", "questions") : ""}</summary><ul>`
+        + items.map((i) => `<li class="${i.bucket}">${esc(i.title)}${i.note ? `<span class="sub">${esc(i.note)}</span>` : ""}</li>`).join("") + `</ul></details>`);
+    }
+    if ((x.answers || []).length) {
+      out.push(`<details class="gi"><summary>${plural(x.answers.length, "answer", "answers")} saved${(x.answersBy || []).length ? " by " + esc(x.answersBy.map(firstName).join(", ")) : ""}</summary><ul>`
+        + x.answers.map((a) => `<li>${esc(a.q)}<span class="sub">${a.type === "photo" ? `<a href="${esc(a.a)}" target="_blank" rel="noopener">photo</a>` : a.type === "code" ? "(embed code given)" : esc(a.a)}</span></li>`).join("") + `</ul></details>`);
+    }
+    if (x.answersStale) out.push(`<span class="note stale">The request changed in TED after these answers were saved - check them. <button type="button" class="linkbtn" data-pclear="${esc(x.id)}">Clear the answers</button></span>`);
+    return out.join("");
+  }
+  function openQueueAsk(id) {
+    const x = QUEUE.find((p) => p.id === id);
+    if (!x || !(x.questions || []).length) return;
+    const qs = x.questions;
+    openAskPanel({
+      key: "q:" + id, ctx: x, questions: qs,
+      title: `${x.clientName || "This request"}: ${plural(qs.length, "question", "questions")} before it runs`,
+      lead: "Answer these now and they are saved with the request for everyone. It is read again with your answers; once nothing is left to ask, Run automation goes straight to the change.",
+      submitLabel: "Save answers",
+      submit: async (answers) => {
+        const r = await fetch("/api/revision-tracker/pending/answers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, by: me(), answers }) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) return out.error || "Could not save (HTTP " + r.status + ").";
+        showMsg("ok", `Answers saved for <b>${esc(x.clientName || "this request")}</b>. It is read again with them; the grade and any further questions show on its row.`);
+        loadQueue();
+        return "";
+      },
+    });
   }
   function queueActions(x) {
     const out = [];
     if (x.status === "pending") {
-      out.push(`<button type="button" class="btn primary sm" data-prun="${esc(x.id)}">Run automation</button>`);
+      // Missing in TED (no beta site / repo): nothing to run against until it is added.
+      const qs = (x.questions || []).length;
+      if (x.setup) out.push(`<span class="cant" title="${esc(x.setup)}">Setup needed in TED</span>`);
+      // Questions first, answered here ahead of the run; Run stays for anyone who would rather answer during it.
+      else if (qs && !x.grading) {
+        out.push(`<button type="button" class="btn primary sm ask" data-pask="${esc(x.id)}">Answer ${plural(qs, "question", "questions")}</button>`);
+        out.push(`<button type="button" class="btn sm" data-prun="${esc(x.id)}" title="Run now; its questions are asked under Runs before anything changes">Run automation</button>`);
+      } else out.push(`<button type="button" class="btn primary sm" data-prun="${esc(x.id)}">Run automation</button>`);
       out.push(`<button type="button" class="btn sm" data-pset="manual" data-pid="${esc(x.id)}" title="Someone made this change by hand">Done manually</button>`);
       out.push(`<button type="button" class="btn sm" data-pset="dismissed" data-pid="${esc(x.id)}" title="Not a change to make">Ignore</button>`);
     } else if (["manual", "answered", "dismissed"].includes(x.status)) {
@@ -509,7 +594,16 @@
     const [txt, cls] = sweepText(SWEEP);
     for (const id of ["pSweep", "oSweep"]) { $(id).textContent = txt; $(id).className = "right hint " + cls; }
     document.querySelectorAll("[data-refresh]").forEach((b) => { b.disabled = !SWEEP || !SWEEP.on || SWEEP.running; });
-    const rows = QUEUE.filter((x) => !pview.q || [x.clientName, x.author, x.chatAuthor, x.taskId, x.threadTitle, x.text, x.chatText].join(" ").toLowerCase().includes(pview.q));
+    // Grade chips: counted over the to-do list, filtering it; other lists are not graded.
+    const todoView = pview.st === "todo";
+    $("pGrade").hidden = !todoView || !GRADER || !GRADER.on;
+    const gc = { easy: 0, medium: 0, hard: 0, ask: 0 };
+    for (const x of todoView ? QUEUE : TODO) { if (gc[x.grade] != null) gc[x.grade]++; if ((x.questions || []).length) gc.ask++; }
+    document.querySelectorAll("#pGrade [data-pgn]").forEach((el) => { el.textContent = gc[el.dataset.pgn] || ""; });
+    const byGrade = (x) => !todoView || pview.grade === "all" || (pview.grade === "ask" ? (x.questions || []).length > 0 : x.grade === pview.grade);
+    $("pGrader").textContent = todoView && GRADER && GRADER.on && (GRADER.running || GRADER.waiting)
+      ? `Grading requests: ${GRADER.waiting} waiting${GRADER.perHour ? ` (up to ${GRADER.perHour} an hour)` : ""}.` : "";
+    const rows = QUEUE.filter((x) => byGrade(x) && (!pview.q || [x.clientName, x.author, x.chatAuthor, x.taskId, x.threadTitle, x.text, x.chatText].join(" ").toLowerCase().includes(pview.q)));
     $("pRows").innerHTML = rows.length ? rows.map((x) => `<tr>
         <td class="c-client"><b>${esc(x.clientName || "Unknown client")}</b>
           <a class="sub mono" href="${esc(x.link)}" target="_blank" rel="noopener" title="Open in TED">TED ${esc(x.taskId)}${x.threadTitle ? " · " + esc(x.threadTitle) : ""} ↗</a></td>
@@ -518,7 +612,8 @@
         <td class="acts">${queueActions(x)}</td>
       </tr>`).join("")
       : `<tr><td colspan="4" class="empty">${pview.q ? "No requests match this search."
-        : pview.when !== "all" ? `None ${PERIOD_WORDS[pview.when]}.${pview.st === "todo" && TODO.length ? ` ${TODO.length} older request${TODO.length === 1 ? " is" : "s are"} still to do. <button type="button" class="linkbtn" data-pw-all>Show all</button>` : ""}`
+        : todoView && pview.grade !== "all" ? "No requests with this grade."
+        : pview.when !== "all" ? `None ${PERIOD_WORDS[pview.when]}.${todoView && TODO.length ? ` ${plural(TODO.length, "older request is", "older requests are")} still to do. <button type="button" class="linkbtn" data-pw-all>Show all</button>` : ""}`
         : pview.st === "todo" ? "Nothing waiting. Beta-site changes handed over in client chats show up here." : "None here yet."}</td></tr>`;
     renderTabs();
     renderOverview();
@@ -532,7 +627,7 @@
         return r.json();
       };
       const todo = await get("todo");
-      TODO = todo.requests || []; PCOUNTS = todo.counts || {}; SWEEP = todo.sweep || null;
+      TODO = todo.requests || []; PCOUNTS = todo.counts || {}; SWEEP = todo.sweep || null; GRADER = todo.grader || null;
       // The Queue's days are filtered on the server: only those rows ever reach the list.
       const since = sinceOf(pview.when);
       const shown = pview.st === "todo" && !since ? todo : await get(pview.st, since);
@@ -560,6 +655,12 @@
   $("pRows").addEventListener("click", (e) => { if (e.target.closest("[data-pw-all]")) setQueueWhen("all"); });
   pick("pWhen", "pw", pview.when);
   $("pSearch").addEventListener("input", (e) => { pview.q = e.target.value.trim().toLowerCase(); renderQueue(); });
+  pick("pGrade", "pg", pview.grade);
+  $("pGrade").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    pview.grade = PGRADES.includes(b.dataset.pg) ? b.dataset.pg : "all";
+    store.set("g99QueueGrade", pview.grade); pick("pGrade", "pg", pview.grade); renderQueue();
+  });
   document.querySelectorAll("[data-refresh]").forEach((btn) => btn.addEventListener("click", async () => {
     btn.disabled = true;
     try {
@@ -578,6 +679,23 @@
   $("pRows").addEventListener("click", async (e) => {
     const more = e.target.closest("[data-pmore]");
     if (more) { const id = more.dataset.pmore; popened.has(id) ? popened.delete(id) : popened.add(id); renderQueue(); return; }
+    const pask = e.target.closest("[data-pask]");
+    if (pask) { openQueueAsk(pask.dataset.pask); return; }
+    // Re-grade, or drop answers that no longer fit: both read the request again.
+    const pg = e.target.closest("[data-pgrade], [data-pclear]");
+    if (pg) {
+      const id = pg.dataset.pgrade || pg.dataset.pclear;
+      if (pg.dataset.pclear && !window.confirm("Clear every saved answer on this request? It is read again without them and asks its questions afresh.")) return;
+      pg.disabled = true; perr(id, "");
+      try {
+        const r = await fetch(pg.dataset.pclear ? "/api/revision-tracker/pending/answers/clear" : "/api/revision-tracker/pending/grade",
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) { perr(id, out.error || "Could not do that (HTTP " + r.status + ")."); pg.disabled = false; return; }
+        loadQueue();
+      } catch (err) { perr(id, "Could not reach the tool: " + err.message); pg.disabled = false; }
+      return;
+    }
     const set = e.target.closest("[data-pset]");
     if (set) {
       const x = QUEUE.find((p) => p.id === set.dataset.pid);
@@ -597,7 +715,9 @@
     const x = QUEUE.find((p) => p.id === run.dataset.prun);
     if (!x) return;
     const warn = (x.flags || []).length ? "\n\nCheck first: " + x.flags.join("; ") + "." : "";
-    if (!window.confirm(`Run the automation for ${x.clientName || "this client"}?\n\nIt is checked against the beta site first; anything it cannot find is asked under Runs before anything changes. Nothing is posted in TED.${warn}`)) return;
+    const saved = (x.answers || []).length ? `\n\nThe ${plural(x.answers.length, "answer", "answers")} saved here go in with it.` : "";
+    const open = (x.questions || []).length ? `\n\n${plural(x.questions.length, "question is", "questions are")} still open: they are asked under Runs before anything changes.` : "";
+    if (!window.confirm(`Run the automation for ${x.clientName || "this client"}?\n\nIt is checked against the beta site first; anything it cannot find is asked under Runs before anything changes. Nothing is posted in TED.${saved}${open}${warn}`)) return;
     const label = run.textContent;
     run.disabled = true; run.textContent = "Starting…"; perr(x.id, "");
     try {
