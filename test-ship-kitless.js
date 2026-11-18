@@ -193,6 +193,16 @@ t("a site that does not answer gives no links (the check never fails a push)", a
   assert.deepStrictEqual(await MG.liveHeaderLinks("", {}), []);
 });
 
+console.log("E2. the design's skip link");
+t("a skip link is taken out before the conversion; an ordinary anchor link stays", () => {
+  const RP = require("./lib/gitops/restylePrep");
+  const r = RP.stripMockupLeftovers('<html><body><a class="skip-link" href="#main">Skip to main content</a><a href="#content">Skip to content</a><main id="main"><a href="#team">Meet the team</a><a class="btn" href="/contact/">Skip the wait: book online</a></main></body></html>');
+  assert.deepStrictEqual(r.gone, ['skip link "Skip to main content"', 'skip link "Skip to content"']);
+  assert.ok(!/Skip to/.test(r.html) && r.html.includes("Meet the team") && r.html.includes("Skip the wait"), r.html);
+  const same = '<html><body><main><a href="#team">Meet the team</a></main></body></html>';
+  assert.strictEqual(RP.stripMockupLeftovers(same).html, same);
+});
+
 console.log("F. the ship (server.js)");
 const SERVER = fs.readFileSync(path.join(__dirname, "server.js"), "latin1");
 t("a ship without the home page never starts the shared-header job", () => {
