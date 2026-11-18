@@ -12328,13 +12328,19 @@ async function runRestyleShip(job) {
       try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { /* none converted */ }
       // A wave has no home: its first page's marked header is what the push strips (the templates are not
       // shipped for a wave, the site keeps its own).
-      const home = (stored.home && stored.home.doc) || (P.wave ? (pages.map((pg) => stored[pg.slug] && stored[pg.slug].doc).find(Boolean) || null) : null);
+      // A ship without the home page joins a site that has its design (lib/gitops/siteStandard.js joinsSite): the
+      // same as a wave. Its first page's marked header is what the push strips when the site has a shared header;
+      // the site's header, footer, menu and kit are never made again from it (Magnolia About, 18 Nov 2026: the
+      // shared-header job that followed an About-only ship wrote the header's CSS into the footer on every page).
+      const joins = !P.wave && require("./lib/gitops/siteStandard").joinsSite({ pages });
+      const home = (stored.home && stored.home.doc) || (P.wave || joins ? (pages.map((pg) => stored[pg.slug] && stored[pg.slug].doc).find(Boolean) || null) : null);
       const chrome = home && require("./lib/oneshot/chrome").saveChrome(siteDir, home, prep ? prep.menu : []);
-      job.siteStandard = { ...(job.siteStandard || {}), chrome: chrome ? `header/footer from home, menu ${chrome.menu.length} item(s)` : "not marked: pages keep their own header/footer" };
-      if (!chrome) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
+      job.siteStandard = { ...(job.siteStandard || {}), chrome: joins ? "no home page in this ship: the site's header, footer and menu stay as they are"
+        : chrome ? `header/footer from home, menu ${chrome.menu.length} item(s)` : "not marked: pages keep their own header/footer" };
+      if (!chrome && !joins) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
       // Not a failure: the converted pages are good. A separate job finds the header (the shipped pages, or
       // the design's own via the Elementor agent) and makes it the shared one, once this ship has merged.
-      job.headerMissing = !chrome && !P.wave && chromeOn;
+      job.headerMissing = !chrome && !P.wave && !joins && chromeOn;
       job._headerMenu = prep ? prep.menu : [];
       // New pages joining a built site (a page build, no home in this ship): the site already shows its shared header
       // and footer on every page, so the pages' own marked copies go (Magnolia, 13 Nov 2026: two new service pages
@@ -12379,6 +12385,7 @@ async function runRestyleShip(job) {
       throw new Error(SR.line(job.shipResult));
     }
     if (Array.isArray(push.menuNotes) && push.menuNotes.length) job.menuNotes = push.menuNotes;
+    if (Array.isArray(push.menuLost) && push.menuLost.length) job.agentWarnings = [...(job.agentWarnings || []), require("./lib/gitops/menu-guard").describe(push.menuLost)];
     if (push.siteStandard) {
       job.siteStandard = { ...(job.siteStandard || {}), shipped: push.siteStandard.notes };
       if (push.siteStandard.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...push.siteStandard.warnings.map((w) => `Build check: ${w}`)];
@@ -35934,8 +35941,14 @@ const server = http.createServer(async (req, res) => {
           const chromeG = require("./lib/oneshot/chrome").loadChrome(siteDirG);
           const templatesInRepoG = !standardG && fs.existsSync(path.join(tmpG, "resources", "templates", "g99-header", "resource.json"));
           // A theme migration wave keeps the site's header/footer templates (the design ship made them).
-          const waveG = (() => { try { return !!JSON.parse(fs.readFileSync(path.join(siteDirG, "assets", SS.MARK), "utf8")).wave; } catch (e) { return false; } })();
-          if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: pagesOnly || waveG, templatesInRepo: templatesInRepoG || waveG }));
+          const markG = (() => { try { return JSON.parse(fs.readFileSync(path.join(siteDirG, "assets", SS.MARK), "utf8")); } catch (e) { return null; } })();
+          const waveG = !!(markG && markG.wave);
+          // A ship without the home page (SS.joinsSite) keeps them too. Its pages lose their own copy of the header
+          // only when the site has a shared one to show instead.
+          const joinsG = !waveG && SS.joinsSite(markG);
+          if (chromeG && target.elementorPro && joinsG && !SS.repoHasHeader(tmpG)) console.warn("[gitops] site header/footer kept in each page: the site has no shared header yet and this ship has no home page");
+          else if (chromeG && target.elementorPro && joinsG) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: true, templatesInRepo: true }));
+          else if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: pagesOnly || waveG, templatesInRepo: templatesInRepoG || waveG }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
           let siteStandardG = null;
           if (standardG) {
@@ -36074,6 +36087,17 @@ const server = http.createServer(async (req, res) => {
           }
           const skippedSlugs = new Set([...skippedRevised, ...skippedApproved].map((x) => x.slug));
           for (const pslug of pages) if (!skippedSlugs.has(pslug)) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
+          // A menu this push rewrites: links the site's header shows today that the new menu lacks (lib/gitops/menu-guard.js).
+          let menuLostG = [];
+          try {
+            const nextMenus = files.get("resources/menus.json");
+            const nowMenus = (() => { try { return fs.readFileSync(path.join(tmpG, "resources", "menus.json"), "utf8"); } catch (e) { return null; } })();
+            if (nextMenus && nextMenus !== nowMenus) {
+              const MG = require("./lib/gitops/menu-guard");
+              menuLostG = MG.lostMenuLinks(await MG.liveHeaderLinks(body.liveUrl || onb.betaSiteUrl || ""), JSON.parse(nextMenus));
+              if (menuLostG.length) console.warn(`[gitops] ${repo}: ${MG.describe(menuLostG)}`);
+            }
+          } catch (e) { console.warn("[gitops] menu check skipped:", e.message); }
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
           writeArtifactMedia(tmpG, siteDirG);
 
@@ -36225,7 +36249,7 @@ const server = http.createServer(async (req, res) => {
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size, siteStandard: siteStandardG, deadLinks: deadG.removed, menuNotes: typeof menuNotesG === "undefined" ? [] : menuNotesG,
-            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved });
+            menuLost: typeof menuLostG === "undefined" ? [] : menuLostG, siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });
