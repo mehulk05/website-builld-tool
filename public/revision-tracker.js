@@ -6,6 +6,17 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const store = { get(k, d) { try { return localStorage.getItem(k) || d; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} } };
   const me = () => store.get("g99UserName", "");
+  // Date filters: Today / last 7 days / last 30 days / everything. The server
+  // filters (?since=), from local midnight so "Today" is the viewer's day.
+  const PERIOD_DAYS = { today: 0, "7d": 6, "30d": 29 };
+  const PERIODS = [...Object.keys(PERIOD_DAYS), "all"];
+  const PERIOD_WORDS = { today: "today", "7d": "in the last 7 days", "30d": "in the last 30 days", all: "" };
+  function sinceOf(per) {
+    if (!(per in PERIOD_DAYS)) return null;
+    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - PERIOD_DAYS[per]);
+    return d.toISOString();
+  }
+  const storedPeriod = (k, d) => { const v = store.get(k, d); return PERIODS.includes(v) ? v : d; };
   const UNDO = { undoing: ["Undoing…", "accent"], undone: ["Undone", ""], failed: ["Undo failed", "bad"], cancelled: ["Undo cancelled", ""] };
 
   let RUNS = [];
@@ -434,8 +445,10 @@
   // gets one decision: run the automation (checked first, asks what it cannot
   // find), done by hand, or ignore. A run goes through the same
   // /api/revision-tracker/run as a pasted link, and remembers the request.
-  let TODO = [], QUEUE = [], PCOUNTS = {}, SWEEP = null;
-  const pview = { st: "todo", q: "" };
+  // TODO and PCOUNTS: every day (the tab's number, Waiting longest). QUEUE and
+  // QCOUNTS: what the Queue shows, for its chosen days.
+  let TODO = [], QUEUE = [], PCOUNTS = {}, QCOUNTS = {}, SWEEP = null;
+  const pview = { st: "todo", q: "", when: storedPeriod("g99QueueWhen", "today") };
   const popened = new Set();
   const QUERY = { todo: "pending", manual: "manual,answered", ignored: "dismissed" };
   const FROM = { "latest-comment": "their latest comment on the task", "latest-person-comment": "the latest comment on the task", description: "the task description" };
@@ -491,7 +504,7 @@
     return `<div class="grp">${out.join("")}</div><div class="err" data-perr="${esc(x.id)}" hidden></div>`;
   }
   function renderQueue() {
-    const c = counted(PCOUNTS);
+    const c = counted(QCOUNTS);
     document.querySelectorAll("#pStatus [data-pn]").forEach((el) => { el.textContent = c[el.dataset.pn] || ""; });
     const [txt, cls] = sweepText(SWEEP);
     for (const id of ["pSweep", "oSweep"]) { $(id).textContent = txt; $(id).className = "right hint " + cls; }
@@ -505,6 +518,7 @@
         <td class="acts">${queueActions(x)}</td>
       </tr>`).join("")
       : `<tr><td colspan="4" class="empty">${pview.q ? "No requests match this search."
+        : pview.when !== "all" ? `None ${PERIOD_WORDS[pview.when]}.${pview.st === "todo" && TODO.length ? ` ${TODO.length} older request${TODO.length === 1 ? " is" : "s are"} still to do. <button type="button" class="linkbtn" data-pw-all>Show all</button>` : ""}`
         : pview.st === "todo" ? "Nothing waiting. Beta-site changes handed over in client chats show up here." : "None here yet."}</td></tr>`;
     renderTabs();
     renderOverview();
@@ -512,15 +526,19 @@
   async function loadQueue() {
     try {
       // The to-do list feeds the Overview and the tab's number whatever the Queue shows.
-      const get = async (st) => {
-        const r = await fetch("/api/revision-tracker/pending?status=" + encodeURIComponent(QUERY[st]));
+      const get = async (st, since) => {
+        const r = await fetch("/api/revision-tracker/pending?status=" + encodeURIComponent(QUERY[st]) + (since ? "&since=" + encodeURIComponent(since) : ""));
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
       };
       const todo = await get("todo");
       TODO = todo.requests || []; PCOUNTS = todo.counts || {}; SWEEP = todo.sweep || null;
-      QUEUE = pview.st === "todo" ? TODO : ((await get(pview.st)).requests || []);
+      // The Queue's days are filtered on the server: only those rows ever reach the list.
+      const since = sinceOf(pview.when);
+      const shown = pview.st === "todo" && !since ? todo : await get(pview.st, since);
+      QUEUE = shown.requests || []; QCOUNTS = (since && shown.window && shown.window.counts) || PCOUNTS;
       renderQueue();
+      loadOverview();
     } catch (e) {
       $("pSweep").textContent = "Could not load requests: " + e.message; $("pSweep").className = "right hint bad";
     }
@@ -533,6 +551,14 @@
     loadQueue();
   }
   $("pStatus").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setQueueFilter(b.dataset.pst); });
+  function setQueueWhen(per, { reload = true } = {}) {
+    pview.when = PERIODS.includes(per) ? per : "today";
+    store.set("g99QueueWhen", pview.when); pick("pWhen", "pw", pview.when);
+    if (reload) setQueueFilter(pview.st);
+  }
+  $("pWhen").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setQueueWhen(b.dataset.pw); });
+  $("pRows").addEventListener("click", (e) => { if (e.target.closest("[data-pw-all]")) setQueueWhen("all"); });
+  pick("pWhen", "pw", pview.when);
   $("pSearch").addEventListener("input", (e) => { pview.q = e.target.value.trim().toLowerCase(); renderQueue(); });
   document.querySelectorAll("[data-refresh]").forEach((btn) => btn.addEventListener("click", async () => {
     btn.disabled = true;
@@ -591,24 +617,56 @@
   });
 
   // ---- overview: the numbers, each one opening the list behind it ------------
+  // A queue tile opens the Queue on the same days as the Overview.
   function tile(target, label, value, sub, cls = "") {
-    return `<button type="button" class="tile ${cls}" data-go="${target}"><span class="k">${esc(label)}</span><span class="v">${value}</span>${sub ? `<span class="s">${esc(sub)}</span>` : ""}</button>`;
+    const per = target.startsWith("queue:") ? ` data-per="${operiod}"` : "";
+    return `<button type="button" class="tile ${cls}" data-go="${target}"${per}><span class="k">${esc(label)}</span><span class="v">${value}</span>${sub ? `<span class="s">${esc(sub)}</span>` : ""}</button>`;
   }
+  // The Overview's days (Today by default): OCOUNTS and ORUNS are its numbers for
+  // them, null while loading or for "All time" (then the page's own lists count).
+  let operiod = storedPeriod("g99OverviewPeriod", "today"), OCOUNTS = null, ORUNS = null, oseq = 0;
+  async function loadOverview() {
+    const since = sinceOf(operiod), mine = ++oseq;
+    if (!since) { OCOUNTS = ORUNS = null; renderOverview(); return; }
+    try {
+      const [p, r] = await Promise.all([
+        fetch("/api/revision-tracker/pending?status=pending&since=" + encodeURIComponent(since)).then((x) => { if (!x.ok) throw new Error("HTTP " + x.status); return x.json(); }),
+        fetch("/api/revision-tracker/runs?since=" + encodeURIComponent(since)).then((x) => { if (!x.ok) throw new Error("HTTP " + x.status); return x.json(); }),
+      ]);
+      if (mine !== oseq) return;   // the days changed while this was loading
+      OCOUNTS = (p.window && p.window.counts) || {}; ORUNS = r.runs || [];
+      $("oPeriodNote").textContent = "";
+    } catch (e) {
+      if (mine === oseq) $("oPeriodNote").textContent = "Could not load these numbers: " + e.message;
+    }
+    renderOverview();
+  }
+  function setOverviewPeriod(per) {
+    operiod = PERIODS.includes(per) ? per : "today";
+    store.set("g99OverviewPeriod", operiod); pick("oPeriod", "per", operiod);
+    OCOUNTS = ORUNS = null; renderOverview(); loadOverview();
+  }
+  $("oPeriod").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setOverviewPeriod(b.dataset.per); });
+  pick("oPeriod", "per", operiod);
   function renderOverview() {
-    const c = counted(PCOUNTS);
+    const dated = operiod !== "all", words = PERIOD_WORDS[operiod];
+    const wait = dated && !OCOUNTS;   // still loading this period's numbers
+    const c = counted(dated ? OCOUNTS || {} : PCOUNTS);
+    const v = (n) => (wait ? "…" : n);
     const since = SWEEP && SWEEP.since ? new Date(SWEEP.since).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
     $("oWindow").textContent = `Beta-site changes the account team handed over in a client's TED Chat${since ? `, since ${since}` : ""}.`;
     const oldestAt = TODO.length ? TODO[TODO.length - 1].chatAt : "";
-    $("oRequests").innerHTML = tile("queue:todo", "To do", c.todo, c.todo ? `oldest waiting ${age(oldestAt)}` : "nothing waiting", c.todo ? "accent" : "")
-      + tile("runs:queue", "Sent to automation", c.automation, "run from the queue")
-      + tile("queue:manual", "Done manually", c.manual, c.inChat ? `${c.marked} marked here · ${c.inChat} said done in the chat` : "marked here", "good")
-      + tile("queue:ignored", "Ignored", c.ignored, "not a change to make");
+    const todoSub = dated ? (c.todo ? `asked ${words}, still to do` : `nothing asked ${words}`) : c.todo ? `oldest waiting ${age(oldestAt)}` : "nothing waiting";
+    $("oRequests").innerHTML = tile("queue:todo", "To do", v(c.todo), todoSub, c.todo ? "accent" : "")
+      + tile("runs:queue", "Sent to automation", v(c.automation), "run from the queue" + (dated ? " " + words : ""))
+      + tile("queue:manual", "Done manually", v(c.manual), (c.inChat ? `${c.marked} marked here · ${c.inChat} said done in the chat` : "marked here") + (dated ? " " + words : ""), "good")
+      + tile("queue:ignored", "Ignored", v(c.ignored), dated ? `ignored ${words}` : "not a change to make");
     const n = { running: 0, answer: 0, done: 0, failed: 0 };
-    for (const x of RUNS) n[statusOf(x)[2]]++;
-    $("oRuns").innerHTML = tile("runs:running", "Running", n.running, "checking or changing the site", n.running ? "accent" : "")
-      + tile("runs:answer", "Needs your answer", n.answer, n.answer ? "questions before it runs" : "nothing to answer", n.answer ? "warn" : "")
-      + tile("runs:done", "Done", n.done, "finished runs")
-      + tile("runs:failed", "Failed", n.failed, n.failed ? "see why under Runs" : "none", n.failed ? "bad" : "");
+    for (const x of dated ? ORUNS || [] : RUNS) n[statusOf(x)[2]]++;
+    $("oRuns").innerHTML = tile("runs:running", "Running", v(n.running), "checking or changing the site", n.running ? "accent" : "")
+      + tile("runs:answer", "Needs your answer", v(n.answer), n.answer ? "questions before it runs" : "nothing to answer", n.answer ? "warn" : "")
+      + tile("runs:done", "Done", v(n.done), dated ? `finished ${words}` : "finished runs")
+      + tile("runs:failed", "Failed", v(n.failed), n.failed ? "see why under Runs" + (dated ? " · " + words : "") : "none" + (dated ? " " + words : ""), n.failed ? "bad" : "");
     const oldest = TODO.slice(-5).reverse();
     $("oOldest").innerHTML = oldest.length ? oldest.map((x) => `<li><span class="age">${esc(age(x.chatAt || x.firstSeen))}</span>`
       + `<b>${esc(x.clientName || "")}</b><span class="what">${esc(firstName(x.chatAuthor))}: ${esc(String(x.text || "").replace(/\s+/g, " ").slice(0, 140))}</span></li>`).join("")
@@ -653,7 +711,12 @@
     const i = TABS.findIndex((t) => $("tab-" + t).getAttribute("aria-selected") === "true");
     show(TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length], { focus: true });
   });
-  document.addEventListener("click", (e) => { const g = e.target.closest("[data-go]"); if (g) { e.preventDefault(); go(g.dataset.go); window.scrollTo({ top: 0 }); } });
+  document.addEventListener("click", (e) => {
+    const g = e.target.closest("[data-go]"); if (!g) return;
+    e.preventDefault();
+    if (g.dataset.per) setQueueWhen(g.dataset.per, { reload: false });
+    go(g.dataset.go); window.scrollTo({ top: 0 });
+  });
   // A link to #queue or #runs:answer on this page, and the browser's back and forward.
   window.addEventListener("hashchange", () => go(String(location.hash || "").replace(/^#/, "")));
 
