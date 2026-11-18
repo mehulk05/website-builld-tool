@@ -8157,6 +8157,19 @@ function tedPendingMarkStarted(job) {
 }
 
 // What the page shows for one request: its TED and chat links, and the run started for it.
+// The date filters (?since=): a request still to do counts from when it was asked;
+// one done, ignored or run counts from when that happened.
+function tedPendingWhen(r) {
+  return new Date((r.status === "pending" ? null : r.statusAt) || r.chatAt || r.requestedAt || r.firstSeen || 0);
+}
+// ?since=<date> on the Run Automation lists, or null. Throws a 422 on a bad date.
+function tedSinceParam(u) {
+  const raw = u.searchParams.get("since");
+  if (!raw) return null;
+  const d = new Date(raw);
+  if (isNaN(d)) throw Object.assign(new Error("since must be a date"), { status: 422 });
+  return d;
+}
 function tedPendingView(r) {
   const j = r.jobId ? JOBS.get(r.jobId) : null;
   return { ...r, link: TED_PENDING.tedLink(r.taskId, r.commentId), chatLink: r.clientId ? TED_PENDING.chatLink(r.clientId) : null,
@@ -32590,8 +32603,13 @@ const server = http.createServer(async (req, res) => {
         return json(res, 502, { error: "Could not start: " + (e && e.message) });
       }
     }
+    // ?since=<date>: the runs started or finished since then, and any still going
+    // (the Overview's Today / 7 days / 30 days numbers).
     if (p === "/api/revision-tracker/runs" && req.method === "GET") {
-      return json(res, 200, { runs: await tedAutomationRuns() });
+      let since; try { since = tedSinceParam(u); } catch (e) { return json(res, 422, { error: e.message }); }
+      if (!since) return json(res, 200, { runs: await tedAutomationRuns() });
+      const runs = (await tedAutomationRuns(200)).filter((x) => !x.finishedAt || new Date(x.finishedAt) >= since || new Date(x.createdAt) >= since);
+      return json(res, 200, { runs, since: since.toISOString() });
     }
     // Requests from client chats (tedPendingSweep): ?status=pending|answered|started|manual|dismissed|all,
     // or several joined by commas ("manual,answered": done by hand).
@@ -32599,9 +32617,21 @@ const server = http.createServer(async (req, res) => {
       const status = String(u.searchParams.get("status") || "pending");
       const ok = ["pending", "answered", "started", "manual", "dismissed"];
       if (status !== "all" && !status.split(",").every((s) => ok.includes(s.trim()))) return json(res, 422, { error: `status must be all, or one or more of ${ok.join(", ")}` });
+      // ?since=<date>: only the requests asked (or, once handled, handled) since then,
+      // with the counts for those days in window.counts; counts stays every day.
+      let since; try { since = tedSinceParam(u); } catch (e) { return json(res, 422, { error: e.message }); }
       const store = tedPendingStore();
-      const [rows, counts] = await Promise.all([store.list({ status }), store.counts()]);
-      return json(res, 200, { requests: rows.map(tedPendingView), counts, sweep: tedPendingSweepInfo(), stored: store.db });
+      const [rows, counts, every] = await Promise.all([store.list({ status, limit: since ? 1000 : 300 }), store.counts(),
+        since ? store.list({ status: "all", limit: 1000 }) : null]);
+      let window = null, shown = rows;
+      if (since) {
+        const inside = (r) => tedPendingWhen(r) >= since;
+        shown = rows.filter(inside);
+        const wc = { pending: 0, answered: 0, started: 0, dismissed: 0, manual: 0 };
+        for (const r of every) if (r.status in wc && inside(r)) wc[r.status]++;
+        window = { since: since.toISOString(), counts: wc };
+      }
+      return json(res, 200, { requests: shown.map(tedPendingView), counts, window, sweep: tedPendingSweepInfo(), stored: store.db });
     }
     // A person's choice on a request: { id, status: "manual" (done by hand) | "dismissed" (ignored) | "pending" (back to the queue), by }.
     if (p === "/api/revision-tracker/pending/status" && req.method === "POST") {
