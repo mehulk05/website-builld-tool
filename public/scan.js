@@ -201,6 +201,22 @@ function infoLine(t) {
   return `<div class="info">The live sitemap lists ${t.urls != null ? `<b>${t.urls}</b> URLs` : "these URLs"}: ${parts.join(" · ")}. Pages, blog and products count towards coverage (partly built counts as half); archives and fragments are listed but not counted.${t.real ? ` Real pages only: <b>${t.real.coveragePct}%</b>.` : ""}</div>`;
 }
 
+// The live site refused the scan: say so, say what fixes it, and keep a way to move the blog.
+function accessBanner(res) {
+  const a = res && res.access;
+  if (!a || !a.blocked) return "";
+  const where = (a.urls || []).slice(0, 3).map((u) => `<code>${esc(u.replace(/^https?:\/\/[^/]+/, "") || "/")}</code>`).join(", ");
+  return `<div class="card insights" data-access="${esc(a.reason || "error")}" style="border-color:#E8B4A0"><span class="tile t-amber">${I.bulb}</span><div>
+    <h3>${esc(a.title || "Live site could not be read")}</h3>
+    <p>${esc(a.why || "")}${where ? ` Blocked: ${where}.` : ""} This is not the same as a site with no pages or posts.</p>
+    <p><span style="font-weight:600">To fix:</span> ${esc(a.fix || "")}</p>
+    ${a.carriedPosts ? `<p>${a.carriedPosts} blog post${a.carriedPosts === 1 ? " is" : "s are"} still listed from an earlier scan, so you can migrate them once the site lets us read them.</p>` : ""}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button class="btn2 sm" data-act="rescan">${I.refresh}Rescan</button>
+      <button class="btn2 sm" data-act="importxml">Upload WordPress export (.xml)</button>
+    </div></div></div>`;
+}
+
 function insights(res) {
   if (!(res.notes || []).length) return "";
   return `<div class="card insights"><span class="tile t-amber">${I.bulb}</span><div><h3>Worth acting on</h3><ul>${res.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div></div>`;
@@ -281,11 +297,16 @@ function sections(res, t) {
     // No blog index row to put the button on, but posts on the beta: the button goes in the header.
     const pageBtn = !real.some((r) => r.kind === "blog" && r.source !== "post") && real.some((r) => r.kind === "blog" && r.source === "post" && r.status === "built") ? blogPageBtn() : "";
     return section(c, mine, res, t, {
-      head: pageBtn + (left ? `<button type="button" class="btn2 sm" data-act="migrate" data-n="${left}">Migrate blog · ${left} post${left === 1 ? "" : "s"}</button>` : `<span class="tag">all posts on the beta site</span>`),
+      head: pageBtn + (left ? `<button type="button" class="btn2 sm" data-act="migrate" data-n="${left}">Migrate blog · ${left} post${left === 1 ? "" : "s"}</button>` : `<span class="tag">all posts on the beta site</span>`)
+        + (res && res.access && res.access.blocked ? ` <button type="button" class="btn2 sm" data-act="importxml">Upload WordPress export (.xml)</button>` : ""),
       note: `<p class="blognote">Migrate blog copies every post word for word, with its image, categories, date and SEO. It starts as a dry run; nothing reaches the beta site until you press Push.</p>`,
     });
   }).join("");
-  return html || `<div class="card"><p class="empty">No pages match${QUERY ? ` “${esc(QUERY)}”` : ""} in this tab.</p></div>`;
+  // Blocked and no post known: the Blog section stays, saying why it is empty and how to move the posts anyway.
+  const blockedBlog = res && res.access && res.access.blocked && !real.some((r) => r.kind === "blog")
+    ? `<div class="card" data-blog-blocked><h3 style="font-weight:600">Blog</h3><p class="empty">The live site's blog posts could not be read (${esc(res.access.title || "the site blocked our server")}). Rescan once the site owner allows us, or upload the site's WordPress export to migrate its posts.</p>
+      <div style="display:flex;gap:8px"><button class="btn2 sm" data-act="rescan">${I.refresh}Rescan</button><button class="btn2 sm" data-act="importxml">Upload WordPress export (.xml)</button></div></div>` : "";
+  return (html + blockedBlog) || `<div class="card"><p class="empty">No pages match${QUERY ? ` “${esc(QUERY)}”` : ""} in this tab.</p></div>`;
 }
 
 // The second source of the beta site's pages: every service the onboarding answers name (typed by the client
@@ -591,7 +612,9 @@ function render() {
   else body = `<div class="card"><p class="empty">Scan status: ${esc(SCAN.status)}</p></div>`;
   const y = window.scrollY;
   const active = activeMigration();
-  $("wrap").innerHTML = header() + buildBanner() + (active ? migrationBanner(active) : "") + themeBanner() + designList() + phasesCard() + body;
+  // A blocked live site goes first: everything below it is read from an incomplete scan.
+  const access = SCAN && SCAN.result ? accessBanner(SCAN.result) : "";
+  $("wrap").innerHTML = header() + access + buildBanner() + (active ? migrationBanner(active) : "") + themeBanner() + designList() + phasesCard() + body;
   for (const s of document.querySelectorAll(".grp.closed-default")) if (!OPEN_EXTRA.has(s.dataset.g)) s.classList.add("closed");
   window.scrollTo(0, y);
   selbar();
@@ -740,6 +763,21 @@ document.addEventListener("click", async (e) => {
       const r = await postJSON("/api/blog-page", { client: betaOf(), business: CLIENT.name });
       location.href = r.jobUrl;
     } catch (err) { a.disabled = false; a.textContent = "Build blog page"; toast(err.message || "could not start", true); }
+    return;
+  }
+  if (act === "importxml") {
+    const f = document.createElement("input");
+    f.type = "file"; f.accept = ".xml,text/xml,application/xml";
+    f.onchange = async () => {
+      const file = f.files && f.files[0];
+      if (!file) return;
+      a.disabled = true; const label = a.textContent; a.textContent = "Reading the export…";
+      try {
+        const r = await postJSON("/api/blog-migrate/import", { client: betaOf(), business: CLIENT.name, xml: await file.text(), dryRun: true });
+        location.href = r.jobUrl;
+      } catch (err) { a.disabled = false; a.textContent = label; toast(err.message || "could not read the export", true); }
+    };
+    f.click();
     return;
   }
   if (act === "migrate") {
