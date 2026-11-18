@@ -217,6 +217,8 @@ async function ghToken(purpose = "write") {
 // Authenticated clone/push URL. Always built from a FRESH token — an installation token minted
 // at the start of a long build would already be expiring by the time the push happens.
 async function ghCloneUrl(repo) {
+  // A repo saved as a full GitHub URL (TED clients, site scans) became https://github.com/https://github.com/... (Revitalize Medi-Spa, 2026-11-17).
+  repo = normalizeRepo(repo) || repo;
   const t = await ghToken();
   return t ? `https://x-access-token:${t}@github.com/${repo}.git` : `https://github.com/${repo}.git`;
 }
@@ -330,6 +332,7 @@ async function checkSiteConnection(liveUrl, repo, branch, opts = {}) {
 // Cached briefly so one run's several lookups cost one ls-remote.
 const DEPLOY_BRANCH_CACHE = new Map();
 async function resolveDeployBranch(repo) {
+  repo = normalizeRepo(repo) || repo;
   const hit = DEPLOY_BRANCH_CACHE.get(repo);
   if (hit && Date.now() - hit.at < 5 * 60e3) return hit.branch;
   const r = await sh(["git", "ls-remote", "--heads", await ghCloneUrl(repo), "beta"]);
@@ -11824,6 +11827,7 @@ async function prepareForShip(job, tedClientId) {
     const t = await tedTargetFields("", "", ted).catch(() => null);
     if (t && t.githubRepo) job.repo = t.githubRepo;
   }
+  if (job.repo) job.repo = normalizeRepo(job.repo) || job.repo;
   return job;
 }
 
@@ -35366,7 +35370,7 @@ const server = http.createServer(async (req, res) => {
           ...(String(b.context || "").trim() ? { context: String(b.context).slice(0, 20000) } : {}),
           ...(String(b.parent || "").trim() ? { parent: String(b.parent).trim().slice(0, 120) } : {}),
           ...(mockup ? { mockup: mockup.slice(0, 600000), mockupMode: mode } : {}) };
-        const job = designAgent().newBuildJob({ clientKey: key, betaUrl: (scan && scan.beta_url) || b.client, repo: (scan && scan.repo) || "",
+        const job = designAgent().newBuildJob({ clientKey: key, betaUrl: (scan && scan.beta_url) || b.client, repo: normalizeRepo(scan && scan.repo) || (scan && scan.repo) || "",
           businessName: b.business || key, pages: [page], requestedBy: req.headers["x-user-email"] || "" });
         // The steps as the person reads them in TED: this page has no live page, and may join the menu.
         const labels = ["Read the beta site's pages", "Read your notes and files", "Get the beta site's design",
