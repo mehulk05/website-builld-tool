@@ -4180,6 +4180,7 @@ async function crawlSiteInventory(siteUrl) {
   let plainOk = 0;                             // refused with browser headers, read with a plain request
   const ACCESS = require("./lib/coverage/access");
   const REST_POSTS = require("./lib/coverage/rest-posts");
+  const SAME_SITE = require("./lib/coverage/same-site");
   const viaBrowser = async (u) => {
     try {
       if (!page) {
@@ -4224,7 +4225,7 @@ async function crawlSiteInventory(siteUrl) {
   const add = (u, source) => {
     try {
       const x = new URL(u);
-      if (x.origin !== origin) return;
+      if (!SAME_SITE.sameSite(x.href, origin)) return;
       const p = x.pathname.replace(/\/{2,}/g, "/");
       if (/\.(xml|jpg|jpeg|png|webp|pdf|css|js|svg|gif)$/i.test(p)) return;
       if (!pages.has(p)) pages.set(p, { path: p, source: source || "page" });
