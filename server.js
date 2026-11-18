@@ -36273,7 +36273,8 @@ const server = http.createServer(async (req, res) => {
           const waveG = !!(markG && markG.wave);
           // A ship without the home page (SS.joinsSite) keeps them too. Its pages lose their own copy of the header
           // only when the site has a shared one to show instead.
-          const joinsG = !waveG && SS.joinsSite(markG);
+          // The pages this push carries (SS.inThisPush): a readability re-ship of two pages is not a Home ship.
+          const joinsG = !waveG && SS.joinsSite(SS.inThisPush(markG, files));
           if (chromeG && target.elementorPro && joinsG && !SS.repoHasHeader(tmpG)) console.warn("[gitops] site header/footer kept in each page: the site has no shared header yet and this ship has no home page");
           else if (chromeG && target.elementorPro && joinsG) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: true, templatesInRepo: true }));
           else if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: pagesOnly || waveG, templatesInRepo: templatesInRepoG || waveG }));

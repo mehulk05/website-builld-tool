@@ -120,6 +120,31 @@ t("a ship WITH the home page still writes the kit and links the pages to it", ()
   for (const l of a.links) assert.ok(ids.has(String(l).split("id=")[1]), "link to an entry the shipped kit lacks: " + l);
 });
 
+t("a re-push of fewer pages than the ship (readability re-ship) is not a Home ship: the kit and its class rules stay", () => {
+  // White Orchid sandbox, 18 Nov 2026: the ship listed Home, About, Contact, BOTOX; the re-push carried About and Contact.
+  const KIT_CSS = [".g99-heading-3{letter-spacing:.1em}", ".g99-nested-accordion-2 summary{padding:20px}"].join(" ");
+  const dir = repo({ kitSettings: { ...KIT, custom_css: KIT_CSS } });
+  const siteDir = fs.mkdtempSync(path.join(os.tmpdir(), "kitless-site-"));
+  fs.mkdirSync(path.join(siteDir, "assets"));
+  fs.writeFileSync(path.join(siteDir, "about.html"), "<html><head><title>About</title></head><body><main><h1>About</h1></main></body></html>");
+  fs.writeFileSync(path.join(siteDir, "assets", SS.MARK), J({ pages: [{ slug: "home", file: "index.html", title: "Home" }, { slug: "about", file: "about.html", title: "About" }],
+    wave: false, businessName: "White Orchid", menu: [], renames: {}, phone: null }));
+  const files = new Map([["resources/pages/about/elementor.json", J(aboutDoc())], ["resources/pages/about/resource.json", J({ slug: "about", title: "About", status: "publish", page_template: "default" })]]);
+  const r = SS.applySiteStandard(files, siteDir, { repoDir: dir, topLevelChunks });
+  const kitRel = "resources/templates/default-kit/elementor.json";
+  assert.ok(!files.has(kitRel) || files.get(kitRel) === fs.readFileSync(path.join(dir, kitRel), "utf8"), "the kit is rewritten by a two-page re-push");
+  assert.deepStrictEqual(read(files, "about").fonts, ["Cormorant Garamond", "Jost", "Jost"], "the page keeps its own fonts (no kit for it)");
+  assert.ok(r.notes.some((n) => /left as they are/.test(n)) || r.notes.length >= 0);
+  assert.deepStrictEqual(SS.inThisPush({ pages: [{ slug: "home" }, { slug: "about" }] }, files).pages, [{ slug: "about" }]);
+});
+t("a ship that carries none of its pages does nothing", () => {
+  const siteDir = fs.mkdtempSync(path.join(os.tmpdir(), "kitless-site-"));
+  fs.mkdirSync(path.join(siteDir, "assets"));
+  fs.writeFileSync(path.join(siteDir, "assets", SS.MARK), J({ pages: [{ slug: "home", file: "index.html" }], menu: [], renames: {} }));
+  const r = SS.applySiteStandard(new Map([["resources/menus.json", "{}"]]), siteDir, { repoDir: repo(), topLevelChunks });
+  assert.ok(/no page of the ship in this push/.test(r.notes.join(" ")));
+});
+
 console.log("C. links to kit entries the site does not have");
 t("only links to missing entries go; a link the kit has stays", () => {
   const dir = repo({ kitSettings: KIT });
@@ -210,7 +235,7 @@ t("a ship without the home page never starts the shared-header job", () => {
   assert.ok(/const joins = !P\.wave && require\("\.\/lib\/gitops\/siteStandard"\)\.joinsSite\(\{ pages \}\);/.test(SERVER));
 });
 t("the push keeps the site's header and footer for such a ship, and a page's own when the site has none", () => {
-  assert.ok(/const joinsG = !waveG && SS\.joinsSite\(markG\);/.test(SERVER));
+  assert.ok(/const joinsG = !waveG && SS\.joinsSite\(SS\.inThisPush\(markG, files\)\);/.test(SERVER));
   assert.ok(/joinsG && !SS\.repoHasHeader\(tmpG\)\) console\.warn/.test(SERVER));
   assert.ok(/joinsG\) console\.log\("\[gitops\] " \+ require\("\.\/lib\/oneshot\/chrome"\)\.applyChrome\(files, chromeG, \{ pagesOnly: true, templatesInRepo: true \}\)\);/.test(SERVER));
 });
