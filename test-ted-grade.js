@@ -37,8 +37,14 @@ t("9 run + 1 can't: easy, and the one item is listed for a person", () => {
 t("more questions than runs: medium", () => {
   assert.strictEqual(G.gradeChecklist({ items: [...many(2, doIt), ask("a"), ask("b"), photo()] }).grade, "medium");
 });
-t("as many questions as runs: still easy", () => {
-  assert.strictEqual(G.gradeChecklist({ items: [doIt(), doIt(), ask(), ask()] }).grade, "easy");
+t("half or more need an answer or a person: medium", () => {
+  assert.strictEqual(G.gradeChecklist({ items: [doIt(), doIt(), ask(), ask()] }).grade, "medium");
+  // Derm Institute TED 97727: 9 run, 7 questions, 2 for a person - was Easy.
+  const g = G.gradeChecklist({ items: [...many(9, doIt), ...many(7, ask), cant(), cant()] });
+  assert.strictEqual(g.grade, "medium");
+  assert.match(g.why, /9 of 18 items need an answer or a person/);
+  // Just under half stays easy.
+  assert.strictEqual(G.gradeChecklist({ items: [...many(6, doIt), ask(), ask(), cant()] }).grade, "easy");
 });
 t("more than a third can't be done: hard", () => {
   // TED 96311 c.89566: carousel speed runs; the Plainview photo spot and the logo order
@@ -51,10 +57,22 @@ t("more than a third can't be done: hard", () => {
 t("exactly a third can't: not hard", () => {
   assert.strictEqual(G.gradeChecklist({ items: [doIt(), doIt(), cant()] }).grade, "easy");
 });
-t("nothing runs, or nothing at all: hard", () => {
-  assert.strictEqual(G.gradeChecklist({ items: [ask(), ask()] }).grade, "hard");
-  assert.strictEqual(G.gradeChecklist({ items: [] }).grade, "hard");
-  assert.strictEqual(G.gradeChecklist(null).grade, "hard");
+t("only answers missing: medium, not hard", () => {
+  // Solara TED 97732: the flyer PDF could not be read - one question, nothing for a person.
+  const g = G.gradeChecklist({ items: [ask("paste the flyer text")] });
+  assert.strictEqual(g.grade, "medium");
+  assert.match(g.why, /waiting on 1 answer/);
+  assert.strictEqual(G.gradeChecklist({ items: [ask(), ask()] }).grade, "medium");
+});
+t("nothing runs and a person is needed: hard", () => {
+  assert.strictEqual(G.gradeChecklist({ items: [cant()] }).grade, "hard");
+  assert.strictEqual(G.gradeChecklist({ items: [ask(), cant()] }).grade, "hard");
+});
+t("nothing at all: nothing to do", () => {
+  // "Confirmed. This is received. Thanks!" (TED 95342) was Hard.
+  assert.strictEqual(G.gradeChecklist({ items: [] }).grade, "none");
+  assert.strictEqual(G.gradeChecklist(null).grade, "none");
+  assert.ok(G.GRADES.includes("none"));
 });
 t("a blocked item is a person's even with needs", () => {
   assert.strictEqual(G.bucketOf({ ...blocked(), needs: { type: "text" } }), "cant");
