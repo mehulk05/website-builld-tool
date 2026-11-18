@@ -35466,7 +35466,10 @@ const server = http.createServer(async (req, res) => {
       const id = String((JSON.parse(await readBody(req) || "{}")).id || "");
       const src = JOBS.get(id) || (await HISTORY_DB.readJobRun(id).catch(() => null));
       if (!src || src.type !== "build-pages") return json(res, 404, { error: "no page build with that id" });
-      if (src.status !== "done" || !src.restyle) return json(res, 409, { error: "the page has no preview yet" });
+      // A build whose own ship failed keeps its preview (src.restyle) and is marked failed; it can still be shipped
+      // (Revitalize Medi-Spa aesthetics, 2026-11-18: the ship failed on a repo URL, then Ship said "no preview yet").
+      if (!src.restyle) return json(res, 409, { error: "the page has no preview yet" });
+      if (src.status !== "done" && src.status !== "failed") return json(res, 409, { error: "the page is still building" });
       if (!JOBS.has(src.draftId)) JOBS.set(src.draftId, src);
       if (!src.repo || !(src.payload && src.payload.tedClientId)) await prepareForShip(src);
       const ship = queueRestyleShip(src);
