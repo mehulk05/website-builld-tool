@@ -12469,6 +12469,8 @@ async function runRestyleShip(job) {
       fs.writeFileSync(path.join(siteDir, "assets", require("./lib/gitops/siteStandard").MARK), JSON.stringify({
         pages, wave: !!P.wave, businessName: job.businessName || "", menu, menuFrom: designMenu ? "the design's header" : live && live.menu && live.menu.length ? live.origin : "the redesigned header",
         renames, stickyBar: prep.stickyBar, logo, form: job.siteStandard.form,
+        // The client's live site: links the design makes to it point at the beta instead (lib/gitops/site-links.js).
+        liveSite: live ? live.origin : null,
         // For the audit fixes after the push's standard pass (lib/gitops/auditFixes.js): the site's phone and the
         // Growth99 form's embed, for a contact page that has no form.
         phone: tedPhone ? require("./lib/gitops/sitePhone").digitsOf(tedPhone) : null,
@@ -36259,9 +36261,24 @@ const server = http.createServer(async (req, res) => {
           else if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: pagesOnly || waveG, templatesInRepo: templatesInRepoG || waveG }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
           let siteStandardG = null;
+          // Links to the client's live site, and to pages this site has under another address (portfolio items, an
+          // About page at /about/), are pointed at them before the site standard makes placeholder pages for what is
+          // still missing (lib/gitops/site-links.js; Magnolia Home ship, 18 Nov 2026: 7 placeholders, 2 live-site links).
+          let linkNotesG = [];
+          if (standardG) {
+            try {
+              const SL = require("./lib/gitops/site-links");
+              const liveOriginG = (markG && markG.liveSite) || null;
+              const unknownG = SL.unknownSlugs(files, tmpG, { liveOrigin: liveOriginG });
+              const redirectsG = unknownG.length ? await SL.probeRedirects(unknownG, body.liveUrl || onb.betaSiteUrl || "") : new Map();
+              linkNotesG = SL.fixLinks(files, tmpG, { liveOrigin: liveOriginG, redirects: redirectsG });
+              if (linkNotesG.length) console.log("[gitops] " + linkNotesG.join(" · "));
+            } catch (e) { console.warn("[gitops] page links not resolved:", e.message); linkNotesG = [`page links not resolved: ${e.message}`]; }
+          }
           if (standardG) {
             try { siteStandardG = SS.applySiteStandard(files, siteDirG, { repoDir: tmpG, topLevelChunks: require("./lib/gitops/compile").topLevelChunks, log: (m) => console.log("[gitops] " + m) }); }
             catch (e) { console.warn("[gitops] site standard skipped:", e.message); siteStandardG = { notes: [], warnings: [`site standard skipped: ${e.message}`] }; }
+            if (siteStandardG && linkNotesG.length) siteStandardG.notes = [...linkNotesG, ...(siteStandardG.notes || [])];
           } else if (fs.existsSync(path.join(siteDirG, "assets", SS.MARK))) console.warn("[gitops] site standard skipped: Elementor Pro not detected on the site");
           // Links to pages the site does not have yet are REPORTED, never removed: every page of the existing site and every onboarding service is built and stays linked (lib/site-plan.js). Pruned on a copy only.
           const repoSlugsG = (() => { try { return fs.readdirSync(path.join(tmpG, "resources", "pages")); } catch { return []; } })();
