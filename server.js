@@ -12963,6 +12963,10 @@ async function runBlogMigrateJob(job) {
         encode: (buf) => webpUnderBudget(buf, IMG_MAX_BYTES) });
       jobStep(job, 3, "running", `${media.localised} featured image(s) into resources/media`
         + (media.dropped.length ? ` · not reachable, left without one: ${media.dropped.join(", ")}` : ""));
+      // The live site's post addresses (/blog/<slug>/), so old links and search results keep working.
+      const okSlugs = new Set(ok.map((x) => x.slug));
+      const links = BLOG.matchLivePermalinks({ repoDir, posts: (P.posts || []).map((p) => ({ url: p.url, slug: p.slug || BLOG.slugOfPath(p.url) })).filter((p) => okSlugs.has(p.slug)) });
+      if (links.prefix) jobStep(job, 3, "running", `Post addresses kept as on the live site: /${links.prefix}/<post>/`);
       // After the images (a post's image widget needs its media: ref) and after the Blog link (the copied header carries it).
       // The agent writes each post's (and the blog page's) Elementor document around the front page's header/footer;
       // code checks the frame and the words, gives one repair turn, and puts a post it still cannot frame back on the theme.
