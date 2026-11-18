@@ -4178,6 +4178,7 @@ async function crawlSiteInventory(siteUrl) {
   let browser = null, page = null;
   const refused = [];
   let plainOk = 0;                             // refused with browser headers, read with a plain request
+  const ACCESS = require("./lib/coverage/access");
   const viaBrowser = async (u) => {
     try {
       if (!page) {
@@ -4186,26 +4187,35 @@ async function crawlSiteInventory(siteUrl) {
         page = await browser.newPage({ userAgent: BROWSER_HEADERS["User-Agent"], locale: "en-US" });
       }
       const r = await page.goto(u, { waitUntil: "domcontentloaded", timeout: 45000 });
-      return r && r.ok() ? await r.text() : "";   // the raw body: a sitemap's XML, not Chrome's rendering of it
-    } catch (e) { return ""; }
+      if (!r || !r.ok()) return { text: "", reason: r ? ACCESS.classify(r.status(), r.headers(), "").reason || "error" : "error" };
+      const text = await r.text();   // the raw body: a sitemap's XML, not Chrome's rendering of it
+      const c = ACCESS.classify(r.status(), r.headers(), text);
+      return c.blocked ? { text: "", reason: c.reason } : { text, reason: "" };
+    } catch (e) { return { text: "", reason: /timeout/i.test(e.message) ? "timeout" : "error" }; }
+  };
+  // One request with a timeout. A bot-check page (Cloudflare often sends it with HTTP 200) is a refusal,
+  // never content: parsed as a sitemap it has no <loc>, and the site would read as having no pages.
+  const read = async (u, headers) => {
+    try {
+      const r = await fetch(u, { redirect: "follow", headers, signal: AbortSignal.timeout(30000) });
+      const text = r.ok || [403, 429, 503].includes(r.status) ? await r.text() : "";
+      const c = ACCESS.classify(r.status, r.headers, text);
+      if (c.blocked) return { refused: true, reason: c.reason };
+      return { ok: r.ok, text: r.ok ? text : "" };
+    } catch (e) {
+      return { refused: true, reason: e.name === "TimeoutError" || /timeout|aborted/i.test(e.message) ? "timeout" : "error" };
+    }
   };
   const get = async (u) => {
-    let why;
-    try {
-      const r = await fetch(u, { redirect: "follow", headers: BROWSER_HEADERS });
-      if (r.ok) return await r.text();
-      if (![403, 429, 503].includes(r.status)) return "";   // 404 and friends: the URL really is not there
-      why = `HTTP ${r.status}`;
-    } catch (e) { why = e.message; }
+    const a = await read(u, BROWSER_HEADERS);
+    if (!a.refused) return a.text;                          // 404 and friends: the URL really is not there
     // Some bot walls refuse a Chrome User-Agent that does not come from Chrome and let a plain
     // request through (skinsculpt-aesthetics.com: 403 with the browser headers, 200 with none).
-    try {
-      const r = await fetch(u, { redirect: "follow" });
-      if (r.ok) { plainOk++; return await r.text(); }
-    } catch (e) { /* fall through to the browser */ }
-    const text = await viaBrowser(u);
-    refused.push({ url: u, why, browser: !!text });
-    return text;
+    const b = await read(u, undefined);
+    if (!b.refused) { if (b.ok) plainOk++; return b.text; }
+    const v = await viaBrowser(u);
+    refused.push({ url: u, why: a.reason, reason: v.text ? "" : (v.reason || a.reason), browser: !!v.text });
+    return v.text;
   };
   try {
   const locsOf = (xml) => (xml.match(/<loc>([^<]+)<\/loc>/g) || []).map((m) => m.replace(/<\/?loc>/g, "").trim());
@@ -4252,7 +4262,12 @@ async function crawlSiteInventory(siteUrl) {
   const blocked = refused.some((x) => !x.browser);
   if (plainOk) console.log(`crawl ${origin}: ${plainOk} request(s) refused with browser headers, read with a plain request`);
   if (refused.length) console.log(`crawl ${origin}: ${refused.length} request(s) refused (${refused[0].why}) — ${refused.filter((x) => x.browser).length} read through a browser${blocked ? ", the rest stayed blocked" : ""}`);
-  return { origin, discoveredVia, sitemaps: sitemaps.length, total: list.length, pages: list, refused: refused.length, blocked };
+  const stuck = refused.filter((x) => !x.browser);
+  // access: why pages or posts may be missing. postsUnread: a post sitemap we were refused, so "no posts"
+  // would be false (the page sitemap can answer while the post sitemap is challenged).
+  const access = { blocked, reason: ACCESS.worstReason(stuck.map((x) => x.reason)), urls: stuck.slice(0, 10).map((x) => x.url),
+    postsUnread: stuck.some((x) => /post-sitemap|posts-post|sitemap/i.test(x.url)) };
+  return { origin, discoveredVia, sitemaps: sitemaps.length, total: list.length, pages: list, refused: refused.length, blocked, access };
   } finally {
     if (browser) await browser.close().catch(() => {});
   }
@@ -11311,6 +11326,8 @@ async function startCoverageScan({ liveUrl, betaUrl, repo, business }) {
   if (!id) return { key, id: null };
   const done = COVERAGE_SCAN.scanSite({
     liveUrl, betaUrl, business, crawl: crawlSiteInventory, callJSON: CLAUDE.claudeCallJSON,
+    // The last finished scan: its blog posts stay on screen when this one is refused by the live site.
+    previous: prev && prev.status === "done" ? { result: prev.result, at: prev.finished_at || prev.created_at } : null,
     onStep: (m) => console.log(`scan ${id} (${key}): ${m}`),
   })
     .then(async ({ result, totals }) => {
@@ -12828,7 +12845,7 @@ async function runBlogMigrateJob(job) {
       // 0 — read
       read = await BLOG.readPosts(P.posts, { srcDir, fetchText: (u) => designAgentFetchText(u), log: (m) => jobStep(job, 0, "running", m) });
       const got = read.filter((r) => r.from !== "none");
-      jobStep(job, 0, "done", `${got.length} of ${read.length} read — ${got.filter((r) => r.from === "rest").length} from WordPress, ${got.filter((r) => r.from === "html").length} from the page`
+      jobStep(job, 0, "done", `${got.length} of ${read.length} read — ${got.filter((r) => r.from === "rest").length} from WordPress, ${got.filter((r) => r.from === "html").length} from the page${got.some((r) => r.from === "export") ? `, ${got.filter((r) => r.from === "export").length} from the export file` : ""}`
         + (got.length < read.length ? ` · not readable: ${read.filter((r) => r.from === "none").map((r) => r.slug).join(", ")}` : ""));
       unread = read.filter((r) => r.from === "none");
       read = got;
@@ -13182,7 +13199,10 @@ async function designAgentFetchText(url) {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 30000);
     const r = await fetch(url, { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 G99Bot" } });
     clearTimeout(t);
-    return r.ok ? await r.text() : "";
+    if (!r.ok) return "";
+    const text = await r.text();
+    // A Cloudflare challenge is not the page: "" makes every caller treat it as unread, never as content.
+    return require("./lib/coverage/access").isChallengeBody(text) ? "" : text;
   } catch (e) { return ""; }
 }
 
@@ -33518,6 +33538,33 @@ const server = http.createServer(async (req, res) => {
     }
     // Blog migration from the scan: the scan's blog posts (missing ones unless all:true), dry run by
     // default — "Push" (below) sends what the dry run converted.
+    // Blog migration from a WordPress export file, for a live site that blocks our server: the file's
+    // published posts (those not on the beta yet unless all:true) go through the same dry run -> push.
+    if (p === "/api/blog-migrate/import" && req.method === "POST") {
+      const raw = await readBody(req);
+      if (raw.length > 60 * 1024 * 1024) return json(res, 413, { error: "the export file is over 60 MB — export posts only (Tools → Export → Posts)" });
+      const body = JSON.parse(raw || "{}");
+      const key = HISTORY_DB.clientKey(body.client || "");
+      if (!key) return json(res, 400, { error: "client (the beta site URL) is required" });
+      let parsed;
+      try { parsed = require("./lib/blog/wxr").parseWxr(body.xml); } catch (e) { return json(res, 400, { error: e.message }); }
+      if (!parsed.posts.length) return json(res, 409, { error: `the export file has no published posts (${parsed.skipped.drafts} draft(s) skipped)` });
+      const scan = await HISTORY_DB.latestScan(key);
+      const betaUrl = (scan && scan.beta_url) || String(body.client);
+      const repo = (scan && scan.repo) || await repoFromTed(key);
+      if (!repo) return json(res, 409, { error: "this client has no GitHub repository — set it in TED first" });
+      const onBeta = new Set((await betaRestPosts(betaUrl)).map((x) => x.slug));
+      const want = parsed.posts.filter((x) => body.all || !onBeta.has(x.slug)).slice(0, 500);
+      if (!want.length) return json(res, 409, { error: "every post in the export file is already on the beta site" });
+      let liveOrigin = "";
+      try { liveOrigin = new URL(parsed.site || want[0].url).origin; } catch (e) { /* no live origin: links stay as written */ }
+      const job = newBlogJob({ clientKey: key, betaUrl, repo, liveOrigin, businessName: body.business || key,
+        posts: want.map((x) => ({ url: x.url, slug: x.slug, title: x.title, record: x.record })),
+        dryRun: body.dryRun !== false, source: "export", requestedBy: req.headers["x-user-email"] || "" });
+      JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue();
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId),
+        posts: want.length, skipped: { ...parsed.skipped, onBeta: parsed.posts.length - want.length } });
+    }
     if (p === "/api/blog-migrate" && req.method === "POST") {
       const body = JSON.parse(await readBody(req) || "{}");
       const key = HISTORY_DB.clientKey(body.client || "");
