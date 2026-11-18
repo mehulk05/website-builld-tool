@@ -4179,6 +4179,7 @@ async function crawlSiteInventory(siteUrl) {
   const refused = [];
   let plainOk = 0;                             // refused with browser headers, read with a plain request
   const ACCESS = require("./lib/coverage/access");
+  const REST_POSTS = require("./lib/coverage/rest-posts");
   const viaBrowser = async (u) => {
     try {
       if (!page) {
@@ -4252,6 +4253,13 @@ async function crawlSiteInventory(siteUrl) {
     const html = await get(origin + "/");
     for (const m of html.matchAll(/href="([^"#?]+)"/g)) add(new URL(m[1], origin).href, "page");
     discoveredVia = "homepage links";
+  }
+  // No posts from the sitemap (none, or no post sitemap): ask WordPress itself for its posts. Sites with
+  // date permalinks (/2019/03/06/slug/) and no post sitemap never link most posts from the homepage.
+  if (![...pages.values()].some((x) => x.source === "post")) {
+    let restPosts = 0;
+    for (const link of await REST_POSTS.listPostLinks(origin, get)) { const n = pages.size; add(link, "post"); if (pages.size > n) restPosts++; }
+    if (restPosts) discoveredVia += ` + WordPress posts list (${restPosts})`;
   }
   const list = [...pages.values()].map((x) => {
     const sec = classifyPage(x.path, x.source);
