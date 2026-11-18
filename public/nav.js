@@ -667,6 +667,7 @@
     { href: "/dashboard", label: "Build a site", icon: "plus" },
     { href: "/jobs", label: "Activity", icon: "activity" },
     { href: "/guidelines", label: "Content guidelines", icon: "panel" },
+    { href: "/novamira", label: "Novamira sites", icon: "globe" },
   ];
   // Pages with no rail entry of their own: a client and a run both belong under
   // Clients and Activity respectively, so the rail still shows where you are.
@@ -1255,6 +1256,7 @@
       { label: "View all sites", hint: "Go to", icon: "sites", go: "/sites" },
       { label: "Open activity log", hint: "Go to", icon: "activity", go: "/jobs" },
       { label: "Open revisions", hint: "Go to", icon: "edit", go: "/revisions" },
+      { label: "Connect Novamira sites", hint: "Go to", icon: "globe", go: "/novamira" },
       { label: "Overview dashboard", hint: "Go to", icon: "home", go: "/" },
       // The original 6-step build wizard. Kept out of the rail to match the
       // design, but it must be reachable from somewhere.

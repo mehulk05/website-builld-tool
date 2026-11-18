@@ -28,7 +28,11 @@ One manual step per site, by someone with WordPress admin access:
 2. Users → your admin user → Application Passwords → add one named
    `G99 build tool`.
 
-Then, from the build tool (admin key required, as for all `/api/*`):
+Then open **Novamira sites** in the build tool (`/novamira`), paste one site per
+line (`https://site.gogroth.com, Onboarding, abcd efgh ijkl mnop qrst uvwx`) and
+press Connect. The page also lists connected sites with Re-check and Forget.
+
+Or call the API (admin key required, as for all `/api/*`):
 
 ```
 POST /api/novamira/connect   {"siteUrl": "https://site.gogroth.com", "username": "<wp user>", "appPassword": "<app password>"}
