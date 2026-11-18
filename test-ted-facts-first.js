@@ -145,10 +145,39 @@ t("a value said to come from the site that is not on it is asked, never used (Fr
   assert.strictEqual(items[4].needs.type, "link");
   assert.strictEqual(items[0].source, "");
 });
+t("a link or value the sender gave is not asked about, whatever its source says (Gretchen 94688, Derm 97727)", async () => {
+  const siteFacts = await F.siteFactsFor("https://freshfacesrx.gogroth.com", { pages: PAGES, text: "hours on the Contact page; the About page image", fetchImpl: fakeFetch });
+  const request = "The client has a new booking portal: All Clinics URL https://gfacemd.portal.podium.com\nMangomint: https://booking.mangomint.com/832975?_gl=1*6ijfa";
+  const items = [
+    { n: 1, title: "Book Now to portal", quote: "x", action: "do", literal: "https://gfacemd.portal.podium.com", source: "site header: Book Now" },
+    { n: 2, title: "Keep Mangomint", quote: "x", action: "do", literal: "https://booking.mangomint.com/832975", source: "site header: Book Now" },
+    { n: 3, title: "Email link", quote: "x", action: "do", literal: "https://quoted-in-the-item.example.com/", source: "site footer", },
+    { n: 4, title: "Made up", quote: "x", action: "do", literal: "https://made-up-booking.example.com/", source: "site header: Book Now" },
+  ];
+  items[2].quote = "point it at https://quoted-in-the-item.example.com/";
+  U.checkSourced(items, siteFacts, request);
+  assert.deepStrictEqual(items.map((i) => i.action), ["do", "do", "do", "question"]);
+});
+t("mailto: and tel: are compared without the prefix", async () => {
+  const siteFacts = { pages: [{ path: "/", headings: [], hours: [], phones: ["(803) 957-3005"], emails: ["info@clinic-example.com"], addresses: [], links: [], images: [] }], booking: [], ctas: [] };
+  const items = [
+    { n: 1, title: "Email clickable", quote: "x", action: "do", literal: "mailto:info@clinic-example.com", source: "site footer email" },
+    { n: 2, title: "Phone", quote: "x", action: "do", literal: "tel:(803) 957-3005", source: "site footer phone" },
+    { n: 3, title: "Other email", quote: "x", action: "do", literal: "mailto:nobody@else-example.com", source: "site footer email" },
+  ];
+  U.checkSourced(items, siteFacts, "");
+  assert.deepStrictEqual(items.map((i) => i.action), ["do", "do", "question"]);
+});
 t("without site facts (the edit step, a webhook run) nothing is changed", () => {
   const items = [{ n: 1, title: "x", quote: "x", action: "do", literal: "made up", source: "site footer" }];
   U.checkSourced(items, { booking: [], ctas: [] });
   assert.strictEqual(items[0].action, "do");
+});
+t("\"/\" is the home page even when it is listed by its own address (Beyond Aesthetics TED 90873)", () => {
+  assert.strictEqual(U.matchPage("/", [{ path: "/", type: "home", slug: "home" }]), "/");
+  assert.strictEqual(U.matchPage("/", [{ path: "/home/", type: "page", slug: "home" }]), "/home/");
+  assert.strictEqual(U.matchPage("https://x.gogroth.com/", [{ path: "/homepage/", type: "page", slug: "homepage" }]), "/homepage/");
+  assert.strictEqual(U.matchPage("/", [{ path: "/about/", type: "page", slug: "about" }]), null);
 });
 t("an item keeps where its value came from", () => {
   const [it] = U.normalize({ items: [{ quote: "same hours as the contact page", title: "Footer hours", kind: "text", action: "do", pages: ["footer"],

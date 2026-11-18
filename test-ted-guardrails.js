@@ -207,6 +207,13 @@ t("a style or setting on the testimonials is not a claim either (TED 94709)", ()
   assert.strictEqual(G.flagReason({ kind: "style", quote: "Homepage: the Client Testimonials carousel should not move by itself. Turn off autoplay." }), null);
   assert.match(G.flagReason({ kind: "text", quote: 'Testimonials: change the quote to "Best med spa in Raleigh, 5 stars"' }), /reviews|awards/, "new words about reviews are still flagged");
 });
+t("'private' in the site's own words is not hiding a page (Longevity Lab TED 96313)", () => {
+  const it = (s) => ({ kind: "text", title: s, quote: s, instruction: s });
+  assert.strictEqual(G.blockedReason(it("Move IN up to the first line of the home hero heading A PRIVATE PRACTICE IN LONGEVITY")), null);
+  assert.strictEqual(G.blockedReason(it("Add a private consultation room photo")), null);
+  for (const s of ["Make the About page private", "Set the blog post to draft and remove it from the menu", "make it private.", "Change the status to unpublished"])
+    assert.match(G.blockedReason(it(s)) || "", /Hiding pages/, s);
+});
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -512,12 +512,12 @@
   }
 
   // ---- Easy / Medium / Hard, read when the request was listed (lib/ted/grade.js) ----
-  const GRADE = { easy: ["Easy", "good"], medium: ["Medium", "warn"], hard: ["Hard", "bad"] };
+  const GRADE = { none: ["Nothing to do", ""], easy: ["Easy", "good"], medium: ["Medium", "warn"], hard: ["Hard", "bad"] };
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   function gradeLine(x) {
     let pill;
     if (x.grading === "now") pill = `<span class="pill accent"><span class="spin"></span>Grading…</span>`;
-    else if (x.grade) pill = `<span class="pill ${GRADE[x.grade][1]}" title="${esc(x.gradeWhy || "")}">${GRADE[x.grade][0]}</span>`;
+    else if (x.grade && GRADE[x.grade]) pill = `<span class="pill ${GRADE[x.grade][1]}" title="${esc(x.gradeWhy || "")}">${GRADE[x.grade][0]}</span>`;
     else if (x.grading === "queued") pill = `<span class="pill">Waiting to be graded</span>`;
     else if (x.gradeError) pill = `<span class="pill" title="${esc(x.gradeError)}">Not graded</span>`;
     else if (GRADER && GRADER.on) pill = `<span class="pill">Not graded yet</span>`;
