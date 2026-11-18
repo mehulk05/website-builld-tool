@@ -516,20 +516,24 @@
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   function gradeLine(x) {
     let pill;
-    if (x.grading === "now") pill = `<span class="pill accent"><span class="spin"></span>Grading…</span>`;
+    // A request being read again shows that, not its old grade (user, 18 Nov):
+    // the old grade stays as a note, its counts are left out until the new one lands.
+    const again = !!(x.grading && x.grade);
+    if (x.grading === "now") pill = `<span class="pill accent"><span class="spin"></span>${x.grade ? "Re-grading…" : "Grading…"}</span>`;
+    else if (x.grading === "queued") pill = `<span class="pill">${x.grade ? "Waiting to be re-graded" : "Waiting to be graded"}</span>`;
     else if (x.grade && GRADE[x.grade]) pill = `<span class="pill ${GRADE[x.grade][1]}" title="${esc(x.gradeWhy || "")}">${GRADE[x.grade][0]}</span>`;
-    else if (x.grading === "queued") pill = `<span class="pill">Waiting to be graded</span>`;
     else if (x.gradeError) pill = `<span class="pill" title="${esc(x.gradeError)}">Not graded</span>`;
     else if (GRADER && GRADER.on) pill = `<span class="pill">Not graded yet</span>`;
     else return "";
     const c = x.gradeCounts, parts = [];
-    if (x.grade && c) {
+    if (again && GRADE[x.grade]) parts.push(`was ${GRADE[x.grade][0]}`);
+    else if (x.grade && c) {
       parts.push(`Tool does ${c.runs}`);
       if (c.ask) parts.push(plural(c.ask, "needs an answer", "need answers"));
       if (c.cant) parts.push(`${c.cant} for a person`);
     }
     const regrade = x.grading ? "" : `<button type="button" class="linkbtn" data-pgrade="${esc(x.id)}" title="Read the request again now">${x.grade || x.gradeError ? "Re-grade" : "Grade now"}</button>`;
-    const err = x.grading && x.grade ? `<span class="split">· ${x.grading === "now" ? "reading it again" : "waiting to be read again"}${(x.answers || []).length ? " with the saved answers" : ""}</span>`
+    const err = again ? ((x.answers || []).length ? `<span class="split">· with the saved answers</span>` : "")
       : !x.gradeError || x.grading ? "" : x.grade ? `<span class="split" title="${esc(x.gradeError)}">· last re-read failed</span>`
       : `<span class="split">${esc(x.gradeError)}</span>`;
     return `<div class="grade">${pill}${parts.length ? `<span class="split">${esc(parts.join(" · "))}</span>` : ""}${err}${regrade}</div>`;
@@ -575,7 +579,9 @@
       const qs = (x.questions || []).length;
       if (x.setup) out.push(`<span class="cant" title="${esc(x.setup)}">Setup needed in TED</span>`);
       // Questions first, answered here ahead of the run; Run stays for anyone who would rather answer during it.
-      else if (qs && !x.grading) {
+      // Still offered while it waits to be re-graded (the answers are read with it);
+      // only not while it is being read this minute.
+      else if (qs && x.grading !== "now") {
         out.push(`<button type="button" class="btn primary sm ask" data-pask="${esc(x.id)}">Answer ${plural(qs, "question", "questions")}</button>`);
         out.push(`<button type="button" class="btn sm" data-prun="${esc(x.id)}" title="Run now; its questions are asked under Runs before anything changes">Run automation</button>`);
       } else out.push(`<button type="button" class="btn primary sm" data-prun="${esc(x.id)}">Run automation</button>`);
@@ -601,8 +607,11 @@
     for (const x of todoView ? QUEUE : TODO) { if (gc[x.grade] != null) gc[x.grade]++; if ((x.questions || []).length) gc.ask++; }
     document.querySelectorAll("#pGrade [data-pgn]").forEach((el) => { el.textContent = gc[el.dataset.pgn] || ""; });
     const byGrade = (x) => !todoView || pview.grade === "all" || (pview.grade === "ask" ? (x.questions || []).length > 0 : x.grade === pview.grade);
-    $("pGrader").textContent = todoView && GRADER && GRADER.on && (GRADER.running || GRADER.waiting)
-      ? `Grading requests: ${GRADER.waiting} waiting${GRADER.perHour ? ` (up to ${GRADER.perHour} an hour)` : ""}.` : "";
+    // Counted from the list: the grader's own queue also holds rows it will skip
+    // (unchanged since their grade), which showed as "70 waiting" for 31 requests.
+    const gWaiting = QUEUE.filter((x) => x.grading === "queued").length, gNow = QUEUE.some((x) => x.grading === "now");
+    $("pGrader").textContent = todoView && GRADER && GRADER.on && (gNow || gWaiting)
+      ? `Grading requests: ${gNow ? "1 being read, " : ""}${gWaiting} waiting${GRADER.perHour ? ` (up to ${GRADER.perHour} an hour)` : ""}.` : "";
     const rows = QUEUE.filter((x) => byGrade(x) && (!pview.q || [x.clientName, x.author, x.chatAuthor, x.taskId, x.threadTitle, x.text, x.chatText].join(" ").toLowerCase().includes(pview.q)));
     $("pRows").innerHTML = rows.length ? rows.map((x) => `<tr>
         <td class="c-client"><b>${esc(x.clientName || "Unknown client")}</b>

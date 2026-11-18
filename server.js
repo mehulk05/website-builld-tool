@@ -8114,8 +8114,13 @@ async function tedPendingFromChat(client, messages, ctx) {
     row.answeredBy = TED_PENDING.answeredInChat({ taskId: row.taskId, chatAt: message.createdAt }, messages, requesters);
     const { added } = await store.upsert([row], { source: ctx.source || "sweep" });
     out.added += added;
-    // Graded when listed, and again when its words change (the grader skips the rest).
-    if (!row.answeredBy) tedGradeKick([row.id]);
+    // Graded when listed, and again when its words change. Only then: queued
+    // regardless, every graded row showed "waiting to be read again" after each
+    // sweep, with its Answer button hidden (Skin & Aura TED 91750, 18 Nov).
+    if (!row.answeredBy) {
+      const cur = await store.get(row.id).catch(() => null);
+      if (tedGradeDue(cur, false)) tedGradeKick([row.id]);
+    }
     // Run already (before this list existed, by the webhook, or pasted): started.
     const run = (await tedRunsOnTask(row.taskId)).filter((j) => String((j.payload || {}).tedCommentId || "") === String(row.commentId || ""))
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
@@ -8330,7 +8335,10 @@ function tedSinceParam(u) {
 function tedPendingView(r) {
   const j = r.jobId ? JOBS.get(r.jobId) : null;
   // Being read right now, or waiting for the grader.
-  const grading = TED_GRADE_STATE.current === r.id ? "now" : TED_GRADE_STATE.queue.includes(r.id) ? "queued" : null;
+  // Queued counts only when it will really be read: asked for (Re-grade), or due
+  // (new, or its words changed). A queued row the worker will skip is not waiting.
+  const grading = TED_GRADE_STATE.current === r.id ? "now"
+    : TED_GRADE_STATE.queue.includes(r.id) && (TED_GRADE_STATE.forced.has(r.id) || tedGradeDue(r, false)) ? "queued" : null;
   return { ...r, link: TED_PENDING.tedLink(r.taskId, r.commentId), chatLink: r.clientId ? TED_PENDING.chatLink(r.clientId) : null,
     job: r.jobId ? { id: r.jobId, status: j ? j.status : null } : null, grading,
     // Photos are kept as their /uploads/ address; the page shows them as links.
