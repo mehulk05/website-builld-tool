@@ -44,14 +44,14 @@ the connection, with the password encrypted under `NOVAMIRA_SECRET_KEY`.
 | `POST /api/novamira/connect` | Verify, install, save |
 | `POST /api/novamira/connect-many` `{sites: [...]}` | Many sites at once (two at a time); each succeeds or fails on its own |
 | `POST /api/novamira/ensure` `{siteUrl, force?}` | Re-check; upgrade when this build's file is newer |
+| `POST /api/novamira/read` `{siteUrl, ability, params}` | Run one `g99-read/*` ability (nothing else is allowed) |
+| `DELETE /api/novamira/site?siteUrl=` | Forget a connection |
 
 **Sites already in your Claude configs:** `node scripts/novamira-connect-from-claude.js`
 lists every site with a Novamira login in Claude Desktop's or Claude Code's config
 (no passwords shown); add `--send` to connect them all to the build tool
 (`--tool <url>`, `--only host1,host2`). The passwords go from your machine to the
 build tool only.
-| `POST /api/novamira/read` `{siteUrl, ability, params}` | Run one `g99-read/*` ability (nothing else is allowed) |
-| `DELETE /api/novamira/site?siteUrl=` | Forget a connection |
 
 ## In an edit run (`run.js`)
 
