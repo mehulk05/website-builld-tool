@@ -7387,7 +7387,30 @@ async function tedResolveSubtaskRequest(taskId) {
   // Last, and only now: every refusal above returns before this, so a scan of a
   // board full of subtasks never pulls a megabyte of image down per row.
   const { instruction, media, links } = await tedRequestFrom(taskId, task, commentsFromPeople(comments));
-  return { task, parent, site, clientName, instruction, media, links };
+  const docs = await tedClientDocsText(taskId, { clientId: task.clientId || (parent && parent.clientId), text: instruction, links, businessName: clientName });
+  return { task, parent, site, clientName, instruction: instruction + docs, media, links };
+}
+
+// The client's TED "Docs & files", when the request points to it (lib/ted/client-docs.js):
+// the matching Word / PDF files' words are added to the request, so "update the
+// DiamondGlow page" + a ?tab=docs link is not asked to be pasted (user, 18 Nov 2026).
+// Never fails the request: on any error it adds nothing and the reader asks, as before.
+const TED_CLIENT_DOCS = require("./lib/ted/client-docs");
+async function tedClientDocsText(taskId, { clientId, text, links, businessName }) {
+  if (process.env.TED_CLIENT_DOCS === "0") return "";
+  try {
+    const r = await TED_CLIENT_DOCS.readClientDocs({
+      clientId, text, links, businessName,
+      fetchJson: (p) => tedFetchJson(p),
+      fetchFile: (p) => tedFetchRaw(p, { allowHtml: false }),
+      docx: extractDocxText, pdf: extractPdfText,
+    });
+    if (!r.skipped) console.log(`ted ${taskId}: client Docs - ${r.files} file(s), read ${r.read.length ? r.read.join(", ") : "none"}`);
+    return r.text || "";
+  } catch (e) {
+    console.warn(`ted ${taskId}: client Docs not read - ${e.message}`);
+    return "";
+  }
 }
 
 // Real sub-tasks and checklist rows both come back here; the caller filters.
@@ -7692,6 +7715,7 @@ async function tedPrepareRequest(taskId, commentId, { siteOptional = false } = {
     request = await tedRequestFrom(taskId, task, commentsFromPeople(comments));
   }
   if (!String(request.instruction || "").trim()) throw fail("Nothing to act on in that " + (commentId ? "comment" : "task") + ".");
+  request.instruction += await tedClientDocsText(taskId, { clientId: task.clientId || (parent && parent.clientId), text: request.instruction, links: request.links, businessName: clientName });
   let site = null;
   try { site = await resolveClientSite(clientName, task.hubspotId || (parent && parent.hubspotId) || ""); }
   catch (e) {
@@ -36273,7 +36297,8 @@ const server = http.createServer(async (req, res) => {
           const waveG = !!(markG && markG.wave);
           // A ship without the home page (SS.joinsSite) keeps them too. Its pages lose their own copy of the header
           // only when the site has a shared one to show instead.
-          const joinsG = !waveG && SS.joinsSite(markG);
+          // The pages this push carries (SS.inThisPush): a readability re-ship of two pages is not a Home ship.
+          const joinsG = !waveG && SS.joinsSite(SS.inThisPush(markG, files));
           if (chromeG && target.elementorPro && joinsG && !SS.repoHasHeader(tmpG)) console.warn("[gitops] site header/footer kept in each page: the site has no shared header yet and this ship has no home page");
           else if (chromeG && target.elementorPro && joinsG) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: true, templatesInRepo: true }));
           else if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: pagesOnly || waveG, templatesInRepo: templatesInRepoG || waveG }));
