@@ -35470,7 +35470,8 @@ const server = http.createServer(async (req, res) => {
       // A build whose own ship failed keeps its preview (src.restyle) and is marked failed; it can still be shipped
       // (Revitalize Medi-Spa aesthetics, 2026-11-18: the ship failed on a repo URL, then Ship said "no preview yet").
       if (!src.restyle) return json(res, 409, { error: "the page has no preview yet" });
-      if (src.status !== "done" && src.status !== "failed") return json(res, 409, { error: "the page is still building" });
+      // Only a build still in progress is refused. A failed build is stored as "error" (not "failed", which is TED's word).
+      if (["queued", "running", "paused", "resuming"].includes(src.status)) return json(res, 409, { error: "the page is still building" });
       if (!JOBS.has(src.draftId)) JOBS.set(src.draftId, src);
       if (!src.repo || !(src.payload && src.payload.tedClientId)) await prepareForShip(src);
       const ship = queueRestyleShip(src);
