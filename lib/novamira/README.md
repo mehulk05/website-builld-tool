@@ -28,7 +28,11 @@ One manual step per site, by someone with WordPress admin access:
 2. Users → your admin user → Application Passwords → add one named
    `G99 build tool`.
 
-Then, from the build tool (admin key required, as for all `/api/*`):
+Then open **Novamira sites** in the build tool (`/novamira`), paste one site per
+line (`https://site.gogroth.com, Onboarding, abcd efgh ijkl mnop qrst uvwx`) and
+press Connect. The page also lists connected sites with Re-check and Forget.
+
+Or call the API (admin key required, as for all `/api/*`):
 
 ```
 POST /api/novamira/connect   {"siteUrl": "https://site.gogroth.com", "username": "<wp user>", "appPassword": "<app password>"}
@@ -42,9 +46,16 @@ the connection, with the password encrypted under `NOVAMIRA_SECRET_KEY`.
 |---|---|
 | `GET /api/novamira/sites` | Connections (never the password) and this build's abilities version |
 | `POST /api/novamira/connect` | Verify, install, save |
+| `POST /api/novamira/connect-many` `{sites: [...]}` | Many sites at once (two at a time); each succeeds or fails on its own |
 | `POST /api/novamira/ensure` `{siteUrl, force?}` | Re-check; upgrade when this build's file is newer |
 | `POST /api/novamira/read` `{siteUrl, ability, params}` | Run one `g99-read/*` ability (nothing else is allowed) |
 | `DELETE /api/novamira/site?siteUrl=` | Forget a connection |
+
+**Sites already in your Claude configs:** `node scripts/novamira-connect-from-claude.js`
+lists every site with a Novamira login in Claude Desktop's or Claude Code's config
+(no passwords shown); add `--send` to connect them all to the build tool
+(`--tool <url>`, `--only host1,host2`). The passwords go from your machine to the
+build tool only.
 
 ## In an edit run (`run.js`)
 

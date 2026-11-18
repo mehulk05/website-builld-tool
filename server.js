@@ -33944,6 +33944,8 @@ const server = http.createServer(async (req, res) => {
     if (p === "/coverage" || p === "/coverage.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "coverage.html")));
 
     if (p === "/coverage.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "coverage.js")));
+    if (p === "/novamira" || p === "/novamira.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "novamira.html")));
+    if (p === "/novamira.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "novamira.js")));
 
     // The durable client pool: every onboarding that reached this tool, with its page
     // progress: the stored runs (survive redeploys), overlaid with any job still live in

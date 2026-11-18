@@ -192,6 +192,36 @@ function fakeSite() {
     assert.strictEqual((await call("POST", "/api/novamira/read", { siteUrl: site.url, ability: "g99-read/menus" })).status, 200);
   });
 
+  await t("connectMany: each site on its own - one wrong password does not stop the rest", async () => {
+    const a = await fakeSite(), b = await fakeSite();
+    const s = createConnectionStore({ secretKey: SECRET });
+    const r = await createNovamira({ store: s, allowHttp: true }).connectMany([
+      { siteUrl: a.url, username: USER, appPassword: PASS },
+      { siteUrl: b.url, username: USER, appPassword: "wrong" },
+    ]);
+    assert.strictEqual(r.connected, 1);
+    assert.strictEqual(r.failed, 1);
+    assert.strictEqual(r.results[0].ok, true);
+    assert.strictEqual(r.results[1].code, "auth");
+    assert.ok(!JSON.stringify(r).includes(PASS) && !JSON.stringify(r).includes("wrong"), "no password comes back");
+    assert.strictEqual((await s.list()).length, 1);
+    a.server.close(); b.server.close();
+  });
+  await t("route connect-many: needs a list, at most 200", async () => {
+    const call = async (body) => { let out; await handleNovamira({ req: { method: "POST" }, res: {}, p: "/api/novamira/connect-many", u: new URL("http://x/"), json: (r, status, obj) => { out = { status, obj }; }, readBody: async () => JSON.stringify(body), novamira: nm }); return out; };
+    assert.strictEqual((await call({})).status, 400);
+    assert.strictEqual((await call({ sites: new Array(201).fill({ siteUrl: "x" }) })).status, 400);
+  });
+  await t("import script: finds WordPress logins in Claude configs, one per site", () => {
+    const { loginsIn } = require("./scripts/novamira-connect-from-claude");
+    const cfg = { mcpServers: {
+      "novamira-a": { command: "cmd", env: { WP_API_URL: "https://a.gogroth.com/wp-json/mcp/novamira", WP_API_USERNAME: "u", WP_API_PASSWORD: "p p" } },
+      figma: { command: "npx", env: {} },
+      broken: { env: { WP_API_URL: "not a url", WP_API_USERNAME: "u", WP_API_PASSWORD: "p" } },
+    }, projects: { "D:/x": { mcpServers: { "novamira-b": { env: { WP_API_URL: "https://b.gogroth.com/wp-json/mcp/novamira", WP_API_USERNAME: "v", WP_API_PASSWORD: "q" } } } } } };
+    assert.deepStrictEqual(loginsIn(cfg, "f").map((l) => [l.siteUrl, l.username]), [["https://a.gogroth.com", "u"], ["https://b.gogroth.com", "v"]]);
+  });
+
   site.server.close();
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
