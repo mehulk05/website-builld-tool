@@ -12,6 +12,8 @@ process.env.TED_API_TOKEN = "";
 process.env.TED_SUBTASK_POLL_MS = "0";
 
 const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
 const P = require("./lib/ted/pending");
 const { createPendingStore } = require("./lib/ted/pending-store");
 const FX = require("./test-ted-pending.fixture.json");
@@ -144,6 +146,35 @@ t("the row carries the chat message, the request and how it was found", () => {
   assert.ok(!/[﻿​]/.test(row.text));
   assert.strictEqual(row.template, "beta_site.revision_cycle");
   assert.deepStrictEqual(row.flags, []);
+  assert.strictEqual(row.setup, null, "nothing missing in TED");
+});
+t("no beta site: the row is kept and says what to add in TED (Syracuse, 17 Nov)", () => {
+  // TED client 2272: Live Site only - no Beta Site URL, no GitHub repo.
+  assert.strictEqual(P.siteSetupNeeded({ githubRepo: null, betaSiteUrl: null, liveSiteUrl: "https://syracusemedicalaesthetics.com" }, 'no site matches "Syracuse Medical Aesthetics"'),
+    "No beta site or GitHub repo in TED - add the Beta Site URL and the repo to the client in TED to run the automation");
+  assert.match(P.siteSetupNeeded({ githubRepo: "G99agency/x", betaSiteUrl: "" }), /^No beta site in TED - add the Beta Site URL/);
+  assert.match(P.siteSetupNeeded({ githubRepo: " ", betaSiteUrl: "https://x.gogroth.com" }), /^No GitHub repo in TED - add the repo/);
+  assert.match(P.siteSetupNeeded(null), /^No beta site or GitHub repo/, "TED record unreadable");
+  assert.match(P.siteSetupNeeded({ githubRepo: "G99agency/x", betaSiteUrl: "https://x.gogroth.com" }, "no site matches"), /G99agency\/x\) is not one the tool can open/);
+  const request = P.resolveRequest({ task: FX.task, comments: FX.comments, link: link("92810", "63927"), chatMessage: NINE_NOV });
+  const row = P.buildRow({ client: FX.client, message: NINE_NOV, link: link("92810", "63927"), task: FX.task, parent: FX.parent,
+    classification: P.classifyTask(FX.task, FX.parent), request, setup: P.siteSetupNeeded({}) });
+  assert.match(row.setup, /^No beta site or GitHub repo in TED/);
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  assert.ok(!/out\.skipped\.push\(`\$\{client\.name\}: no beta site`\)/.test(src) && !/\n\s*if \(!site\) continue;/.test(src), "no longer dropped");
+  assert.ok(src.includes("setup = TED_PENDING.siteSetupNeeded(info, lookupError)"), "the sweep fills it in");
+  const page = fs.readFileSync(path.join(__dirname, "public/revision-tracker.js"), "utf8");
+  assert.ok(page.includes("Can't run yet: ${esc(x.setup)}") && page.includes("if (x.setup) out.push"), "the page says it, in place of Run");
+});
+t("setup is stored, and cleared by the next sweep once TED has it", async () => {
+  const s = createPendingStore();
+  await s.upsert([{ ...rowOf(), setup: "No beta site in TED - add it" }]);
+  assert.strictEqual((await s.get("92810:63927")).setup, "No beta site in TED - add it");
+  await s.upsert([{ ...rowOf(), setup: null }]);
+  assert.strictEqual((await s.get("92810:63927")).setup, null);
+  const store = fs.readFileSync(path.join(__dirname, "lib/ted/pending-store.js"), "utf8");
+  assert.ok(store.includes("setup = EXCLUDED.setup") && store.includes("setup: r.setup || null"), "the Postgres path too");
+  assert.ok(fs.existsSync(path.join(__dirname, "migrations/024-ted-requests-setup.sql")));
 });
 t("links the page opens", () => {
   assert.strictEqual(P.tedLink("92810", "63927"), "https://ted.growth99.com/v2/dashboard/tasks/92810?comment=63927");
