@@ -10370,8 +10370,9 @@ if (HISTORY_DB.enabled()) {
       .catch((e) => console.warn("job runs: could not close interrupted runs:", e.message)), INTERRUPTED_RUN_GRACE_MS).unref();
     // Builds paused for a missing repo / beta URL wait across deploys (see pauseBuild).
     if (!localSafe) loadPausedBuilds().catch((e) => console.warn("job runs: could not reload paused builds:", e.message));
-    // Older runs learn their TED client, so the Clients screen can group them (TED_CLIENT_BACKFILL=off).
-    if ((process.env.TED_CLIENT_BACKFILL || "on").toLowerCase() !== "off") {
+    // Older runs learn their TED client, so the Clients screen can group them (TED_CLIENT_BACKFILL=off). It writes to
+    // the database, so a LOCAL_SAFE run leaves it to the server (18 Nov 2026: a local run linked a real run).
+    if (!localSafe && (process.env.TED_CLIENT_BACKFILL || "on").toLowerCase() !== "off") {
       setTimeout(() => backfillTedClientIds().catch((e) => console.warn("job runs: TED client backfill failed:", e.message)), 45000).unref();
     }
   });
@@ -11424,7 +11425,8 @@ async function backfillTedClientIds() {
   if (written < found.size) console.warn(`job runs: TED client backfill — only ${written} of ${found.size} link(s) were written`);
   console.log(`job runs: TED client backfill — ${written} of ${rows.length} run(s) linked`
     + ` (${counts.record} from the run, ${counts.ted} via TED, ${counts.parent} via the parent build), ${counts.none} belong to no TED client`);
-  poolCacheInvalidate();
+  // (The client-pool cache this used to clear went with the NocoDB mirror, 659de3e: the call threw "poolCacheInvalidate
+  // is not defined" after every backfill, so each one ended "failed" although its links were written.)
 }
 
 // The team's own beta sites (prodteam*) are for test runs. Client work for a real TED client lands
