@@ -28,7 +28,7 @@ One manual step per site, by someone with WordPress admin access:
 2. Users → your admin user → Application Passwords → add one named
    `G99 build tool`.
 
-Then open **Novamira sites** in the build tool (`/novamira`), paste one site per
+Then open `/novamira` in the build tool (by URL; it is not in the menu), paste one site per
 line (`https://site.gogroth.com, Onboarding, abcd efgh ijkl mnop qrst uvwx`) and
 press Connect. The page also lists connected sites with Re-check and Forget.
 
