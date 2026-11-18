@@ -11851,11 +11851,13 @@ function shippedPagesOf(restyle, useNew) {
   return ((restyle && restyle.pages) || []).filter((x) => x.ok || (x.needsApproval && pick.has(x.slug)));
 }
 
-function queueRestyleShip(src, { slugs, overwriteRevised = false, useNew } = {}) {
+function queueRestyleShip(src, { slugs, overwriteRevised = false, useNew, target = null } = {}) {
   const inFlight = [...JOBS.values()].find((j) => j.type === "restyle-ship" && j.payload
-    && j.payload.restyleJobId === src.draftId && (j.status === "queued" || j.status === "running"));
+    && j.payload.restyleJobId === src.draftId && (j.status === "queued" || j.status === "running")
+    && ((j.payload.target || {}).name || null) === (target ? target.name : null));
   if (inFlight) return inFlight;
-  const ted = (src.payload && src.payload.ted) || undefined;
+  // A sandbox ship (lib/gitops/sandbox.js) reports to nobody: no TED callback, and the source job is left as it is.
+  const ted = target ? undefined : (src.payload && src.payload.ted) || undefined;
   // A page build ships only its new pages (not every page whose header gained the link: 20 pages for one new
   // page, tedtest 2026-10-26), and its menu item goes into the site menu once.
   let menuAdd;
@@ -11863,6 +11865,8 @@ function queueRestyleShip(src, { slugs, overwriteRevised = false, useNew } = {})
     const fresh = newPagesOf(src);
     if (!(Array.isArray(slugs) && slugs.length)) slugs = fresh.map((x) => x.slug);
     menuAdd = fresh.filter((x) => x.section !== "other").map((x) => ({ title: x.title, slug: x.slug, parent: x.parent || undefined, after: x.after || undefined }));
+  }
+  if (src.type === "build-pages" && !target) {
     for (const label of ["Push to GitHub, merge and deploy", "Live on the beta site"]) {
       const at = src.steps.findIndex((x) => x.label === label);
       if (at < 0) src.steps.push({ label, status: "pending", detail: "" });
@@ -11872,12 +11876,12 @@ function queueRestyleShip(src, { slugs, overwriteRevised = false, useNew } = {})
   }
   const job = { type: "restyle-ship", draftId: `restyle-ship-${Date.now()}`, businessName: src.businessName,
     status: "queued", currentStep: 0, steps: [{ label: "Push, merge, deploy", status: "pending", detail: "" }],
-    repo: src.repo, liveUrl: src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted, menuAdd, slugs: Array.isArray(slugs) && slugs.length ? slugs.map(String) : undefined, overwriteRevised: overwriteRevised || undefined,
+    repo: target ? target.repo : src.repo, liveUrl: target ? target.liveUrl : src.liveUrl, payload: { restyleJobId: src.draftId, clientKey: src.payload.clientKey, ted, target: target || undefined, menuAdd, slugs: Array.isArray(slugs) && slugs.length ? slugs.map(String) : undefined, overwriteRevised: overwriteRevised || undefined,
       useNew: Array.isArray(useNew) && useNew.length ? useNew.map(String) : undefined },
     error: null, cost: {}, cancelRequested: false, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null };
-  // The restyle's own page shows this ship (shipOf), so "done" there never reads as "live".
-  src.shipJobId = job.draftId;
-  if (src.type === "build-pages") {
+  // The restyle's own page shows this ship (shipOf), so "done" there never reads as "live". Not a sandbox ship.
+  if (!target) src.shipJobId = job.draftId;
+  if (src.type === "build-pages" && !target) {
     const i = src.steps.findIndex((x) => x.label === "Push to GitHub, merge and deploy");
     if (i >= 0) jobStep(src, i, "running", `Shipping ${(slugs || []).map((x) => "/" + x + "/").join(", ")} (${job.draftId})`);
   }
@@ -12334,10 +12338,12 @@ async function runRestyleShip(job) {
   job.status = "running"; job.startedAt = new Date().toISOString();
   try {
     // A theme migration's wave has no restyle job: its pages are in the version the wave stored.
-    const src = P.wave
+    const src0 = P.wave
       ? { draftId: `theme-migration-${P.migrationId}`, repo: P.wave.repo, liveUrl: P.wave.liveUrl, payload: { clientKey: P.wave.clientKey },
         restyle: { version: P.wave.version, pages: P.wave.slugs.map((slug) => ({ slug, ok: true })) } }
       : JOBS.get(P.restyleJobId) || await HISTORY_DB.readJobRun(P.restyleJobId);
+    // A sandbox ship: the push, the deploy wait and every check go to the sandbox; the client's facts stay the client's.
+    const src = P.target && src0 ? require("./lib/gitops/sandbox").asTarget(src0, P.target) : src0;
     if (!src || !src.restyle) throw new Error(`restyle ${P.restyleJobId} has no preview to ship`);
     // A wave runs the site standard like its design's ship: the TED client (form, live site) and the design
     // folder (logo) come from the design's restyle job (Magnolia, migration 5: the wave had neither).
@@ -12520,13 +12526,19 @@ async function runRestyleShip(job) {
       try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { /* none converted */ }
       // A wave has no home: its first page's marked header is what the push strips (the templates are not
       // shipped for a wave, the site keeps its own).
-      const home = (stored.home && stored.home.doc) || (P.wave ? (pages.map((pg) => stored[pg.slug] && stored[pg.slug].doc).find(Boolean) || null) : null);
+      // A ship without the home page joins a site that has its design (lib/gitops/siteStandard.js joinsSite): the
+      // same as a wave. Its first page's marked header is what the push strips when the site has a shared header;
+      // the site's header, footer, menu and kit are never made again from it (Magnolia About, 18 Nov 2026: the
+      // shared-header job that followed an About-only ship wrote the header's CSS into the footer on every page).
+      const joins = !P.wave && require("./lib/gitops/siteStandard").joinsSite({ pages });
+      const home = (stored.home && stored.home.doc) || (P.wave || joins ? (pages.map((pg) => stored[pg.slug] && stored[pg.slug].doc).find(Boolean) || null) : null);
       const chrome = home && require("./lib/oneshot/chrome").saveChrome(siteDir, home, prep ? prep.menu : []);
-      job.siteStandard = { ...(job.siteStandard || {}), chrome: chrome ? `header/footer from home, menu ${chrome.menu.length} item(s)` : "not marked: pages keep their own header/footer" };
-      if (!chrome) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
+      job.siteStandard = { ...(job.siteStandard || {}), chrome: joins ? "no home page in this ship: the site's header, footer and menu stay as they are"
+        : chrome ? `header/footer from home, menu ${chrome.menu.length} item(s)` : "not marked: pages keep their own header/footer" };
+      if (!chrome && !joins) job.agentWarnings = [...(job.agentWarnings || []), "Site header/footer templates not made: the converted home page does not mark them (Site header / Site footer)."];
       // Not a failure: the converted pages are good. A separate job finds the header (the shipped pages, or
       // the design's own via the Elementor agent) and makes it the shared one, once this ship has merged.
-      job.headerMissing = !chrome && !P.wave && chromeOn;
+      job.headerMissing = !chrome && !P.wave && !joins && chromeOn;
       job._headerMenu = prep ? prep.menu : [];
       // New pages joining a built site (a page build, no home in this ship): the site already shows its shared header
       // and footer on every page, so the pages' own marked copies go (Magnolia, 13 Nov 2026: two new service pages
@@ -12560,8 +12572,18 @@ async function runRestyleShip(job) {
     // A wave keeps its own bookkeeping (theme migration: keptOld), so only its result is recorded.
     const SR = require("./lib/gitops/ship-result");
     job.shipResult = SR.shipResult({ pages, skippedRevised: push.skippedRevised, skippedApproved: push.skippedApproved });
-    if (job.shipResult.outcome === "nothing" && !P.wave) throw new Error(SR.line(job.shipResult));
+    if (job.shipResult.outcome === "nothing" && !P.wave) {
+      // The push opened its PR before the pages were found kept: close it, so nobody merges a PR that ships none
+      // of this request's pages (White Orchid live test, 17 Nov 2026: PR #8 stayed open, unmerged).
+      if (push.prUrl) {
+        const m = String(push.prUrl).match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
+        const c = m ? await sh(["gh", "pr", "close", m[2], "--repo", m[1], "--delete-branch", "--comment", "Closed by the build tool: none of the requested pages was replaced, so nothing ships."]) : null;
+        job.agentWarnings = [...(job.agentWarnings || []), c && c.code === 0 ? `Closed ${push.prUrl}: it shipped none of the requested pages.` : `Close ${push.prUrl} by hand: it ships none of the requested pages (${c ? String(c.stderr || c.stdout || "").slice(0, 120) : "not a GitHub PR address"}).`];
+      }
+      throw new Error(SR.line(job.shipResult));
+    }
     if (Array.isArray(push.menuNotes) && push.menuNotes.length) job.menuNotes = push.menuNotes;
+    if (Array.isArray(push.menuLost) && push.menuLost.length) job.agentWarnings = [...(job.agentWarnings || []), require("./lib/gitops/menu-guard").describe(push.menuLost)];
     if (push.siteStandard) {
       job.siteStandard = { ...(job.siteStandard || {}), shipped: push.siteStandard.notes };
       if (push.siteStandard.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...push.siteStandard.warnings.map((w) => `Build check: ${w}`)];
@@ -12584,11 +12606,12 @@ async function runRestyleShip(job) {
     try { await restyleShipDesignMatch(job, STEP, src, designDir, onSite); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Design check failed: ${String(e.message || e).slice(0, 200)}`]; }
     job.status = "done";
-    if (P.restyleJobId) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
+    if (P.target) jobStep(job, STEP, "done", `Sandbox ship to ${P.target.liveUrl}: nothing recorded for the client`);
+    if (P.restyleJobId && !P.target) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
     // A page shipped in the design a person picked over its changed words: store it as the site's latest
     // copy (the restyle's version kept the old one), so the next restyle reads what is really there.
     const picked = pages.filter((x) => (src.restyle.pages.find((y) => y.slug === x.slug) || {}).needsApproval);
-    if (picked.length) {
+    if (picked.length && !P.target) {
       try {
         const gen = await HISTORY_DB.startGeneration({ clientId: await HISTORY_DB.clientIdOf(key), engine: "restyle-choice", jobDraftId: job.draftId });
         if (gen) {
@@ -12603,6 +12626,8 @@ async function runRestyleShip(job) {
   }
   job.finishedAt = new Date().toISOString();
   saveJobs();
+  // A sandbox ship ends here: the client's coverage, TED, the header job and the page build are not touched.
+  if (P.target) return;
   // Which pages are now on the beta in which design: the theme counts in coverage come from this.
   try {
     const unreadable = ((job.readability || {}).unreadable || []).map((r) => ({ slug: r.slug, problems: r.problems }));
@@ -33620,8 +33645,12 @@ const server = http.createServer(async (req, res) => {
       if (!src || !["restyle", "build-pages"].includes(src.type) || !src.restyle) return json(res, 404, { error: "no finished restyle or page build with that id" });
       // `pages`: ship only these of the restyle's pages (e.g. one page to check a fix); default every page.
       // `useNew`: pages whose words changed in the rebuild, shipped in the new design anyway (a person chose it).
-      const job = queueRestyleShip(src, { slugs: body.pages, overwriteRevised: body.overwriteRevised === true, useNew: body.useNew });
-      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId) });
+      // `target`: a listed sandbox site (lib/gitops/sandbox.js) instead of the client's beta. Anything else is refused.
+      let target = null;
+      try { target = require("./lib/gitops/sandbox").resolveTarget(body.target); }
+      catch (e) { return json(res, 400, { error: e.message }); }
+      const job = queueRestyleShip(src, { slugs: body.pages, overwriteRevised: body.overwriteRevised === true, useNew: body.useNew, target });
+      return json(res, 202, { ok: true, jobId: job.draftId, jobUrl: "/job?id=" + encodeURIComponent(job.draftId), target: target ? target.name : undefined, repo: job.repo });
     }
     // @TED Design Agent, Approve: TED says "request N is approved". Like ted-design below, the
     // webhook carries only the id and the facts are read back from TED with this tool's token —
@@ -36173,8 +36202,14 @@ const server = http.createServer(async (req, res) => {
           const chromeG = require("./lib/oneshot/chrome").loadChrome(siteDirG);
           const templatesInRepoG = !standardG && fs.existsSync(path.join(tmpG, "resources", "templates", "g99-header", "resource.json"));
           // A theme migration wave keeps the site's header/footer templates (the design ship made them).
-          const waveG = (() => { try { return !!JSON.parse(fs.readFileSync(path.join(siteDirG, "assets", SS.MARK), "utf8")).wave; } catch (e) { return false; } })();
-          if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: pagesOnly || waveG, templatesInRepo: templatesInRepoG || waveG }));
+          const markG = (() => { try { return JSON.parse(fs.readFileSync(path.join(siteDirG, "assets", SS.MARK), "utf8")); } catch (e) { return null; } })();
+          const waveG = !!(markG && markG.wave);
+          // A ship without the home page (SS.joinsSite) keeps them too. Its pages lose their own copy of the header
+          // only when the site has a shared one to show instead.
+          const joinsG = !waveG && SS.joinsSite(markG);
+          if (chromeG && target.elementorPro && joinsG && !SS.repoHasHeader(tmpG)) console.warn("[gitops] site header/footer kept in each page: the site has no shared header yet and this ship has no home page");
+          else if (chromeG && target.elementorPro && joinsG) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: true, templatesInRepo: true }));
+          else if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: pagesOnly || waveG, templatesInRepo: templatesInRepoG || waveG }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
           let siteStandardG = null;
           if (standardG) {
@@ -36313,6 +36348,17 @@ const server = http.createServer(async (req, res) => {
           }
           const skippedSlugs = new Set([...skippedRevised, ...skippedApproved].map((x) => x.slug));
           for (const pslug of pages) if (!skippedSlugs.has(pslug)) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
+          // A menu this push rewrites: links the site's header shows today that the new menu lacks (lib/gitops/menu-guard.js).
+          let menuLostG = [];
+          try {
+            const nextMenus = files.get("resources/menus.json");
+            const nowMenus = (() => { try { return fs.readFileSync(path.join(tmpG, "resources", "menus.json"), "utf8"); } catch (e) { return null; } })();
+            if (nextMenus && nextMenus !== nowMenus) {
+              const MG = require("./lib/gitops/menu-guard");
+              menuLostG = MG.lostMenuLinks(await MG.liveHeaderLinks(body.liveUrl || onb.betaSiteUrl || ""), JSON.parse(nextMenus));
+              if (menuLostG.length) console.warn(`[gitops] ${repo}: ${MG.describe(menuLostG)}`);
+            }
+          } catch (e) { console.warn("[gitops] menu check skipped:", e.message); }
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
           writeArtifactMedia(tmpG, siteDirG);
 
@@ -36464,7 +36510,7 @@ const server = http.createServer(async (req, res) => {
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size, siteStandard: siteStandardG, deadLinks: deadG.removed, menuNotes: typeof menuNotesG === "undefined" ? [] : menuNotesG,
-            siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved });
+            menuLost: typeof menuLostG === "undefined" ? [] : menuLostG, siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });
