@@ -197,6 +197,7 @@ t("the single-post template is the house layout: 2/3 post, 1/3 search + 5 recent
   const posts = side.elements[2].settings;
   assert.strictEqual(posts.classic_posts_per_page, 5); assert.strictEqual(posts.orderby, "post_date"); assert.strictEqual(posts.order, "desc");
   assert.strictEqual(side.elements[1].settings.title, "Recent Posts");
+  assert.deepStrictEqual(main.elements[0].settings.icon_list.map((x) => x.type), ["date", "terms"], "date and categories, not author/time");
 });
 
 t("a section two pages repeat becomes one saved template, placed with the Template widget", () => {
