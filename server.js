@@ -8314,11 +8314,15 @@ async function tedGradeOne(r) {
     // Hard for the wrong reason: no grade until the beta site is known.
     if (!liveUrl) throw new Error("No beta site found for this client, so the request cannot be read against it yet");
     const wordpressText = await tedWordPressFacts(liveUrl, P.prompt, prep.request.links);
-    const { checklist } = await tedUnderstand({
+    const { checklist, pages } = await tedUnderstand({
       title: prep.task.title || "", text: P.prompt, refImages: P.refImages, liveUrl, root: null,
       businessName: (prep.site && prep.site.businessName) || prep.clientName, links: prep.request.links || [],
       referenceContext: prep.followup, siteFacts: { booking: [], ctas: [], wordpressText }, relaxed: true, readSite: !!liveUrl,
     });
+    // The beta site did not answer (Beyond Aesthetics TED 90873, 18 Nov: Cloudflare 521):
+    // with no pages every page - even "/" - looks missing and the grade is a list of false
+    // questions. No grade, as with no beta site; Re-grade or the retry wait reads it again.
+    if (!(pages || []).length) throw new Error(`The beta site (${liveUrl}) did not answer or its page list could not be read, so the request could not be read against it - re-grade later`);
     const g = TED_GRADE.gradeChecklist(checklist);
     const questions = TED_GRADE.openQuestions(checklist);
     await store.setGrade(r.id, { grade: g.grade, counts: g.counts, items: g.items, why: g.why, questions, hash });
@@ -37156,6 +37160,8 @@ if (require.main === module) {
 // against a stub product-service without running a real build.
 module.exports = {
   sh,
+  // A request read end to end as the queue's grader reads it, from a script (the Loom / Docs test bench).
+  tedPrepareRequest, tedUnderstand, tedWordPressFacts, tedRefImages, applyTedAnswers,
   restyleShipDesignMatch,   // test-ship-design-match.js
   selectServices, liveOnlyServices, liveServiceName, MAX_SERVICE_PAGES,
   tedSubtaskIdFromPayload,

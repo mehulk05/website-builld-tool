@@ -158,6 +158,28 @@ t("a link or value the sender gave is not asked about, whatever its source says 
   U.checkSourced(items, siteFacts, request);
   assert.deepStrictEqual(items.map((i) => i.action), ["do", "do", "do", "question"]);
 });
+t("a page in the site's page list is on the site, even if no page read links to it (Gretchen TED 94688)", () => {
+  // The Andover menu's Reviews goes to /reviews/ - the bug reported - so no page read links to /reviews-andover/.
+  const siteFacts = { pages: [{ path: "/home-andover/", headings: [], hours: [], phones: [], emails: [], addresses: [], links: [{ label: "Reviews", url: "https://gfacemd.gogroth.com/reviews/" }], images: [] }], booking: [], ctas: [] };
+  const pages = [{ path: "/", type: "home", slug: "home" }, { path: "/home-andover/", slug: "home-andover" }, { path: "/reviews-andover/", slug: "reviews-andover" },
+    { path: "/reviews-mashpee/", slug: "reviews-mashpee" }, { path: "/reviews-boston/", slug: "reviews-boston" }];
+  const opts = { pages, liveUrl: "https://gfacemd.gogroth.com" };
+  const items = [
+    { n: 1, title: "Fix Andover Reviews link", quote: "x", action: "do", literal: "https://gfacemd.gogroth.com/reviews-andover", source: "site page" },
+    { n: 2, title: "Near miss", quote: "x", action: "do", literal: "https://gfacemd.gogroth.com/andover-reviews/", source: "site page", instruction: "Point Reviews to https://gfacemd.gogroth.com/andover-reviews/" },
+    { n: 3, title: "Several", quote: "x", action: "do", literal: "https://gfacemd.gogroth.com/reviews/2/", source: "site page" },
+    { n: 4, title: "Made up", quote: "x", action: "do", literal: "https://gfacemd.gogroth.com/testimonials-andover/", source: "site page" },
+    { n: 5, title: "Another site", quote: "x", action: "do", literal: "https://other-example.com/reviews-andover/", source: "site page" },
+  ];
+  U.checkSourced(items, siteFacts, "", opts);
+  assert.deepStrictEqual(items.map((i) => i.action), ["do", "do", "question", "question", "question"]);
+  assert.strictEqual(items[1].literal, "https://gfacemd.gogroth.com/reviews-andover/");
+  assert.match(items[1].instruction, /reviews-andover\//);
+  assert.match(items[2].question, /Which of these pages is it\?/);
+  assert.strictEqual(items[2].needs.type, "choice");
+  assert.deepStrictEqual(items[2].needs.options, ["https://gfacemd.gogroth.com/reviews-andover/", "https://gfacemd.gogroth.com/reviews-mashpee/", "https://gfacemd.gogroth.com/reviews-boston/"]);
+  assert.strictEqual(items[3].needs.type, "link");
+});
 t("mailto: and tel: are compared without the prefix", async () => {
   const siteFacts = { pages: [{ path: "/", headings: [], hours: [], phones: ["(803) 957-3005"], emails: ["info@clinic-example.com"], addresses: [], links: [], images: [] }], booking: [], ctas: [] };
   const items = [
