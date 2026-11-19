@@ -7219,7 +7219,7 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
       });
       text += LOOM.loomText(r, nums);
       driveDone.push(link);   // read: not "a Loom video the tool does not do"
-      console.log(`ted ${taskId}: Loom ${r.url} read - ${r.changes.length} change(s), ${nums.filter(Boolean).length} frame(s)`);
+      console.log(`ted ${taskId}: Loom ${r.url} read - ${r.watched === false ? `not watched (${r.notWatched}), Loom transcript only` : `${r.changes.length} change(s), ${nums.filter(Boolean).length} frame(s)`}, transcript: ${r.transcriptFrom || "none"} (${r.transcript.length} line(s))`);
     } catch (e) { console.warn(`ted ${taskId}: Loom ${link} not read — ${e.message}`); }
   }
   // Photos in bulk: a .zip attached to the task or a comment, or a Google Drive folder
