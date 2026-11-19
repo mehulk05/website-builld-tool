@@ -182,6 +182,24 @@ t("popup and blog templates: types, conditions, wp_post_id for the id mapper", (
   assert.strictEqual(new Map(SS.blogTemplates(new Set(["g99-single-post", "g99-archive", "g99-search", "g99-404"]))).size, 0, "existing templates are not replaced");
 });
 
+t("the single-post template is the house layout: 2/3 post, 1/3 search + 5 recent posts, stacked on phones", () => {
+  const doc = JSON.parse(new Map(SS.blogTemplates(new Set())).get("resources/templates/g99-single-post/elementor.json"));
+  const row = doc.elements[0];
+  assert.strictEqual(row.settings.flex_direction, "row");
+  assert.strictEqual(row.settings.flex_direction_mobile, "column", "the sidebar moves below the post on phones");
+  const [main, side] = row.elements;
+  assert.strictEqual(main.settings.width.size, 66); assert.strictEqual(side.settings.width.size, 30);
+  assert.strictEqual(main.settings.width_mobile.size, 100); assert.strictEqual(side.settings.width_mobile.size, 100);
+  assert.ok(main.isInner && side.isInner);
+  const types = (c) => c.elements.map((e) => e.widgetType);
+  assert.deepStrictEqual(types(main).slice(0, 4), ["post-info", "theme-post-title", "theme-post-featured-image", "theme-post-content"]);
+  assert.deepStrictEqual(types(side), ["search-form", "heading", "posts"]);
+  const posts = side.elements[2].settings;
+  assert.strictEqual(posts.classic_posts_per_page, 5); assert.strictEqual(posts.orderby, "post_date"); assert.strictEqual(posts.order, "desc");
+  assert.strictEqual(side.elements[1].settings.title, "Recent Posts");
+  assert.deepStrictEqual(main.elements[0].settings.icon_list.map((x) => x.type), ["date", "terms"], "date and categories, not author/time");
+});
+
 t("a section two pages repeat becomes one saved template, placed with the Template widget", () => {
   const band = '<section class="band"><h2>Therapists, train with us</h2><p>Six weekends in Lafayette for clinicians who want embodied work.</p></section>';
   const sources = { home: `<body><main><section><h1>Home only words here today</h1></section>${band}</main></body>`, about: `<body><main><section><h1>About only words here today</h1></section>${band}</main></body>` };
