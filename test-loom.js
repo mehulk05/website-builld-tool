@@ -90,6 +90,83 @@ const answer = {
     assert.match(s, /2\. \[1:19\] B$/m);
     assert.match(s, /\[0:01\] Hi/);
   });
+  // Loom's own transcript: GraphQL -> a signed cdn.loom.com link -> {phrases:[{ts, value}]}.
+  const PHRASES = { phrases: [{ ts: 1.84, value: "Hey team,  hope you are well." }, { ts: 79.2, value: "Rename facial rejuvenation to Laser Skin Renewal." }, { ts: "x", value: "bad" }, { ts: 90, value: "" }] };
+  function withTranscript(base, { gql = true, cdn = "https://cdn.loom.com/mediametadata/transcription/x.json?sig=1", phrases = PHRASES } = {}) {
+    return async (url, init) => {
+      if (url === "https://www.loom.com/graphql") {
+        base.calls.push(`POST ${url} ${init.body}`);
+        return gql ? ok({ data: { fetchVideoTranscript: cdn ? { source_url: cdn, __typename: "VideoTranscriptDetails" } : { __typename: "InvalidRequestWarning" } } }) : { ok: false, status: 500, type: "", buf: Buffer.from("") };
+      }
+      if (cdn && url === cdn) return ok(phrases);
+      return base.fetch(url, init);
+    };
+  }
+  await t("loomTranscript: Loom's phrases, cleaned; [] when there is none, never throws", async () => {
+    const s = site();
+    const tr = await L.loomTranscript(ID, withTranscript(s));
+    assert.deepStrictEqual(tr, [{ t: 1.84, text: "Hey team, hope you are well." }, { t: 79.2, text: "Rename facial rejuvenation to Laser Skin Renewal." }]);
+    assert.ok(s.calls[0].includes(`"videoId":"${ID}"`) && s.calls[0].includes("FetchVideoTranscript"));
+    assert.deepStrictEqual(await L.loomTranscript(ID, withTranscript(site(), { cdn: null })), [], "private / not transcribed");
+    assert.deepStrictEqual(await L.loomTranscript(ID, withTranscript(site(), { gql: false })), [], "Loom not answering");
+    assert.deepStrictEqual(await L.loomTranscript(ID, withTranscript(site(), { cdn: "https://evil.example/x.json" })), [], "only Loom's own cdn");
+    assert.deepStrictEqual(await L.loomTranscript(ID, async () => { throw new Error("offline"); }), []);
+  });
+  await t("readLoom: Loom's transcript goes to the model, and is the one the request carries", async () => {
+    let sent = null;
+    const r = await L.readLoom(`https://www.loom.com/share/${ID}`, {
+      fetch: withTranscript(site()), ffmpeg: ffmpeg(), parseJson: parseJsonLoose,
+      gemini: async (parts) => { sent = parts[0].text; return JSON.stringify(answer); },
+    });
+    assert.match(sent, /Loom's own transcript of what is said/);
+    assert.match(sent, /\[1:19\] Rename facial rejuvenation to Laser Skin Renewal\./);
+    assert.match(sent, /"transcript": \[\],/, "the model does not write the transcript out again");
+    assert.strictEqual(r.watched, true);
+    assert.strictEqual(r.transcriptFrom, "loom");
+    assert.deepStrictEqual(r.transcript.map((x) => x.text), ["Hey team, hope you are well.", "Rename facial rejuvenation to Laser Skin Renewal."]);
+    assert.strictEqual(r.changes.length, 2);
+    const s = L.loomText(r, [5, 6]);
+    assert.match(s, /What is said, word for word \(Loom's own transcript\):/);
+  });
+  await t("readLoom: no Loom transcript - the model writes it, as before", async () => {
+    let sent = null;
+    const r = await L.readLoom(`https://www.loom.com/share/${ID}`, {
+      fetch: withTranscript(site(), { cdn: null }), ffmpeg: ffmpeg(), parseJson: parseJsonLoose,
+      gemini: async (parts) => { sent = parts[0].text; return JSON.stringify(answer); },
+    });
+    assert.ok(!/Loom's own transcript/.test(sent));
+    assert.match(sent, /"transcript": \[\{"t": "m:ss"/);
+    assert.strictEqual(r.transcriptFrom, "model");
+    assert.strictEqual(r.transcript.length, 2);
+  });
+  await t("readLoom: not watchable, but Loom's transcript read - the request is read from what is said", async () => {
+    const long = await L.readLoom(`https://www.loom.com/share/${ID}`, {
+      fetch: withTranscript(site({ duration: 3600 })), ffmpeg: ffmpeg(), parseJson: parseJsonLoose, gemini: async () => { throw new Error("not called"); },
+    });
+    assert.strictEqual(long.watched, false);
+    assert.match(long.notWatched, /more than 15 minutes/);
+    assert.deepStrictEqual(long.frames, []);
+    const failed = await L.readLoom(`https://www.loom.com/share/${ID}`, {
+      fetch: withTranscript(site()), ffmpeg: ffmpeg(), parseJson: parseJsonLoose, gemini: async () => { throw new Error("Gemini 503"); },
+    });
+    assert.strictEqual(failed.watched, false);
+    assert.match(failed.notWatched, /Gemini 503/);
+    const s = L.loomText(failed, []);
+    assert.match(s, /the tool could NOT watch it \(Gemini 503\), but read Loom's own transcript/);
+    assert.match(s, /make that item a "question" instead of guessing/);
+    assert.match(s, /\[1:19\] Rename facial rejuvenation/);
+    assert.ok(!/asks for no changes/.test(s), "no transcript-only read says 'no changes'");
+    // No transcript either: as before, the caller hands it to a person.
+    await assert.rejects(L.readLoom(`https://www.loom.com/share/${ID}`, {
+      fetch: withTranscript(site(), { cdn: null }), ffmpeg: ffmpeg(), parseJson: parseJsonLoose, gemini: async () => { throw new Error("Gemini 503"); },
+    }), /Gemini 503/);
+  });
+  await t("loomText: a long transcript is kept up to MAX_TRANSCRIPT characters", () => {
+    const transcript = Array.from({ length: 400 }, (_, i) => ({ t: i * 2, text: "word ".repeat(10).trim() }));
+    const s = L.loomText({ url: "u", title: "", duration: 0, summary: "", transcript, transcriptFrom: "loom", watched: true, changes: [] }, []);
+    const body = s.split("-----\n")[1].split("\n-----")[0];
+    assert.ok(body.length > 6000 && body.length <= L.MAX_TRANSCRIPT + 3, `kept ${body.length}`);
+  });
   await t("a Loom the tool read is not also handed to the developer", async () => {
     const link = `https://www.loom.com/share/${ID}`;
     const read = await ATTACH.readDocuments({ links: [link], done: [link], fetch: async () => ({ ok: false }) });
