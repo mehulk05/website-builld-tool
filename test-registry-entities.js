@@ -1,0 +1,102 @@
+// Page text as TED shows it: named HTML entities are read as the characters they stand for, and a page
+// stored before that fix is corrected in place — same version, same approvals — when only its punctuation
+// reads differently. Contour content test (2026-11-20): TED showed "Laura s transition" for Laura&rsquo;s
+// and dropped the ® marks.
+//
+// No database: recordPage runs against a stand-in q that answers its two reads and records every write.
+"use strict";
+const assert = require("assert");
+const { createRegistry, extractSections, hash } = require("./lib/content/registry");
+
+let pass = 0, fail = 0;
+const t = async (name, fn) => {
+  try { await fn(); console.log(`  ok   ${name}`); pass++; }
+  catch (e) { console.log(`  FAIL ${name}\n       ${e.stack}`); fail++; }
+};
+
+const html = (h1, p) => `<html><head><title>About | Contour</title></head><body><main><h1>${h1}</h1><p>${p}</p></main></body></html>`;
+
+/** A registry over one existing page (version 3) whose current sections are `stored`. */
+function registry(stored) {
+  const writes = [];
+  const q = async (sql, params) => {
+    if (/INSERT INTO content_pages\b/.test(sql)) return { rows: [{ id: 7, current_version: 3, status: "approved", inserted: false }] };
+    if (/SELECT section_id, text, text_hash/.test(sql)) return { rows: stored };
+    writes.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
+    return { rows: [] };
+  };
+  const R = createRegistry({ q, quietMs: 3600000 });
+  return { R, writes };
+}
+
+const meta = { client_id: 1, client_key: "contour", beta_site_url: "https://contour.example", ted_client_id: 77, engine: "content_agent", job_draft_id: "t" };
+const row = (s, text, approved = true) => ({ section_id: s.section_id, text, text_hash: hash(text), approved, approved_by_email: approved ? "shielo@example.com" : null, approved_at: approved ? new Date(0) : null });
+
+(async () => {
+  console.log("registry entities");
+
+  await t("extract: curly quotes, ® and dashes are read as themselves, not as spaces", async () => {
+    const s = extractSections(html("Botox&reg; in Virginia Beach", "Laura&rsquo;s transition &mdash; &ldquo;natural&rdquo; results&hellip;"));
+    assert.strictEqual(s.find((x) => x.kind === "H1").text, "Botox® in Virginia Beach");
+    assert.strictEqual(s.find((x) => x.kind === "BODY").text, "Laura’s transition — “natural” results…");
+  });
+
+  await t("extract: an entity it does not know is still a space, as before", async () => {
+    const s = extractSections(html("Title", "a&zzunknown;b &amp; c"));
+    assert.strictEqual(s.find((x) => x.kind === "BODY").text, "a b & c");
+  });
+
+  await t("record: a page stored as 'Laura s' is corrected in place: no new version, approvals kept", async () => {
+    const now = extractSections(html("About Contour", "Laura&rsquo;s transition to Botox&reg;"));
+    const stored = now.map((s) => row(s, s.kind === "BODY" ? "Laura s transition to Botox" : s.text));
+    // The apostrophe changes the hash (norm drops ’ but not a space), the ® does not.
+    assert.notStrictEqual(stored.find((r) => r.text.startsWith("Laura")).text_hash, now.find((s) => s.kind === "BODY").text_hash);
+    const { R, writes } = registry(stored);
+
+    const out = await R.recordPage({ slug: "about", html: html("About Contour", "Laura&rsquo;s transition to Botox&reg;"), meta, source: "sync" });
+
+    assert.strictEqual(out.kind, "unchanged");
+    assert.ok(!writes.some((w) => /INSERT INTO content_page_sections/.test(w.sql)), "no new version's sections");
+    assert.ok(!writes.some((w) => /SET current_version/.test(w.sql)), "the version number stays");
+    const fixes = writes.filter((w) => /^UPDATE content_page_sections SET text = \$1, text_hash = \$2/.test(w.sql));
+    assert.strictEqual(fixes.length, 1, "only the section whose text differs");
+    const body = now.find((s) => s.kind === "BODY");
+    assert.deepStrictEqual(fixes[0].params, ["Laura’s transition to Botox®", body.text_hash, 7, hash("Laura s transition to Botox"), "Laura s transition to Botox"]);
+    assert.ok(!/approved/.test(fixes[0].sql), "the update never touches approval");
+  });
+
+  await t("record: a lost ® alone (same hash) is corrected in place too", async () => {
+    const now = extractSections(html("Sculptra&reg; in Virginia Beach", "Results build gradually."));
+    const stored = now.map((s) => row(s, s.kind === "H1" ? "Sculptra in Virginia Beach" : s.text));
+    const { R, writes } = registry(stored);
+    const out = await R.recordPage({ slug: "sculptra", html: html("Sculptra&reg; in Virginia Beach", "Results build gradually."), meta, source: "sync" });
+    assert.strictEqual(out.kind, "unchanged");
+    const fixes = writes.filter((w) => /^UPDATE content_page_sections SET text/.test(w.sql));
+    assert.deepStrictEqual(fixes.map((w) => w.params[0]), ["Sculptra® in Virginia Beach"]);
+  });
+
+  await t("record: a real edit that differs only in punctuation-like digits is still a new version for review", async () => {
+    const now = extractSections(html("Pricing", "Packages from $15.00 per session."));
+    const stored = now.map((s) => row(s, s.kind === "BODY" ? "Packages from $1,500 per session." : s.text));
+    const { R, writes } = registry(stored);
+    const out = await R.recordPage({ slug: "pricing", html: html("Pricing", "Packages from $15.00 per session."), meta, source: "sync" });
+    assert.strictEqual(out.kind, "changed");
+    assert.ok(!writes.some((w) => /^UPDATE content_page_sections SET text/.test(w.sql)), "nothing corrected in place");
+    const inserted = writes.filter((w) => /INSERT INTO content_page_sections/.test(w.sql));
+    const priceRow = inserted.find((w) => w.params[5] === "Packages from $15.00 per session.");
+    assert.ok(priceRow, "the new text is a section of the new version");
+    assert.strictEqual(priceRow.params[7], false, "the changed price goes back to review");
+    assert.strictEqual(inserted.find((w) => w.params[5] === "Pricing").params[7], true, "an unchanged heading keeps its approval");
+  });
+
+  await t("record: an unchanged page writes nothing", async () => {
+    const now = extractSections(html("About Contour", "Plain text, nothing typographic."));
+    const { R, writes } = registry(now.map((s) => row(s, s.text)));
+    const out = await R.recordPage({ slug: "about", html: html("About Contour", "Plain text, nothing typographic."), meta, source: "sync" });
+    assert.strictEqual(out.kind, "unchanged");
+    assert.strictEqual(writes.length, 0);
+  });
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();
