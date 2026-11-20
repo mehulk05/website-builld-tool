@@ -165,6 +165,42 @@ console.log("\nadding a card with the sender's words");
     assert.match(it.instruction, new RegExp(`element ${it.addedItem.root} only`));
     assert.ok(!it.flag);
   });
+  // Stay Ageless, 2026-11: "Add the Juvéderm logo to the brand carousel" - six refused.
+  const logoSite = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "additem-logo-"));
+    const put = (rel, obj) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), JSON.stringify(obj, null, 4) + "\n"); };
+    put("resources/site.json", { blogname: "Stay Ageless" });
+    put("resources/pages/home/elementor.json", { elements: [{ id: "s1", elType: "container", settings: {}, elements: [
+      { id: "5a4b1f1", elType: "widget", widgetType: "image-carousel", settings: { carousel: [
+        { id: "media:botox", url: "{{SITE_URL}}/wp-content/uploads/botox.png" }, { id: "media:dysport", url: "{{SITE_URL}}/wp-content/uploads/dysport.png", alt: "Dysport" }] }, elements: [] }] }] });
+    return dir;
+  };
+  const logo = (extra = {}) => ({ n: 1, kind: "add-item", action: "do", title: "Add Juvéderm logo to home brand carousel", quote: "add the Juvederm logo",
+    instruction: "Add the Juvéderm logo to the brand carousel", pages: ["/"], files: ["resources/pages/home/elementor.json::doc"], newItem: { content: "Juvéderm" }, ...extra });
+  const carousel = (dir) => JSON.parse(fs.readFileSync(path.join(dir, "resources/pages/home/elementor.json"), "utf8")).elements[0].elements[0].settings.carousel;
+  for (const [how, ans] of [["form 3", { picture: { id: "5a4b1f1", alt: "Juvéderm" } }], ["a 'row' answer, as the model gave", { row: { id: "5a4b1f1", list: "carousel", fields: { alt: "Juvéderm" } } }]]) {
+    await t(`a logo for a picture carousel (${how}): one more slide, and the attached logo goes on it`, async () => {
+      const dir = logoSite(), it = logo({ publish: [2] });
+      const r = await ADD.applyTedItems(dir, [it], async () => JSON.stringify(ans));
+      assert.strictEqual(it.result, undefined, JSON.stringify(it.result));
+      assert.ok(!r.handled.has(1), "the picture step still places the logo");
+      assert.strictEqual(it.kind, "image-swap");
+      assert.match(it.instruction, /picture 5a4b1f1\.3 only/);
+      const rows = carousel(dir);
+      assert.strictEqual(rows.length, 3);
+      assert.strictEqual(rows[2].alt, "Juvéderm");
+    });
+  }
+  await t("a logo with no picture attached is not added (it would show the last logo twice)", async () => {
+    const dir = logoSite(), it = logo();
+    await ADD.applyTedItems(dir, [it], async () => JSON.stringify({ picture: { id: "5a4b1f1", alt: "Juvéderm" } }));
+    assert.strictEqual(it.result.status, "not_done");
+    assert.match(it.result.note, /no picture was attached/);
+    assert.strictEqual(carousel(dir).length, 2);
+  });
+  await t("the model is told a carousel of pictures is never a reason to refuse", () => {
+    assert.match(ADD.prompt(logo(), "", ""), /never a reason for "none" - use form 3/);
+  });
   await t("a model answer that is not JSON is that item's 'not done', not the run's end", async () => {
     const it = item();
     const r = await ADD.applyTedItems(site(), [it], async () => "Sure! I will add Kate.");

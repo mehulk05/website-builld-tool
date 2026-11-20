@@ -245,6 +245,25 @@ function libraryControl(root, ref, docs) {
   return { url: `{{SITE_URL}}/wp-content/uploads/${desc.file}`, id: `media:${ref}` };
 }
 
+// The media record (its ref) whose file has exactly these bytes, or null.
+function libraryRefOfBytes(root, bytes) {
+  const dir = mediaDir(root);
+  if (!fs.existsSync(dir)) return null;
+  const hash = crypto.createHash("sha1").update(bytes).digest("hex");
+  const names = fs.readdirSync(dir);
+  for (const f of names) {
+    if (f.endsWith(".json")) continue;
+    const b = fs.readFileSync(path.join(dir, f));
+    if (b.length !== bytes.length || crypto.createHash("sha1").update(b).digest("hex") !== hash) continue;
+    for (const j of names.filter((x) => x.endsWith(".json"))) {
+      try { if (JSON.parse(fs.readFileSync(path.join(dir, j), "utf8")).file === f) return j.slice(0, -5); } catch (e) { /* not a media record */ }
+    }
+    const base = f.replace(/\.[^.]+$/, "");
+    if (fs.existsSync(path.join(dir, `${base}.json`))) return base;
+  }
+  return null;
+}
+
 // A photo made fit for the web: rotation applied, metadata stripped, WebP, at
 // most 2000px wide and ~1.5 MB. Without sharp (a local checkout) the original
 // bytes are kept if they are already small enough, and refused otherwise.
@@ -358,15 +377,19 @@ function applyImages(doc, text, root, file) {
     } else if (c.op === "NEW") {
       const n = news.find((x) => x.n === c.n);
       const web = { bytes: fs.readFileSync(path.join(root, INCOMING, n.file)), ext: String(path.extname(n.file)).slice(1).toLowerCase() };
-      // The same picture under a new name is refused: identical bytes are the
-      // same image whatever it is called (their ticket 159662).
-      const hash = crypto.createHash("sha1").update(web.bytes).digest("hex");
-      for (const f of fs.existsSync(mediaDir(root)) ? fs.readdirSync(mediaDir(root)) : []) {
-        if (f.endsWith(".json")) continue;
-        const b = fs.readFileSync(path.join(mediaDir(root), f));
-        if (b.length === web.bytes.length && crypto.createHash("sha1").update(b).digest("hex") === hash) {
-          throw new Error(`${file}: pictures not changed — attachment ${c.n} is already in the media library as ${f}; USE it instead of publishing it again`);
-        }
+      // The same picture is never published twice under a new name: identical
+      // bytes are the same image whatever it is called (their ticket 159662).
+      // The one already in the library goes on the page instead. This used to
+      // throw, and the throw took every other picture change in the file with it
+      // (Longevity Lab, 2026-11-20: five BBL photos not changed over one repeat).
+      const existing = libraryRefOfBytes(root, web.bytes);
+      if (existing) {
+        if (same({ id: `media:${existing}` })) { report.unchanged = (report.unchanged || 0) + 1; continue; }
+        setImage(img, { ...libraryControl(root, existing, docs), ...(c.alt ? { alt: c.alt } : {}) });
+        report.reused = (report.reused || []).concat(`attachment ${c.n} = media:${existing}`);
+        report.changed.push({ ref: c.ref, from: was, to: fileName(find(collectImages(doc), c.ref).ctl) });
+        report.updated++;
+        continue;
       }
       const fileOut = `${c.name}.${web.ext}`;
       fs.mkdirSync(mediaDir(root), { recursive: true });

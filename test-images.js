@@ -116,8 +116,23 @@ t("publish an attached photo: two files, named page + site, alt text, and the co
   assert.deepStrictEqual(r.published, ["resources/media/home-beauty-co.png", "resources/media/home-beauty-co.json"]);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(root, "resources/media/home-beauty-co.json"), "utf8")), { ref: "home-beauty-co", file: "home-beauty-co.png", alt: "Brian, Clinical Director", caption: "" });
   assert.deepStrictEqual(byId(read(root).elements, "t1").settings.image, { url: "{{SITE_URL}}/wp-content/uploads/home-beauty-co.png", id: "media:home-beauty-co", alt: "Brian, Clinical Director" });
-  // The same photo again under another name is the same picture.
-  assert.throws(() => run(root, 'IMAGE i1 USE new:3 AS brian-2 ALT "Brian"'), /already in the media library/);
+  // The same photo again under another name is the same picture: the library's
+  // one goes on the page, nothing is published twice, and the file is not refused.
+  const again = run(root, 'IMAGE i1 USE new:3 AS brian-2 ALT "Brian"');
+  assert.deepStrictEqual(again.published, []);
+  assert.strictEqual(byId(read(root).elements, "i1").settings.image.id, "media:home-beauty-co");
+  assert.strictEqual(byId(read(root).elements, "i1").settings.image.alt, "Brian");
+  assert.ok(!fs.readdirSync(path.join(root, "resources/media")).some((f) => /brian-2|home-beauty-co-2/.test(f)), "no second copy");
+});
+t("a repeated photo does not take the file's other picture changes with it (Longevity Lab, 2026-11-20)", async () => {
+  const root = site();
+  await IMG.stageIncoming(root, [{ n: 3, path: path.join(root, "incoming/headshot.png"), mime: "image/png" }], null);
+  run(root, 'IMAGE t1 USE new:3 AS first-photo ALT "First"');
+  // One file: the repeated photo, then an ordinary change after it.
+  const r = run(root, 'IMAGE i2 USE new:3 AS second-photo ALT "Second"\nIMAGE i1 REMOVE');
+  assert.strictEqual(r.updated, 2);
+  assert.strictEqual(byId(read(root).elements, "i2").settings.image.id, "media:home-beauty-co");
+  assert.deepStrictEqual(byId(read(root).elements, "i1").settings.image, { url: "", id: "" });
 });
 
 t("refused: unknown picture, missing media, an attachment not offered, no alt", async () => {
