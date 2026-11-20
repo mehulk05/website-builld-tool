@@ -13493,6 +13493,16 @@ function contentAgent() {
     queueJob: (job) => { JOBS.set(job.draftId, job); JOB_QUEUE.push(job.draftId); saveJobs(); processJobQueue(); return job; },
     enqueueEditJob,
     findJob: (pred) => [...JOBS.values()].find(pred),
+    // For the heartbeat to TED, and its "waiting for N other jobs on this site" line.
+    listJobs: () => [...JOBS.values()],
+    queueInfo: (job) => {
+      const mine = repoKeysOf(job);
+      const sameSite = (j) => j && j !== job && repoKeysOf(j).some((k) => mine.includes(k));
+      const running = [...JOBS.values()].filter((j) => j.status === "running" && sameSite(j)).length;
+      const at = JOB_QUEUE.indexOf(job.draftId);
+      const queuedAhead = (at > 0 ? JOB_QUEUE.slice(0, at) : []).map((qid) => JOBS.get(qid)).filter(sameSite).length;
+      return { ahead: running + queuedAhead };
+    },
     // TED discarded the request: stop its run the way the Stop button does, Claude call included.
     stopJobs: (pred) => [...JOBS.values()].filter(pred).map((j) => {
       if (j.status === "queued") { const k = JOB_QUEUE.indexOf(j.draftId); if (k >= 0) JOB_QUEUE.splice(k, 1); j.status = "cancelled"; j.finishedAt = new Date().toISOString(); }

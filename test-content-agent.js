@@ -64,7 +64,8 @@ function harness({ work, claudeResult, locked }) {
     ...(locked ? { lockCheck: async () => locked } : {}),
   };
   const api = createContentAgent(d);
-  return { api, posted, queued, edits };
+  // d is the same object the agent holds: a test can add listJobs/queueInfo after creating it.
+  return { api, posted, queued, edits, d };
 }
 
 const planWork = {
@@ -261,6 +262,60 @@ const planWork = {
     const h = harness({ work: { ...planWork, action: "apply", approvedPlan }, locked: [{ slug: "about", whole: true }] });
     await assert.rejects(() => h.api.accept({ requestId: 42 }), (e) => e.status === 409 && /unapprove it in TED first/.test(e.message));
     assert.strictEqual(h.edits.length, 0);
+  });
+
+  await t("heartbeat: a queued job tells TED how many jobs are ahead, then marks the wait done when it starts", async () => {
+    const h = harness({ work: planWork });
+    await h.api.accept({ requestId: 42 });
+    const job = h.queued[0];
+    // Contour 2026-11-19: re-plans waited behind other jobs on the site and TED failed them for silence.
+    h.d.listJobs = () => [job];
+    h.d.queueInfo = (j) => (j === job ? { ahead: 2 } : { ahead: 0 });
+    h.api.heartbeat();
+    await new Promise((r) => setImmediate(r));
+    const waiting = h.posted.find((p) => p.body.step === "content-plan-queue");
+    assert.ok(waiting, "a queued job reports a waiting step");
+    assert.strictEqual(waiting.body.type, "progress");
+    assert.strictEqual(waiting.body.stepStatus, "running");
+    assert.strictEqual(waiting.body.label, "Waiting for 2 other jobs on this site to finish");
+
+    h.posted.length = 0;
+    job.status = "running";
+    h.d.jobStep(job, 0, "running", "Cloning");
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(h.posted.map((p) => `${p.body.step}:${p.body.stepStatus}`),
+      ["content-plan-queue:done", "content-plan-0:running"], "the wait ends before the first step shows");
+  });
+
+  await t("heartbeat: a running job re-reports its current step so a long step is not read as silence", async () => {
+    const h = harness({ work: planWork });
+    await h.api.accept({ requestId: 42 });
+    const job = h.queued[0];
+    job.status = "running";
+    h.d.jobStep(job, 0, "done");
+    h.d.jobStep(job, 1, "done");
+    h.d.jobStep(job, 2, "running");
+    await new Promise((r) => setImmediate(r));
+    h.posted.length = 0;
+    // A finished job and a job that is not this agent's say nothing.
+    h.d.listJobs = () => [job, { status: "running", steps: [{ status: "running", label: "x" }], payload: {} },
+      { ...job, draftId: "done-1", status: "done" }];
+    h.api.heartbeat();
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(h.posted.map((p) => `${p.body.step}:${p.body.stepStatus}`), ["content-plan-2:running"]);
+    assert.strictEqual(h.posted[0].body.label, "Find the changes (Claude)");
+  });
+
+  await t("heartbeat: one job ahead reads in the singular; none ahead reads as a free slot", async () => {
+    for (const [ahead, label] of [[1, "Waiting for 1 other job on this site to finish"], [0, "Waiting for a free slot in the build tool"]]) {
+      const h = harness({ work: planWork });
+      await h.api.accept({ requestId: 42 });
+      h.d.listJobs = () => [h.queued[0]];
+      h.d.queueInfo = () => ({ ahead });
+      h.api.heartbeat();
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(h.posted.find((p) => p.body.step === "content-plan-queue").body.label, label);
+    }
   });
 
   console.log(`\n${pass} passed, ${fail} failed`);
