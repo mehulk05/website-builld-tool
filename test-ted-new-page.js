@@ -188,14 +188,15 @@ t("rules: a card lists only its own plan's items - not the all-plans note, not a
   assert.deepStrictEqual(doc.elements[0].elements[1].elements[2].settings.icon_list.map((r) => r.text), ["One signature facial each month", "10% off all skincare products"]);
   assert.strictEqual(doc.elements[0].elements[2].elements[2].settings.icon_list.length, 3, "Advanced's own three stay");
 });
-t("rules: a page missing a price is not shipped (built), and not called done (live)", async () => {
+t("rules: a page missing a price is kept and flagged (built), and not called done (live)", async () => {
   const root = makeSite();
   const call = model({ words: (v) => { const lines = ["Membership Plans", "Basic", "one facial a month.", "Advanced", "two treatments a month.", "Pro", "unlimited facials, priority booking."]; let i = 0;
     return v.replace(/(<!--G99 ([A-Za-z0-9_-]+) ([A-Za-z0-9_.-]+)-->)([\s\S]*?)(<!--\/G99 \2-->)/g, (m, o, id, key, inner, c) => (key === "html" ? m : o + (lines[i++] || "Book Now") + c)); } });
   const it = item();
-  await NP.applyTedItems(root, [it], call, {});
-  assert.strictEqual(it.result.status, "not_done");
-  assert.ok(/"\$99", "\$179", "\$299"/.test(it.result.note), it.result.note);
+  const r = await NP.applyTedItems(root, [it], call, {});
+  assert.strictEqual(it.result, undefined, JSON.stringify(it.result));
+  assert.strictEqual(r.swaps.length, 1);
+  assert.deepStrictEqual(it.newPageBuilt.missing, ["$99", "$179", "$299"]);
   const live = await NP.verifyLivePage("https://g/m/", item(), fakeFetch(200, "<h1>Membership Plans</h1><h3>Basic</h3><h3>Advanced</h3><h3>Pro</h3><p>$ 99</p>"));
   assert.strictEqual(live.status, "unsure");
   assert.ok(/"\$179", "\$299"/.test(live.note) && !/"\$99"/.test(live.note), live.note);
@@ -228,15 +229,29 @@ t("build: nothing on the site fits the plans -> one new section in the site's fo
   assert.strictEqual(doc.elements[1].elements[0].widgetType, "html", "the new section sits after the banner");
   assert.strictEqual(it.newPageBuilt.fallback, true);
 });
-t("build: the page must show its plans - a page without them is removed, not shipped", async () => {
+t("build: a page that does not show its plans is kept, not deleted - the miss is flagged", async () => {
   const root = makeSite();
   const call = model({ words: (v) => v.replace(/(<!--G99 ([A-Za-z0-9_-]+) ([A-Za-z0-9_.-]+)-->)([\s\S]*?)(<!--\/G99 \2-->)/g, (m, o, id, k, inner, c) => o + "Membership Plans" + c) });
   const it = item();
   const r = await NP.applyTedItems(root, [it], call, {});
-  assert.strictEqual(it.result.status, "not_done");
-  assert.ok(/does not show "Basic", "Advanced", "Pro"/.test(it.result.note), it.result.note);
-  assert.strictEqual(r.swaps.length, 0);
-  assert.ok(!fs.existsSync(path.join(root, "resources/pages/membership-plans")), "folder removed");
+  assert.strictEqual(it.result, undefined, JSON.stringify(it.result));
+  assert.strictEqual(r.swaps.length, 1);
+  assert.ok(["Basic", "Advanced", "Pro"].every((t) => it.newPageBuilt.missing.includes(t)), JSON.stringify(it.newPageBuilt.missing));
+  assert.ok(fs.existsSync(path.join(root, "resources/pages/membership-plans/elementor.json")), "page kept");
+  const live = await NP.verifyLivePage("https://g/m/", it, fakeFetch(200, "<h1>Membership Plans</h1>"));
+  assert.strictEqual(live.status, "unsure");
+  assert.ok(/does not show "Basic", "Advanced", "Pro"/.test(live.note), live.note);
+});
+t("check: a package name split across a heading and a line still counts (Dexter, 2026-11-20)", async () => {
+  const np = { title: "Packages", keyTerms: ["Microneedling face 3 treatments", "Microneedling face 4 treatments", "PRF/PRP Undereye Rejuvenation 3 treatments"],
+    content: "Microneedling face 3 treatments - $999\nMicroneedling face 4 treatments - $1250\nPRF/PRP Undereye Rejuvenation 3 treatments - $1650" };
+  const page = "<h1>Packages</h1><h3>Microneedling Face</h3><p>3 Treatments</p><p>$999</p><h3>Microneedling Face</h3><p>4 Treatments</p><p>$1,250</p>"
+    + "<h3>PRF / PRP Under-eye Rejuvenation</h3><p>3 Treatments</p><p>$ 1,650.00</p>";
+  assert.deepStrictEqual(NP.missingOnPage(page, np), []);
+  assert.strictEqual((await NP.verifyLivePage("https://g/packages/", { newPage: np }, fakeFetch(200, page))).status, "done");
+  // Still a miss when a package or its price is not on the page.
+  const short = "<h1>Packages</h1><h3>Microneedling Face</h3><p>3 Treatments</p><p>$999</p>";
+  assert.deepStrictEqual(NP.missingOnPage(short, np), ["Microneedling face 4 treatments", "PRF/PRP Undereye Rejuvenation 3 treatments", "$1250", "$1650"]);
 });
 t("build: a page folder that already exists is never overwritten", async () => {
   const root = makeSite();
