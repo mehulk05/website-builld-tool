@@ -72,6 +72,24 @@ So the plan must be precise enough to apply without you.
 - Never touch a page the request did not name, even if the same text appears there.
   Mention it in `notApplied` instead ("The same phone number is also on /contact").
 
+## The live page (`live/`)
+
+`live/INDEX.md`, when it exists, shows each page the request names as the beta site serves it right
+now: the address it ends on after redirects, and its text in a file under `live/`. Use it for two things.
+
+- **Which copy to change.** The site's files can hold two copies of one page, for example a WordPress
+  page `sciton-bbl` and a portfolio item `portfolio/sciton-bbl`. The copy to change is the one at the
+  address the live page ends on (`/sciton-bbl/` redirected to `/portfolio/sciton-bbl/` means the
+  portfolio item). Do not ask which copy is live when `live/INDEX.md` answers it; say which copy you
+  changed in `assumed` ("Changed the portfolio item /portfolio/sciton-bbl/, the copy visitors see").
+- **What the page says now.** Plan against the wording visitors see. When the live text differs from
+  the copy you are changing (someone edited the page in WordPress), keep `before` exactly as the file
+  has it — the change is applied to the files — and add one line to `notApplied` naming what differs,
+  so the reviewer knows.
+
+When a page could not be read (no `live/` file for it), plan from the files as before; if two copies
+are still left and nothing tells them apart, ask.
+
 ## How to plan
 
 1. Read `REQUEST.md` and `site/INDEX.md` first. Then read the page files you need.
@@ -149,7 +167,8 @@ So the plan must be precise enough to apply without you.
 
 Ask a question (and plan nothing) only when a wrong guess would change the wrong thing:
 
-- The text to change appears in more than one place and the request does not say which.
+- The text to change appears in more than one place and the request does not say which
+  (two copies of the same page are settled by `live/INDEX.md` first, see "The live page").
 - The request names text that is not on the page, and nothing on the page is a clear match.
 - The request contradicts itself.
 - The request states a fact more broadly than the page and the client facts support, and

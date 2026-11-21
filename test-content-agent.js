@@ -21,8 +21,9 @@ const t = async (name, fn) => {
 // Same rule as server.js's literalPresent, enough for these fixtures.
 const literalPresent = (lit, hay) => String(hay).toLowerCase().includes(String(lit).toLowerCase().trim());
 
-function harness({ work, claudeResult, locked }) {
+function harness({ work, claudeResult, locked, fetch }) {
   const posted = [], queued = [], edits = [];
+  const seen = {};
   const jobs = new Map();
   const d = {
     tedBase: "https://ted.example",
@@ -54,6 +55,9 @@ function harness({ work, claudeResult, locked }) {
       // The agent is told its folder; it writes the result there, as Claude would.
       assert.ok(opts.tools.includes("Read") && !opts.tools.includes("Bash"), "planner must not get Bash");
       const work = opts.addDir;
+      // What the planner was given to read, for the tests that check it.
+      seen.brief = parts.map((p) => p.text).join("\n");
+      seen.liveIndex = fs.existsSync(path.join(work, "live", "INDEX.md")) ? fs.readFileSync(path.join(work, "live", "INDEX.md"), "utf8") : null;
       assert.ok(fs.readFileSync(path.join(work, "REQUEST.md"), "utf8").includes("weekend"), "request reaches the agent");
       assert.ok(fs.existsSync(path.join(work, "PLAN.md")), "rules reach the agent");
       fs.writeFileSync(path.join(work, "out", "result.json"), JSON.stringify(claudeResult));
@@ -62,10 +66,11 @@ function harness({ work, claudeResult, locked }) {
     GJ, literalPresent, TEXTUAL: /\.(php|html|css|js|txt|md)$/i,
     undoUrl: (job) => (job.prUrl ? "https://tool.example/undo?t=abc" : null),
     ...(locked ? { lockCheck: async () => locked } : {}),
+    ...(fetch ? { fetch } : {}),
   };
   const api = createContentAgent(d);
   // d is the same object the agent holds: a test can add listJobs/queueInfo after creating it.
-  return { api, posted, queued, edits, d };
+  return { api, posted, queued, edits, d, seen };
 }
 
 const planWork = {
@@ -262,6 +267,35 @@ const planWork = {
     const h = harness({ work: { ...planWork, action: "apply", approvedPlan }, locked: [{ slug: "about", whole: true }] });
     await assert.rejects(() => h.api.accept({ requestId: 42 }), (e) => e.status === 409 && /unapprove it in TED first/.test(e.message));
     assert.strictEqual(h.edits.length, 0);
+  });
+
+  await t("plan: the planner gets the named page as the beta site serves it (after redirects) and is told to read it", async () => {
+    // Contour re-test (2026-11-21): two copies of /sciton-bbl/ in the files; the agent had to ask which one is live.
+    const fetch = async (url) => {
+      const p = new URL(url).pathname;
+      if (p === "/services/botox") return { status: 301, ok: false, headers: { get: () => "/portfolio/botox/" }, text: async () => "" };
+      if (p === "/portfolio/botox/") return { status: 200, ok: true, headers: { get: () => null }, text: async () => "<main><h1>Botox in Irvine</h1><p>Book today.</p></main>" };
+      return { status: 404, ok: false, headers: { get: () => null }, text: async () => "" };
+    };
+    const h = harness({ work: planWork, fetch, claudeResult: { type: "plan", plan: { summary: "1", notApplied: [],
+      changes: [{ page: "/services/botox", section: "Intro", action: "replace", before: "Book today.", after: "Book today — weekend appointments available." }] } } });
+    await h.api.accept({ requestId: 42 });
+    await h.api.runPlanJob(h.queued[0]);
+    assert.strictEqual(h.queued[0].status, "done");
+    assert.ok(h.seen.liveIndex && h.seen.liveIndex.includes("| /services/botox | /portfolio/botox/ | 200 |"), String(h.seen.liveIndex));
+    assert.ok(h.seen.liveIndex.includes("is redirected to /portfolio/botox/"));
+    assert.ok(/live\/INDEX\.md/.test(h.seen.brief), "the brief tells the planner to read it");
+    assert.match(h.queued[0].steps[1].detail, /1 of 1 live page/);
+  });
+
+  await t("plan: without a fetch (or a page that cannot be read) the plan is made from the files as before", async () => {
+    const h = harness({ work: planWork, claudeResult: { type: "plan", plan: { summary: "1", notApplied: [],
+      changes: [{ page: "/services/botox", section: "Intro", action: "replace", before: "Book today.", after: "Book now." }] } } });
+    await h.api.accept({ requestId: 42 });
+    await h.api.runPlanJob(h.queued[0]);
+    assert.strictEqual(h.queued[0].status, "done");
+    assert.strictEqual(h.seen.liveIndex, null);
+    assert.doesNotMatch(h.queued[0].steps[1].detail, /live page/);
   });
 
   await t("heartbeat: a queued job tells TED how many jobs are ahead, then marks the wait done when it starts", async () => {

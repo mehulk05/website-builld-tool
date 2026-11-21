@@ -13494,6 +13494,8 @@ function contentAgent() {
     enqueueEditJob,
     findJob: (pred) => [...JOBS.values()].find(pred),
     // For the heartbeat to TED, and its "waiting for N other jobs on this site" line.
+    // A plan reads the pages it names off the beta site (lib/ted/content-agent/live-pages.js).
+    fetch: (url, init) => fetch(url, init),
     listJobs: () => [...JOBS.values()],
     queueInfo: (job) => {
       const mine = repoKeysOf(job);
