@@ -97,6 +97,41 @@ const row = (s, text, approved = true) => ({ section_id: s.section_id, text, tex
     assert.strictEqual(writes.length, 0);
   });
 
+  // "Sync pages" (reconcile) reads every page off the beta site anyway. Contour re-test (2026-11-21): About still
+  // said "Laura s transition" because nothing had recorded the page since the entity fix.
+  const syncRegistry = (stored, page) => {
+    const writes = [];
+    const q = async (sql, params) => {
+      if (/FROM content_pages p JOIN clients c/.test(sql)) return { rows: [page] };
+      if (/SELECT s\.\* FROM content_page_sections/.test(sql)) return { rows: stored };
+      writes.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
+      return { rows: [] };
+    };
+    return { R: createRegistry({ q, quietMs: 3600000 }), writes };
+  };
+  const aboutPage = { id: 9, slug: "about", url: "https://contour.example/about/", status: "pending_review", live_seen_at: new Date(0), ted_client_id: 77 };
+
+  await t("sync: a page whose live text is the same words is corrected in place, nothing else changes", async () => {
+    const live = html("About Contour", "Laura&rsquo;s transition to Botox&reg;");
+    const now = extractSections(live);
+    const stored = now.map((s) => row(s, s.kind === "BODY" ? "Laura s transition to Botox" : s.text, false));
+    const { R, writes } = syncRegistry(stored, aboutPage);
+    const out = await R.reconcile("contour", async () => ({ status: 200, html: live }));
+    assert.deepStrictEqual(out.same.map((p) => p.slug), ["about"]);
+    const fixes = writes.filter((w) => /^UPDATE content_page_sections SET text = \$1/.test(w.sql));
+    assert.strictEqual(fixes.length, 1);
+    assert.strictEqual(fixes[0].params[0], "Laura’s transition to Botox®");
+    assert.ok(!writes.some((w) => /INSERT INTO content_page_sections|SET current_version|SET status/.test(w.sql)), writes.map((w) => w.sql).join("\n"));
+  });
+
+  await t("sync: a page whose live words differ is not rewritten by the sync", async () => {
+    const live = html("About Contour", "Laura&rsquo;s transition to Botox&reg; and fillers");
+    const stored = extractSections(live).map((s) => row(s, s.kind === "BODY" ? "Laura s transition to Botox" : s.text, false));
+    const { R, writes } = syncRegistry(stored, aboutPage);
+    await R.reconcile("contour", async () => ({ status: 200, html: live }));
+    assert.ok(!writes.some((w) => /^UPDATE content_page_sections SET text/.test(w.sql)));
+  });
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();
