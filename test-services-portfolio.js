@@ -1,0 +1,126 @@
+// Every beta site runs WP Portfolio and Hello Elementor, and its service pages are Portfolio items, not Pages
+// (Yashwant, 23 Nov 2026). lib/gitops/sitePrereqs.js + lib/gitops/servicePortfolio.js.
+const assert = require("assert");
+const fs = require("fs"), os = require("os"), path = require("path");
+const PRE = require("./lib/gitops/sitePrereqs");
+const SP = require("./lib/gitops/servicePortfolio");
+
+let pass = 0, fail = 0;
+const t = (name, fn) => {
+  try { fn(); console.log(`  ok   ${name}`); pass++; }
+  catch (e) { console.log(`  FAIL ${name}\n       ${e.stack.split("\n").slice(0, 3).join("\n       ")}`); fail++; }
+};
+
+const ext = (pluginStatus, themeRows) => ({
+  plugins: [{ file: "elementor/elementor.php", slug: "elementor", status: "active" },
+    ...(pluginStatus ? [{ file: "astra-portfolio/astra-portfolio.php", slug: "astra-portfolio", status: pluginStatus }] : [])],
+  themes: themeRows,
+});
+
+t("both active: the build goes ahead", () => {
+  const s = PRE.checkPrereqs(ext("active", [{ stylesheet: "hello-elementor", status: "active", parent: null }]));
+  assert.deepStrictEqual(s, { portfolio: "active", hello: "active" });
+  assert.strictEqual(PRE.blockingReason(s), "");
+});
+t("installed but off: the build goes ahead (the push switches them on)", () => {
+  const s = PRE.checkPrereqs(ext("inactive", [{ stylesheet: "hello-elementor", status: "inactive" }, { stylesheet: "twentytwentyfive", status: "active" }]));
+  assert.deepStrictEqual(s, { portfolio: "inactive", hello: "inactive" });
+  assert.strictEqual(PRE.blockingReason(s), "");
+});
+t("a Hello child theme that is active counts as Hello", () => {
+  const s = PRE.checkPrereqs(ext("active", [{ stylesheet: "hello-elementor", status: "inactive" }, { stylesheet: "hello-elementor-child", status: "active", parent: "hello-elementor" }]));
+  assert.strictEqual(s.hello, "active");
+});
+t("not installed: the build stops and names what is missing", () => {
+  const s = PRE.checkPrereqs(ext(null, [{ stylesheet: "twentytwentyfive", status: "active" }]));
+  assert.deepStrictEqual(s, { portfolio: "missing", hello: "missing" });
+  const why = PRE.blockingReason(s);
+  assert.ok(/WP Portfolio/.test(why) && /Hello Elementor/.test(why) && /nothing was built/.test(why), why);
+});
+t("extensions.json unreadable: never blocks", () => {
+  const s = PRE.checkPrereqs(null);
+  assert.deepStrictEqual(s, { portfolio: "unknown", hello: "unknown" });
+  assert.strictEqual(PRE.blockingReason(s), "");
+});
+
+t("the activator mu-plugin switches WP Portfolio on and nothing else", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "g99pre-"));
+  const rel = PRE.ensureRequiredPlugins(dir);
+  const php = fs.readFileSync(path.join(dir, rel), "utf8");
+  assert.strictEqual(rel, "web/app/mu-plugins/g99-required-plugins.php");
+  assert.ok(php.includes("activate_plugin($plugin") && php.includes("'astra-portfolio/astra-portfolio.php'"));
+  assert.ok(!/deactivate_plugins\(|switch_theme\(|Plugin_Upgrader|download_url\(/.test(php), "activates only");
+  PRE.ensureRequiredPlugins(dir); // idempotent
+  assert.strictEqual(fs.readFileSync(path.join(dir, rel), "utf8"), php);
+});
+t("site.json: Hello active and Elementor on for Portfolio items; a Hello child is kept", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "g99pre-"));
+  fs.mkdirSync(path.join(dir, "resources"));
+  const f = path.join(dir, "resources", "site.json");
+  fs.writeFileSync(f, JSON.stringify({ blogname: "X", active_theme: "twentytwentyfive", elementor_post_types: ["page", "post"] }));
+  assert.strictEqual(PRE.ensureHelloTheme(dir), true);
+  let s = JSON.parse(fs.readFileSync(f, "utf8"));
+  assert.strictEqual(s.active_theme, "hello-elementor");
+  assert.deepStrictEqual(s.elementor_post_types, ["page", "post", "astra-portfolio"]);
+  assert.strictEqual(s.blogname, "X");
+  assert.strictEqual(PRE.ensureHelloTheme(dir), false, "second run changes nothing");
+  fs.writeFileSync(f, JSON.stringify({ active_theme: "hello-elementor-child", elementor_post_types: ["page", "post", "astra-portfolio"] }));
+  assert.strictEqual(PRE.ensureHelloTheme(dir), false);
+});
+
+// A push as the build makes it: core pages + two services, all under resources/pages/, and the menu.
+const pushFiles = () => {
+  const files = new Map();
+  for (const [slug, title] of [["home", "Home"], ["services", "Services"], ["about", "About"], ["contact", "Contact"], ["botox", "Botox"], ["acne-scars", "Acne Scars"]]) {
+    files.set(`resources/pages/${slug}/resource.json`, JSON.stringify({ schema_version: 1, git_id: `page-${slug}-g99gen`, type: "page", slug, title, status: "publish", page_template: "elementor_canvas" }));
+    files.set(`resources/pages/${slug}/elementor.json`, JSON.stringify({ elements: [{ settings: { link: { url: "/botox/" }, editor: '<a href="{{SITE_URL}}/acne-scars/#faq">x</a>' } }] }));
+    files.set(`resources/pages/${slug}/seo.json`, "{}");
+  }
+  files.set("resources/menus.json", JSON.stringify({ menus: [{ items: [
+    { title: "Home", type: "post_type", object: "page", object_git_id: "page-home-g99gen", object_slug: "home" },
+    { title: "Botox", type: "post_type", object: "page", object_git_id: "page-botox-g99gen", object_slug: "botox" },
+  ] }] }));
+  return files;
+};
+
+t("service pages move to resources/astra-portfolios; general pages stay Pages", () => {
+  const files = pushFiles();
+  const r = SP.moveServicesToPortfolio(files, ["home", "services", "about", "contact", "botox", "acne-scars"]);
+  assert.deepStrictEqual(r.moved, ["botox", "acne-scars"]);
+  for (const s of ["home", "services", "about", "contact"]) assert.ok(files.has(`resources/pages/${s}/resource.json`), s);
+  for (const s of ["botox", "acne-scars"]) {
+    assert.ok(![...files.keys()].some((k) => k.startsWith(`resources/pages/${s}/`)), `${s} left in pages`);
+    const res = JSON.parse(files.get(`resources/astra-portfolios/${s}/resource.json`));
+    assert.strictEqual(res.type, "astra-portfolio");
+    assert.strictEqual(res.git_id, `astra-portfolio-${s}-g99gen`);
+    assert.strictEqual(res.page_template, "elementor_canvas");
+    assert.ok(files.has(`resources/astra-portfolios/${s}/elementor.json`) && files.has(`resources/astra-portfolios/${s}/seo.json`));
+    assert.deepStrictEqual(JSON.parse(files.get(`resources/astra-portfolios/${s}/portfolio-item.json`)).meta, { "astra-portfolio-type": "page" });
+  }
+});
+t("menu items follow the service page to its Portfolio item", () => {
+  const files = pushFiles();
+  SP.moveServicesToPortfolio(files, ["botox", "acne-scars"]);
+  const items = JSON.parse(files.get("resources/menus.json")).menus[0].items;
+  assert.deepStrictEqual({ o: items[0].object, g: items[0].object_git_id }, { o: "page", g: "page-home-g99gen" });
+  assert.deepStrictEqual({ o: items[1].object, g: items[1].object_git_id }, { o: "astra-portfolio", g: "astra-portfolio-botox-g99gen" });
+});
+t("a re-build reuses the existing item's git_id and address, and links go to that address", () => {
+  const files = pushFiles();
+  const existing = (s) => (s === "botox" ? { git_id: "astra-portfolio-botox-1", public_url: "{{SITE_URL}}/services/botox/" } : null);
+  SP.moveServicesToPortfolio(files, ["botox", "acne-scars"], { existing });
+  const res = JSON.parse(files.get("resources/astra-portfolios/botox/resource.json"));
+  assert.strictEqual(res.git_id, "astra-portfolio-botox-1");
+  const home = files.get("resources/pages/home/elementor.json");
+  assert.ok(home.includes('"url":"{{SITE_URL}}/services/botox/"'), home);
+  assert.ok(home.includes("{{SITE_URL}}/acne-scars/#faq"), "unknown address: link kept for WordPress to resolve");
+});
+t("nothing asked, or only general pages: nothing changes", () => {
+  const files = pushFiles(), before = JSON.stringify([...files]);
+  assert.deepStrictEqual(SP.moveServicesToPortfolio(files, []).moved, []);
+  assert.deepStrictEqual(SP.moveServicesToPortfolio(files, ["home", "contact", "not-in-push"]).moved, []);
+  assert.strictEqual(JSON.stringify([...files]), before);
+});
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
