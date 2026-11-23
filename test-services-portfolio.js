@@ -6,7 +6,9 @@ const PRE = require("./lib/gitops/sitePrereqs");
 const SP = require("./lib/gitops/servicePortfolio");
 
 let pass = 0, fail = 0;
+const asyncTests = [];
 const t = (name, fn) => {
+  if (fn.constructor.name === "AsyncFunction") { asyncTests.push([name, fn]); return; }
   try { fn(); console.log(`  ok   ${name}`); pass++; }
   catch (e) { console.log(`  FAIL ${name}\n       ${e.stack.split("\n").slice(0, 3).join("\n       ")}`); fail++; }
 };
@@ -141,5 +143,52 @@ t("nothing asked, or only general pages: nothing changes", () => {
   assert.strictEqual(JSON.stringify([...files]), before);
 });
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// Fallback (Mehul, 23 Nov 2026): never move service pages to a post type the site does not have.
+t("fallback: Portfolio not active on the site → pages stay Pages, with a warning", () => {
+  const d = SP.decidePortfolio({ active: false, base: null, sitePlugin: "1.12.6" }, "active", "1.12.6");
+  assert.strictEqual(d.move, false);
+  assert.ok(/kept as Pages/.test(d.warning) && /not active/.test(d.warning), d.warning);
+});
+t("fallback: site unreachable → trust extensions.json only when it says active", () => {
+  assert.strictEqual(SP.decidePortfolio({ active: null }, "active", "1.12.6").move, true);
+  assert.strictEqual(SP.decidePortfolio({ active: null }, "inactive", "1.12.6").move, false);
+  assert.strictEqual(SP.decidePortfolio({ active: null }, "unknown", "1.12.6").move, false);
+  assert.ok(/not installed/.test(SP.decidePortfolio({ active: null }, "missing", "1").warning));
+});
+t("site plugin up to date → /services/ links, no warning", () => {
+  assert.deepStrictEqual(SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.12.6" }, "active", "1.12.6"), { move: true, linkBase: "services", warning: "" });
+  assert.strictEqual(SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.13.0" }, "active", "1.12.6").linkBase, "services");
+});
+t("site plugin behind the repo (mcptest3: 1.10.0 vs 1.12.6) → links to the item's real base, with a warning", () => {
+  const d = SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.10.0" }, "active", "1.12.6");
+  assert.strictEqual(d.move, true);
+  assert.strictEqual(d.linkBase, "portfolio");
+  assert.ok(/1\.10\.0/.test(d.warning) && /permalinks/.test(d.warning), d.warning);
+  assert.strictEqual(SP.decidePortfolio({ active: true, base: "", sitePlugin: "1.10.0" }, "active", "1.12.6").linkBase, "", "items at /<slug>/ (mcptest1)");
+  assert.strictEqual(SP.decidePortfolio({ active: true, base: null, sitePlugin: null }, "active", "1.12.6").linkBase, "portfolio", "unknown → WP Portfolio default");
+  assert.deepStrictEqual(SP.decidePortfolio({ active: true, base: "services", sitePlugin: "1.10.5" }, "active", "1.12.6"), { move: true, linkBase: "services", warning: "" }, "Moon: items already at /services/");
+});
+t("linkBase decides the address written into links and public_url", () => {
+  const files = pushFiles();
+  SP.moveServicesToPortfolio(files, ["botox", "acne-scars"], { linkBase: "portfolio" });
+  assert.strictEqual(JSON.parse(files.get("resources/astra-portfolios/acne-scars/resource.json")).public_url, "{{SITE_URL}}/portfolio/acne-scars/");
+  assert.ok(files.get("resources/pages/home/elementor.json").includes('"url":"{{SITE_URL}}/portfolio/botox/"'));
+  assert.deepStrictEqual(JSON.parse(files.get("resources/permalinks.json")).uris["astra-portfolio-botox-g99gen"], "services/botox", "permalinks.json still written for when the site updates");
+  const f2 = pushFiles();
+  SP.moveServicesToPortfolio(f2, ["botox"], { linkBase: "" });
+  assert.ok(f2.get("resources/pages/home/elementor.json").includes('"url":"{{SITE_URL}}/botox/"'));
+});
+t("probePortfolio reads the type, the base and the site's plugin version", async () => {
+  const fake = (map) => async (u) => { const k = Object.keys(map).find((p) => u.includes(p)); if (!k) throw new Error("down"); const v = map[k]; return { status: v.status || 200, json: async () => v.body }; };
+  const p = await SP.probePortfolio("https://x.test/", fake({
+    "/types/astra-portfolio": { status: 200 }, "/astra-portfolio?": { body: [{ link: "https://x.test/portfolio/a/" }] }, "deployment-status": { body: { plugin_version: "1.10.0" } } }));
+  assert.deepStrictEqual(p, { active: true, base: "portfolio", sitePlugin: "1.10.0" });
+  const q = await SP.probePortfolio("https://x.test", fake({ "/types/astra-portfolio": { status: 404 } }));
+  assert.deepStrictEqual(q, { active: false, base: null, sitePlugin: null });
+});
+
+(async () => {
+  for (const [name, fn] of asyncTests) { try { await fn(); console.log(`  ok   ${name}`); pass++; } catch (e) { console.log(`  FAIL ${name}\n       ${e.stack.split("\n").slice(0, 3).join("\n       ")}`); fail++; } }
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();
