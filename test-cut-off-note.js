@@ -1,7 +1,7 @@
 // A run cut off by a restart of the tool (lib/cut-off-note.js): which TED task hears
 // about it, and how to start it again.
 const assert = require("assert");
-const { cutOffNote } = require("./lib/cut-off-note");
+const { cutOffNote, cutOffError } = require("./lib/cut-off-note");
 
 let pass = 0, fail = 0;
 const t = (name, fn) => {
@@ -39,7 +39,7 @@ t("cause: a new version only when this server was built after the run started (T
   const BUILT = "2026-11-03T12:12:45Z";   // build 275, live all of 4 Nov
   const same = cutOffNote(job("2026-11-04T06:54:38.619Z"), AT, { builtAt: BUILT });
   assert.strictEqual(same.cause, "restart");
-  assert.ok(/restarted on its own/.test(same.html) && /ran out of memory/.test(same.html) && !/new version was put live\)/.test(same.html), same.html);
+  assert.ok(/server was replaced/.test(same.html) && /health check/.test(same.html) && /no new version was put live/.test(same.html), same.html);
   const dep = cutOffNote(job("2026-11-03T12:00:00Z"), AT, { builtAt: BUILT });
   assert.strictEqual(dep.cause, "deploy");
   assert.ok(/a new version was put live/.test(dep.html), dep.html);
@@ -47,6 +47,17 @@ t("cause: a new version only when this server was built after the run started (T
   const none = cutOffNote(job(null), AT);
   assert.strictEqual(none.cause, "unknown");
   assert.ok(/the build tool restarted while it was running/.test(none.html), none.html);
+});
+t("error text: says what happened, and names the new run when it started again (svc-661, 2026-11-20)", () => {
+  const BUILT = "2026-11-19T10:00:00Z";
+  const job = { type: "services", draftId: "svc-661-1795150342994", startedAt: "2026-11-20T04:53:05.434Z" };
+  const retried = cutOffError(job, BUILT, "svc-661-1795151314532");
+  assert.ok(/server was replaced/.test(retried) && /started again on its own as run svc-661-1795151314532/.test(retried) && !/Start it again/.test(retried), retried);
+  assert.ok(!/new version going live, or/.test(retried), retried);
+  const notRetried = cutOffError(job, BUILT, null);
+  assert.ok(/Start it again\.$/.test(notRetried), notRetried);
+  assert.ok(/a new version of the build tool went live/.test(cutOffError({ startedAt: "2026-11-20T04:53:05Z" }, "2026-11-20T05:00:00Z")));
+  assert.ok(/the build tool restarted while it was running/.test(cutOffError({}, null)));
 });
 t("the run id is escaped into the note", () => {
   const n = cutOffNote({ type: "onboarding-qa", draftId: "a<b>", payload: { tedTaskId: "5" } }, AT);

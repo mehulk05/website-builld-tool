@@ -11528,13 +11528,14 @@ function retryInterruptedBuild(job) {
     const t = String(payload.tedTaskId || "");
     if (t) tedSayAsAi(t, qaAsciiHtml(`<p><strong>Onboarding QA was cut off by a restart of the build tool and has started again on its own.</strong> ${done.length ? `The ${done.length} part(s) already posted are kept; only the rest run again.` : "Nothing had been posted yet, so it runs in full."}</p><p>Run ${esc(nj.draftId)} carries on from ${esc(job.draftId)}.</p>`),
       `onboarding-qa:${t}:resumed:${job.draftId}`, { rawHtml: true }).catch(() => {});
-    return true;
+    return nj.draftId || true;
   }
   const { job: nj, dedupe } = job.type === "services" ? { job: enqueueServicesJob(payload), dedupe: false } : enqueueJob(payload);
   if (dedupe) return false;
-  console.log(`job runs: ${job.draftId} (${job.businessName}) was cut off by a deploy — started again (${payload.restartRetries}/${RESTART_RETRY.RESTART_RETRY_LIMIT})`);
-  notify(`♻️ Build *${nj.businessName}* was cut off by a deploy and has started again on its own.`);
-  return true;
+  const how = CUT_OFF.restartCause(job, BUILD_INFO.builtAt) === "deploy" ? "a deploy" : "a server restart";
+  console.log(`job runs: ${job.draftId} (${job.businessName}) was cut off by ${how} — started again as ${nj.draftId} (${payload.restartRetries}/${RESTART_RETRY.RESTART_RETRY_LIMIT})`);
+  notify(`♻️ Build *${nj.businessName}* was cut off by ${how} and has started again on its own.`);
+  return nj.draftId || true;
 }
 
 // The TED task of a run cut off by a restart hears it stopped, and how to start it again
@@ -11558,7 +11559,13 @@ async function healInterruptedRuns(since = PROCESS_STARTED, { scans = true } = {
   const healed = await HISTORY_DB.interruptStaleRuns([...JOBS.keys()], since, "cut off by a restart of the tool (a new version going live, or the server running out of memory) - start it again");
   for (const job of healed) {
     console.warn(`job runs: ${job.draftId} (${job.type}) was cut off by a server restart — marked interrupted`);
-    if (retryInterruptedBuild(job)) continue;
+    const retriedAs = retryInterruptedBuild(job);
+    // The row says what really happened, and whether anyone has to act (svc-661, 2026-11-20:
+    // "a new version going live, or out of memory - start it again" when neither had happened
+    // and the run had already started again on its own).
+    job.error = CUT_OFF.cutOffError(job, BUILD_INFO.builtAt, typeof retriedAs === "string" ? retriedAs : null);
+    HISTORY_DB.saveJobRun(job).catch((e) => console.warn(`job runs: could not record why ${job.draftId} stopped: ${e.message}`));
+    if (retriedAs) continue;
     tellTedCutOff(job);
     // Not started again: G99 must hear the build stopped, or its onboarding stays on "running".
     postStatus(job);
