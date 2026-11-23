@@ -113,7 +113,20 @@ t("a re-build reuses the existing item's git_id and address, and links go to tha
   assert.strictEqual(res.git_id, "astra-portfolio-botox-1");
   const home = files.get("resources/pages/home/elementor.json");
   assert.ok(home.includes('"url":"{{SITE_URL}}/services/botox/"'), home);
-  assert.ok(home.includes("{{SITE_URL}}/acne-scars/#faq"), "unknown address: link kept for WordPress to resolve");
+  assert.ok(home.includes("{{SITE_URL}}/services/acne-scars/#faq"), "new item: link to its /services/ address");
+});
+t("Permalink Manager: new items get services/<slug>; an item's existing URI and other entries are kept", () => {
+  const files = pushFiles();
+  const permalinks = { uris: { "astra-portfolio-botox-1": "treatments/botox", "page-about-g99gen": "about-us" }, redirects: { x: ["old"] } };
+  const existing = (s) => (s === "botox" ? { git_id: "astra-portfolio-botox-1" } : null);
+  SP.moveServicesToPortfolio(files, ["botox", "acne-scars"], { existing, permalinks });
+  const p = JSON.parse(files.get("resources/permalinks.json"));
+  assert.deepStrictEqual(p.uris, { "astra-portfolio-botox-1": "treatments/botox", "page-about-g99gen": "about-us", "astra-portfolio-acne-scars-g99gen": "services/acne-scars" });
+  assert.deepStrictEqual(p.redirects, { x: ["old"] });
+  assert.strictEqual(JSON.parse(files.get("resources/astra-portfolios/acne-scars/resource.json")).public_url, "{{SITE_URL}}/services/acne-scars/");
+  const f2 = pushFiles();
+  SP.moveServicesToPortfolio(f2, ["botox"]);
+  assert.deepStrictEqual(JSON.parse(f2.get("resources/permalinks.json")).uris, { "astra-portfolio-botox-g99gen": "services/botox" });
 });
 t("nothing asked, or only general pages: nothing changes", () => {
   const files = pushFiles(), before = JSON.stringify([...files]);

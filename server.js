@@ -36535,7 +36535,8 @@ const server = http.createServer(async (req, res) => {
               const repoMenusG = path.join(tmpG, "resources", "menus.json");
               if (!files.has("resources/menus.json") && fs.existsSync(repoMenusG)) files.set("resources/menus.json", fs.readFileSync(repoMenusG, "utf8"));
               const existingItem = (s) => { try { return JSON.parse(fs.readFileSync(path.join(tmpG, "resources", SP.PORTFOLIO_DIR, s, "resource.json"), "utf8")); } catch (e) { return null; } };
-              const sp = SP.moveServicesToPortfolio(files, body.servicePages, { existing: existingItem });
+              const permalinksG = (() => { try { return JSON.parse(fs.readFileSync(path.join(tmpG, "resources", "permalinks.json"), "utf8")); } catch (e) { return null; } })();
+              const sp = SP.moveServicesToPortfolio(files, body.servicePages, { existing: existingItem, permalinks: permalinksG });
               for (const s of sp.moved) fs.rmSync(path.join(tmpG, "resources", "pages", s), { recursive: true, force: true });
               if (sp.moved.length) console.log(`[gitops] ${repo}: ${sp.moved.length} service page(s) as WP Portfolio items: ${sp.moved.join(", ")}`);
             } catch (e) { throw new Error(`service pages could not be moved to WP Portfolio (${e.message}) - nothing was pushed`); }
