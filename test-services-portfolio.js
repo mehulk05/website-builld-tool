@@ -43,15 +43,21 @@ t("extensions.json unreadable: never blocks", () => {
   assert.strictEqual(PRE.blockingReason(s), "");
 });
 
-t("the activator mu-plugin switches WP Portfolio on and nothing else", () => {
+t("the activator goes into the site's g99-control (the only tracked mu-plugin), once, with a version bump", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "g99pre-"));
-  const rel = PRE.ensureRequiredPlugins(dir);
-  const php = fs.readFileSync(path.join(dir, rel), "utf8");
-  assert.strictEqual(rel, "web/app/mu-plugins/g99-required-plugins.php");
+  const main = path.join(dir, "web/app/mu-plugins/g99-control/g99-control.php");
+  fs.mkdirSync(path.dirname(main), { recursive: true });
+  fs.writeFileSync(main, "<?php\n/**\n * Plugin Name: G99 Control\n * Version: 1.10.0\n */\ndefine('G99_CONTROL_VERSION', '1.10.0');\nBootstrap::init();\n");
+  const r = PRE.ensureRequiredPlugins(dir);
+  assert.deepStrictEqual({ patched: r.patched, rel: r.rel }, { patched: true, rel: "web/app/mu-plugins/g99-control" });
+  const php = fs.readFileSync(main, "utf8");
   assert.ok(php.includes("activate_plugin($plugin") && php.includes("'astra-portfolio/astra-portfolio.php'"));
+  assert.ok(php.indexOf(PRE.MARKER) < php.indexOf("Bootstrap::init();"), "hook before the plugin boots");
+  assert.ok(php.includes("Version: 1.10.1") && php.includes("'G99_CONTROL_VERSION', '1.10.1'"));
   assert.ok(!/deactivate_plugins\(|switch_theme\(|Plugin_Upgrader|download_url\(/.test(php), "activates only");
-  PRE.ensureRequiredPlugins(dir); // idempotent
-  assert.strictEqual(fs.readFileSync(path.join(dir, rel), "utf8"), php);
+  assert.strictEqual(PRE.ensureRequiredPlugins(dir).patched, false, "second run: no change");
+  assert.strictEqual(fs.readFileSync(main, "utf8"), php);
+  assert.strictEqual(PRE.ensureRequiredPlugins(fs.mkdtempSync(path.join(os.tmpdir(), "g99pre-"))).patched, false, "no g99-control: nothing written");
 });
 t("site.json: Hello active and Elementor on for Portfolio items; a Hello child is kept", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "g99pre-"));

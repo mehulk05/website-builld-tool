@@ -36648,7 +36648,9 @@ const server = http.createServer(async (req, res) => {
           let requiredRel = "";
           if (!pagesOnly) try {
             const PRE = require("./lib/gitops/sitePrereqs");
-            requiredRel = PRE.ensureRequiredPlugins(tmpG);
+            const rp = PRE.ensureRequiredPlugins(tmpG);
+            requiredRel = rp.rel;
+            console.log(`[gitops] ${repo}: ${rp.note}`);
             if (PRE.ensureHelloTheme(tmpG)) console.log(`[gitops] ${repo}: site.json active_theme -> hello-elementor`);
           } catch (e) { console.warn("[gitops] required plugins/theme step failed:", e.message); }
           const zipRel = pagesOnly ? "" : writeSiteZip(tmpG);
