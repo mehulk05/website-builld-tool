@@ -33850,7 +33850,7 @@ const server = http.createServer(async (req, res) => {
         if (a.state && a.state !== "pending") return json(res, 409, { error: "action " + actionId + " is already " + a.state });
         if (Number(a.tedClientId) !== tedClientId) return json(res, 403, { error: "action " + actionId + " is for another client" });
       } catch (e) {
-        return json(res, 403, { error: "could not confirm the sync with TED: " + e.message });
+        return json(res, 403, { error: require("./lib/plain-errors").tedConfirmError(e.message) });
       }
       try {
         const info = await tedFetchJson("/api/clients/" + tedClientId + "/info");
@@ -36835,7 +36835,7 @@ const server = http.createServer(async (req, res) => {
           console.log(`pr-merge: #${prNum} retry ${i + 1}/8 — ${String(r.stderr || r.stdout).trim().split("\n")[0].slice(0, 120)}`);
         }
       }
-      if (r.code) return json(res, 500, { error: "merge failed: " + (r.stderr || r.stdout).slice(-300) });
+      if (r.code) return json(res, 500, { error: require("./lib/plain-errors").mergeError(r.stderr || r.stdout) });
       return json(res, 200, { merged: true, prNum });
     }
 
