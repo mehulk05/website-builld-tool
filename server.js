@@ -13102,6 +13102,23 @@ async function blogInSiteChrome(job, { repoDir, work, slugs, blogDir }) {
     problems: rows.filter((r) => r.problems.length).map((r) => `${r.file}: ${r.problems.join("; ")}`) };
 }
 
+/** "" when the beta has WP Portfolio and Hello Elementor installed (or it cannot be told); else why the build stops. */
+async function sitePrereqGate(job) {
+  if (testRunFlag(job) || !job.repo) return "";
+  try {
+    const PRE = require("./lib/gitops/sitePrereqs");
+    const base = await resolveDeployBranch(job.repo).catch(() => null);
+    const ext = base ? await repoExtensions(job.repo, base).catch(() => null) : null;
+    const state = PRE.checkPrereqs(ext);
+    job.sitePrereqs = state;
+    console.log(`build ${job.draftId}: WP Portfolio ${state.portfolio}, Hello Elementor ${state.hello}`);
+    return PRE.blockingReason(state);
+  } catch (e) {
+    console.warn(`build ${job.draftId}: plugin/theme check failed (${e.message}) - building anyway`);
+    return "";
+  }
+}
+
 /** The repo's resources/extensions.json on `branch` (the plugins WordPress last reported), or null. */
 async function repoExtensions(repo, branch) {
   if (!repo || !branch) return null;
@@ -14989,6 +15006,14 @@ async function runJob(job) {
   const koc = await kocGate(job);
   if (job.status === "cancelled" || job.cancelRequested) { job.status = "cancelled"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
   if (koc && !koc.ok) return pauseBuild(job, { reason: "koc_pending", missing: [], tedClientId: (job.payload || {}).tedClientId || null });
+  // WP Portfolio and Hello Elementor must be installed on the beta before anything is built (the push switches
+  // them on when they are off). Read from the repo's extensions.json; unreadable never blocks a build.
+  const prereq = await sitePrereqGate(job);
+  if (prereq) {
+    job.status = "error"; job.error = prereq; job.finishedAt = new Date().toISOString(); saveJobs(); postStatus(job);
+    notify(`\u26d4 Beta site *${job.businessName}* stopped: ${prereq}`);
+    return;
+  }
   job.status = "running";
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   postStatus(job);   // "running"
@@ -15911,8 +15936,9 @@ async function runJob(job) {
       console.log(`  STOP_BEFORE_PR=on: ${job.draftId} stopped before the push. Review at ${job.siteUrl}`);
       return;
     }
-    const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, answers: A, siteDir: job.buildDir || undefined, format: outputFormat === "gitops" ? "gitops" : undefined, ...(job.oneshotPushPages ? { pages: job.oneshotPushPages } : {}) }, 15 * 60 * 1000);
+    const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, answers: A, siteDir: job.buildDir || undefined, format: outputFormat === "gitops" ? "gitops" : undefined, ...(job.oneshotPushPages ? { pages: job.oneshotPushPages, servicePages: job.oneshotPushPages.map((pg) => pg.slug) } : {}) }, 15 * 60 * 1000);
     job.prUrl = push.prUrl; job.branch = push.branch;
+    if (push.portfolioNote) job.agentWarnings = [...(job.agentWarnings || []), push.portfolioNote];
     // What reached the remote, for the "Pushed to git" panel on the job card. Kept
     // on the job (not derived at render time) so it survives a reload and still
     // reads correctly after the branch is merged and deleted.
@@ -20243,10 +20269,11 @@ async function pushServicePages(job, P, services, siteDir) {
   mirrorToParent(job, "running", `Pushing ${pages.length} page(s) to WordPress…`);
   const push = await localApi("/api/push-wordpress", {
     format: "gitops", skipRebind: true, githubRepo: parent.repo, liveUrl: parent.liveUrl,
-    siteDir, pages, pagesOnly: true, answers: P.answers || {},
+    siteDir, pages, pagesOnly: true, answers: P.answers || {}, servicePages: (pages || []).map((pg) => pg.slug),
   }, 15 * 60 * 1000);
   const kept = keptRevisedNote(job, push);
   if (kept) mirrorToParent(job, "running", kept);
+  if (push.portfolioNote) job.agentWarnings = [...(job.agentWarnings || []), push.portfolioNote];
   if (push.noChanges) return jobStep(job, STEP, "done", kept || "No changes — the site already has these pages");
   job.prUrl = push.prUrl; job.repo = parent.repo; job.liveUrl = parent.liveUrl;
   const base = push.baseBranch || await resolveDeployBranch(parent.repo);
@@ -36502,6 +36529,30 @@ const server = http.createServer(async (req, res) => {
               if (menuLostG.length) console.warn(`[gitops] ${repo}: ${MG.describe(menuLostG)}`);
             }
           } catch (e) { console.warn("[gitops] menu check skipped:", e.message); }
+          // Service pages go to WP Portfolio, not Pages (lib/gitops/servicePortfolio.js). Last, so every step above saw
+          // them as pages. A services run carries no menu: the repo's menu is fixed too, so its items follow the move.
+          let portfolioNoteG = "";
+          if (Array.isArray(body.servicePages) && body.servicePages.length) {
+            try {
+              const SP = require("./lib/gitops/servicePortfolio");
+              // Fallback: only when the site has WP Portfolio active right now; else the pages stay Pages.
+              const extG = (() => { try { return JSON.parse(fs.readFileSync(path.join(tmpG, "resources", "extensions.json"), "utf8")); } catch (e) { return null; } })();
+              const repoPluginG = (() => { try { return (fs.readFileSync(path.join(tmpG, "web", "app", "mu-plugins", "g99-control", "g99-control.php"), "utf8").match(/G99_CONTROL_VERSION',\s*'(\d+\.\d+\.\d+)/) || [])[1] || null; } catch (e) { return null; } })();
+              const probeG = await SP.probePortfolio(body.liveUrl || onb.betaSiteUrl || "");
+              const decG = SP.decidePortfolio(probeG, require("./lib/gitops/sitePrereqs").checkPrereqs(extG).portfolio, repoPluginG);
+              portfolioNoteG = decG.warning;
+              if (decG.warning) console.warn(`[gitops] ${repo}: ${decG.warning}`);
+              if (decG.move) {
+              const repoMenusG = path.join(tmpG, "resources", "menus.json");
+              if (!files.has("resources/menus.json") && fs.existsSync(repoMenusG)) files.set("resources/menus.json", fs.readFileSync(repoMenusG, "utf8"));
+              const existingItem = (s) => { try { return JSON.parse(fs.readFileSync(path.join(tmpG, "resources", SP.PORTFOLIO_DIR, s, "resource.json"), "utf8")); } catch (e) { return null; } };
+              const permalinksG = (() => { try { return JSON.parse(fs.readFileSync(path.join(tmpG, "resources", "permalinks.json"), "utf8")); } catch (e) { return null; } })();
+              const sp = SP.moveServicesToPortfolio(files, body.servicePages, { existing: existingItem, permalinks: permalinksG, linkBase: decG.linkBase });
+              for (const s of sp.moved) fs.rmSync(path.join(tmpG, "resources", "pages", s), { recursive: true, force: true });
+              if (sp.moved.length) console.log(`[gitops] ${repo}: ${sp.moved.length} service page(s) as WP Portfolio items: ${sp.moved.join(", ")}`);
+              }
+            } catch (e) { throw new Error(`service pages could not be moved to WP Portfolio (${e.message}) - nothing was pushed`); }
+          }
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
           writeArtifactMedia(tmpG, siteDirG);
 
@@ -36604,6 +36655,16 @@ const server = http.createServer(async (req, res) => {
             themeReset = require("./lib/gitops/themeResetChannel").ensureMockupThemeReset(tmpG);
             if (themeReset.patched) console.log(`[gitops] ${repo}: ${themeReset.notes.join(" · ")}`);
           } catch (e) { console.warn("[gitops] theme reset check failed:", e.message); }
+          // Every full build: WP Portfolio (holds the service pages) and Hello Elementor switched on in this
+          // same push when installed but off. runJob already stopped a build whose site lacks either.
+          let requiredRel = "";
+          if (!pagesOnly) try {
+            const PRE = require("./lib/gitops/sitePrereqs");
+            const rp = PRE.ensureRequiredPlugins(tmpG);
+            requiredRel = rp.rel;
+            console.log(`[gitops] ${repo}: ${rp.note}`);
+            if (PRE.ensureHelloTheme(tmpG)) console.log(`[gitops] ${repo}: site.json active_theme -> hello-elementor`);
+          } catch (e) { console.warn("[gitops] required plugins/theme step failed:", e.message); }
           const zipRel = pagesOnly ? "" : writeSiteZip(tmpG);
           await runG(["git", "checkout", "-b", branchG], tmpG);
           // Stage everything we may have touched under resources/: pages,
@@ -36619,6 +36680,7 @@ const server = http.createServer(async (req, res) => {
           // When the motion channel was self-healed, stage the plugin change too so
           // it rides in the same PR (MuPluginUpdater promotes it on the next deploy).
           if (motion.patched || themeReset.patched) await runG(["git", "add", PLUGIN_REL], tmpG);
+          if (requiredRel) await runG(["git", "add", requiredRel], tmpG);
           // If a re-run produced byte-identical resources, there is genuinely
           // nothing to commit — that is NOT a failure, the repo already holds this
           // exact site. Detect it up front (staged diff empty) and return a clean
@@ -36639,6 +36701,7 @@ const server = http.createServer(async (req, res) => {
           const filesG = (await runG(`git show --name-only --format=""`, tmpG)).stdout
             .split("\n").map((x) => x.trim()).filter(Boolean);
           const prBodyG = `Generated **${aG.business_name}** pages in G99 GitOps format (\`resources/pages/{${pages.join(",")}}\`).\\n\\n`
+            + (portfolioNoteG ? `**WP Portfolio:** ${portfolioNoteG}\\n\\n` : "")
             + (Object.keys(agentDocs).length
               ? `Native Elementor widgets (converted by the build tool's Elementor agent) for: ${Object.keys(agentDocs).join(", ")}. Other pages: one Elementor container + \`html\` widget per section.\\n\\n`
               : `Each section is its own Elementor container + \`html\` widget, compiled by the Growth99 Website Build Tool webgen engine.\\n\\n`)
@@ -36653,7 +36716,7 @@ const server = http.createServer(async (req, res) => {
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size, siteStandard: siteStandardG, deadLinks: deadG.removed, menuNotes: typeof menuNotesG === "undefined" ? [] : menuNotesG,
-            menuLost: typeof menuLostG === "undefined" ? [] : menuLostG, siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved });
+            menuLost: typeof menuLostG === "undefined" ? [] : menuLostG, siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved, portfolioNote: portfolioNoteG || null });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });
