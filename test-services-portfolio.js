@@ -21,12 +21,12 @@ const ext = (pluginStatus, themeRows) => ({
 
 t("both active: the build goes ahead", () => {
   const s = PRE.checkPrereqs(ext("active", [{ stylesheet: "hello-elementor", status: "active", parent: null }]));
-  assert.deepStrictEqual(s, { portfolio: "active", hello: "active" });
+  assert.deepStrictEqual(s, { portfolio: "active", hello: "active", permalinkManager: "missing" });
   assert.strictEqual(PRE.blockingReason(s), "");
 });
 t("installed but off: the build goes ahead (the push switches them on)", () => {
   const s = PRE.checkPrereqs(ext("inactive", [{ stylesheet: "hello-elementor", status: "inactive" }, { stylesheet: "twentytwentyfive", status: "active" }]));
-  assert.deepStrictEqual(s, { portfolio: "inactive", hello: "inactive" });
+  assert.deepStrictEqual(s, { portfolio: "inactive", hello: "inactive", permalinkManager: "missing" });
   assert.strictEqual(PRE.blockingReason(s), "");
 });
 t("a Hello child theme that is active counts as Hello", () => {
@@ -35,13 +35,13 @@ t("a Hello child theme that is active counts as Hello", () => {
 });
 t("not installed: the build stops and names what is missing", () => {
   const s = PRE.checkPrereqs(ext(null, [{ stylesheet: "twentytwentyfive", status: "active" }]));
-  assert.deepStrictEqual(s, { portfolio: "missing", hello: "missing" });
+  assert.deepStrictEqual(s, { portfolio: "missing", hello: "missing", permalinkManager: "missing" });
   const why = PRE.blockingReason(s);
   assert.ok(/WP Portfolio/.test(why) && /Hello Elementor/.test(why) && /nothing was built/.test(why), why);
 });
 t("extensions.json unreadable: never blocks", () => {
   const s = PRE.checkPrereqs(null);
-  assert.deepStrictEqual(s, { portfolio: "unknown", hello: "unknown" });
+  assert.deepStrictEqual(s, { portfolio: "unknown", hello: "unknown", permalinkManager: "unknown" });
   assert.strictEqual(PRE.blockingReason(s), "");
 });
 
@@ -143,6 +143,23 @@ t("nothing asked, or only general pages: nothing changes", () => {
   assert.strictEqual(JSON.stringify([...files]), before);
 });
 
+t("Permalink Manager not active: /services/ only through a 301, so links use the real address (visitwellness, 24 Nov)", () => {
+  for (const pm of ["missing", "inactive", "unknown"]) {
+    const d = SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.12.6" }, "active", "1.12.6", pm);
+    assert.strictEqual(d.move, true);
+    assert.strictEqual(d.linkBase, "portfolio", pm);
+    assert.ok(/Permalink Manager/.test(d.warning), d.warning);
+  }
+  assert.strictEqual(SP.decidePortfolio({ active: true, base: "services", sitePlugin: "1.10.5" }, "active", "1.12.6", "missing").linkBase, "services", "items already served at /services/");
+});
+t("checkPrereqs reads Permalink Manager (free or Pro)", () => {
+  const e = ext("active", [{ stylesheet: "hello-elementor", status: "active" }]);
+  e.plugins.push({ file: "permalink-manager/permalink-manager.php", slug: "permalink-manager", status: "inactive" });
+  assert.strictEqual(PRE.checkPrereqs(e).permalinkManager, "inactive");
+  e.plugins[e.plugins.length - 1] = { file: "permalink-manager-pro/permalink-manager.php", status: "active" };
+  assert.strictEqual(PRE.checkPrereqs(e).permalinkManager, "active");
+});
+
 // Fallback (Mehul, 23 Nov 2026): never move service pages to a post type the site does not have.
 t("fallback: Portfolio not active on the site → pages stay Pages, with a warning", () => {
   const d = SP.decidePortfolio({ active: false, base: null, sitePlugin: "1.12.6" }, "active", "1.12.6");
@@ -156,11 +173,11 @@ t("fallback: site unreachable → trust extensions.json only when it says active
   assert.ok(/not installed/.test(SP.decidePortfolio({ active: null }, "missing", "1").warning));
 });
 t("site plugin up to date → /services/ links, no warning", () => {
-  assert.deepStrictEqual(SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.12.6" }, "active", "1.12.6"), { move: true, linkBase: "services", warning: "" });
-  assert.strictEqual(SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.13.0" }, "active", "1.12.6").linkBase, "services");
+  assert.deepStrictEqual(SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.12.6" }, "active", "1.12.6", "active"), { move: true, linkBase: "services", warning: "" });
+  assert.strictEqual(SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.13.0" }, "active", "1.12.6", "active").linkBase, "services");
 });
 t("site plugin behind the repo (mcptest3: 1.10.0 vs 1.12.6) → links to the item's real base, with a warning", () => {
-  const d = SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.10.0" }, "active", "1.12.6");
+  const d = SP.decidePortfolio({ active: true, base: "portfolio", sitePlugin: "1.10.0" }, "active", "1.12.6", "active");
   assert.strictEqual(d.move, true);
   assert.strictEqual(d.linkBase, "portfolio");
   assert.ok(/1\.10\.0/.test(d.warning) && /permalinks/.test(d.warning), d.warning);
