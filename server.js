@@ -9542,6 +9542,40 @@ function verifyTedSsoTicket(token) {
   return claims;
 }
 
+// H-02: the browser session after a TED SSO handoff. The browser gets an HttpOnly cookie, never ADMIN_PASSWORD.
+// The cookie is HMAC-signed with a key derived from ADMIN_PASSWORD, so rotating that password ends every session.
+const SESSION_COOKIE = "g99_bt_session";
+const SESSION_TTL_S = 8 * 3600;
+function sessionKey() {
+  const admin = process.env.ADMIN_PASSWORD || "";
+  return admin ? crypto.createHmac("sha256", admin).update("g99-build-tool-session-v1").digest() : null;
+}
+function mintSession(email) {
+  const key = sessionKey();
+  if (!key || !email) return null;
+  const payload = Buffer.from(JSON.stringify({ sub: String(email), exp: Math.floor(Date.now() / 1000) + SESSION_TTL_S })).toString("base64url");
+  return payload + "." + crypto.createHmac("sha256", key).update(payload).digest("base64url");
+}
+// The verified session on this request ({sub, exp}), or null.
+function sessionFrom(req) {
+  const key = sessionKey();
+  if (!key) return null;
+  const raw = String(req.headers.cookie || "").split(/;\s*/).find((c) => c.startsWith(SESSION_COOKIE + "="));
+  if (!raw) return null;
+  const [payload, sig] = raw.slice(SESSION_COOKIE.length + 1).split(".");
+  if (!payload || !sig) return null;
+  if (!safeEq(sig, crypto.createHmac("sha256", key).update(payload).digest("base64url"))) return null;
+  let claims;
+  try { claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")); } catch (e) { return null; }
+  if (!claims || !claims.sub || !Number.isFinite(claims.exp) || Date.now() / 1000 > claims.exp) return null;
+  return claims;
+}
+function sessionCookie(req, value, maxAge) {
+  const forwarded = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+  const secure = req.socket.encrypted || forwarded === "https" ? "; Secure" : "";
+  return SESSION_COOKIE + "=" + value + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + maxAge + secure;
+}
+
 // Verifies a TED SSO ticket: base64url(JSON {email,name,photo,exp}) + "." + HMAC-SHA256 of that JSON
 // string, signed with TED_SSO_SECRET (must equal TED backend's build.tool.sso.secret). Returns the
 // claims on success, or null on any failure — expired, bad signature, malformed, or secret unset.
@@ -31785,22 +31819,32 @@ const server = http.createServer(async (req, res) => {
     const CLOSED_MSG = "ADMIN_PASSWORD is not set on this server, so the API is closed. Set it, or ADMIN_AUTH_DISABLED=1 for local development only.";
     // Ticket redemption itself must be reachable with NO key — that is the entire point of it: a
     // browser that just proved itself to TED has no ADMIN_PASSWORD yet, that's what this hands back.
+    // H-02: the TED handoff. The reply carries the signed-in person, never ADMIN_PASSWORD. The browser gets an
+    // HttpOnly session cookie instead, which sessionFrom() checks on every /api call.
     if (p === "/api/sso-exchange") {
       if (ADMIN_CLOSED) return json(res, 503, { ok: false, error: CLOSED_MSG });
       const claims = verifyTedSsoTicket(u.searchParams.get("token") || "");
       if (!claims) return json(res, 401, { ok: false, error: "invalid or expired ticket" });
+      const session = mintSession(claims.email);
+      if (session) res.setHeader("Set-Cookie", sessionCookie(req, session, SESSION_TTL_S));
       return json(res, 200, {
-        ok: true, adminKey: ADMIN,
+        ok: true,
         email: claims.email, name: claims.name || "", photo: claims.photo || "",
       });
     }
+    // Clears the session cookie. Open on purpose: logging out must work after the session has expired.
+    if (p === "/api/session-logout") {
+      res.setHeader("Set-Cookie", sessionCookie(req, "", 0));
+      return json(res, 200, { ok: true });
+    }
     if (p === "/api/auth-check") {
       const supplied = req.headers["x-admin-key"] || "";
+      const session = sessionFrom(req);
       if (ADMIN_CLOSED) return json(res, 503, { ok: false, configured: false, error: CLOSED_MSG });
       // tedLoginUrl rides on every response (success or 401) so nav.js always knows whether to
       // redirect to TED or fall back to the in-page password prompt — never just one branch.
-      if (ADMIN && supplied && supplied !== ADMIN) return json(res, 401, { error: "unauthorized", tedLoginUrl: TED_LOGIN_URL || null });
-      if (ADMIN && !supplied && req.headers["x-login"] === "1") return json(res, 401, { error: "unauthorized", tedLoginUrl: TED_LOGIN_URL || null });
+      if (ADMIN && !session && supplied && supplied !== ADMIN) return json(res, 401, { error: "unauthorized", tedLoginUrl: TED_LOGIN_URL || null });
+      if (ADMIN && !session && !supplied && req.headers["x-login"] === "1") return json(res, 401, { error: "unauthorized", tedLoginUrl: TED_LOGIN_URL || null });
       return json(res, 200, { ok: true, gated: !!ADMIN, tedLoginUrl: TED_LOGIN_URL || null });
     }
     // Whether a deploy now would cut work off. Read by the deploy pipeline (bitbucket-pipelines.yml),
@@ -31831,8 +31875,11 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/api/") && !apiExempt) {
       // The job runner's own hops (localApi) carry INTERNAL_KEY and pass in every mode, closed included.
       const internal = safeEq(req.headers["x-internal-key"], INTERNAL_KEY);
+      // H-02: a browser that came in through TED SSO passes on its session cookie, with no key in the page.
+      const session = sessionFrom(req);
+      if (session) req.actor = session.sub;
       if (!internal && ADMIN_CLOSED) return json(res, 503, { error: CLOSED_MSG });
-      if (ADMIN && !internal && !safeEq(req.headers["x-admin-key"], ADMIN)) return json(res, 401, { error: "unauthorized" });
+      if (ADMIN && !internal && !session && !safeEq(req.headers["x-admin-key"], ADMIN)) return json(res, 401, { error: "unauthorized" });
     }
 
     // Novamira connections to client sites (lib/novamira/README.md). Admin-only: the gate above covers it.

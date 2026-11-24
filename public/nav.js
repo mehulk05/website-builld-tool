@@ -235,8 +235,10 @@
     try {
       const r = await fetch("/api/sso-exchange?token=" + encodeURIComponent(token));
       const data = await r.json().catch(() => null);
-      if (data && data.ok && data.adminKey) {
-        localStorage.setItem("g99AdminKey", data.adminKey);
+      if (data && data.ok) {
+        // H-02: the session is an HttpOnly cookie now, so no key reaches the page. Drop any admin key an older
+        // build stored, so the header wrapper stops sending it.
+        localStorage.removeItem("g99AdminKey");
         // Carried along so the profile chip (top-right) can show who's signed in without a second
         // round trip to TED — cleared together with the key on logout.
         localStorage.setItem("g99UserName", data.name || "");
@@ -253,7 +255,9 @@
     history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
   }
 
-  function logout() {
+  async function logout() {
+    // Clears the session cookie first, so the redirect below really lands logged out.
+    try { await fetch("/api/session-logout", { method: "POST" }); } catch (e) { /* offline: still leave */ }
     localStorage.removeItem("g99AdminKey");
     localStorage.removeItem("g99UserName");
     localStorage.removeItem("g99UserPhoto");

@@ -149,6 +149,83 @@ const call = (port, p, headers = {}, method = "GET", body) =>
     } finally { s.child.kill(); }
   }
 
+  // ---- D: the TED handoff issues a session cookie and never the admin key (H-02)
+  {
+    const SSO = require("crypto").randomBytes(16).toString("hex");
+    const ticket = () => {
+      const payload = Buffer.from(JSON.stringify({ email: "tester@growth99.net", name: "Tester", photo: "", exp: Math.floor(Date.now() / 1000) + 60 })).toString("base64url");
+      const sig = require("crypto").createHmac("sha256", SSO).update(Buffer.from(payload, "base64url").toString("utf8")).digest("base64url");
+      return `${payload}.${sig}`;
+    };
+    const raw = (port, p, headers = {}) => fetch(`http://127.0.0.1:${port}${p}`, { headers })
+      .then(async (r) => ({ status: r.status, text: await r.text(), setCookie: r.headers.get("set-cookie") || "" }));
+    const port = PORT_BASE + 3, other = PORT_BASE + 4;
+    const s = boot(port, { ADMIN_PASSWORD: PASSWORD, TED_SSO_SECRET: SSO });
+    const s2 = boot(other, { ADMIN_PASSWORD: "rotated-" + PASSWORD, TED_SSO_SECRET: SSO });
+    try {
+      assert.ok(await ready(port), "server did not start: " + s.log().slice(-300));
+      assert.ok(await ready(other), "second server did not start: " + s2.log().slice(-300));
+      const handoff = await raw(port, "/api/sso-exchange?token=" + encodeURIComponent(ticket()));
+      const m = /^g99_bt_session=([^;]+)/.exec(handoff.setCookie);
+      const cookie = m ? "g99_bt_session=" + m[1] : "";
+      await t("handoff: a valid ticket is accepted and sets a session cookie", () => {
+        assert.strictEqual(handoff.status, 200, handoff.text);
+        assert.ok(cookie, "no session cookie: " + handoff.setCookie);
+      });
+      await t("handoff: the reply carries the person, never the admin key", () => {
+        const body = JSON.parse(handoff.text);
+        assert.strictEqual(body.email, "tester@growth99.net");
+        assert.ok(!("adminKey" in body), "admin key still in the handoff reply");
+        assert.ok(!handoff.text.includes(PASSWORD), "password leaked into the reply");
+      });
+      await t("handoff: the cookie is HttpOnly, SameSite=Strict, for the whole site", () => {
+        assert.ok(/HttpOnly/.test(handoff.setCookie), handoff.setCookie);
+        assert.ok(/SameSite=Strict/.test(handoff.setCookie), handoff.setCookie);
+        assert.ok(/Path=\//.test(handoff.setCookie), handoff.setCookie);
+      });
+      await t("handoff: the session passes the gate with no key header", async () => {
+        const r = await raw(port, "/api/job?id=x", { cookie });
+        assert.notStrictEqual(r.status, 401);
+        assert.notStrictEqual(r.status, 503);
+      });
+      await t("handoff: no cookie and no key is still refused on a gated route", async () => {
+        assert.strictEqual((await raw(port, "/api/job?id=x")).status, 401);
+      });
+      await t("handoff: a tampered cookie is refused", async () => {
+        const bad = cookie.slice(0, -1) + (cookie.endsWith("A") ? "B" : "A");
+        assert.strictEqual((await raw(port, "/api/job?id=x", { cookie: bad })).status, 401);
+      });
+      await t("handoff: a stale admin-key header does not block a valid session", async () => {
+        assert.notStrictEqual((await raw(port, "/api/job?id=x", { cookie, "x-admin-key": "stale" })).status, 401);
+      });
+      await t("handoff: auth-check passes a session, so nav.js sees a signed-in browser", async () => {
+        assert.strictEqual((await raw(port, "/api/auth-check", { cookie, "x-login": "1" })).status, 200);
+        assert.strictEqual((await raw(port, "/api/auth-check", { "x-login": "1" })).status, 401);
+      });
+      await t("handoff: a bad ticket gets no cookie", async () => {
+        const r = await raw(port, "/api/sso-exchange?token=x");
+        assert.strictEqual(r.status, 401);
+        assert.strictEqual(r.setCookie, "");
+      });
+      await t("logout: the reply clears the session cookie", async () => {
+        const r = await raw(port, "/api/session-logout", { cookie });
+        assert.strictEqual(r.status, 200);
+        assert.ok(/^g99_bt_session=;/.test(r.setCookie) && /Max-Age=0/.test(r.setCookie), r.setCookie);
+      });
+      await t("rotation: a session minted under the old ADMIN_PASSWORD is refused on a rotated server", async () => {
+        assert.ok(await ready(other));
+        assert.strictEqual((await raw(other, "/api/job?id=x", { cookie })).status, 401);
+      });
+      await t("source: sso-exchange no longer returns ADMIN", () => {
+        assert.ok(!src.includes("adminKey: ADMIN"), "sso-exchange still hands out ADMIN_PASSWORD");
+      });
+      await t("source: nav.js never stores a key from the handoff", () => {
+        const nav = fs.readFileSync(path.join(__dirname, "public", "nav.js"), "utf8");
+        assert.ok(!nav.includes("data.adminKey"), "nav.js still stores the handoff key");
+      });
+    } finally { s.child.kill(); s2.child.kill(); }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();
