@@ -36586,7 +36586,8 @@ const server = http.createServer(async (req, res) => {
               const extG = (() => { try { return JSON.parse(fs.readFileSync(path.join(tmpG, "resources", "extensions.json"), "utf8")); } catch (e) { return null; } })();
               const repoPluginG = (() => { try { return (fs.readFileSync(path.join(tmpG, "web", "app", "mu-plugins", "g99-control", "g99-control.php"), "utf8").match(/G99_CONTROL_VERSION',\s*'(\d+\.\d+\.\d+)/) || [])[1] || null; } catch (e) { return null; } })();
               const probeG = await SP.probePortfolio(body.liveUrl || onb.betaSiteUrl || "");
-              const decG = SP.decidePortfolio(probeG, require("./lib/gitops/sitePrereqs").checkPrereqs(extG).portfolio, repoPluginG);
+              const preG = require("./lib/gitops/sitePrereqs").checkPrereqs(extG);
+              const decG = SP.decidePortfolio(probeG, preG.portfolio, repoPluginG, preG.permalinkManager);
               portfolioNoteG = decG.warning;
               if (decG.warning) console.warn(`[gitops] ${repo}: ${decG.warning}`);
               if (decG.move) {
