@@ -32,16 +32,20 @@ as it can honestly be. A Growth99 DMS reviews every answer in TED before the pla
      plan built from the priority services and goals, a persona choice). Say in `note` what it is based on.
    - `open` — no source gives it. Leave `value` empty and say in `note` exactly what is missing and who or where it
      comes from (e.g. "Ask the client: price of Emsculpt NEO", "SE Ranking pull", "TED: assign the content writer").
-3. **Never invent** prices, budgets, provider credentials or bios, dates, offers, URLs, phone numbers, review counts or
+3. **General treatment knowledge is allowed only for "how it works" cells** (the service fact sheet's *Key process
+   facts*, a device's mechanism, typical session count and downtime): write them as `inferred` from standard medical /
+   aesthetics knowledge of the named treatment or device, with `source` "General knowledge of <treatment>" and no
+   claims about this client's results, prices or offers. Everything client-specific still needs a client source.
+4. **Never invent** prices, budgets, provider credentials or bios, dates, offers, URLs, phone numbers, review counts or
    results. If a source does not state it, the cell is `open`. A budget or price is `confirmed` only when a source
    gives the number.
-4. **Correct TED where it is wrong.** For an *Inferred* cell, check TED's value against the sources: keep it
+5. **Correct TED where it is wrong.** For an *Inferred* cell, check TED's value against the sources: keep it
    (`confirmed` if a source states it), improve it, or replace it. Watch for: the same text repeated in every row,
    duplicate people, "N/A" or placeholder values, a service ranked but "not in the campaigns", old addresses or phone
    numbers (HubSpot often holds the owner's personal address/cell — the form, KOC and website hold the clinic's).
-5. **One cell, one value.** Write the value the way the column asks (a name, a date, a short list joined with "; ",
+6. **One cell, one value.** Write the value the way the column asks (a name, a date, a short list joined with "; ",
    a sentence). Keep the client's own words where the form or call has them.
-6. **Quote your source.** `source` names it precisely ("Onboarding form P2.1 · Services", "KOC transcript 1:04:55",
+7. **Quote your source.** `source` names it precisely ("Onboarding form P2.1 · Services", "KOC transcript 1:04:55",
    "HubSpot email 2026-11-20 'KOC recap'", "Website /about", "TED record: onboarding PM"). `quote` is the exact words
    (≤ 25 words) that support the value. Every `confirmed` answer needs a quote.
 
