@@ -140,9 +140,14 @@ const doc = (header, extra = []) => ({ elements: [
     const svc = REF.planPage({ slug: "x-rays", pageType: "Treatments" }, { refs: [], defaults: [{ slug: "services", type: "Locations", file: "services.html", from: "design" }] });
     assert.strictEqual(svc.layout.slug, "services", "/services/ counts as a service page whatever the scan calls it");
   });
-  await t("explicit role overrides the type rule both ways", () => {
+  await t("explicit role overrides the type rule, within the same kind only (site design v5)", () => {
     const defaults = [{ slug: "services", type: "Service hubs", file: "services.html", from: "design" }];
-    const forced = REF.planPage({ slug: "integrative-medicine", pageType: "Service hubs" }, { refs: [{ id: "ref-1", file: "ref-1.html", label: "/", slug: "home", type: "Pages", role: "layout" }], defaults });
+    // Another kind forced as layout (Home onto a service page) is refused as layout: colours and fonts only.
+    const wrong = REF.planPage({ slug: "integrative-medicine", pageType: "Service hubs" }, { refs: [{ id: "ref-1", file: "ref-1.html", label: "/", slug: "home", type: "Pages", role: "layout" }], defaults });
+    assert.strictEqual(wrong.layout.file, "services.html"); assert.strictEqual(wrong.brand[0].file, "ref-1.html");
+    assert.strictEqual(wrong.brand[0].why, "another kind of page: colours and fonts only");
+    // The same kind forced by hand is still honoured.
+    const forced = REF.planPage({ slug: "integrative-medicine", pageType: "Service hubs" }, { refs: [{ id: "ref-1", file: "ref-1.html", label: "/botox/", slug: "botox", type: "Treatments", role: "layout" }], defaults });
     assert.strictEqual(forced.layout.file, "ref-1.html"); assert.strictEqual(forced.layout.why, "forced by hand");
     const brandOnly = REF.planPage({ slug: "integrative-medicine", pageType: "Service hubs" }, { refs: [{ id: "ref-1", file: "ref-1.html", label: "/botox/", slug: "botox", type: "Treatments", role: "brand" }], defaults });
     assert.strictEqual(brandOnly.layout.file, "services.html"); assert.strictEqual(brandOnly.brand[0].file, "ref-1.html");
@@ -191,8 +196,8 @@ const doc = (header, extra = []) => ({ elements: [
   });
   await t("POST /api/theme/migrate passes reference to start (400 on a bad one) and /api/theme/plan exists", () => {
     const S = fs.readFileSync(path.join(__dirname, "server.js"), "latin1");
-    assert.ok(/reference: body\.reference \|\| null \}\);/.test(S));
-    assert.ok(/reference: ask\.reference \|\| null \}\)\)\.migration/.test(S));
+    assert.ok(/reference: body\.reference \|\| null,/.test(S));
+    assert.ok(/reference: ask\.reference \|\| null,/.test(S));
     assert.ok(/p === "\/api\/theme\/plan" && req\.method === "POST"/.test(S));
     assert.ok(/return json\(res, e\.status \|\| 409, \{ error: e\.message \}\);/.test(S));
   });

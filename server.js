@@ -31868,7 +31868,11 @@ const server = http.createServer(async (req, res) => {
     const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
       || (p === "/api/theme" && req.method === "GET")
       // TED's review step plans the migration before it starts (read-only).
-      || (p === "/api/theme/plan" && req.method === "POST")) && !!process.env.WEBHOOK_SECRET
+      || (p === "/api/theme/plan" && req.method === "POST")
+      // TED's Website › Design tab (site design v5): the one inventory, templates, page context, the pilot OK.
+      || (p === "/api/theme/website" && req.method === "GET")
+      || ((p === "/api/theme/templates" || p === "/api/theme/page-context") && req.method === "PUT")
+      || (/^\/api\/theme\/migration\/\d+\/approve-pilot$/.test(p) && req.method === "POST")) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
     // Webhooks, the undo link and TED's service calls carry their own credential and are not gated here.
     const apiExempt = p.startsWith("/api/webhook/") || p === "/api/undo" || tedServiceCall;
@@ -33568,8 +33572,10 @@ const server = http.createServer(async (req, res) => {
         let m;
         if (act === "start") m = (await TM.start({ clientKey: key, tedClientId: clientId, by: ask.requestedBy || "", source: "ted",
           phase: String(ask.phase || "theme"), business: String(ask.business || ""),
-          slugs: Array.isArray(ask.slugs) && ask.slugs.length ? ask.slugs.map(String) : null, reference: ask.reference || null })).migration;
+          slugs: Array.isArray(ask.slugs) && ask.slugs.length ? ask.slugs.map(String) : null, reference: ask.reference || null,
+          contentMode: ask.contentMode ? String(ask.contentMode) : "write", pilot: ask.pilot === true })).migration;
         else if (!cur) throw new Error("this site has no migration to " + act);
+        else if (act === "approve") m = await TM.approvePilot(cur.id, ask.requestedBy || "");
         else if (act === "pause") m = await TM.pause(cur.id);
         else if (act === "resume") m = await TM.resume(cur.id);
         else if (act === "cancel") m = await TM.cancel(cur.id);
@@ -33599,6 +33605,34 @@ const server = http.createServer(async (req, res) => {
     }
     // What each page of a migration would follow, before it starts (the review dialog; TED can use it too):
     // { client, slugs, reference } -> { pages: [{ slug, pageType, layout, brand, line }], designPages }.
+    // Site design v5 (SITE-DESIGN-CONTRACT.md): TED's Website › Design tab reads everything from this one call.
+    if (p === "/api/theme/website" && req.method === "GET") {
+      const key = HISTORY_DB.clientKey(String(u.searchParams.get("client") || ""));
+      if (!key) return json(res, 400, { error: "client is required" });
+      try { return json(res, 200, await themeMigration().website(key)); }
+      catch (e) { return json(res, e.status || 503, { error: e.message }); }
+    }
+    // The new design's template for one kind of page. Same kind only: another kind is a 400 kind_mismatch.
+    if (p === "/api/theme/templates" && req.method === "PUT") {
+      let body;
+      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      const key = HISTORY_DB.clientKey(String(body.client || ""));
+      if (!key) return json(res, 400, { error: "client is required" });
+      try {
+        const t = await themeMigration().setTemplate(key, { kind: String(body.kind || ""), slug: body.slug || null, url: body.url || null,
+          note: body.note || null, clear: body.clear === true, by: req.headers["x-user-email"] || body.by || "" });
+        return json(res, 200, { template: t });
+      } catch (e) { return json(res, e.status || 409, { error: e.code || e.message, message: e.message, refKind: e.refKind || null }); }
+    }
+    // Context for one page, used whenever it is moved or rebuilt (an empty context removes it).
+    if (p === "/api/theme/page-context" && req.method === "PUT") {
+      let body;
+      try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      const key = HISTORY_DB.clientKey(String(body.client || ""));
+      if (!key || !body.slug) return json(res, 400, { error: "client and slug are required" });
+      try { return json(res, 200, { context: await themeMigration().setPageContext(key, String(body.slug), body.context, req.headers["x-user-email"] || body.by || "") }); }
+      catch (e) { return json(res, e.status || 409, { error: e.message }); }
+    }
     if (p === "/api/theme/plan" && req.method === "POST") {
       let body;
       try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
@@ -33619,18 +33653,21 @@ const server = http.createServer(async (req, res) => {
           slugs: Array.isArray(body.slugs) && body.slugs.length ? body.slugs.map(String) : null,
           // Design references (lib/theme-migration/references.js): urls with an optional role, instructions,
           // files, per-page references. Invalid = 400, nothing started.
-          reference: body.reference || null });
+          reference: body.reference || null,
+          // Site design v5: template sections the old page has no content for (write | skip | ask), and one page first.
+          contentMode: body.contentMode ? String(body.contentMode) : "write", pilot: body.pilot === true });
         return json(res, r.existing ? 200 : 202, r);
       } catch (e) { return json(res, e.status || 409, { error: e.message }); }
     }
     {
-      const mm = p.match(/^\/api\/theme\/migration\/(\d+)\/(pause|resume|cancel|retry)$/);
+      const mm = p.match(/^\/api\/theme\/migration\/(\d+)\/(pause|resume|cancel|retry|approve-pilot)$/);
       if (mm && req.method === "POST") {
         const body = JSON.parse(await readBody(req) || "{}");
         const TM = themeMigration();
         try {
           const id = Number(mm[1]);
-          const m = mm[2] === "pause" ? await TM.pause(id) : mm[2] === "resume" ? await TM.resume(id)
+          const m = mm[2] === "approve-pilot" ? await TM.approvePilot(id, req.headers["x-user-email"] || "")
+            : mm[2] === "pause" ? await TM.pause(id) : mm[2] === "resume" ? await TM.resume(id)
             : mm[2] === "cancel" ? await TM.cancel(id) : await TM.retry(id, body.slugs || null);
           return json(res, 200, { migration: m });
         } catch (e) { return json(res, 409, { error: e.message }); }

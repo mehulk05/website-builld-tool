@@ -83,7 +83,7 @@ function make() {
 }
 
 async function seed() {
-  for (const tb of ["theme_migration_pages", "theme_migrations", "page_designs", "client_designs", "pages", "generations", "site_scans", "clients"]) {
+  for (const tb of ["theme_migration_pages", "theme_migrations", "page_designs", "client_designs", "design_templates", "page_content_context", "pages", "generations", "site_scans", "clients"]) {
     await sql(`DELETE FROM ${tb}`).catch(() => {});
   }
   const c = await DB.upsertClient({ betaSiteUrl: KEY, existingSite: "", onboarding: {}, tedClientId: 2343 });
@@ -342,6 +342,58 @@ const shipAll = async () => { for (const s of ships.splice(0)) await TM.shipEnde
     await TM.settle(); await TM.tick(); await TM.settle();
     const m = await statusOf(mig.id);
     assert.strictEqual(m.status, "cancelled"); assert.match(m.pause_message, /newer design/);
+  });
+
+  console.log("site design v5: one page first, heartbeat, templates, content mode");
+  await t("pilot: one page is built and shipped alone, then the run waits for an OK; the OK lets the rest go", async () => {
+    await seed(); make(); ships.length = 0; calls.length = 0;
+    await TM.recordShipped(KEY, ["home"], "restyle-1", "ship-0");
+    plan = []; failIf = null;
+    const m0 = (await TM.start({ clientKey: KEY, by: "mehul", source: "ted", tedClientId: 2343, pilot: true, contentMode: "skip" })).migration;
+    assert.ok(m0.pilotSlug, "a pilot page is chosen"); assert.strictEqual(m0.contentMode, "skip");
+    await TM.settle(); await drain();
+    assert.strictEqual(calls.length, 1, `calls: ${calls.map((c) => c.slugs.join(",")).join(" | ")}`);
+    assert.deepStrictEqual(calls[0].slugs, [m0.pilotSlug]);
+    assert.match(calls[0].request, /## Template sections this page has no content for/);
+    assert.match(calls[0].request, /Leave the section out\. The page keeps only the template sections/);
+    assert.strictEqual(ships.length, 1); assert.deepStrictEqual(ships[0].slugs, [m0.pilotSlug]);
+    await shipAll(); await drain();
+    let s = await statusOf(m0.id);
+    assert.strictEqual(s.status, "awaiting_ok"); assert.ok(s.heartbeat_at, "heartbeat set");
+    assert.strictEqual(calls.length, 1, "nothing else is built while it waits");
+    assert.strictEqual((await TM.start({ clientKey: KEY })).existing, true, "the waiting run is still the site's run");
+    await assert.rejects(TM.approvePilot(999999), /not found/);
+    await TM.approvePilot(m0.id, "mehul");
+    await drain(); await shipAll(); await drain(); await shipAll(); await drain();
+    s = await statusOf(m0.id);
+    assert.strictEqual(s.status, "done"); assert.strictEqual(s.pilot_ok, true);
+    assert.ok(calls.length >= 2, "the rest were built after the OK");
+  });
+  await t("a ship makes the first page of each kind its template; the inventory shows it and counts the run", async () => {
+    const rows = (await sql("SELECT kind, ref_slug, auto FROM design_templates WHERE client_key = $1 ORDER BY kind", [KEY])).rows;
+    assert.ok(rows.some((r) => r.kind === "home" && r.ref_slug === "home" && r.auto), JSON.stringify(rows));
+    assert.ok(rows.some((r) => r.kind === "service"), "a service page shipped by the run became the Service template");
+    const w = await TM.website(KEY);
+    const st = await TM.status(KEY);
+    // One inventory: the same numbers as the engine's own status, empty stubs left out.
+    assert.strictEqual(w.counts.inNew, st.inTheme.length); assert.strictEqual(w.counts.inOld, st.oldTheme.length);
+    assert.strictEqual(w.counts.total, st.pages.filter((p) => !p.empty).length);
+    assert.ok(w.templates.find((x) => x.kind === "home"));
+  });
+  await t("bad content mode is refused before anything starts; a heartbeat older than 6 h reads as stuck", async () => {
+    await seed(); make();
+    await TM.recordShipped(KEY, ["home"], "restyle-1", "ship-0");
+    await assert.rejects(TM.start({ clientKey: KEY, contentMode: "lorem" }), /contentMode must be one of write, skip, ask/);
+    plan = [{ write: "none", throw: "You've hit your usage limit" }];
+    const m1 = (await TM.start({ clientKey: KEY, by: "mehul" })).migration;
+    await TM.settle();
+    // As if the worker died: still "running", nothing reported for 2 days.
+    await sql("UPDATE theme_migrations SET status = 'running', heartbeat_at = now() - interval '2 days' WHERE id = $1", [m1.id]);
+    await sql("UPDATE theme_migration_pages SET status = 'running', updated_at = now() - interval '2 days' WHERE migration_id = $1", [m1.id]);
+    const w = await TM.website(KEY);
+    assert.strictEqual(w.run.stale, true);
+    assert.ok(w.counts.attention > 0 && w.pages.some((p) => p.design === "stuck"));
+    await TM.cancel(m1.id);
   });
 
   console.log("building what the beta is missing (phases)");
