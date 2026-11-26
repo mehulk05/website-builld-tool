@@ -78,11 +78,18 @@ live site renders it, with its stylesheets inline: read its HTML and its CSS.
 - **Sections the base shares across pages** (meet the providers, a patient review, why patients choose the
   practice, the closing call to action) are copied from the base with its words, when this page has nothing of
   its own for them.
+- **A base section about the base page's own subject** (how its treatment works, its results timeline, its
+  aftercare) that this page has no content for: do what `REQUEST.md` says under "Template sections this page has
+  no content for" — write it about THIS page only from `FACTS.md`, or leave the section out. Never copy the base
+  page's words about its own subject (a Botox base's Botox copy never appears on the Xeomin page), and never
+  placeholder text.
 - **Animations:** keep the base's motion (fade/slide in on scroll, banner zoom, drifting photo) as CSS — its
   `@keyframes` and classes. Content must be visible without any script (a script may be removed).
 - **Words:** every word of `site/<page>.html` stays on the page (moved into the right section is fine; dropped,
-  shortened or reworded is not). Any other text must be the base page's own words. A program checks both, and
-  that the sections match the base one for one; what does not match comes back to you to fix.
+  shortened or reworded is not). Any other text must be the base page's shared words or, when `FACTS.md` exists,
+  written from it. A program checks this, that no block names the base page's subject, and that the sections
+  match the base (one for one, or in the base's order when a section was left out); what does not match comes
+  back to you to fix.
 
 Do the pages one after another and write each file as soon as it is finished. Write only
 into `out/`. If a page cannot be done, skip it and continue with the next.
