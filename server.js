@@ -31870,7 +31870,7 @@ const server = http.createServer(async (req, res) => {
       // TED's review step plans the migration before it starts (read-only).
       || (p === "/api/theme/plan" && req.method === "POST")
       // TED's Website › Design tab (site design v5): the one inventory, templates, page context, the pilot OK.
-      || (p === "/api/theme/website" && req.method === "GET")
+      || ((p === "/api/theme/website" || p === "/api/theme/thumb") && req.method === "GET")
       || ((p === "/api/theme/templates" || p === "/api/theme/page-context") && req.method === "PUT")
       || (/^\/api\/theme\/migration\/\d+\/approve-pilot$/.test(p) && req.method === "POST")) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
@@ -33611,6 +33611,18 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client is required" });
       try { return json(res, 200, await themeMigration().website(key)); }
       catch (e) { return json(res, e.status || 503, { error: e.message }); }
+    }
+    // A small picture of one beta page's first screen, for TED's template cards and page list. Only a page the
+    // site's inventory lists; rendered once and kept for 6 hours (?fresh=1 renders again).
+    if (p === "/api/theme/thumb" && req.method === "GET") {
+      const key = HISTORY_DB.clientKey(String(u.searchParams.get("client") || ""));
+      const slug = String(u.searchParams.get("slug") || "");
+      if (!key || !slug) return json(res, 400, { error: "client and slug are required" });
+      try {
+        const jpg = await require("./lib/theme-migration/thumb").thumb(key, slug, { fresh: u.searchParams.get("fresh") === "1", website: (k) => themeMigration().website(k) });
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": jpg.length, "Cache-Control": "private, max-age=3600" });
+        return res.end(jpg);
+      } catch (e) { return json(res, e.status || 503, { error: e.message }); }
     }
     // The new design's template for one kind of page. Same kind only: another kind is a 400 kind_mismatch.
     if (p === "/api/theme/templates" && req.method === "PUT") {
