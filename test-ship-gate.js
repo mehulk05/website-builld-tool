@@ -102,6 +102,8 @@ async function t(name, fn) { try { await fn(); n++; console.log("ok   " + name);
   await t("a page that cannot be opened is a skip for fits", async () => {
     const g = await G.runShipGate({ siteUrl: base, pages: [{ slug: "x", url: "http://127.0.0.1:1/nothing" }], deploy: { status: "success" } }, { env, checkPages: null });
     assert.strictEqual(g.checks.find((c) => c.id === "fits").result, "skip");
+    assert.strictEqual(g.checks.find((c) => c.id === "basics").result, "skip", "basics must not pass a page it never read");
+    assert.strictEqual(g.verdict, "unverified", "nothing read = unverified, never pass");
   });
   srv.close();
   await insp.closeBrowser().catch(() => {});
