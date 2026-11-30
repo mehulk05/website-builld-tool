@@ -16,7 +16,7 @@ function page({ right = true, wideBook = false, rejuranTop = false, magnoliaDrop
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
     body{margin:0;font-family:sans-serif} header{display:flex;align-items:center;gap:12px;padding:10px 16px}
     nav ul{display:flex;gap:12px;list-style:none;margin:0;padding:0} .book{display:inline-block;padding:10px 16px;border:1px solid #000;white-space:nowrap}
-    .book.wide{padding:10px 28px;letter-spacing:1.68px;margin-left:330px} .drop{display:flex;gap:8px;list-style:none;padding:0}
+    .book.wide{padding:10px 28px;letter-spacing:1.68px;margin-left:330px} .drop{display:none;gap:8px;list-style:none;padding:0} header:hover + .drop{display:flex}
     @media (max-width:767px){ nav{display:none} } main{padding:16px} img{width:120px;height:80px}
   </style></head><body>
   <div data-elementor-type="header"><header>
@@ -72,6 +72,10 @@ async function t(name, fn) { try { await fn(); n++; console.log("ok   " + name);
     assert.strictEqual(m.result, "fail", m.detail); assert.ok(/rejuran/.test(m.detail));
     const ok = await gate("fixed", { menusDoc: null });
     assert.strictEqual(ok.checks.find((c) => c.id === "menu").result, "pass");
+  });
+  await t("Magnolia live (2026-11-30 false alarm): dropdown links hidden until hover still count as kept", async () => {
+    const h = (await gate("fixed")).checks.find((c) => c.id === "header");
+    assert.strictEqual(h.result, "pass", h.detail);
   });
   await t("Magnolia: the Services dropdown links lost → header check fails and names them", async () => {
     const g = await gate("magnolia");
