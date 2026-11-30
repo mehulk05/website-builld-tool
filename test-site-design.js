@@ -159,6 +159,16 @@ t("structure: skip/ask may leave a base section out, in the base's order; write 
   assert.deepStrictEqual(TM.needsCopy(botox, dropped), ["how botox works"]);
 });
 
+t("write mode: a page that leaves out a section its facts don't cover passes and is listed (bug: it kept its old design)", () => {
+  const dropped = page(`<section class="hero"><h1>Xeomin</h1><p>Xeomin is a pure neurotoxin without additives.</p></section>
+<section class="team"><h2>Meet our injectors</h2><p>Our nurse injectors have years of experience.</p></section>`);
+  for (const m of TM.CONTENT_MODES) assert.strictEqual(TM.droppedAllowed(m), true, m);
+  assert.strictEqual(TM.templateProblems(xeoOld, dropped, botox, { baseName: "botox dysport", facts: "", allowDropped: TM.droppedAllowed("write") }), "",
+    "write mode followed its rule (left the section out) and must pass");
+  assert.strictEqual(TM.listsMissing("write"), true); assert.strictEqual(TM.listsMissing("ask"), true); assert.strictEqual(TM.listsMissing("skip"), false);
+  assert.deepStrictEqual(TM.needsCopy(botox, dropped), ["how botox works"]);
+});
+
 t("content rules: each mode says what to do, and none allows placeholder text", () => {
   assert.deepStrictEqual(TM.CONTENT_MODES, ["write", "skip", "ask"]);
   for (const k of TM.CONTENT_MODES) assert.ok(TM.CONTENT_RULE[k], k);
