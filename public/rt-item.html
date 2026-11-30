@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  (function () {
+    var choice = "light";
+    try { choice = localStorage.getItem("g99ColorTheme") || "light"; } catch (e) {}
+    if (!["light", "dark", "system"].includes(choice)) choice = "light";
+    var resolved = choice === "system"
+      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : choice;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  })();
+</script>
+<title>Growth99 · Run Automation</title>
+<link rel="stylesheet" href="/theme.css?v=11">
+<style>
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 34px 90px; display: flex; flex-direction: column; gap: 18px; }
+  a { color: var(--accent); font-weight: 600; text-decoration: none; } a:hover { text-decoration: underline; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .hint { font-size: 12.5px; color: var(--muted); }
+  .sub { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .err { color: var(--bad-ink); font-size: 13px; line-height: 1.45; }
+  .msg { font-size: 13px; padding: 10px 14px; border-radius: 10px; line-height: 1.45; }
+  .msg.ok { background: var(--good-soft); color: var(--good-ink); }
+  .msg.bad { background: var(--bad-soft); color: var(--bad-ink); }
+  .msg.info { background: var(--accent-soft); color: var(--accent); }
+
+  /* Back to the list, and Previous / Next in the to-do list. */
+  .crumbs { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+  .crumbs .nav { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+  .crumbs .nav[hidden] { display: none; }
+  .crumbs .nav .pos { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .crumbs .nav .btn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+
+  .head { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  .head h1 { margin: 0; font-size: 26px; letter-spacing: -.01em; }
+  .head .meta { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; font-size: 13px; color: var(--muted); }
+  .head .state { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+  #page { display: flex; flex-direction: column; gap: 16px; }
+  .card h2 { margin: 0 0 10px; font-size: 15px; }
+  .who { font-weight: 700; color: var(--ink); }
+  .who .tag, .tag { margin-left: 6px; font-size: 11px; font-weight: 600; color: var(--ink-3); background: var(--line-2); border-radius: 6px; padding: 1px 6px; }
+  .body { white-space: pre-line; color: var(--ink-2); line-height: 1.55; font-size: 14px; overflow-wrap: anywhere; margin-top: 6px; }
+  .notes { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+  .note { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+  .note.good { color: var(--good-ink); }
+  .note.warn { color: var(--warn-ink); font-weight: 600; }
+  .note.setup { color: var(--bad-ink); background: var(--bad-soft); font-weight: 600; padding: 8px 10px; border-radius: 8px; }
+  .note.stale { color: var(--warn-ink); background: var(--warn-soft); font-weight: 600; padding: 8px 10px; border-radius: 8px; }
+
+  .grade { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .grade .split { font-size: 12.5px; color: var(--muted); }
+  .grade .pill { text-transform: none; }
+  ul.items { margin: 10px 0 0; padding-left: 18px; line-height: 1.5; font-size: 13px; }
+  ul.items li.cant { color: var(--bad-ink); }
+  ul.items li.ask { color: var(--warn-ink); }
+  ul.items li.ok { color: var(--good-ink); }
+  ul.items li.open { color: var(--warn-ink); }
+  ul.items li .sub { overflow-wrap: anywhere; }
+  h3 { margin: 14px 0 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+
+  /* The actions: each one confirmed on the page, never in a browser box. */
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .confirm { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--surface-2); display: flex; flex-direction: column; gap: 10px; }
+  .confirm p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--ink); white-space: pre-line; }
+  .confirm .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .acterr { margin-top: 8px; }
+
+  /* Answer forms (rt-shared.js) */
+  .askform { display: flex; flex-direction: column; gap: 12px; }
+  .askform .lead { margin: 0; font-size: 13px; color: var(--muted); }
+  .askq { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--surface-2); }
+  .askq .it { font-size: 11.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .askq .it .kind { color: var(--accent); }
+  .askq .qt { font-size: 14px; font-weight: 600; color: var(--ink); line-height: 1.45; }
+  .askq .quote { font-size: 12.5px; color: var(--ink-2); border-left: 3px solid var(--line); padding-left: 9px; line-height: 1.45; }
+  .askq input[type=url], .askq textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 13.5px; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+  .askq textarea { resize: vertical; }
+  .askq textarea.code { font-family: var(--mono); font-size: 12.5px; }
+  .askq .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .askq .chips button { font-size: 12px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .askq .chips button:hover, .askq .chips button:focus-visible { border-color: var(--accent); color: var(--accent); }
+  .askq .opts { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+  .askq .opts label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+  .askq .photo { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+  .askq .photo img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+  .askq .bad { color: var(--bad-ink); font-size: 12.5px; }
+  .askform .pf { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .askform .amsg { font-size: 12.5px; color: var(--bad-ink); }
+
+  /* One run */
+  .run { border-top: 1px solid var(--line-2); padding-top: 16px; margin-top: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .run:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+  .run.child { margin-left: 18px; padding-left: 14px; border-left: 3px solid var(--line); border-top: 0; }
+  .run .rh { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .run .rh .by { font-size: 13px; color: var(--muted); }
+  .run .rh .links { margin-left: auto; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  .prog { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; max-width: 320px; }
+  .prog i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width .4s ease; }
+  .res { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .preq { color: var(--warn-ink); font-weight: 700; }
+  details.found summary { cursor: pointer; color: var(--good-ink); font-weight: 600; font-size: 13px; }
+  .undo { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+  @media (prefers-reduced-motion: reduce) { .prog i { transition: none; } }
+  @media (max-width: 720px) {
+    .wrap { padding: 18px max(16px, env(safe-area-inset-right, 0px)) 70px max(16px, env(safe-area-inset-left, 0px)); gap: 14px; }
+    .g99head .ttl { min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card.pad { padding: 16px; }
+    .head h1 { font-size: 22px; }
+    .head .state { margin-left: 0; }
+    .crumbs .nav { margin-left: 0; flex-basis: 100%; }
+    .acts .btn, .askform .pf .btn { min-height: 44px; }
+    .askq input[type=url], .askq textarea { font-size: 16px; }
+    .run.child { margin-left: 4px; }
+    .run .rh .links { margin-left: 0; flex-basis: 100%; }
+  }
+</style>
+<link rel="stylesheet" href="/dark.css?v=3">
+</head>
+<body data-title="Run Automation">
+<main class="wrap" id="g99main">
+  <nav class="crumbs" aria-label="Where you are">
+    <a id="back" href="/revision-tracker#queue">← Queue</a>
+    <div class="nav" id="pager" hidden>
+      <span class="pos" id="pos"></span>
+      <a class="btn sm" id="prev" href="#" aria-disabled="true">← Previous</a>
+      <a class="btn sm" id="next" href="#" aria-disabled="true">Next →</a>
+    </div>
+  </nav>
+  <div id="msg" class="msg" hidden role="status"></div>
+  <div id="page"><div class="card pad"><span class="spin"></span>Loading…</div></div>
+</main>
+<div class="toast" id="toast"></div>
+<script src="/nav.js?v=4"></script>
+<script src="/rt-shared.js"></script>
+<script src="/rt-item.js"></script>
+</body>
+</html>

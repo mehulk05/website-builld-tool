@@ -56,8 +56,7 @@
   td.req { max-width: 340px; color: var(--ink-2); line-height: 1.45; }
   td.req .ttl { display: block; color: var(--ink); font-weight: 600; margin-bottom: 3px; }
   td.req .body { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-  td.req.open .body { display: block; }
-  td.req .more { border: 0; background: none; padding: 0; margin-top: 4px; font: 600 12px var(--sans); color: var(--accent); cursor: pointer; }
+
 
   td.c-status { width: 150px; }
   .prog { margin-top: 8px; height: 4px; border-radius: 3px; background: var(--line); overflow: hidden; width: 120px; }
@@ -71,47 +70,21 @@
 
   td.c-started { width: 130px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-  td.acts { width: 170px; }
-  td.acts .grp { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
-  td.acts .grp a.lnk { font-size: 12.5px; padding: 4px 2px; }
-  td.acts .err { text-align: right; }
 
   tr.child td { background: var(--surface-2); }
   tr.child td.c-client { padding-left: 24px; }
-  ul.qa { margin: 4px 0 0; padding-left: 16px; }
-  ul.qa li span { display: block; color: var(--muted); font-size: 12px; }
-
-  form.answers { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2);
-    display: flex; flex-direction: column; gap: 8px; }
-  form.answers .qhead { font-weight: 700; color: var(--warn-ink); font-size: 12px; }
-  form.answers .q { display: flex; flex-direction: column; gap: 4px; color: var(--ink); }
-  form.answers textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; padding: 7px 9px; border-radius: 8px;
-    border: 1px solid var(--line); background: var(--surface); color: var(--ink); resize: vertical; }
-  form.answers .btn { align-self: flex-start; }
-
-  /* Ask first: a run waiting for answers before it starts. */
+  /* Each row opens its own page (rt-item.js). */
+  tr.go { cursor: pointer; }
+  tr.go:hover td { background: var(--surface-2); }
+  td.req .body { -webkit-line-clamp: 2; }
+  td.acts a.open { font-size: 12.5px; white-space: nowrap; }
+  td.acts { width: 80px; text-align: right; }
+  td.c-client a b { color: var(--ink); }
   td.result .preq { color: var(--warn-ink); font-weight: 700; }
-  td.result .btn.ask { margin-top: 8px; }
-  .g99panel.ask { width: min(680px, 96vw); max-height: 90vh; display: flex; flex-direction: column; }
-  .g99panel.ask .pb { overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
-  .g99panel.ask .lead { font-size: 13px; color: var(--muted); }
-  .askq { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--surface-2); }
-  .askq .it { font-size: 11.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .askq .it .kind { color: var(--accent); }
-  .askq .qt { font-size: 14px; font-weight: 600; color: var(--ink); line-height: 1.45; }
-  .askq .quote { font-size: 12.5px; color: var(--ink-2); border-left: 3px solid var(--line); padding-left: 9px; line-height: 1.45; max-height: 4.4em; overflow: hidden; }
-  .askq textarea { resize: vertical; font-size: 13.5px; }
-  .askq textarea.code { font-family: var(--mono); font-size: 12.5px; }
-  .askq .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-  .askq .chips button { font-size: 12px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .askq .chips button:hover, .askq .chips button:focus-visible { border-color: var(--accent); color: var(--accent); }
-  .askq .opts { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
-  .askq .opts label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
-  .askq .photo { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
-  .askq .photo img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
-  .askq .bad { color: var(--bad-ink); font-size: 12.5px; }
-  .g99panel.ask .pf { align-items: center; }
-  .g99panel.ask .pf .amsg { margin-right: auto; font-size: 12.5px; color: var(--bad-ink); }
+  td.result .err { margin: 0; }
+  .ptbl td.req .note .qn { color: var(--warn-ink); font-weight: 600; }
+  .ptbl td.req .note .warn { color: var(--warn-ink); }
+  ul.oldest a b { color: var(--ink); }
 
   /* Pending requests */
   .card-h [data-refresh] { margin-left: 8px; }
@@ -154,28 +127,16 @@
   .ptbl td.req .note { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); }
   .ptbl td.req .note.good { color: var(--good-ink); }
   .ptbl td.c-client .sub { overflow-wrap: anywhere; }
-  .ptbl td.acts { width: 210px; }
   #pSweep.bad { color: var(--bad-ink); }
   .ptbl td.req .note.warn { color: var(--warn-ink); font-weight: 600; }
   .ptbl td.req .note.setup { color: var(--bad-ink); background: var(--bad-soft); font-weight: 600; padding: 6px 8px; border-radius: 6px; }
-  .ptbl td.acts .cant { display: inline-block; font-size: 12px; font-weight: 600; color: var(--bad-ink); margin-right: 6px; }
   /* The grade, its split and the saved answers (lib/ted/grade.js) */
   .ptbl td.req .grade { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
   .ptbl td.req .grade .split { font-size: 12px; color: var(--muted); }
   .ptbl td.req .grade .pill { text-transform: none; }
-  .ptbl td.req details.gi { margin-top: 6px; font-size: 12px; }
-  .ptbl td.req details.gi summary { cursor: pointer; font-weight: 600; color: var(--ink-3); }
-  .ptbl td.req details.gi ul { margin: 4px 0 0; padding-left: 16px; line-height: 1.45; }
-  .ptbl td.req details.gi li.cant { color: var(--bad-ink); }
-  .ptbl td.req details.gi li.ask { color: var(--warn-ink); }
-  .ptbl td.req details.gi li .sub { margin-top: 1px; overflow-wrap: anywhere; }
   .ptbl td.req .note.stale { color: var(--warn-ink); background: var(--warn-soft); font-weight: 600; padding: 6px 8px; border-radius: 6px; }
-  .ptbl td.acts .grp .btn.ask { margin-bottom: 4px; }
   #pGrader { margin-top: 4px; }
-  td.result details.found { margin-top: 8px; font-size: 12px; }
-  td.result details.found summary { cursor: pointer; color: var(--good-ink); font-weight: 600; }
-  td.result details.found ul { margin: 4px 0 0; padding-left: 16px; line-height: 1.4; }
-  td.result details.found .sub { overflow-wrap: anywhere; }
+
 
   @media (prefers-reduced-motion: reduce) { .prog i { transition: none; } }
 
@@ -211,17 +172,11 @@
     td.result { grid-area: result; }
     td.c-started { grid-area: started; white-space: normal; }
     td.c-started .sub { display: inline; margin-left: 6px; }
-    td.acts { grid-area: acts; }
-    td.acts .grp { justify-content: flex-start; gap: 16px; }
-    td.acts .grp a.lnk { min-height: 36px; display: inline-flex; align-items: center; }
-    td.acts .btn { min-height: 36px; margin-left: auto; }
-    td.acts .err { text-align: left; }
+    td.acts { grid-area: acts; display: none; }
     td.empty { grid-column: 1 / -1; padding: 20px 0; }
     tr.child { padding-left: 14px; border-left: 3px solid var(--line); }
     tr.child td { background: none; }
     tr.child td.c-client { padding-left: 0; }
-    form.answers textarea { font-size: 16px; }
-    form.answers .btn { align-self: stretch; justify-content: center; min-height: 44px; }
     .ptbl tr { grid-template-areas: "client started" "req req" "acts acts"; }
     .ptbl td.acts { width: auto; }
     .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -281,7 +236,7 @@
     <div class="card pad">
       <div class="card-h"><h2>Queue</h2><span class="right hint" id="pSweep"></span>
         <button class="btn sm" type="button" data-refresh>Check TED now</button></div>
-      <div class="hint">From client chats: a requester's link to a TED task or comment in a beta-site task. Check each one, then run the automation, mark it done by hand, or ignore it. Nothing is posted in TED.</div>
+      <div class="hint">From client chats: a requester's link to a TED task or comment in a beta-site task. Open one to read it in full, answer its questions, and run the automation, mark it done by hand, or ignore it. Nothing is posted in TED.</div>
       <div class="filters">
         <!-- Which days: asked then while to do, handled then once done or ignored. -->
         <div class="seg" id="pWhen" role="group" aria-label="Which days">
@@ -318,7 +273,7 @@
   <section class="view" id="view-runs" role="tabpanel" aria-labelledby="tab-runs" hidden>
     <div class="card pad">
       <div class="card-h"><h2>Run a TED link</h2></div>
-      <div class="hint">For anything not in the queue: a parent task, a sub-task, or one comment (a link with <span class="mono">comment=</span>). It is checked first and asks what it cannot find; nothing is posted in TED.</div>
+      <div class="hint">For anything not in the queue: a parent task, a sub-task, or one comment (a link with <span class="mono">comment=</span>). It is checked first, and its page opens: anything it cannot find is asked there before anything changes. Nothing is posted in TED.</div>
       <form class="run-row" id="runForm">
         <label for="link" class="vh">TED task or comment link</label>
         <input id="link" type="text" autocomplete="off" placeholder="https://ted.growth99.com/dashboard/tasks/12345?tab=details&amp;comment=67890">
@@ -356,6 +311,7 @@
 </main>
 <div class="toast" id="toast"></div>
 <script src="/nav.js?v=4"></script>
+<script src="/rt-shared.js"></script>
 <script src="/revision-tracker.js"></script>
 </body>
 </html>
