@@ -5888,10 +5888,11 @@ async function tedFetchJson(path, init) {
 async function fetchLiveHtml(url) {
   try {
     const { BROWSER_HEADERS } = require("./lib/designgen");
-    const r = await fetch(url + (url.includes("?") ? "&" : "?") + "g99nocache=" + Date.now(), { redirect: "follow", headers: BROWSER_HEADERS });
+    const CB = require("./lib/cache-buster");
+    const r = await fetch(CB.withCacheBuster(url), { redirect: "follow", headers: BROWSER_HEADERS });
     if (r.status === 404 || r.status === 410 || !r.ok) return { status: r.status };
     // url: the address the page ended on after redirects (a sync records an outside edit only for the same page).
-    return { status: r.status, url: String(r.url || "").replace(/[?&]g99nocache=d+$/, ""), html: await r.text() };
+    return { status: r.status, url: CB.withoutCacheBuster(r.url || url), html: await r.text() };
   } catch (e) { return { status: 0, error: e.message }; }
 }
 async function sendContentEvent(evt) {
