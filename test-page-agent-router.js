@@ -29,6 +29,8 @@ t("mixed pick: move targets the old page, native the new one", () => {
 t("compare and free questions", () => {
   assert.strictEqual(route("Compare with the approved design", NEW).action, "compare");
   assert.strictEqual(route("Why does the banner look dark?", NEW).action, "answer");
+  assert.strictEqual(route("Why is the FAQ not native?", NEW).action, "answer", "a why-question gets an explanation, not the card (local UI run)");
+  assert.strictEqual(route("Which blocks on this page are not native?", NEW).action, "check");
 });
 t("no page picked → ask to pick one", () => assert.strictEqual(route("make it 100%", []).action, "pick"));
 
