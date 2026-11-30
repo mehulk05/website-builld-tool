@@ -41,6 +41,20 @@ t("children come right after their parent in menu_order (the importer creates it
   for (const c of items.filter((i) => i.parent_source_id)) assert.ok(byId.get(c.parent_source_id).menu_order < c.menu_order, c.title);
   assert.deepStrictEqual(items.map((i) => i.menu_order), items.map((_, k) => k + 1));
 });
+t("Magnolia: the shipped menu has Services without its dropdown → the site's dropdown links come back under it", () => {
+  const before = JSON.stringify({ menus: [{ slug: "main-menu", name: "Main Menu", items: [
+    it(1, 0, "Services", "/services/", 1), it(2, 1, "Neurotoxins", "/neurotoxins/", 2), it(3, 1, "Dermal Fillers", "/dermal-fillers/", 3),
+    it(4, 3, "Sculptra", "/sculptra/", 4), it(5, 0, "About", "/about/", 5)] }] });
+  const f = new Map([["resources/menus.json", JSON.stringify(menusDoc([{ label: "Services", href: "/services/" }, { label: "About", href: "/about/" }]))]]);
+  run(f, before);
+  const items = docOf(f).menus.find((m) => /main/.test(m.slug)).items;
+  const by = Object.fromEntries(items.map((i) => [i.title, i]));
+  assert.strictEqual(by.Neurotoxins.parent_source_id, by.Services.source_id);
+  assert.strictEqual(by["Dermal Fillers"].parent_source_id, by.Services.source_id);
+  assert.strictEqual(by.Sculptra.parent_source_id, by["Dermal Fillers"].source_id, "grandchild kept under its own parent");
+  assert.strictEqual(new Set(items.map((i) => i.source_id)).size, items.length, "ids unique");
+  assert.strictEqual(by.About.parent_source_id, 0);
+});
 t("a site with no menus yet: nothing changes", () => {
   const f = shipped(); const before = f.get("resources/menus.json");
   assert.deepStrictEqual(mergeExistingMenus(f, ""), []); assert.strictEqual(f.get("resources/menus.json"), before);
