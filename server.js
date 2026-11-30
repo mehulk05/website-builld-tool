@@ -19186,7 +19186,8 @@ function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
   cleanServiceList(A.growth_services).forEach(push);
   cleanServiceList(A.services_offered).forEach(push);
   // An entry that is not a service name is reported, never built: White Orchid's onboarding
-  // (2026-10-21) has a whole pasted brochure as one "service" — thousands of characters of bullets.
+  // (2026-10-21) has a whole pasted brochure as one "service" — thousands of characters of bullets;
+  // AIVI's (2026-11-20) had two marketing goals (plausibleServiceName).
   const rejected = ordered.filter((n) => !plausibleServiceName(n));
   const used = new Set(BASE_SLUGS); const all = [];
   for (const name of ordered.filter(plausibleServiceName)) {
@@ -19231,10 +19232,14 @@ function liveOnlyServices(livePaths, onboardingNames) {
   }
   return out;
 }
-/** A service name, not a sentence, a list or a pasted brochure. */
+/** A service name, not a sentence, a list, a pasted brochure or a marketing goal. */
 function plausibleServiceName(name) {
   const n = String(name || "");
-  return n.length > 0 && n.length <= 80 && !/[\n\r•|]/.test(n) && n.split(/\s+/).length <= 10;
+  // A goal for Growth99's marketing is not a treatment: AIVI Aesthetics (TED 2365, 2026-11-20) had "New-patient
+  // leads" and "Online visibility" from the HubSpot notes' Business Goals as services, and the first build made
+  // /new-patient-leads/ and /online-visibility/ service pages. Reported in `rejected`, never built.
+  const GOAL = /\b(?:leads?\s+gen\w*|leads|visibility|seo|search\s+rank\w*|rankings?|traffic|bookings|conversions?|roi|awareness|reviews|marketing|social\s+media|word[-\s]of[-\s]mouth|referrals|credibility)\b/i;
+  return n.length > 0 && n.length <= 80 && !/[\n\r•|]/.test(n) && n.split(/\s+/).length <= 10 && !GOAL.test(n);
 }
 
 /**

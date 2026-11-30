@@ -53,6 +53,23 @@ t("White Orchid: the pasted brochure entry is reported, never built; its real se
   assert.strictEqual(sel.all.length, F.whiteOrchidNow.length - 1);
 });
 
+t("AIVI: marketing goals from the HubSpot notes are reported, never built as service pages", () => {
+  // The first build's answers (TED 2365, 2026-11-20) put two Business Goals among the services.
+  const sel = selectServices({ growth_services: ["New-patient leads", "Online visibility"],
+    services_offered: ["Botox & Dysport", "Dermal Fillers", "SEO", "Google rankings", "Website traffic", "Brand awareness"] }, Infinity);
+  assert.deepStrictEqual(sel.rejected, ["New-patient leads", "Online visibility", "SEO", "Google rankings", "Website traffic", "Brand awareness"]);
+  assert.deepStrictEqual(sel.all.map((x) => x.slug), ["botox-dysport", "dermal-fillers"]);
+});
+
+t("real treatments are never taken for marketing goals", () => {
+  const real = ["Botox & Dysport", "Lip Filler", "CoolPeel CO2 Laser", "Vivace RF Microneedling", "HydraFacial", "PRP/PRF Hair Restoration",
+    "Hormone Replacement Therapy", "Medical Weight Loss", "PDO Thread Lift", "IV Vitamin Hydration", "Acne Scar Subcision", "Leg Vein Treatment",
+    "Laser Hair Removal", "Morpheus8", "Sculptra & Radiesse", "Medical Grade Skincare", "Daxxify", "Xeomin", "Kybella", "EMSCULPT NEO",
+    ...F.whiteOrchidNow.filter((n) => n.length <= 80), ...F.elevateNow];
+  const sel = selectServices({ services_offered: real }, Infinity);
+  assert.deepStrictEqual(sel.rejected, [], sel.rejected.join(", "));
+});
+
 t("a chosen list built in batches never rebuilds a page that exists (onlyNew)", () => {
   const A = { services_offered: ["Botox", "Dermal Fillers", "Kybella", "PRP"] };
   const all = selectServices(A, Infinity).all.map((x) => x.slug);
