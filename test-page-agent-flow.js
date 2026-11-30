@@ -86,6 +86,14 @@ const lastJob = (ev) => ev.filter((e) => e.type === "job").pop().job;
     assert.strictEqual(started.slug, "chemical-peels"); assert.strictEqual(started.contentMode, "skip");
     assert.strictEqual(lastJob(s.events).status, "shipped"); assert.strictEqual(lastJob(s.events).migrationId, 41);
   });
+  await t("a move the migration keeps old reports a short reason, not its whole gate list", async () => {
+    const reason = "kept the old design: the page does not follow its template yet:\n" + "- missing words in section 2\n".repeat(17);
+    const s = setup({ migration: async () => ({ status: "done", pages: [{ slug: "chemical-peels", status: "kept_old", reason }] }) });
+    await s.agent.startMove(s.ctx("", OLD), { slug: "chemical-peels" }); await tick(60);
+    const j = lastJob(s.events), m = msgs(s.events).pop().text;
+    assert.strictEqual(j.status, "failed"); assert.ok(!j.error.includes("\n") && j.error.length < 260, j.error);
+    assert.ok(/17 problems found/.test(j.error), j.error); assert.ok(/did not finish: kept the old design/.test(m), m);
+  });
   await t("a move while another migration runs says so, no silent second job", async () => {
     const s = setup({ migrate: async () => ({ id: 3, existing: true }) });
     await s.agent.startMove(s.ctx("", OLD), { slug: "chemical-peels" });
