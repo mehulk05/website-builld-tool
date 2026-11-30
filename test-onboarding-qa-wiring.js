@@ -81,8 +81,8 @@ t("the title decides: only a title starting 'QA Onboarding' starts a run", async
   for (const s of ["Onboarding QA", "Pre-Release: QA", "QA: Responsive - Phone", "Complete QA pre-release testing", "Onboarding", "QA Onboardings", "New QA Onboarding"]) assert.ok(!S.ONBOARDING_QA_TITLE.test(s), s);
 });
 t("refused, without a run: a subtask, a task not assigned to AI, a task with another title", async () => {
-  // 503 is the main pre-release task: since 2026-11-05 it starts QA, but only once Completed.
-  for (const [id, re] of [["502", /subtask/], ["501", /not assigned to AI/], ["503", /Onboarding QA starts when it is Completed/]]) {
+  // 503 is the main pre-release task: since 2026-11-30 its pre-release run brings QA, it starts none itself.
+  for (const [id, re] of [["502", /subtask/], ["501", /not assigned to AI/], ["503", /runs right after the pre-release run now/]]) {
     await assert.rejects(S.startOnboardingQaFromTed(id), (e) => e.ignore && re.test(e.message), id);
   }
 });
@@ -174,60 +174,60 @@ t("subtasks: the existing 'QA: Responsive ...' is reused, the other checks are c
   assert.ok(created.every((c) => /QA: /.test(c.body)), "titled 'QA: <check>'");
 });
 
-// ---- pre-release development marked Completed starts QA (user, 2026-11-05) ----
+// ---- Onboarding QA rides the pre-release run, on the same task (user, 2026-11-30) ----
 const MAIN = "Complete website pre-release development";
-const done = (id) => [{ id: "h-" + id, fieldName: "status", oldValue: "In Progress", newValue: "Completed", timestamp: "2026-11-05T10:00:00Z" }];
-t("pre-release development Completed, client with no QA Onboarding task: one is made for the client and the run (with the phone videos) starts on it", async () => {
-  TASKS["9001"] = { id: "9001", title: MAIN, status: "Completed", clientId: "4444", clientName: "Glow Clinic", parentId: null, automation: { templateKey: "release.pre_dev" } };
-  HISTORY["9001"] = done("9001");
-  const r = await S.startOnboardingQaFromTed("9001");
-  assert.ok(r.created && r.qaTaskId && /^onboarding-qa-\d+$/.test(r.jobId), JSON.stringify(r));
-  assert.strictEqual(CREATED.length, 1);
-  const c = CREATED[0];
-  assert.strictEqual(c.title, "QA Onboarding");
-  assert.strictEqual(c.status, "In Progress");
-  assert.strictEqual(String(c.clientId), "4444");
-  assert.strictEqual(c.aiAssigned, true);
-  assert.ok(/Obtain beta site release approval/.test(c.description), "the new task says where the client's details are read");
-  const P = S.JOBS.get(r.jobId).payload;
-  assert.deepStrictEqual([P.tedTaskId, P.tedClientId, P.videos, P.preReleaseTaskId, P.changeId], [r.qaTaskId, "4444", true, "9001", "h-9001"]);
-  const note = (COMMENTS["9001"] || []).map((x) => x.text).join(" ");
-  assert.ok(note.includes(S.qaAfterMark("h-9001")) && note.includes("/dashboard/tasks/" + r.qaTaskId), note);
-});
-t("the same move to Completed again (the other webhook, or an edit) creates nothing and starts nothing new", async () => {
+// A pre-release run as it ends. The beta site is a closed local port: the QA run it
+// starts fails at once instead of reaching a real site.
+const prJob = (o = {}) => {
+  const { payload = {}, ...rest } = o;
+  return { type: "perform-pr", draftId: "perform-pr-" + Math.random().toString(36).slice(2), status: "done", businessName: "Glow Clinic", scopedTo: [], ...rest,
+    payload: { tedTaskId: "9001", tedClientId: "4444", businessName: "Glow Clinic", liveUrl: "http://127.0.0.1:9", githubRepo: "G99agency/glow", ...payload } };
+};
+t("a finished pre-release run starts Onboarding QA on the same task, with the phone videos and the site it checked", () => {
   const before = CREATED.length;
-  let r = null;
-  try { r = await S.startOnboardingQaFromTed("9001"); } catch (e) { assert.ok(e.ignore && /already started for this move/.test(e.message), e.message); }
-  if (r) assert.ok(r.dedupe, JSON.stringify(r));
-  assert.strictEqual(CREATED.length, before);
+  const pr = prJob();
+  const qa = S.chainOnboardingQa(pr);
+  assert.ok(qa && qa.type === "onboarding-qa", JSON.stringify(qa && qa.payload));
+  const P = qa.payload;
+  assert.deepStrictEqual([P.tedTaskId, P.tedClientId, P.videos, P.afterPreRelease, P.betaUrl, P.githubRepo, !!P.dryRun],
+    ["9001", "4444", true, pr.draftId, "http://127.0.0.1:9", "G99agency/glow", false]);
+  assert.strictEqual(CREATED.length, before, "no QA Onboarding task is made");
+  assert.strictEqual(S.chainOnboardingQa(prJob()).draftId, qa.draftId, "one QA run per task at a time");
 });
-t("two events for the same move at the same moment make one QA task, not two", async () => {
-  TASKS["9005"] = { id: "9005", title: MAIN, status: "Completed", clientId: "7777", clientName: "Twin Events Spa", parentId: null };
-  HISTORY["9005"] = done("9005");
-  const before = CREATED.length;
-  const [a, b] = await Promise.all([S.startOnboardingQaFromTed("9005"), S.startOnboardingQaFromTed("9005")]);
-  assert.strictEqual(CREATED.length, before + 1, JSON.stringify([a, b]));
-  assert.ok(a.dedupe || b.dedupe, JSON.stringify([a, b]));
+t("no QA after a test run, a run scoped to some checks, one that stopped, or one with no TED task", () => {
+  for (const pr of [prJob({ payload: { dryRun: true } }), prJob({ scopedTo: ["favicon"] }), prJob({ status: "error" }), prJob({ status: "cancelled" }), prJob({ payload: { tedTaskId: "" } })]) {
+    assert.strictEqual(S.chainOnboardingQa(pr), null, JSON.stringify({ status: pr.status, scopedTo: pr.scopedTo, dry: pr.payload.dryRun, task: pr.payload.tedTaskId }));
+  }
 });
-t("a client that has QA Onboarding tasks: nothing is made, the newest one is used", async () => {
+t("the main pre-release task marked Completed starts no QA of its own (its pre-release run brings QA); a manual run puts QA on that task, no QA task made", async () => {
   TASKS["9002"] = { id: "9002", title: MAIN, status: "Completed", clientId: "5555", clientName: "Shine Spa", parentId: null };
-  TASKS["9010"] = { id: "9010", title: "QA Onboarding", clientId: "5555", clientName: "Shine Spa", parentId: null, aiAssigned: true };
-  TASKS["9012"] = { id: "9012", title: "QA Onboarding 2", clientId: "5555", clientName: "Shine Spa", parentId: null, aiAssigned: true };
-  TASKS["9013"] = { id: "9013", title: "QA Onboarding", clientId: "5556", clientName: "Shine Spa", parentId: null, aiAssigned: true };   // another client, same name
-  HISTORY["9002"] = done("9002");
+  await assert.rejects(S.startOnboardingQaFromTed("9002"), (e) => e.ignore && /runs right after the pre-release run now, on this same task/.test(e.message));
   const before = CREATED.length;
-  const r = await S.startOnboardingQaFromTed("9002");
+  const r = await S.startOnboardingQaFromTed("9002", { force: true, dryRun: true });
+  const P = S.JOBS.get(r.jobId).payload;
+  assert.deepStrictEqual([r.qaTaskId, P.tedTaskId, P.afterPreRelease, P.dryRun, P.videos], ["9002", "9002", "manual", true, true]);
   assert.strictEqual(CREATED.length, before);
-  assert.deepStrictEqual([r.qaTaskId, r.created], ["9012", false]);
 });
-t("refused: pre-release development not Completed; a test run never makes a QA task", async () => {
-  TASKS["9003"] = { id: "9003", title: MAIN, status: "In Progress", clientId: "6666", clientName: "Calm Clinic", parentId: null };
-  await assert.rejects(S.startOnboardingQaFromTed("9003"), (e) => e.ignore && /is In Progress - Onboarding QA starts when it is Completed/.test(e.message));
-  TASKS["9003"].status = "Completed";
-  HISTORY["9003"] = done("9003");
-  const before = CREATED.length;
-  await assert.rejects(S.startOnboardingQaFromTed("9003", { dryRun: true }), (e) => e.ignore && /a test run does not create one/.test(e.message));
-  assert.strictEqual(CREATED.length, before);
+t("a QA subtask moved to In Progress runs that one check again on its parent, without the table or the videos; nothing else does", async () => {
+  TASKS["9100"] = { id: "9100", title: MAIN, status: "Completed", clientId: "4444", clientName: "Glow Clinic", parentId: null };
+  TASKS["9101"] = { id: "9101", title: "QA: Forms & Interactive - Contact Form, Floating Buttons, Accordions, Tabs, Sliders & Pop-ups Check", status: "In Progress", clientId: "4444", clientName: "Glow Clinic", parentId: "9100" };
+  const r = await S.startOnboardingQaFromTed("9101", { dryRun: true });
+  const P = S.JOBS.get(r.jobId).payload;
+  assert.deepStrictEqual([r.check, P.tedTaskId, P.only, P.noIndex, P.videos, P.afterPreRelease, P.rerunOf], ["forms", "9100", ["forms"], true, false, "rerun", "9101"]);
+  TASKS["9102"] = { ...TASKS["9101"], id: "9102", status: "Completed" };
+  await assert.rejects(S.startOnboardingQaFromTed("9102"), (e) => e.ignore && /runs again when it is moved to In Progress/.test(e.message));
+  TASKS["9103"] = { ...TASKS["9101"], id: "9103", title: "Pre-Release: Favicon Check" };
+  await assert.rejects(S.startOnboardingQaFromTed("9103"), (e) => e.ignore && /not a QA check/.test(e.message));
+  assert.strictEqual(S.qaItemForSubtask("QA: Responsive - Phone, Tablet & Computer Layout Check").key, "responsive");
+  assert.strictEqual(S.qaItemForSubtask("QA: Client Info Match - Phone, Email").key, "client-info");
+  assert.strictEqual(S.qaItemForSubtask("QA Onboarding"), null);
+  assert.strictEqual(S.qaItemForSubtask("Pre-Release: QA"), null);
+});
+t("QA on the pre-release task says how to run it again there, not on a QA Onboarding task", () => {
+  const N = require("./lib/ted/run-notes");
+  assert.ok(/move a QA subtask to In Progress/.test(N.KINDS["pre-release-qa"].again));
+  const note = require("./lib/cut-off-note").cutOffNote({ type: "onboarding-qa", draftId: "x", payload: { tedTaskId: "9001", afterPreRelease: "perform-pr-1" } });
+  assert.ok(/move a QA subtask to In Progress/.test(note.html), note.html);
 });
 t("re-running by hand: a QA task moved to In Progress runs once pre-release development is Completed, even with a sub-task still open", async () => {
   SUBS["62716"][1].status = "In Progress";
@@ -257,7 +257,7 @@ t("pre-release Business Details: a wrong phone used everywhere fails against the
   const rep = S.identityItemReport({ identityCheck: ident, payload: { liveUrl: "https://b.example" }, draftId: "perform-pr-1", startedAt: new Date().toISOString() },
     S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "identity"), "fail");
   assert.ok(rep.text.includes('Confirmed: (984) 222-0026 (from the "Obtain beta site release approval" task)'), rep.text.slice(0, 1500));
-  assert.ok(rep.text.includes("Action: Use the confirmed number everywhere"), rep.text.slice(0, 1500));
+  assert.ok(rep.text.includes("Fix: Use the confirmed number everywhere"), rep.text.slice(0, 1500));
   assert.ok(/Confirmed: hello@btyco.com[^\n]*\n[^\n]*matches/.test(rep.text) || rep.text.includes("On the site: matches."), rep.text.slice(0, 1500));
   assert.ok(rep.text.includes("Address") && /not written in the "Obtain beta site release approval" task - Needs Verification/.test(rep.text), rep.text.slice(0, 1500));
 });

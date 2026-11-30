@@ -7486,10 +7486,13 @@ function tedPickedUpHtml(job, request) {
 }
 // The same for a pre-release or onboarding QA run, on its parent task, the moment
 // it is queued (user, 29 Oct 2026). Not for a test run. Fire and forget.
+// Which run notes a job gets: Onboarding QA on the pre-release task (chainOnboardingQa)
+// is re-run differently from one on a "QA Onboarding" task.
+const tedRunKind = (job) => (job.type === "onboarding-qa" && job.payload && job.payload.afterPreRelease ? "pre-release-qa" : job.type);
 function tedRunPickedUp(job) {
   const P = job.payload || {};
   if (!P.tedTaskId || P.dryRun) return;
-  const html = TED_RUN_NOTES.pickedUpComment({ kind: job.type, business: job.businessName, jobUrl: tedJobUrl(job), eta: tedEstimateWords(job, job.type) });
+  const html = TED_RUN_NOTES.pickedUpComment({ kind: tedRunKind(job), business: job.businessName, jobUrl: tedJobUrl(job), eta: tedEstimateWords(job, job.type) });
   tedSayAsAi(String(P.tedTaskId), job.type === "onboarding-qa" ? qaAsciiHtml(html) : html,
     `${job.type}:${P.tedTaskId}:picked-up:${job.draftId}`, { rawHtml: true }).catch(() => {});
 }
@@ -7497,14 +7500,14 @@ function tedRunPickedUp(job) {
 function tedRunNotRun(job, reason, { stopped = false } = {}) {
   const P = job.payload || {};
   if (!P.tedTaskId) return Promise.resolve(false);
-  const html = TED_RUN_NOTES.notRunComment({ kind: job.type, business: job.businessName, reason, jobUrl: tedJobUrl(job), stopped });
+  const html = TED_RUN_NOTES.notRunComment({ kind: tedRunKind(job), business: job.businessName, reason, jobUrl: tedJobUrl(job), stopped });
   return tedSayAsAi(String(P.tedTaskId), job.type === "onboarding-qa" ? qaAsciiHtml(html) : html,
     `${job.type}:${P.tedTaskId}:not-run:${job.draftId}`, { rawHtml: true }).catch(() => false);
 }
 // The facts a reason names: the repo, the beta site, the branch, and how this kind of run starts again.
 function tedRunFacts(job, extra = {}) {
   const P = job.payload || {};
-  return { repo: P.githubRepo || "", host: P.liveUrl ? TED_RUN_NOTES.hostOf(P.liveUrl) : "", again: TED_RUN_NOTES.KINDS[job.type].again, ...extra };
+  return { repo: P.githubRepo || "", host: P.liveUrl ? TED_RUN_NOTES.hostOf(P.liveUrl) : "", again: TED_RUN_NOTES.KINDS[tedRunKind(job)].again, ...extra };
 }
 
 async function startTedSubtaskRun(taskId, { dryRun = false } = {}) {
@@ -28153,6 +28156,18 @@ function imgName(p) { return String(p || "").split("?")[0].split("/").pop() || S
 // this order: what was checked, what was found, and what happens next. No file
 // names, settings or internal wording; the technical detail stays in the full
 // report linked from the job page.
+// A place as a report table cell (lib/report-layout): a page is its name, linked;
+// a shared part (header, popup, template) says where it shows instead of a link.
+// `more` adds "+2 pages" for something used on several pages.
+const PLACE_EVERY = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
+function placeCell(p, more = 0) {
+  if (!p) return "-";
+  const after = more > 0 ? `+${plural(more, "page")}` : "";
+  if (p.siteWide || !p.url) return `${p.label}${p.siteWide ? ` (${PLACE_EVERY(p.label)})` : ""}${after ? ` ${after}` : ""}`;
+  return { text: p.label || p.url, url: p.url, ...(after ? { after } : {}) };
+}
+// What was checked, in a few words: "257 pages of prodteam.gogroth.com".
+const scopeLine = (n, host, what = "page") => `${plural(n || 0, what)} of ${host}`;
 const VERDICT_WORDS = { "Pass": "Passed", "Fixed": "Fixed", "Fix ready": "Fix ready (test run)", "Needs attention": "Needs attention", "Skipped": "Not applicable", "Not run": "Not checked", "Not live": "Fixed in the code, not live yet" };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
 const sentence = (s) => { const t = String(s || "").trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1).replace(/\.?$/, ".") : ""; };
@@ -28358,157 +28373,140 @@ function sitemapItemReport(job, item, verdict) {
   const dev = (job.payload && job.payload.liveUrl) || "";
   const live = job.liveSite || {};
   const head = (word) => `${item.title}: ${word}`;
+  // An address as a cell: its path, linked ("/about-us/"); the column says which site.
+  const at = (u) => {
+    if (!u) return "Not Found";
+    let p = u;
+    try { p = new URL(u).pathname || "/"; } catch (_) { /* keep it whole */ }
+    return { text: p, url: u };
+  };
+  const curCell = (r) => ((r.currents && r.currents.length > 1) ? r.currents : [r.current]).map(at);
+  // A multi-location service lists each location page under the dev site.
+  const devCell = (r) => r.locations ? r.locations.map((x) => x.url ? { text: x.label, url: x.url } : `${x.label}: Not Found`) : at(r.dev);
+  const name = (r) => r.name;
   let title, intro;
+  const blocks = [];
   if (live.ok) {
-    const missing = rows.filter((r) => !r.dev).length;
-    const devOnly = rows.filter((r) => !r.current).length;
-    const both = rows.length - missing - devOnly;
+    const missing = rows.filter((r) => !r.dev), devOnly = rows.filter((r) => !r.current), both = rows.filter((r) => r.dev && r.current);
     title = head(VERDICT_WORDS[verdict] || verdict);
-    intro = [`We compared every page and service page on ${host(live.url)} (current site) with ${host(dev) || "the dev site"} (dev site).`, [
-      missing ? `${plural(missing, "page")} ${missing === 1 ? "is" : "are"} missing on the dev site` : "No page is missing on the dev site",
-      devOnly ? `${plural(devOnly, "page")} ${devOnly === 1 ? "is" : "are"} only on the dev site` : "",
-      `${plural(both, "page")} ${both === 1 ? "is" : "are"} on both`,
-    ].filter(Boolean).join(", ") + "."];
+    intro = [`Every page on ${host(live.url)} (current site) compared with ${host(dev) || "the dev site"} (dev site).`];
+    if (missing.length) blocks.push({ name: `Missing on the dev site (${missing.length})`, issue: true,
+      table: { head: ["Page", "Current site"], rows: missing.map((r) => [name(r), curCell(r)]) },
+      fix: "Add each page to the dev site, or confirm with the PM that it is not needed." });
+    if (devOnly.length) blocks.push({ name: `Only on the dev site (${devOnly.length})`, issue: false,
+      table: { head: ["Page", "Dev site"], rows: devOnly.map((r) => [name(r), devCell(r)]) } });
+    if (both.length) blocks.push({ name: `On both (${both.length})`, issue: false,
+      table: { head: ["Page", "Current site", "Dev site"], rows: both.map((r) => [name(r), curCell(r), devCell(r)]) } });
   } else {
     title = head(LIVE_SITE_TITLE[liveSiteState(live)] || "Not Compared");
-    intro = [liveSiteWhy(live), `Beta Site URLs Added Below - ${plural(rows.length, "page")}:`];
+    intro = [liveSiteWhy(live)];
+    blocks.push({ name: `Beta site pages (${rows.length})`, issue: false, table: { head: ["Page", "Dev site"], rows: rows.map((r) => [name(r), devCell(r)]) } });
   }
-  const stamp = runStamp(job);
-
-  // One block per page: its name, then Current Site and Dev Site. A multi-location
-  // service (see groupServiceLocations) lists each location page under Dev Site,
-  // and every live page that matched it under Current Site.
-  const blockLines = (r, url) => {
-    const L = [];
-    if (live.ok) {
-      const cur = (r.currents && r.currents.length > 1) ? r.currents : [r.current];
-      if (cur.length > 1) L.push("Current Site:", ...cur.map((u) => url(u)));
-      else L.push(`Current Site: ${url(cur[0])}`);
-    }
-    if (r.locations) L.push("Dev Site:", ...r.locations.map((x) => `${x.label} - ${url(x.url)}`));
-    else L.push(`Dev Site: ${url(r.dev)}`);
-    return L;
-  };
-  const blocks = rows.map((r) => ({ name: r.name, issue: !!live.ok && !r.dev, lines: blockLines(r, (u) => u || "Not Found") }));
-  return LAYOUT.render({ title, intro, blocks, stamp,
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job),
     summary: live.ok ? [["Missing on the dev site", rows.filter((r) => !r.dev).length], ["Only on the dev site", rows.filter((r) => !r.current).length], ["On both", rows.filter((r) => r.dev && r.current).length]] : [["Beta site pages", rows.length]] });
 }
 
-// The URL check, in the same shape as the page check: every service page, each
-// as its name and its address, then either "Correct" or the address it should
-// have. Multi-location sites get one block per service — its plain page, then
-// one line per location, "Not Found" where that page does not exist. All of
-// them, always, and the location used is stated with where it came from, so a
-// wrong location is visible instead of silently renaming everything.
+// The URL check: every service page and its address, as one table - the ones
+// that need a new address first (with the address they should have), then the
+// correct ones. Multi-location sites get one row per service and one column per
+// location, "Not Found" where that page does not exist. All of them, always, and
+// the location used is stated with where it came from, so a wrong location is
+// visible instead of silently renaming everything.
 function urlItemReport(job, item, verdict) {
   const c = job.urlCheck || {};
   const rows = c.rows || [];
   const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
   const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
   const full = (p) => (p === undefined || p === null) ? "" : `${origin}/${p ? p + "/" : ""}`;
+  // A missing page is an empty path, as the check records it.
+  const cell = (p) => !p ? "Not Found" : { text: `/${p}/`, url: full(p) };
   const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
   const where = c.source ? ` - taken from the ${c.source}` : "";
   const intro = [];
-  // Each block is { name, lines: [[label, url-or-text, isUrl]] }.
   const blocks = [];
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  let summary = null;
   if (c.mode === "multi") {
     const labels = (c.locations || []).map((l) => l.label);
-    const incomplete = rows.filter((r) => !r.main || r.locations.some((l) => !l.path));
-    intro.push(`Locations: ${labels.join(", ")} (multi-location, ${plural(labels.length, "location")})${where}.`);
-    intro.push(`We checked ${plural(rows.length, "service")} on ${host}: ${incomplete.length} ${incomplete.length === 1 ? "has" : "have"} pages missing, ${rows.length - incomplete.length} ${rows.length - incomplete.length === 1 ? "is" : "are"} complete.`);
-    const sorted = [...incomplete.sort((a, b) => a.name.localeCompare(b.name)), ...rows.filter((r) => !incomplete.includes(r)).sort((a, b) => a.name.localeCompare(b.name))];
-    for (const r of sorted) {
-      blocks.push({ name: r.name, issue: incomplete.includes(r), lines: [
-        ["Main Page", r.main ? full(r.main) : "Not Found", !!r.main],
-        ...r.locations.map((l, i) => [`Location ${i + 1} (${l.label})`, l.path ? full(l.path) : "Not Found", !!l.path]),
-        ...(r.other || []).map((o) => [`Other page (${o.label})`, full(o.path), true]),
-      ] });
-    }
+    const incomplete = rows.filter((r) => !r.main || r.locations.some((l) => !l.path)).sort(byName);
+    const complete = rows.filter((r) => !incomplete.includes(r)).sort(byName);
+    const hasOther = rows.some((r) => (r.other || []).length);
+    const head = ["Service", "Main page", ...labels, ...(hasOther ? ["Other pages"] : [])];
+    const line = (r) => [r.name, cell(r.main), ...labels.map((_, i) => cell((r.locations[i] || {}).path)), ...(hasOther ? [(r.other || []).length ? r.other.map((o) => ({ text: `${o.label}: /${o.path}/`, url: full(o.path) })) : "-"] : [])];
+    intro.push(`Locations: ${labels.join(", ")}${where}. ${plural(rows.length, "service")} on ${host}.`);
+    if (incomplete.length) blocks.push({ name: `Services with pages missing (${incomplete.length})`, issue: true, table: { head, rows: incomplete.map(line) },
+      fix: "Add the page marked Not Found for each location, with the location's city in its address." });
+    if (complete.length) blocks.push({ name: `Complete (${complete.length})`, issue: false, table: { head, rows: complete.map(line) } });
+    summary = [["Pages missing", incomplete.length], ["Complete", complete.length]];
   } else if (c.mode === "single") {
     const loc = (c.locations || [])[0];
-    intro.push(loc ? `Location: ${loc.label} (single location)${where}.`
-      : "Location: not found on the site - each address below needs the business's city and state added at the end.");
+    intro.push(loc ? `Location: ${loc.label}${where}.` : "Location: not found on the site - each address below needs the business's city and state at the end.");
     if (c.note) intro.push(c.note);
-    const bad = rows.filter((r) => !r.ok), good = rows.filter((r) => r.ok);
-    intro.push(`We checked ${plural(rows.length, "service page")} on ${host}: ${bad.length} ${bad.length === 1 ? "needs" : "need"} a new address, ${good.length} ${good.length === 1 ? "is" : "are"} correct.`);
-    const byName = (a, b) => a.name.localeCompare(b.name);
-    for (const r of bad.sort(byName)) {
-      blocks.push({ name: r.name, issue: true, lines: [["Current URL", full(r.path), true],
-        r.shouldBe ? ["Should Be", full(r.shouldBe), true] : ["Should Be", "add the city and state to the end of this address", false]] });
-    }
-    for (const r of good.sort(byName)) blocks.push({ name: r.name, issue: false, lines: [["Current URL", full(r.path), true], ["", "Correct", false]] });
+    const bad = rows.filter((r) => !r.ok).sort(byName), good = rows.filter((r) => r.ok).sort(byName);
+    if (bad.length) blocks.push({ name: `Address needs the location (${bad.length})`, issue: true,
+      table: { head: ["Service", "Current URL", "Should be"], rows: bad.map((r) => [r.name, cell(r.path), r.shouldBe ? cell(r.shouldBe) : "add the city and state to the end"]) },
+      fix: "Change each page address as shown, and redirect the old address to the new one." });
+    if (good.length) blocks.push({ name: `Correct (${good.length})`, issue: false, table: { head: ["Service", "URL"], rows: good.map((r) => [r.name, cell(r.path)]) } });
+    summary = [["Need a new address", bad.length], ["Correct", good.length]];
   } else {
     intro.push("No service pages were found on this site, so there was nothing to check.");
   }
-  const stamp = runStamp(job);
-
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), ...(summary ? { summary } : {}) });
 }
 
-// The link check: every link that needs attention as its own block — the page
-// it is on, the link, where on the page it sits, and what is wrong — broken
-// first, then live-site links, then redirects. Links that work are counted per
-// area rather than listed: there are hundreds and none needs anything.
+// The link check: every link that needs attention, one table per kind - broken,
+// then live-site links, then redirects - each row the page it is on, the link,
+// where on the page it sits, and the fix. Links that work are only counted:
+// there are hundreds and none needs anything.
 function linksItemReport(job, item, verdict) {
   const rows = (job.linkCheck && job.linkCheck.rows) || [];
   const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
   const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
   const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
   const count = (s) => rows.filter((r) => r.state === s).length;
-  const AREAS = [["menu", "menus"], ["template", "header, footer and templates"], ["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
-  // Every area is named, with 0 where it has no links: "service pages (0)" says
-  // they were checked, which leaving them out would not.
-  const where = AREAS.map(([k, label]) => `${label} (${rows.filter((r) => r.from.kind === k).length})`).join(", ");
   const intro = [
-    `We checked ${plural(rows.length, "link")} on ${host}: ${where}.`,
-    `${count("broken")} broken, ${count("live")} ${count("live") === 1 ? "points" : "point"} to the live site, ${count("redirect")} ${count("redirect") === 1 ? "redirects" : "redirect"}, ${count("ok")} ${count("ok") === 1 ? "works" : "work"}.`,
+    `${plural(rows.length, "link")} on ${host}: menus, header, footer, templates, pages, service pages, blog posts and products.`,
     // Recorded as "" only when TED had no live site URL; older runs have no field.
     ...(job.linkCheck && job.linkCheck.liveHost === "" ? ["No live site URL is added in TED for this client, so links that still point to the client's current website could not be picked out."] : []),
   ];
-  // One block per page + link + place: the same wrong link in two places is two edits.
-  const seen = new Set(), blocks = [];
-  const ORDER = { broken: 0, live: 1, redirect: 2 };
-  const problems = rows.filter((r) => r.state !== "ok")
-    .sort((a, b) => ORDER[a.state] - ORDER[b.state] || a.from.name.localeCompare(b.from.name) || a.url.localeCompare(b.url));
-  for (const r of problems) {
+  // One row per page + link + place: the same wrong link in two places is two edits.
+  const seen = new Set();
+  const problems = rows.filter((r) => r.state !== "ok").filter((r) => {
     const key = `${r.from.name}|${r.url}|${r.place}`;
-    if (seen.has(key)) continue;
+    if (seen.has(key)) return false;
     seen.add(key);
-    // What to do, with the reason in a few words: the reader came to fix it.
-    const action = r.state === "broken"
-      ? (r.httpStatus ? `This page does not exist (${r.httpStatus}). Change the link to the right page, or remove it.`
-        : "The site did not answer, so this link could not be checked. Open it by hand.")
-      : r.state === "live"
-        ? (r.newUrl ? ["This link goes to the live site. Change it to", r.newUrl, "(the same page on the new site)."]
-          : "This link goes to the live site, and the new site has no such page. Add the page, or link to another one - otherwise it breaks after launch.")
-        : ["This address forwards to another one. Change the link to", r.finalUrl, "(where it ends up)."];
-    const text = decodeTitle(r.text || "");
-    blocks.push({ name: decodeTitle(r.from.name), lines: [
-      ...(r.from.path ? [["Page", origin + r.from.path, true]] : []),
-      ["Link", r.url, true],
-      ["Where", text ? `${r.place} "${text}"` : r.place, false],
-      ["Action", action, false],
-    ] });
-  }
-  const stamp = runStamp(job);
-  const textOf = (v) => Array.isArray(v) ? v.join(" ") : v;
+    return true;
+  }).sort((a, b) => a.from.name.localeCompare(b.from.name) || a.url.localeCompare(b.url));
+  const page = (r) => r.from.path ? { text: decodeTitle(r.from.name), url: origin + r.from.path } : decodeTitle(r.from.name);
+  const link = (u) => { let t = u; try { const x = new URL(u); t = x.host === host ? x.pathname + x.search : x.host + x.pathname; } catch (_) { /* as is */ } return { text: t, url: u }; };
+  const where = (r) => { const text = decodeTitle(r.text || ""); return text ? `${r.place} "${text}"` : r.place; };
+  const of = (s) => problems.filter((r) => r.state === s);
+  const blocks = [];
+  if (of("broken").length) blocks.push({ name: `Broken links (${of("broken").length})`, issue: true,
+    table: { head: ["Page", "Link", "Where", "Answer"], rows: of("broken").map((r) => [page(r), link(r.url), where(r), r.httpStatus ? String(r.httpStatus) : "no answer"]) },
+    fix: "Change each link to the right page, or remove it. \"No answer\" means the site did not respond: open that link by hand." });
+  if (of("live").length) blocks.push({ name: `Links to the live site (${of("live").length})`, issue: true,
+    table: { head: ["Page", "Link", "Where", "Change to"], rows: of("live").map((r) => [page(r), link(r.url), where(r), r.newUrl ? link(r.newUrl) : "No such page on the new site"]) },
+    fix: "Change each link to the same page on the new site. Where there is none, add the page or link to another one - otherwise it breaks after launch." });
+  if (of("redirect").length) blocks.push({ name: `Links that redirect (${of("redirect").length})`, issue: true,
+    table: { head: ["Page", "Link", "Where", "Ends at"], rows: of("redirect").map((r) => [page(r), link(r.url), where(r), link(r.finalUrl)]) },
+    fix: "Change each link to the address it ends at." });
   if (!problems.length && rows.length) blocks.push({ name: "Passed (1)", lines: ["Every link opens a page on the new site."] });
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job),
+    summary: [["Broken", count("broken")], ["To the live site", count("live")], ["Redirect", count("redirect")], ["Work", count("ok")]] });
 }
 
 // Business name, phone, email and address: one block each. A value that is the
 // same everywhere is one line ("the only email on the site"); two values list
-// both, the most-used first, with every place the other one appears and what to
-// do. Header and footer stand in for "every page".
+// both, the most-used first, with every place the other one appears (a table:
+// Spelling | Where | Text) and what to do. Header and footer stand in for "every page".
 function identityItemReport(job, item, verdict) {
   const id = job.identityCheck || { values: {}, counts: {} };
   const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
   const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
   const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
-  const where = AREAS.map(([k, l]) => `${l} (${id.counts[k] || 0})`).join(", ");
-  const intro = [`We checked the header, footer and ${plural(id.pagesChecked || 0, "page")} on ${host} - ${where} - for the business name, phone number, email and address.`];
-  // "header, footer and 7 pages" — how widely a value is used.
+  const intro = [`Header, footer and ${scopeLine(id.pagesChecked, host)}: business name, phone number, email and address.`];
+  // "header, footer and 7 pages" - how widely a value is used.
   const spread = (e) => {
     const labels = [...e.at.keys()];
     const chrome = labels.filter((l) => /^(Header|Footer|Popup |Call Now button|Google business details|Blog post template|Product template|Page template|Post template)/.test(l))
@@ -28518,11 +28516,10 @@ function identityItemReport(job, item, verdict) {
     return parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0] || "";
   };
   const SITE_WIDE = /^(Header|Footer|Popup |Call Now button|Google business details|Blog post template|Product template|Page template|Post template)/;
-  const siteWide = (l) => SITE_WIDE.test(l);
-  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
   // Rank Math's business details are data fields, not a sentence: no quote.
-  const quote = (e, label) => (e.near && e.near.get(label) && !/^Google business details/.test(label)) ? ` - "${e.near.get(label)}"` : "";
-  const places = (e) => [...e.at.entries()].map(([label, url]) => (siteWide(label) ? `${label} (${everyWhat(label)})` : `${label} - ${url}`) + quote(e, label));
+  const quote = (e, label) => (e.near && e.near.get(label) && !/^Google business details/.test(label)) ? `"${e.near.get(label)}"` : "-";
+  // Every place a value appears, as table rows: [value, where, text around it].
+  const placeRows = (e, value) => [...e.at.entries()].map(([label, url]) => [value, placeCell({ label, url, siteWide: SITE_WIDE.test(label) }), quote(e, label)]);
   const byUse = (m) => [...m.values()].sort((a, b) => b.at.size - a.at.size || b.count - a.count);
   const blocks = [];
   // Business name: the TED name is the expected spelling; every other spelling is listed.
@@ -28532,9 +28529,8 @@ function identityItemReport(job, item, verdict) {
     const expEntry = names.get(exp.toLowerCase());
     const others = byUse(new Map([...names].filter(([k]) => k !== exp.toLowerCase())));
     const L = [`Expected: ${exp} (the client name in TED)${expEntry ? ` - used in ${spread(expEntry)}` : " - not found on the site"}`];
-    for (const o of others) {
-      L.push(`Also spelled "${o.shown}" - ${spread(o)}:`, ...places(o).map((p) => `  ${p}`));
-    }
+    const T = [];
+    for (const o of others) T.push(...placeRows(o, o.shown));
     // Browser titles: one setting prints them all, so a spelling in (nearly) every
     // title is one line, not a list of every page on the site.
     const titleOthers = byUse(new Map([...(id.values.titleNames || new Map())].filter(([k]) => k !== exp.toLowerCase())));
@@ -28546,103 +28542,94 @@ function identityItemReport(job, item, verdict) {
       if (o.at.size >= Math.min(20, Math.max(3, 0.5 * (id.pagesChecked || 0)))) {
         siteWideTitle = true;
         const byType = Object.entries(o.areas || {}).map(([k, n]) => `${AREA_WORDS[k] || k} ${n}`).join(", ");
-        L.push(`Browser title says "${o.shown}" on ${plural(o.at.size, "page")} (${byType}) - this comes from one setting: the WordPress Site Title (Settings > General) or Rank Math's title format (Rank Math > Titles & Meta).`);
-      } else {
-        L.push(`Browser title says "${o.shown}" on ${plural(o.at.size, "page")}:`, ...places(o).map((p) => `  ${p}`));
-      }
+        L.push(`Browser title says "${o.shown}" on ${plural(o.at.size, "page")} (${byType}) - one setting: the WordPress Site Title (Settings > General) or Rank Math's title format (Rank Math > Titles & Meta).`);
+      } else T.push(...placeRows(o, `${o.shown} (browser title)`));
     }
-    for (const s of byUse(id.values.staging || new Map())) L.push(`Staging address printed: ${s.shown} - ${spread(s)}:`, ...places(s).map((p) => `  ${p}`));
+    for (const s of byUse(id.values.staging || new Map())) T.push(...placeRows(s, `${s.shown} (staging address)`));
     const problems = others.length || titleOthers.length || (id.values.staging || new Map()).size;
-    L.push(problems
-      ? `Action: Decide which spelling is right and make the others match${siteWideTitle ? " (the browser titles change with the one setting above)" : ""}${(id.values.staging || new Map()).size ? ", and replace the staging address with the real one" : ""}.`
-      : "Action: None - the name is spelled the same way everywhere.");
-    blocks.push({ name: "Business name", lines: L });
+    blocks.push({ name: "Business name", lines: L, ...(T.length ? { table: { head: ["Spelled", "Where", "Text"], rows: T } } : {}),
+      fix: problems
+        ? `Decide which spelling is right and make the others match${siteWideTitle ? " (the browser titles change with the one setting above)" : ""}${(id.values.staging || new Map()).size ? ", and replace the staging address with the real one" : ""}.`
+        : "None - the name is spelled the same way everywhere." });
   }
   // The confirmed details (release approval task), when the run read them.
   const conf = id.confirmed || null;
   for (const [kind, label, noun] of [["phones", "Phone number", "number"], ["emails", "Email", "email"], ["addresses", "Address", "address"]]) {
     const list = byUse(id.values[kind] || new Map());
     const row = conf && (conf.rows || []).find((r) => r.kind === kind);
-    let L;
-    if (!list.length) L = kind === "phones" ? ["None found on the site.", "Action: Add the business phone number - visitors have no way to call."] : [`No ${noun} found on the site.`, "Action: None, unless the site should show one."];
-    else if (list.length === 1) L = [`${list[0].shown} - the only ${noun} on the site, used in ${spread(list[0])}.`, "Action: None."];
+    let L, T = [], fix;
+    if (!list.length) { L = [kind === "phones" ? "None found on the site." : `No ${noun} found on the site.`]; fix = kind === "phones" ? "Add the business phone number - visitors have no way to call." : "None, unless the site should show one."; }
+    else if (list.length === 1) { L = [`${list[0].shown} - the only ${noun} on the site, used in ${spread(list[0])}.`]; fix = "None."; }
     else {
       L = [`Most used: ${list[0].shown} - ${spread(list[0])}`];
-      for (const o of list.slice(1)) L.push(`Different: ${o.shown} - ${spread(o)}:`, ...places(o).map((p) => `  ${p}`));
-      L.push(`Action: Confirm which ${noun} is right and update the pages that show a different one.`);
+      for (const o of list.slice(1)) T.push(...placeRows(o, o.shown));
+      fix = `Confirm which ${noun} is right and update the pages that show a different one.`;
     }
     if (row) {
-      // What the client confirmed comes first; a mismatch changes the Action.
+      // What the client confirmed comes first; a mismatch changes the Fix.
       L = [...CONFIRMED.confirmedLines(row), ...L];
-      if (row.status === "missing") L[L.length - 1] = `Action: Use the confirmed ${noun} everywhere${list.length ? ` and replace the ${noun === "address" ? "other addresses" : `other ${noun}s`} listed` : ""}.`;
+      if (row.status === "missing") fix = `Use the confirmed ${noun} everywhere${list.length ? ` and replace the ${noun === "address" ? "other addresses" : `other ${noun}s`} listed` : ""}.`;
     }
-    blocks.push({ name: label, lines: L });
+    blocks.push({ name: label, lines: L, ...(T.length ? { table: { head: ["Different " + noun, "Where", "Text"], rows: T } } : {}), fix });
   }
-  const stamp = runStamp(job);
   return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
-// The CTA check: every page without a CTA section as its own block (Page,
-// Action); pages that have one are only counted. Skipped pages are named.
+// The CTA check: the pages without a CTA section, as one table; pages that have
+// one are only counted. Skipped pages are named.
 function ctaItemReport(job, item, verdict) {
   const c = job.ctaCheck || { rows: [], skipped: [] };
   const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
   const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
   const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const missing = c.rows.filter((r) => !r.has), present = c.rows.filter((r) => r.has);
+  const missing = c.rows.filter((r) => !r.has && !r.unread), unread = c.rows.filter((r) => !r.has && r.unread), present = c.rows.filter((r) => r.has);
   const pages = c.rows.filter((r) => r.kind === "page").length, services = c.rows.length - pages;
   const intro = [
-    `We checked ${plural(c.rows.length, "page")} on ${host} - website pages (${pages}), service pages (${services}) - for a CTA section: a section in the page itself (not the header or footer) with a heading that invites the visitor to book, call or get in touch, and a button that does it.`,
+    `${plural(pages, "website page")} and ${plural(services, "service page")} of ${host}. A CTA section sits in the page itself (not the header or footer): a heading inviting the visitor to book, call or get in touch, and a button that does it.`,
     `Blog posts and products are not checked.${c.skipped.length ? ` Skipped (shop, thank-you and 404 pages): ${c.skipped.map((s) => s.name).join(", ")}.` : ""}`,
-    missing.length ? `${plural(missing.length, "page")} ${missing.length === 1 ? "has" : "have"} no CTA section, ${present.length} ${present.length === 1 ? "has" : "have"} one.` : `Every checked page has a CTA section.`,
   ];
   const blocks = [];
-  for (const r of missing) {
-    blocks.push({ name: r.name, lines: [`Page: ${r.url}`, r.unread
-      ? "Action: The page could not be opened to check it. Open it and confirm it has a CTA section above the footer."
-      : "Action: Add a CTA section above the footer - a heading such as \"Book an Appointment Today\", a short line, and a button to call or book."] });
-  }
+  if (missing.length) blocks.push({ name: `No CTA section (${missing.length})`, issue: true, table: { head: ["Page"], rows: missing.map((r) => [{ text: r.name, url: r.url }]) },
+    fix: "Add a CTA section above the footer - a heading such as \"Book an Appointment Today\", a short line, and a button to call or book." });
+  if (unread.length) blocks.push({ name: `Could not be opened (${unread.length})`, issue: true, table: { head: ["Page"], rows: unread.map((r) => [{ text: r.name, url: r.url }]) },
+    fix: "Open each page and confirm it has a CTA section above the footer." });
   // Only the pages that need something: the ones that pass are a count, not a list.
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), summary: [["No CTA section", missing.length + unread.length], ["Have one", present.length]] });
 }
 
-// The clickable-contact check: one block per problem (what is wrong, every place
-// it appears with its link and the words around it, then an Action). Links that
-// work are only counted.
+// The clickable-contact check: one numbered item per problem (what is wrong, a
+// table of every place it appears with the words around it, then the Fix).
+// Links that work are only counted.
 function clickableItemReport(job, item, verdict) {
   const c = job.clickableCheck || { groups: [], counts: {}, unread: [], links: { tel: 0, mail: 0 } };
   const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
   const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
   const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
-  const where = AREAS.map(([k, l]) => `${l} (${c.counts[k] || 0})`).join(", ");
-  const n = c.groups.length;
   const intro = [
-    `We checked the header, footer, pop-ups and ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - for phone numbers and email addresses. Each one should be a link: tapping a phone number calls that number, and tapping an email opens a new email to that address.`,
-    `${plural(c.links.tel, "call link")} and ${plural(c.links.mail, "email link")} work.${n ? ` ${plural(n, "item")} need${n === 1 ? "s" : ""} attention:` : " Nothing needs attention."}`,
+    `Header, footer, pop-ups and ${scopeLine(c.pagesChecked, host)}. Every phone number should call it when tapped, and every email open a new email to it.`,
+    `${plural(c.links.tel, "call link")} and ${plural(c.links.mail, "email link")} work.`,
   ];
-  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
   const blocks = [];
   for (const g of c.groups) {
     const noun = g.what === "phone" ? "Phone number" : "Email";
     const name = g.kind === "plain" ? `${noun} not clickable: ${g.shown}`
       : g.kind === "mismatch" ? `${g.what === "phone" ? "Call" : "Email"} link goes to a different ${g.what === "phone" ? "number" : "address"}: shows ${g.shown}, ${g.what === "phone" ? "dials" : "writes to"} ${g.dials}`
       : `${g.what === "phone" ? "Call" : "Email"} link does not work: ${g.href || "(empty)"}`;
-    const L = g.at.map((p) => p.siteWide ? `${p.label} (${everyWhat(p.label)}) - "${g.near}"` : `${p.label} - ${p.url} - "${g.near}"`);
     const tel = g.what === "phone" && g.kind === "plain" ? `tel:+1${digits(g.shown).slice(-10)}` : "";
-    L.push(g.kind === "plain"
-      ? (g.what === "phone" ? `Action: Make ${g.shown} a call link (${tel}).` : `Action: Make ${g.shown} an email link (mailto:${g.shown}).`)
+    const fix = g.kind === "plain"
+      ? (g.what === "phone" ? `Make ${g.shown} a call link (${tel}).` : `Make ${g.shown} an email link (mailto:${g.shown}).`)
       : g.kind === "mismatch"
-        ? `Action: Confirm which ${g.what === "phone" ? "number" : "address"} is right and make the words and the link match.`
+        ? `Confirm which ${g.what === "phone" ? "number" : "address"} is right and make the words and the link match.`
         : g.what === "phone"
-          ? `Action: Set the link to the full phone number${g.shown && digits(g.shown).length >= 10 ? ` (tel:+1${digits(g.shown).slice(-10)})` : ""}.`
-          : `Action: Set the link to ${g.should ? `mailto:${g.should}` : "the email address"}${/\s/.test(g.href || "") ? " (remove the space)" : ""}.`);
-    blocks.push({ name, lines: L });
+          ? `Set the link to the full phone number${g.shown && digits(g.shown).length >= 10 ? ` (tel:+1${digits(g.shown).slice(-10)})` : ""}.`
+          : `Set the link to ${g.should ? `mailto:${g.should}` : "the email address"}${/\s/.test(g.href || "") ? " (remove the space)" : ""}.`;
+    blocks.push({ name, issue: true, table: { head: ["Where", "Text"], rows: g.at.map((p) => [placeCell(p), g.near ? `"${g.near}"` : "-"]) }, fix });
   }
   if (c.unread.length) {
-    blocks.push({ name: `Could not be opened (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: Open these pages and check their phone numbers and emails by hand."] });
+    blocks.push({ name: `Could not be opened (${c.unread.length})`, issue: true, table: { head: ["Page"], rows: c.unread.map((u) => [{ text: u.name, url: u.url }]) },
+      fix: "Open these pages and check their phone numbers and emails by hand." });
   }
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), summary: [["To fix", c.groups.length + (c.unread.length ? 1 : 0)], ["Links that work", c.links.tel + c.links.mail]] });
 }
 
 // The spelling & content check: one section per kind of problem, most serious
@@ -28652,86 +28639,79 @@ function contentItemReport(job, item, verdict) {
   const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
   const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
   const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
-  const where = AREAS.map(([k, l]) => `${l} (${c.counts[k] || 0})`).join(", ");
-  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
-  const place = (x) => x.siteWide ? `${x.label} (${everyWhat(x.label)})` : `${x.label} - ${x.url}`;
+  const where = (x) => placeCell(x);
   const of = (...types) => c.items.filter((x) => types.includes(x.type));
-  // Items grouped by page, in the order the pages were read.
-  const perPage = (list, line) => {
-    const by = new Map();
-    for (const x of list) { const k = x.label + "|" + x.url; if (!by.has(k)) by.set(k, []); by.get(k).push(x); }
-    return [...by.values()].map((xs) => ({ name: xs[0].siteWide ? `${xs[0].label} (${everyWhat(xs[0].label)})` : xs[0].label, lines: [...(xs[0].siteWide ? [] : [`Page: ${xs[0].url}`]), ...xs.map(line)] }));
-  };
   const TYPE_WORD = { spelling: "spelling", grammar: "changes the meaning", name: "name spelling" };
+  const clientName = job.contentCheck && job.contentCheck.name ? job.contentCheck.name : "this client's";
   // Three levels (user, 2026-10-03): 1 must fix before launch, 2 clear mistakes a
-  // patient would notice — both listed in full; 3 minor polish, counted only.
+  // patient would notice - both listed in full; 3 minor polish, counted only.
+  // Each kind of problem is one numbered item with a table; `count` is how many
+  // things a person works through (one shared Lorem ipsum section on 26 pages is
+  // one thing to fix, not 26).
   const minor = (x) => ["punctuation", "capitalization", "us-spelling", "repeated", "dash"].includes(x.type) || (x.type === "grammar" && !x.meaning);
   const sections = [
-    { level: 1, head: "Empty pages", list: of("empty"), blocks: (l) => l.map((x) => ({ name: x.label, lines: [`Page: ${x.url}`, `Shows ${plural(x.count, "word")} of its own.`, "Action: Add the page's content, or unpublish the page."] })) },
-    { level: 1, head: "Placeholder text", list: of("placeholder"), blocks: (l) => {
-      // The same filler on many pages is one shared section: one item, every page under it.
+    { level: 1, list: of("empty"), build: (l) => [{ name: `Empty pages (${l.length})`, count: l.length,
+      table: { head: ["Page", "Words of its own"], rows: l.map((x) => [where(x), String(x.count)]) }, fix: "Add each page's content, or unpublish the page." }] },
+    { level: 1, list: of("placeholder"), build: (l) => {
+      // The same filler on many pages is one item, every page in its table.
       // Demo products are one job ("delete the demo products"), however many there are.
       const by = new Map();
       for (const x of l) { const k = /^Demo product: /.test(x.quote) ? "Demo products" : x.quote; if (!by.has(k)) by.set(k, []); by.get(k).push(x); }
-      return [...by.entries()].map(([q, xs]) => ({ name: /^Demo product/.test(q) ? (xs.length > 1 ? `Demo products (${xs.length})` : xs[0].quote) : `"${q}"`,
-        lines: [...(xs.length > 1 ? [`On ${plural(xs.length, "page")}:`] : []), ...xs.map((x) => `${xs.length > 1 ? "  " : ""}${place(x)}`),
-          /^Demo product/.test(q) ? `Action: Delete the demo ${xs.length > 1 ? "products" : "product"}, or replace with real ones.` : "Action: Replace the placeholder with the real text, or remove it."] }));
+      return [...by.entries()].map(([q, xs]) => /^Demo product/.test(q)
+        ? { name: `Demo products (${xs.length})`, count: 1, table: { head: ["Product"], rows: xs.map((x) => [where(x)]) }, fix: `Delete the demo ${xs.length > 1 ? "products" : "product"}, or replace with real ones.` }
+        : { name: `Placeholder text: "${q}" (${plural(xs.length, "page")})`, count: 1, table: { head: ["Page"], rows: xs.map((x) => [where(x)]) }, fix: "Replace the placeholder with the real text, or remove it." });
     } },
-    { level: 1, head: "Another business's name or city", list: of("other-business"), blocks: (l) => perPage(l, (x) => `"${x.quote}"${x.note ? ` - ${x.note}` : ""}`).map((b) => ({ ...b, lines: [...b.lines, `Action: Replace with ${job.contentCheck && job.contentCheck.name ? job.contentCheck.name : "this client's"} details, or remove it.`] })) },
-    { level: 1, head: "Content that belongs on another page", list: of("wrong-content"), blocks: (l) => perPage(l, (x) => `"${x.quote}"${x.note ? ` - ${x.note}` : ""}`).map((b) => ({ ...b, lines: [...b.lines, "Action: Replace it with content about this page's own treatment, or remove it."] })) },
-    { level: 2, head: "Spelling mistakes", list: c.items.filter((x) => ["spelling", "name"].includes(x.type) || (x.type === "grammar" && x.meaning)), blocks: (l) => perPage(l, (x) => `"${x.quote}" → "${x.fix}" (${TYPE_WORD[x.type]})`).map((b) => ({ ...b, lines: [...b.lines, "Action: Correct the text as shown."] })) },
+    { level: 1, list: of("other-business"), build: (l) => [{ name: `Another business's name or city (${l.length})`, count: l.length,
+      table: { head: ["Page", "Text", "Note"], rows: l.map((x) => [where(x), `"${x.quote}"`, x.note || "-"]) }, fix: `Replace with ${clientName} details, or remove it.` }] },
+    { level: 1, list: of("wrong-content"), build: (l) => [{ name: `Content that belongs on another page (${l.length})`, count: l.length,
+      table: { head: ["Page", "Text", "Note"], rows: l.map((x) => [where(x), `"${x.quote}"`, x.note || "-"]) }, fix: "Replace it with content about this page's own treatment, or remove it." }] },
+    { level: 2, list: c.items.filter((x) => ["spelling", "name"].includes(x.type) || (x.type === "grammar" && x.meaning)), build: (l) => [{ name: `Spelling mistakes (${l.length})`, count: l.length,
+      table: { head: ["Page", "Found", "Correct to"], rows: l.map((x) => [where(x), `"${x.quote}"`, `"${x.fix}"${x.type !== "spelling" ? ` (${TYPE_WORD[x.type]})` : ""}`]) }, fix: "Correct the text as shown." }] },
     // A pair whose rarer spelling is already a spelling mistake above (Moxy, Allegran)
     // would only say it twice. The usual spelling is a count; the rarer one is listed.
-    { level: 2, head: "One name spelled two ways", list: of("two-spellings").filter((x) => {
+    { level: 2, list: of("two-spellings").filter((x) => {
       const rare = [...x.spellings].sort((a, b) => a.at.length - b.at.length)[0].word;
       return !c.items.some((y) => ["spelling", "name"].includes(y.type) && new RegExp(`\\b${rare}\\b`).test(y.quote || ""));
-    }), blocks: (l) => l.map((x) => {
+    }), build: (l) => l.map((x) => {
       const [rare, usual] = [...x.spellings].sort((a, b) => a.at.length - b.at.length);
-      return { name: `"${usual.word}" / "${rare.word}"`, lines: [`"${usual.word}" - used in ${plural(usual.at.length, "place")}.`, `"${rare.word}" - ${plural(rare.at.length, "place")}:`,
-        ...rare.at.map((a) => `  ${place(a)} - "${a.quote}"`), `Action: If "${usual.word}" is right, correct "${rare.word}" where it appears above.`] };
+      return { name: `"${usual.word}" / "${rare.word}"`, count: 1, lines: [`"${usual.word}" is used in ${plural(usual.at.length, "place")}, "${rare.word}" in ${plural(rare.at.length, "place")}.`],
+        table: { head: ["Page", "Text"], rows: rare.at.map((a) => [where(a), `"${a.quote}"`]) }, fix: `If "${usual.word}" is right, correct "${rare.word}" in the places listed.` };
     }) },
-    { level: 2, head: "Page titles and page addresses", list: of("title", "address"), blocks: (l) => l.map((x) => ({ name: x.label, lines: [`Page: ${x.url}`, `${x.type === "address" ? "Page address" : "Browser title"}: ${x.quote} - "${x.found}" → "${x.fix}"`,
-      x.type === "address" ? "Action: Rename the page address and send the old address to the new one." : "Action: Correct the page title (or its SEO title in Rank Math)."] })) },
+    { level: 2, list: of("title", "address"), build: (l) => [{ name: `Page titles and page addresses (${l.length})`, count: l.length,
+      table: { head: ["Page", "In", "Found", "Correct to"], rows: l.map((x) => [where(x), x.type === "address" ? "Page address" : "Browser title", `"${x.found}"`, `"${x.fix}"`]) },
+      fix: "Correct each browser title (or its SEO title in Rank Math); rename each page address and redirect the old address to the new one." }] },
   ];
-  // Level 3: one line per kind of page, counts only.
+  for (const s of sections) s.built = s.list.length ? s.build(s.list).map((b) => ({ ...b, issue: true })) : [];
+  const lv = (n2) => sections.filter((s) => s.level === n2).reduce((s, x) => s + x.built.reduce((k, b) => k + b.count, 0), 0);
+  // Level 3: one row per kind of page, counts only.
   const minors = c.items.filter(minor);
   const MINOR_WORD = { punctuation: ["punctuation slip", "punctuation slips"], capitalization: ["capital-letter slip", "capital-letter slips"], "us-spelling": ["British spelling", "British spellings"],
     repeated: ["word typed twice", "words typed twice"], grammar: ["small grammar slip", "small grammar slips"], dash: ["dash", "dashes"] };
   const AREA_LINE = [["chrome", "Header, footer and pop-ups"], ["page", "Website pages"], ["service", "Service pages"], ["blog", "Blog posts"], ["product", "Products"]];
-  const minorLines = AREA_LINE.map(([k, l]) => {
+  const minorRows = AREA_LINE.map(([k, l]) => {
     const xs = minors.filter((x) => (x.kind || (x.siteWide ? "chrome" : "page")) === k);
-    if (!xs.length) return "";
+    if (!xs.length) return null;
     const by = {};
     for (const x of xs) by[x.type] = (by[x.type] || 0) + (x.type === "dash" ? x.count : 1);
     const pagesHit = new Set(xs.map((x) => x.label)).size;
-    return `${l}: ${Object.entries(by).map(([t, k2]) => plural(k2, ...MINOR_WORD[t])).join(", ")}${k === "chrome" ? "" : ` (on ${plural(pagesHit, k === "page" || k === "service" ? "page" : k === "blog" ? "post" : "product")})`}`;
+    return [`${l}${k === "chrome" ? "" : ` (${plural(pagesHit, k === "page" || k === "service" ? "page" : k === "blog" ? "post" : "product")})`}`, Object.entries(by).map(([t, k2]) => plural(k2, ...MINOR_WORD[t])).join(", ")];
   }).filter(Boolean);
-  // Counted as the blocks a person works through — one shared Lorem ipsum
-  // section on 26 pages is one thing to fix, not 26.
-  for (const s of sections) s.built = s.list.length ? s.blocks(s.list) : [];
-  const lv = (n2) => sections.filter((s) => s.level === n2).reduce((s, x) => s + x.built.length, 0);
-  const intro = [
-    `We read every word on ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - plus the header, footer and pop-ups, every browser title and every page address.`,
-    `Must fix before launch: ${lv(1) ? plural(lv(1), "item") : "nothing"}. Should fix: ${lv(2) ? plural(lv(2), "item") : "nothing"}. Minor polish: ${minors.length ? "counted at the end" : "nothing"}.`,
-  ];
+  const intro = [`Every word on ${scopeLine(c.pagesChecked, host)}, with the header, footer, pop-ups, browser titles and page addresses.`];
   const blocks = [];
   for (const [level, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"]]) {
-    const own = sections.filter((s) => s.level === level && s.list.length);
+    const own = sections.filter((s) => s.level === level && s.built.length);
     if (!own.length) continue;
     blocks.push({ head: true, name: `${word} (${lv(level)})`, lines: [] });
-    for (const s of own) {
-      blocks.push({ name: `${s.head} (${s.built.length})`, sub: true, lines: [] });
-      blocks.push(...s.built);
-    }
+    for (const s of own) blocks.push(...s.built);
   }
-  if (minorLines.length) {
+  if (minorRows.length) {
     blocks.push({ head: true, name: "MINOR POLISH (counts only)", lines: [] });
-    blocks.push({ name: "Small punctuation, capital-letter and grammar slips, and dashes (— –). Not listed one by one: fix them when the page is next edited.", lines: minorLines });
+    blocks.push({ name: "Small punctuation, capital-letter and grammar slips, and dashes. Fix them when the page is next edited.", issue: false, table: { head: ["Where", "Slips"], rows: minorRows } });
   }
   const missed = [...(c.unread || []), ...(c.failed || [])];
-  if (missed.length) blocks.push({ name: `Could not be checked (${missed.length})`, lines: [...missed.map((u) => u.url ? `${u.name} - ${u.url}` : u.name), "Action: These are checked again on the next pre-release run. Read them by hand if the release cannot wait."] });
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
+  if (missed.length) blocks.push({ name: `Could not be checked (${missed.length})`, issue: false, table: { head: ["Page"], rows: missed.map((u) => [u.url ? { text: u.name, url: u.url } : u.name]) },
+    lines: ["Checked again on the next pre-release run. Read them by hand if the release cannot wait."] });
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), summary: [["Must fix", lv(1)], ["Should fix", lv(2)], ["Minor polish", minors.length]] });
 }
 
 // The image check: one block per image (fixed once, in the media library), with
@@ -28774,8 +28754,6 @@ function imageCheckReport(job, item, verdict) {
   const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
   const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
   const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
-  const where = AREAS.map(([k, l]) => `${l} (${c.counts[k] || 0})`).join(", ");
   const imgs = c.images;
   const fix = job.imageFix || { rows: [], left: [], external: [], externalLeft: [] };
   const dry = !!(job.payload && job.payload.dryRun);
@@ -28783,77 +28761,69 @@ function imageCheckReport(job, item, verdict) {
   const level = (im) => left(im).some((p) => IMG_LEVEL1.has(p.rule)) ? 1 : left(im).length ? 2 : 0;
   const L1 = imgs.filter((im) => level(im) === 1), L2 = imgs.filter((im) => level(im) === 2);
   const ok = imgs.filter((im) => level(im) === 0 && !im.fix).length;
-  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
-  // One line per image, grouped by what is wrong, each group with one Action:
-  // the same facts as a block per image at a third of the length (prodteam: 80
-  // images to fix, 600 lines as blocks).
-  const GROUPS = [
-    [1, "broken", "Images that do not load", "Replace or remove each one."],
-    [1, "external", "Images loaded from another website", "Upload each to this site's media library and use that copy."],
-    [1, "placeholder", "Placeholder images", "Replace each with a real photo."],
-    [1, "other-client", "Another client's name or city in the file name", "Replace with this client's own image, or rename it."],
-    [2, "size", `Over ${IMG_LIMIT_KB} KB`, `Compress each under ${IMG_LIMIT_KB} KB.`],
-    [2, "pixels", `Over ${IMG_LIMIT_PX} px wide or tall`, `Resize each to ${IMG_LIMIT_PX} px or less on the longest side.`],
-    [2, "format", "Not .webp", "Convert each to .webp (.svg is only for logos and icons)."],
-    [2, "name", "Bad file names", "Rename each to words that say what the image shows."],
+  const where = (im) => placeCell(im.uses[0], im.uses.length - 1);
+  const file = (im) => `${im.file}${im.kind === "background" ? " (background)" : ""}`;
+  // Must fix: one numbered item per kind of problem, each image once in its table.
+  // A reason every image in the group shares goes in the Fix line, not in every row.
+  const GROUPS1 = [
+    ["broken", "Images that do not load", "Replace or remove each one."],
+    ["external", "Loaded from another website", "Upload each to this site's media library and use that copy."],
+    ["placeholder", "Placeholder images", "Replace each with a real photo."],
+    ["other-client", "Another business's name or city in the file name", "Replace with this client's own image, or rename it."],
   ];
-  const NAME_BAD = new Set(["camera", "gibberish", "numbers", "suffix"]);
-  const line = (im, why) => {
-    const u = im.uses[0] || {};
-    const where = u.siteWide ? `${u.label} (${everyWhat(u.label)})` : `${u.label} - ${u.url}`;
-    return `${im.file}${im.kind === "background" ? " (background)" : ""} - ${why} - ${where}${im.uses.length > 1 ? ` (+${im.uses.length - 1} more ${im.uses.length === 2 ? "page" : "pages"})` : ""}`;
-  };
-  const grouped = (lvl) => {
-    const out = [];
-    for (const [g, rule, head, action] of GROUPS) {
-      if (g !== lvl) continue;
-      const pool = lvl === 1 ? L1 : L2;
-      const hits = pool.map((im) => [im, left(im).filter((p) => rule === "name" ? NAME_BAD.has(p.rule) : p.rule === rule)]).filter(([, ps]) => ps.length);
-      if (!hits.length) continue;
-      out.push({ name: `${head} (${hits.length})`, lines: [...hits.map(([im, ps]) => line(im, ps.map((p) => p.why).join("; "))), `Action: ${action}`] });
-    }
-    return out;
-  };
-  const intro = [
-    `We checked every image on ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - plus the header, footer and pop-ups: ${plural(imgs.length, "image")} in all, section backgrounds included.`,
-    `Rules: ${IMG_LIMIT_KB} KB at most, .webp (.svg only for logos and icons), ${IMG_LIMIT_PX} px at most on either side, and no camera names (IMG_4823), random codes, only numbers, or a/b/c - 1/2/3 endings in file names.`,
-    `Must fix before launch: ${L1.length ? plural(L1.length, "image") : "nothing"}. Should fix: ${L2.length ? plural(L2.length, "image") : "nothing"}. ${ok} ${ok === 1 ? "image passes" : "images pass"} every rule.`,
-  ];
-  const nFixed = fix.rows.length + fix.external.length;
-  if (nFixed) intro.push(dry
-    ? `Ready to fix automatically: ${plural(nFixed, "image")} - this was a test run, so nothing on the site was changed.`
-    : `Fixed by this run: ${plural(nFixed, "image")}. The old copies stay in the WordPress media library.`);
+  const groups1 = GROUPS1.map(([rule, head, action]) => {
+    const hits = L1.map((im) => [im, left(im).filter((p) => p.rule === rule)]).filter(([, ps]) => ps.length);
+    if (!hits.length) return null;
+    const whys = hits.map(([, ps]) => ps.map((p) => p.why).join("; "));
+    const same = whys.every((w) => w === whys[0]);
+    const table = same ? { head: ["Image", "Page"], rows: hits.map(([im]) => [file(im), where(im)]) }
+      : { head: ["Image", "Problem", "Page"], rows: hits.map(([im], i) => [file(im), whys[i], where(im)]) };
+    const why = same && whys[0] ? whys[0].charAt(0).toUpperCase() + whys[0].slice(1).replace(/\.?$/, ". ") : "";
+    return { name: `${head} (${hits.length})`, issue: true, table, fix: why + action };
+  }).filter(Boolean);
+  // Should fix: one table, each image once with everything wrong with it.
+  // The rule is in the Fix line, so each row says only what is wrong with that image.
+  const SHORT = (p) => ({ camera: "camera or phone name", gibberish: "random code", numbers: "only numbers" })[p.rule]
+    || String(p.why).replace(/\s*\(limit[^)]*\)/, "").replace(/\s*\(the SOP says[^)]*\)/, "").replace(/ - should be \.webp$/, "").replace(/, not words$/, "");
+  const L2rows = L2.map((im) => [file(im), left(im).map(SHORT).join("; "), where(im)]);
   const blocks = [];
+  const nFixed = fix.rows.length + fix.external.length;
   if (nFixed) {
     const kb = (b) => `${Math.round((b || 0) / 1024)} KB`;
     // Where each fixed image shows, from the rendered site; the repository path
     // when the image is not on a page the check read (a template, say).
     const shownAt = (r) => {
       const im = imgs.find((x) => x.fix === r);
-      const u = im && im.uses[0];
-      if (u) return u.siteWide ? `${u.label} (${everyWhat(u.label)})` : `${u.label} - ${u.url}${im.uses.length > 1 ? ` (+${im.uses.length - 1} more)` : ""}`;
+      if (im && im.uses[0]) return where(im);
       const slug = docSlug(r.page);
-      return slug ? `${slug} - ${origin}/${slug}/` : String(r.page || "").replace(/\/[^/]+\.json$/, "");
+      return slug ? { text: slug, url: `${origin}/${slug}/` } : String(r.page || "").replace(/\/[^/]+\.json$/, "");
     };
     const status = (r) => r.live === false ? ` - NOT seen on the page after the deploy (${r.liveWhy || "check by hand"})` : "";
     blocks.push({ head: true, name: dry ? `READY TO FIX - TEST RUN, NOTHING CHANGED (${nFixed})` : `FIXED BY THIS RUN (${nFixed})`, lines: [] });
     if (fix.rows.length) {
-      blocks.push({ name: `Optimized (${fix.rows.length})`, lines: [
-        ...fix.rows.map((r) => `${r.from} (${kb(r.wasBytes)}, ${r.was.w} x ${r.was.h} px) → ${r.to} (${kb(r.nowBytes)}, ${r.now.w} x ${r.now.h} px)`
-          + `${r.over ? ` - still over ${IMG_LIMIT_KB} KB at the smallest size tried, check it by hand` : ""} - ${shownAt(r)}${status(r)}`),
-        `Each was converted to .webp, resized to ${IMG_FIX_MAX_PX} px at most (WordPress makes its own "-scaled" copy of anything larger) and compressed under ${IMG_LIMIT_KB} KB at the best quality that fits; bad names were replaced. Every page, post, product and template using the old image ${dry ? "would be" : "was"} switched to the new one.`] });
+      blocks.push({ name: `Optimized (${fix.rows.length})`, issue: false, lines: [`Converted to .webp, resized and compressed under ${IMG_LIMIT_KB} KB; every page using the old image ${dry ? "would show" : "now shows"} the new one.`],
+        table: { head: ["Before", "Now", "Page"], rows: fix.rows.map((r) => [`${r.from} (${kb(r.wasBytes)}, ${r.was.w} x ${r.was.h} px)`,
+          `${r.to} (${kb(r.nowBytes)}, ${r.now.w} x ${r.now.h} px)${r.over ? ` - still over ${IMG_LIMIT_KB} KB, check it by hand` : ""}${status(r)}`, shownAt(r)]) } });
     }
     if (fix.external.length) {
-      blocks.push({ name: `Switched from another website to this site's own copy (${fix.external.length})`, lines:
-        fix.external.map((r) => `${r.from} → ${origin}${r.to} - ${shownAt(r)}${status(r)}`) });
+      blocks.push({ name: `Switched to this site's own copy (${fix.external.length})`, issue: false,
+        table: { head: ["Was loaded from", "Now", "Page"], rows: fix.external.map((r) => [r.from, `${origin}${r.to}${status(r)}`, shownAt(r)]) } });
     }
   }
-  const notFixed = [...fix.left.map((x) => `${x.file} - ${x.why}`), ...fix.externalLeft.map((x) => `${x.src} - ${x.why}`)];
-  if (notFixed.length) blocks.push({ name: `Not fixed automatically (${notFixed.length})`, lines: [...notFixed, "Action: Fix each by hand, following the rules above."] });
-  if (L1.length) { blocks.push({ head: true, name: `MUST FIX BEFORE LAUNCH (${L1.length})`, lines: [] }); blocks.push(...grouped(1)); }
-  if (L2.length) { blocks.push({ head: true, name: `SHOULD FIX (${L2.length})`, lines: [] }); blocks.push(...grouped(2)); }
-  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: These are checked again on the next pre-release run."] });
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
+  const notFixed = [...fix.left.map((x) => [x.file, x.why]), ...fix.externalLeft.map((x) => [x.src, x.why])];
+  if (notFixed.length) blocks.push({ name: `Not fixed automatically (${notFixed.length})`, issue: true, table: { head: ["Image", "Why"], rows: notFixed }, fix: "Fix each by hand." });
+  if (L1.length) { blocks.push({ head: true, name: `MUST FIX BEFORE LAUNCH (${L1.length})`, lines: [] }); blocks.push(...groups1); }
+  if (L2.length) {
+    blocks.push({ head: true, name: `SHOULD FIX (${L2.length})`, lines: [] });
+    blocks.push({ name: `Images to fix (${L2.length})`, issue: true, table: { head: ["Image", "Problem", "Page"], rows: L2rows },
+      fix: `Under ${IMG_LIMIT_KB} KB, .webp (.svg only for logos and icons), ${IMG_LIMIT_PX} px at most on either side, and a file name that says what the image shows (no camera names like IMG_4823, random codes or 1/2/3 endings).` });
+  }
+  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, issue: false, table: { head: ["Page"], rows: c.unread.map((u) => [{ text: u.name, url: u.url }]) },
+    lines: ["Checked again on the next pre-release run."] });
+  const intro = [`${plural(imgs.length, "image")} on ${scopeLine(c.pagesChecked, host)}, with the header, footer, pop-ups and section backgrounds.`];
+  if (nFixed) intro.push(dry ? `Ready to fix automatically: ${plural(nFixed, "image")} (test run, nothing was changed).`
+    : `Fixed by this run: ${plural(nFixed, "image")}. The old copies stay in the media library.`);
+  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), summary: [["Must fix", L1.length], ["Should fix", L2.length], ["Passed", ok]] });
 }
 
 // The favicon check: the SOP's two steps, then /favicon.ico — each one either
@@ -28905,7 +28875,7 @@ function faviconItemReport(job, item, verdict) {
   // 3. /favicon.ico — what browsers and crawlers ask for first.
   blocks.push({ name: "3. /favicon.ico", lines: [fc.ico.ok ? `Opens the icon${fc.ico.location ? ` (redirects to ${fc.ico.location})` : ""}.` : `Answers ${fc.ico.status || "nothing"} - browsers that ask for /favicon.ico get no icon. Action: set the Site Icon (step 1); WordPress then answers /favicon.ico.`] });
   if ((fc.unread || []).length) blocks.push({ name: `Could not be checked (${fc.unread.length})`, lines: fc.unread.map((u) => `${u.name} - ${u.url}`) });
-  const intro = [`We checked the browser-tab icon on ${plural(n, "page")} on ${host} - ${where} - against the SOP "Onboarding - Add Favicon": a 48 x 48 Site Icon, and the Custom Code line that shows it in Google's search results.`];
+  const intro = [`Browser-tab icon on ${scopeLine(n, host)}, against the SOP "Onboarding - Add Favicon": a 48 x 48 Site Icon, and the Custom Code line that shows it in Google's search results.`];
   const stamp = runStamp(job);
   return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
@@ -29011,40 +28981,40 @@ function pageSpeedItemReport(job, item, verdict) {
   const DEV = { mobile: "Phone", desktop: "Computer" };
   const short = (u) => String(u || "").replace(origin, "").replace(/^https?:\/\//, "").slice(0, 110);
   const blocks = [];
-  // Scores and links.
+  // Scores and links, one row per device.
   {
-    const L = [];
-    for (const r of runs) {
-      if (!r.ok) { L.push(`${DEV[r.strategy]}: not measured - ${r.reason}`); continue; }
-      const mark = (k) => { const need = (PSI_PASS[r.strategy] || {})[k] ?? PSI_PASS.default; const v = r.scores[k]; return v == null ? "-" : `${v}${v < need ? ` (below ${need})` : ""}`; };
-      L.push(`${DEV[r.strategy]}: Performance ${mark("performance")}, Accessibility ${mark("accessibility")}, Best Practices ${mark("bestPractices")}, SEO ${r.scores.seo ?? "-"}`);
-      L.push(`  Report: ${r.reportUrl}`);
-    }
-    L.push("Pass mark: phone performance 70 or more, every other score 90 or more. SEO is not judged on the beta site: it is hidden from Google (noindex) until launch, so its SEO score stays low.");
-    blocks.push({ name: "Scores", lines: L });
+    const mark = (r, k) => { const need = (PSI_PASS[r.strategy] || {})[k] ?? PSI_PASS.default; const v = r.scores[k]; return v == null ? "-" : `${v}${v < need ? ` (below ${need})` : ""}`; };
+    const rows = runs.map((r) => r.ok
+      ? [DEV[r.strategy], mark(r, "performance"), mark(r, "accessibility"), mark(r, "bestPractices"), String(r.scores.seo ?? "-"), r.reportUrl ? { text: "Open", url: r.reportUrl } : "-"]
+      : [DEV[r.strategy], `Not measured - ${r.reason}`, "-", "-", "-", "-"]);
+    blocks.push({ name: "Scores", issue: false, table: { head: ["Device", "Performance", "Accessibility", "Best practices", "SEO", "Report"], rows },
+      lines: ["Pass mark: phone performance 70 or more, every other score 90 or more. SEO is not judged: the beta site is hidden from Google until launch."] });
   }
   // The four areas, from the phone run (the SOP's Mobile tab), the computer run if the phone one failed.
   const base = runs.find((r) => r.ok && r.strategy === "mobile" && r.areas) || runs.find((r) => r.ok && r.areas);
   if (base) {
     const a = base.areas;
-    const more = (n) => (n > PSI_SHOWN ? [`  ${n - PSI_SHOWN} smaller one(s) in the report.`] : []);
-    blocks.push({ name: "1. Large images", lines: a.images.length
-      ? [...a.images.slice(0, PSI_SHOWN).map((x) => `  ${short(x.url)} - could save ${x.saving}`), ...more(a.images.length), "Action: Compress or resize these images (see check #8 for the full image list)."]
-      : ["None flagged."] });
-    blocks.push({ name: "2. Third-party scripts", lines: a.third.length
-      ? [...a.third.slice(0, PSI_SHOWN).map((x) => `  ${x.name} - ${Math.round(x.size / 1024)} KB, ${x.ms} ms of the phone's time${x.file ? ` (largest file: ${x.file.length > 110 ? x.file.slice(0, 107) + "..." : x.file})` : ""}`), ...more(a.third.length),
-        "Action: Remove any that are not needed, or load them later. If one is required by the client or a service (booking, chat, analytics, forms), say so in the task comments."]
-      : ["None with a noticeable cost."] });
-    blocks.push({ name: "3. Render-blocking resources", lines: a.blocking.length
-      ? [`These files hold up the first view of the page${a.blockingSaving ? ` (Google estimates: ${a.blockingSaving.replace(/^Est savings of /i, "")} could be saved)` : ""}:`, ...a.blocking.slice(0, PSI_SHOWN).map((x) => `  ${short(x.url)} - ${x.ms} ms`), ...more(a.blocking.length),
-        "Action: Defer or load these files asynchronously, or stop loading the ones the page does not use (for example plugin styles on pages without that plugin's widgets)."]
-      : ["None flagged."] });
-    blocks.push({ name: "4. Other issues a developer can fix", lines: a.other.length
-      ? [...a.other.map((x) => `  ${x.what}${x.detail ? ` - ${x.detail}` : ""}${x.top.length ? ` (e.g. ${x.top.map(short).join(", ")})` : ""}`), "Action: Fix what the platform allows (a caching or optimisation plugin covers most of these); note anything that cannot be fixed in the task comments."]
-      : ["None flagged."] });
+    const more = (n) => (n > PSI_SHOWN ? [`${n - PSI_SHOWN} smaller one(s) are in the report.`] : []);
+    const none = (name, words) => blocks.push({ name, issue: false, lines: [words] });
+    if (a.images.length) blocks.push({ name: "1. Large images", issue: true, lines: more(a.images.length),
+      table: { head: ["Image", "Could save"], rows: a.images.slice(0, PSI_SHOWN).map((x) => [short(x.url), x.saving]) },
+      fix: "Compress or resize these images (the Image Optimization check lists them all)." });
+    else none("1. Large images", "None flagged.");
+    if (a.third.length) blocks.push({ name: "2. Third-party scripts", issue: true, lines: more(a.third.length),
+      table: { head: ["Script", "Size", "Phone time", "Largest file"], rows: a.third.slice(0, PSI_SHOWN).map((x) => [x.name, `${Math.round(x.size / 1024)} KB`, `${x.ms} ms`, x.file ? (x.file.length > 110 ? x.file.slice(0, 107) + "..." : x.file) : "-"]) },
+      fix: "Remove any that are not needed, or load them later. If one is required by the client or a service (booking, chat, analytics, forms), say so in the task comments." });
+    else none("2. Third-party scripts", "None with a noticeable cost.");
+    if (a.blocking.length) blocks.push({ name: "3. Render-blocking resources", issue: true,
+      lines: [...(a.blockingSaving ? [`Google estimates ${a.blockingSaving.replace(/^Est savings of /i, "")} could be saved.`] : []), ...more(a.blocking.length)],
+      table: { head: ["File", "Delay"], rows: a.blocking.slice(0, PSI_SHOWN).map((x) => [short(x.url), `${x.ms} ms`]) },
+      fix: "Defer or load these files asynchronously, or stop loading the ones the page does not use (for example plugin styles on pages without that plugin's widgets)." });
+    else none("3. Render-blocking resources", "None flagged.");
+    if (a.other.length) blocks.push({ name: "4. Other issues a developer can fix", issue: true,
+      table: { head: ["Issue", "Detail"], rows: a.other.map((x) => [x.what, `${x.detail || ""}${x.top.length ? `${x.detail ? " " : ""}(e.g. ${x.top.map(short).join(", ")})` : ""}` || "-"]) },
+      fix: "Fix what the platform allows (a caching or optimisation plugin covers most of these); note anything that cannot be fixed in the task comments." });
+    else none("4. Other issues a developer can fix", "None flagged.");
   }
-  const intro = [`Google PageSpeed Insights on ${origin}/ (the home page), for phones and computers, as the SOP "Onboarding - PageSpeed Audit" asks.`];
-  const stamp = runStamp(job);
+  const intro = [`Google PageSpeed Insights on the home page (${origin}/), phone and computer, as the SOP "Onboarding - PageSpeed Audit" asks.`];
   return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
 
@@ -29088,7 +29058,7 @@ function themeItemReport(job, item, verdict) {
     }
     blocks.push({ name: "3. Link colour in blog posts", lines: L });
   }
-  const intro = [`We checked ${origin.replace(/^https?:\/\//, "")} against three onboarding SOPs: the Call Now button, the booking link, and the colour of links in blog posts.`];
+  const intro = [`${origin.replace(/^https?:\/\//, "")} against three onboarding SOPs: the Call Now button, the booking link, and the colour of links in blog posts.`];
   const stamp = runStamp(job);
   return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
@@ -29112,9 +29082,8 @@ function notFoundItemReport(job, item, verdict) {
       ? `Yes - ${r0.how || "a custom page"}${r0.pageId ? ` (page ${r0.pageId})` : ""}, titled "${r0.title}".${nf.sopPage.exists ? ` The SOP's Custom 404 page exists: ${nf.sopPage.url}` : ""}`
       : r0.status === 404 ? "Only the theme's plain default 404 page." : "No - wrong addresses do not reach a 404 page.",
   ] });
-  blocks.push({ name: "2. Do wrong links go to the 404 page?", lines: [
-    ...nf.rows.map((r) => `${r.url} - ${r.status === 404 ? "404, shows the 404 page" : r.status >= 300 && r.status < 400 ? `${r.status}, redirects to ${r.location || "another page"}` : r.status === 200 ? "200, shows a normal page" : r.status ? `${r.status}` : "no answer"}`),
-  ] });
+  blocks.push({ name: "2. Do wrong links go to the 404 page?", issue: false, table: { head: ["Address", "Answer"], rows: nf.rows.map((r) => [r.url,
+    r.status === 404 ? "404, shows the 404 page" : r.status >= 300 && r.status < 400 ? `${r.status}, redirects to ${r.location || "another page"}` : r.status === 200 ? "200, shows a normal page" : r.status ? `${r.status}` : "no answer"]) } });
   blocks.push({ name: "3. The 404 page itself", lines: r0.status === 404 ? [
     `Status 404: yes`,
     `Site header and footer: ${r0.header && r0.footer ? "yes" : !r0.header && !r0.footer ? "no" : !r0.header ? "footer only" : "header only"}`,
@@ -29122,7 +29091,7 @@ function notFoundItemReport(job, item, verdict) {
     `Placeholder text: ${(r0.placeholders || []).length ? r0.placeholders.map((p) => `"${p}"`).join(", ") : "none"}`,
   ] : ["Not checked - no wrong address reached a 404 page."] });
   if (probs.length) blocks.push({ name: "What to do", lines: [...new Set(probs.map((p) => ACTION[p.rule]))].map((a) => `Action: ${a}`) });
-  const intro = ["We opened three addresses that cannot exist on the site (top level, under /services/, and a deeper path) to see what a visitor who follows a wrong or broken link gets. Each should answer with a 404 status and show the site's own 404 page - its header and footer, a way back to the home page, no placeholder text."];
+  const intro = ["Three addresses that cannot exist (top level, under /services/, and deeper) should each answer 404 and show the site's own 404 page: its header and footer, a way back home, no placeholder text."];
   const stamp = runStamp(job);
   return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
 }
@@ -29151,7 +29120,7 @@ function socialItemReport(job, item, verdict) {
       L.push(`Action: In WordPress, open the Home page > Rank Math > Social, and set the site's logo (on a 1200 x 630 image) as the Facebook image.${t.detail && !job.socialStuck && !sc.problems.includes(t.detail) ? ` (${t.detail})` : ""}`);
     }
   }
-  const intro = ["We checked the picture that shows when the home page is shared on Facebook, LinkedIn or in a message: it should be the site's logo, at least 600 x 315 px (1200 x 630 is ideal), and not an SVG or GIF."];
+  const intro = ["The picture shown when the home page is shared on Facebook, LinkedIn or in a message: the site's logo, at least 600 x 315 px (1200 x 630 is ideal), not an SVG or GIF."];
   const stamp = runStamp(job);
   const blocks = [{ name: "Home page sharing image", lines: L }];
   return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
@@ -29165,42 +29134,110 @@ const CHECK_FINDING_TASKS = {
   "Page audit": ["page-audit"], "PageSpeed": ["pagespeed"],
 };
 // The report for one checklist line.
-// The client info check: MUST FIX, SHOULD FIX and NEEDS VERIFICATION, one block
-// per problem with every place it appears and an Action; what matched is one
-// line each under Passed. Details missing from the task description come last.
+// ---- Onboarding QA reports: one shape for all five (user, 2026-11-27) ----------
+// The same layout as pre-release (lib/report-layout): the check's short name and
+// verdict, one line on what was opened, the counts; each to-do numbered, its pages
+// as a table (Page, and the words found there when the check quotes them), its
+// details as rows, one Fix line and its screenshot; passed checks ticked; pages
+// that could not be opened as one table.
+const QA_LEVELS = [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]];
+const QA_ROWS_MAX = 10;
+const qaHost = (job) => String((job.payload && job.payload.liveUrl) || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "") || "the dev site";
+// "266 pages of btyco.gogroth.com (40 website pages, 31 service pages, 87 blog posts, 108 products)"
+function qaScope(job, c) {
+  const AREAS = [["page", "website page"], ["service", "service page"], ["blog", "blog post"], ["product", "product"]];
+  const parts = AREAS.filter(([k]) => (c.counts || {})[k]).map(([k, w]) => plural(c.counts[k], w));
+  return `${scopeLine(c.pagesChecked || 0, qaHost(job))}${parts.length > 1 ? ` (${parts.join(", ")})` : ""}`;
+}
+function qaPlaceCell(p) {
+  if (p.url && !p.siteWide) return { text: p.label, url: p.url };
+  const n = p.pages > 1 ? `${p.pages} pages` : p.pages === 1 ? "1 page" : PLACE_EVERY(p.label);
+  const ex = p.example && p.example.url ? [{ text: `e.g. ${p.example.label}`, url: p.example.url }] : [];
+  return ex.length ? [`${p.label} (${n})`, ...ex] : `${p.label} (${n})`;
+}
+// One finding -> one numbered block. `rows` are its details ("Seen on", "Element", ...).
+function qaItemBlock(i, rows = []) {
+  let name = String(i.name || "").trim();
+  const lines = [];
+  // A link, or a long explanation after " - ", goes to its own row: the name stays short.
+  const link = name.match(/^(.*?):\s+(https?:\/\/\S+)$/);
+  if (link) { name = link[1]; lines.push(["Goes to", link[2], true]); }
+  // (Only a real explanation: "... (needs 4.5:1) - 3 elements" keeps its tail.)
+  else if (name.length > 70 && name.indexOf(" - ") > 15 && name.slice(name.indexOf(" - ") + 3).split(/\s+/).length >= 4) { const k = name.indexOf(" - "); lines.push(["Problem", name.slice(k + 3)]); name = name.slice(0, k); }
+  const all = i.at || [];
+  const more = all.filter((p) => p.heading && /^and \d+ more$/i.test(String(p.label)));
+  const head = all.find((p) => p.heading && !more.includes(p));
+  const places = all.filter((p) => !p.heading);
+  const near = places.some((p) => p.near && !/^Google business details/.test(p.label));
+  let table = null, where = null;
+  const shown = places.slice(0, QA_ROWS_MAX);
+  const left = places.length - shown.length + more.reduce((n, p) => n + (Number(String(p.label).replace(/\D+/g, "")) || 0), 0);
+  // Quoted words: a Page | Text table. Pages alone: one Where row, side by side.
+  if (near) {
+    const tr = shown.map((p) => [qaPlaceCell(p), p.near && !/^Google business details/.test(p.label) ? `"${p.near}"` : "-"]);
+    if (left) tr.push([`and ${left} more`, ""]);
+    table = { head: [head ? String(head.label).replace(/:$/, "") : "Page", "Text"], rows: tr };
+  } else if (places.length) where = [...(head ? [String(head.label)] : []), ...shown.map(qaPlaceCell), ...(left ? [`and ${left} more`] : [])];
+  return { name, issue: true, ...(where ? { where } : {}), lines: [...lines, ...rows], ...(table ? { table } : {}), fix: i.action || "", ...(i.buf ? { buf: i.buf } : {}) };
+}
+// The whole report. c: the check's result ({ items, unread, ... }); rows(i): an item's
+// detail rows; more: { level: [blocks] } added after that level's items.
+function qaReport({ job, item, verdict, c, intro = [], rows = () => [], more = {}, passed = [], minor = [], unreadFix = "", shots }) {
+  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
+  const lists = QA_LEVELS.map(([n]) => [...c.items.filter((i) => i.level === n).map((i) => qaItemBlock(i, rows(i))), ...(more[n] || [])]);
+  const word = (k) => (k ? plural(k, "item") : "nothing");
+  const blocks = [];
+  QA_LEVELS.forEach(([, label], k) => {
+    if (!lists[k].length) return;
+    blocks.push({ head: true, name: `${label} (${lists[k].length})` }, ...lists[k]);
+  });
+  if (minor.length) blocks.push({ head: true, name: "MINOR POLISH (counts only)" }, { name: "Fix these when the page is next edited.", lines: minor });
+  const unread = c.unread || [];
+  if (unread.length) blocks.push({ head: true, name: `COULD NOT BE CHECKED (${unread.length})` },
+    { name: "Check these pages by hand", issue: true, table: { head: ["Page", "Why"], rows: unread.map((u) => [u.url ? { text: u.label || u.name || u.url, url: u.url } : u.label || u.name || "-", u.why || "did not open"]) }, fix: unreadFix });
+  if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
+  const counts = `Must fix before launch: ${word(lists[0].length)}. Should fix: ${word(lists[1].length)}. Needs verification: ${word(lists[2].length)}.`;
+  return LAYOUT.render({ title, intro: [...intro, counts], blocks, stamp: runStamp(job), ...(shots ? { shots } : {}) });
+}
+// Seen on / Element / Measured / Screenshot, in that order, for the checks that have them.
+const qaDetailRows = (i) => [...(i.seenAt ? [`Seen on: ${i.seenAt}`] : []), ...(i.element ? [`Element: ${i.element}`] : []),
+  ...(i.measured ? [`Measured: ${i.measured}`] : []), ...(i.detail ? [/^[A-Z][A-Za-z ]{1,20}: /.test(i.detail) ? i.detail : ["Measured", i.detail]] : []), ...(i.src ? [["Picture", i.src, /^https?:\/\//.test(i.src)]] : []),
+  ...(i.shot ? [`Screenshot: ${i.shot}`] : [])];
+
+// The index on the QA Onboarding task: one table row per check, linked to its
+// subtask, with its result and counts (user, 2026-11-27; the pre-release summary's
+// shape). notes: plain lines under the table.
+function onboardingQaIndexHtml(job, items, { business = "", liveUrl = "", pages = 0, notes = [] } = {}) {
+  const host = String(liveUrl || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const rows = items.map((i) => {
+    const q = (job.qa || {})[i.key] || {}, sub = (job.qaSubtasks || {})[i.key];
+    const name = LAYOUT.shortName(i.title);
+    const result = q.error ? "Could not run" : VERDICT_WORDS[q.verdict] || q.verdict || "Not checked";
+    const n = (k) => (q.error || !q.verdict ? "-" : String(q[k] || 0));
+    return `<tr><td>${sub ? `<a href="${tedTaskLink(sub)}">${esc(name)}</a>` : esc(name)}</td><td>${LAYOUT.withIcon(result)}${q.error ? ` (${esc(q.error)})` : ""}</td><td>${n("must")}</td><td>${n("should")}</td><td>${n("verify")}</td></tr>`;
+  }).join("");
+  const head = ["Check", "Result", "Must fix", "Should fix", "To verify"].map((h, k) => `<th>${k > 1 ? LAYOUT.withIcon(h) : esc(h)}</th>`).join("");
+  const lines = (notes || []).filter(Boolean);
+  return `<p><strong>Onboarding QA: ${esc(business)}</strong><br>${plural(pages, "page")}${host ? ` of ${esc(host)}` : ""} checked. Report only: nothing on the site was changed.</p>`
+    + `<table><tr>${head}</tr>${rows}</table>`
+    + `<p>Details and what to do are in each QA subtask.${lines.length ? `<br>${lines.map(esc).join("<br>")}` : ""}</p>`
+    + `<p><br>${esc(runStamp(job))} [automated: Growth99 Studio]</p>`;
+}
+
+// The client info check: one item per detail that does not match, with every place
+// it appears and the words there; details missing from the task description last.
 function clientInfoItemReport(job, item, verdict) {
   const c = job.clientInfoCheck || { items: [], passed: [], missing: [], counts: {}, unread: [] };
-  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
-  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
-  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
-  const where = AREAS.map(([k, l]) => `${l} (${(c.counts || {})[k] || 0})`).join(", ");
-  const at = (n) => c.items.filter((i) => i.level === n);
   const ASK = { phone: "Contact Number", email: "Email Address", address: "Business Address", booking: "Booking Link", social: "Social Media Links", services: "Services/Treatments", trademark: "Trademark / Brand Naming", cta: "Approved CTA" };
-  const notGiven = (c.missing || []).filter((k) => ASK[k]);
-  const count = (n) => at(n).length + (n === 3 ? notGiven.length : 0);
+  const notGiven = (c.missing || []).filter((k) => ASK[k]).map((k) => ({ name: `${ASK[k]} - not in the task description`, issue: true,
+    fix: `Add a line "${ASK[k]}: ..." to the "Obtain beta site release approval" task description so this can be checked.` }));
   const intro = [
-    `We compared the header, footer, pop-ups and ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - with the client details in the Onboarding QA task description.`,
-    `Must fix before launch: ${count(1) ? plural(count(1), "item") : "nothing"}. Should fix: ${count(2) ? plural(count(2), "item") : "nothing"}. Needs verification: ${count(3) ? plural(count(3), "item") : "nothing"}.${(c.minor || []).length ? " Minor polish: counted at the end." : ""}`,
-    "The business name spelling is checked by the pre-release Business Details check.",
-    ...(c.sources || []).map((s) => `Read from the page the task description points to - ${s}.`),
+    `${qaScope(job, c)}, with the header, footer and pop-ups, compared with the client details in the task description.`,
+    ...(c.sources || []).map((s) => `${String(s).replace(/\.$/, "")} (from the page the task description points to).`),
+    "Business name spelling is checked in pre-release (Business Details).",
   ];
-  const everyWhat = (l) => /^Blog post template/.test(l) ? "every blog post" : /^Product template/.test(l) ? "every product" : "every page";
-  const placeLine = (p) => (p.siteWide ? `${p.label} (${everyWhat(p.label)})` : `${p.label} - ${p.url}`) + (p.near && !/^Google business details/.test(p.label) ? ` - "${p.near}"` : "");
-  const blocks = [];
-  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
-    if (!count(n)) continue;
-    blocks.push({ head: true, name: `${word} (${count(n)})`, lines: [] });
-    for (const i of at(n)) blocks.push({ name: i.name, lines: [...i.at.map(placeLine), `Action: ${i.action}`] });
-    if (n === 3) for (const k of notGiven) blocks.push({ name: `${ASK[k]} - not in the task description`, lines: [`Action: Add a line "${ASK[k]}: ..." to the Onboarding QA task description so this can be checked.`] });
-  }
-  if ((c.minor || []).length) {
-    blocks.push({ head: true, name: "MINOR POLISH (counts only)", lines: [] });
-    blocks.push({ name: "Not listed one by one: fix them when the page is next edited.", lines: c.minor });
-  }
-  if ((c.passed || []).length) blocks.push({ name: `Passed (${c.passed.length})`, lines: c.passed });
-  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.name} - ${u.url}`), "Action: Open these pages and compare them with the task description by hand."] });
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
+  return qaReport({ job, item, verdict, c, intro, more: { 3: notGiven }, passed: c.passed || [], minor: c.minor || [],
+    unreadFix: "Open these pages and compare them with the task description by hand." });
 }
 const clientInfoVerdict = (c) => (c.items.length || (c.missing || []).length ? "Needs attention" : "Pass");
 
@@ -29374,38 +29411,19 @@ function responsiveItems(r) {
 }
 function responsiveItemReport(job, item, verdict) {
   const c = job.responsiveCheck || { items: [], counts: {}, unread: [], widths: [] };
-  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
-  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
-  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
-  const where = AREAS.map(([k, l]) => `${l} (${(c.counts || {})[k] || 0})`).join(", ");
-  const byDev = (d) => (c.widths || []).filter((w) => w.device === d).map((w) => w.w).sort((a, b) => a - b).join(", ");
-  const at = (n) => c.items.filter((i) => i.level === n);
   const bp = c.breakpoints || {};
   const intro = [
-    `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - in a real browser and measured each at five screen sizes: phones 380 and 440 px, tablet 768 px, laptop 1320 px, desktop 1440 px.${bp.mobile ? ` The site's own layouts: phone up to ${bp.mobile} px, tablet up to ${bp.tablet} px, computer above${bp.tablet >= 1320 ? " - so a 1320 px laptop gets the tablet layout" : ""}.` : ""}`,
+    `${qaScope(job, c)}, at five screen sizes: phones 380 and 440 px, tablet 768 px, laptop 1320 px, desktop 1440 px.`,
+    ...(bp.mobile ? [`The site's own layouts: phone up to ${bp.mobile} px, tablet up to ${bp.tablet} px, computer above${bp.tablet >= 1320 ? " (so a 1320 px laptop gets the tablet layout)" : ""}.`] : []),
     ...(c.coverage || []),
-    `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
-    ...((c.shots || []).length ? [`Each item shows a screenshot, taken on a fresh page at that size, with the problem outlined in red (where it can be seen on screen).`] : []),
+    ...((c.shots || []).length ? ["Screenshots show the problem outlined in red."] : []),
   ];
-  // The picture sits under its own item (user, 2026-10-06), not in the task's
-  // Reference files: TED renders an <img> data URI in an AI comment like an upload.
-  const shotById = new Map((c.shots || []).filter((s) => s && s.buf).map((s) => [s.id, s]));
-  const placeLine = (p) => (p.heading ? p.label : p.siteWide ? `${p.label} (${p.pages > 1 ? `${p.pages} pages` : "1 page"})${p.example && p.example.url ? `, e.g. ${p.example.label} - ${p.example.url}` : ""}` : `${p.label} - ${p.url}`);
-  const blocks = [];
-  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
-    if (!at(n).length) continue;
-    blocks.push({ head: true, name: `${word} (${at(n).length})`, lines: [] });
-    for (const i of at(n)) blocks.push({ name: i.name, lines: [...i.at.map(placeLine),
-      ...(i.seenAt ? [`Seen at: ${i.seenAt}`] : []), ...(i.element ? [`Element: ${i.element}`] : []), ...(i.shot ? [`Screenshot: ${i.shot}`] : []), `Action: ${i.action}`] });
-  }
   const passed = [];
   if (!c.items.some((i) => i.area === "sidescroll")) passed.push("No page scrolls sideways at any width.");
   if (!c.items.some((i) => i.area === "sticky") && (c.sticky || []).length) passed.push("The header stays on screen while scrolling, on computers and phones.");
   if ((c.menus || []).length && !c.items.some((i) => i.area === "menu")) passed.push(`The phone menu opens and reaches every link of the computer menu (${(c.menus || []).map((m) => plural(m.desktop.length, "link")).join(", ")}).`);
-  if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
-  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages on a phone, a tablet and a computer and check them by hand."] });
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), shots: c.shots });
+  return qaReport({ job, item, verdict, c, intro, rows: qaDetailRows, passed, shots: c.shots,
+    unreadFix: "Open these pages on a phone, a tablet and a computer and check them by hand." });
 }
 const responsiveVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -29425,32 +29443,16 @@ async function checkReadability(docs, betaUrl, opts = {}) {
 }
 function readabilityItemReport(job, item, verdict) {
   const c = job.readabilityCheck || { items: [], counts: {}, unread: [], shots: [] };
-  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
-  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
-  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
-  const where = AREAS.map(([k, l]) => `${l} (${(c.counts || {})[k] || 0})`).join(", ");
-  const at = (n) => c.items.filter((i) => i.level === n);
   const models = Object.keys(c.visionModels || {});
   const intro = [
-    `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - in a real browser on a computer (1440 px) and a phone (380 px), and measured every piece of text against what is actually behind it: the web accessibility rule (WCAG 2.2) asks for a contrast of 4.5:1, or 3:1 for large text. Text size was also checked on a tablet (768 px).`,
+    `${qaScope(job, c)}, on a computer (1440 px) and a phone (380 px); text size also on a tablet (768 px).`,
+    "Text contrast needed (WCAG 2.2): 4.5:1, or 3:1 for large text.",
     ...(c.coverage || []),
     ...((c.notLoaded || []).length ? [`${plural(new Set(c.notLoaded.map((x) => x.src)).size, "background picture")} did not load in time (${[...new Set(c.notLoaded.map((x) => x.page.label))].slice(0, 5).join(", ")}), so the text on ${c.notLoaded.length === 1 ? "it" : "them"} was not judged.`] : []),
     c.aiSkipped ? "AI did not look at the pictures in this run, so faces covered by text were not checked."
-      : `AI${models.length ? ` (${models.join(", ")})` : ""} looked at ${plural(c.aiLooked || 0, "picture")} that ${c.aiLooked === 1 ? "has" : "have"} text on ${c.aiLooked === 1 ? "it" : "them"}, for text covering a face and heads cut off at the picture's edge.`,
-    `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
-    ...((c.shots || []).length ? ["Each item shows a screenshot with the text or picture outlined in red."] : []),
+      : `AI${models.length ? ` (${models.join(", ")})` : ""} looked at ${plural(c.aiLooked || 0, "picture")} with text on ${c.aiLooked === 1 ? "it" : "them"}, for covered faces and cut-off heads.`,
+    ...((c.shots || []).length ? ["Screenshots show the text or picture outlined in red."] : []),
   ];
-  const shotById = new Map((c.shots || []).filter((s) => s && s.buf).map((s) => [s.id, s]));
-  const placeLine = (p) => (p.heading ? p.label : p.siteWide ? `${p.label} (${p.pages > 1 ? `${p.pages} pages` : "1 page"})${p.example && p.example.url ? `, e.g. ${p.example.label} - ${p.example.url}` : ""}` : `${p.label} - ${p.url}`);
-  const blocks = [];
-  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
-    if (!at(n).length) continue;
-    blocks.push({ head: true, name: `${word} (${at(n).length})`, lines: [] });
-    for (const i of at(n)) blocks.push({ name: i.name, lines: [...i.at.map(placeLine),
-      ...(i.seenAt ? [`Seen on: ${i.seenAt}`] : []), ...(i.element ? [`Element: ${i.element}`] : []), ...(i.measured ? [`Measured: ${i.measured}`] : []),
-      ...(i.shot ? [`Screenshot: ${i.shot}`] : []), `Action: ${i.action}`] });
-  }
   const passed = [];
   if (!c.items.some((i) => i.area === "contrast")) passed.push("All text on plain backgrounds has enough contrast.");
   if (!c.items.some((i) => i.area === "contrast-picture")) passed.push("Text over pictures and gradients can be read.");
@@ -29458,9 +29460,8 @@ function readabilityItemReport(job, item, verdict) {
   if (!c.aiSkipped && !c.items.some((i) => i.area === "face")) passed.push("No text covers a person's face.");
   if (!c.aiSkipped && !c.items.some((i) => i.area === "head")) passed.push("No head is cut off at a picture's edge.");
   if (!c.items.some((i) => i.area === "small")) passed.push("No text under 12 px on computers or tablets.");
-  if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
-  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages on a phone and a computer and check the text and pictures by hand."] });
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job), shots: c.shots });
+  return qaReport({ job, item, verdict, c, intro, rows: qaDetailRows, passed, shots: c.shots,
+    unreadFix: "Open these pages on a phone and a computer and check the text and pictures by hand." });
 }
 const readabilityVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -29585,28 +29586,14 @@ function mediaItems(r) {
 }
 function mediaItemReport(job, item, verdict) {
   const c = job.mediaCheck || { items: [], counts: {}, unread: [] };
-  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
-  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
-  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const at = (n) => c.items.filter((i) => i.level === n);
   const intro = [
-    `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} in a real browser, on a computer (1440 px) and a phone (380 px), measured every picture and video, and had an AI look at each picture - it must say what the picture shows, and that is quoted with each item.`,
-    `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
-    "File size, format and names are checked by the pre-release Image Optimization check.",
-    ...(c.visionScope === "lean" ? ["The AI looked at the pictures on website and service pages (and the header and footer), with crops checked on phones; product and blog pictures were measured only."]
-      : c.visionScope === "service" ? ["The AI looked only at each service page's main picture; every other picture was measured only."] : []),
+    `${qaScope(job, c)}, on a computer (1440 px) and a phone (380 px). Every picture and video was measured, and an AI described each picture (quoted with each item).`,
+    ...(c.visionScope === "lean" ? ["The AI looked at pictures on website and service pages, the header and the footer; product and blog pictures were measured only."]
+      : c.visionScope === "service" ? ["The AI looked only at each service page's main picture; the rest were measured only."] : []),
+    "File size, format and names are checked in pre-release (Image Optimization).",
   ];
-  const placeLine = (p) => (p.url ? `${p.label} - ${p.url}` : p.example ? `${p.label} (every page it is on), e.g. ${p.example.label} - ${p.example.url}` : `${p.label} (every page it is on)`);
-  const blocks = [];
-  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
-    if (!at(n).length) continue;
-    blocks.push({ head: true, name: `${word} (${at(n).length})`, lines: [] });
-    for (const i of at(n)) blocks.push({ name: i.name, buf: i.buf, lines: [...i.at.map(placeLine), ...(i.seenAt ? [`Seen on: ${i.seenAt}`] : []), ...(i.detail ? [i.detail] : []), ...(i.src ? [`Picture: ${i.src}`] : []), `Action: ${i.action}`] });
-  }
-  const passed = c.items.passed || [];
-  if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
-  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Look at these pages' pictures and videos by hand."] });
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
+  return qaReport({ job, item, verdict, c, intro, rows: qaDetailRows, passed: c.items.passed || [],
+    unreadFix: "Look at these pages' pictures and videos by hand." });
 }
 const mediaVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -29800,28 +29787,13 @@ function formsItems(r, o = {}) {
 }
 function formsItemReport(job, item, verdict) {
   const c = job.formsCheck || { items: [], counts: {}, unread: [] };
-  const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
-  const host = origin.replace(/^https?:\/\//i, "") || "the dev site";
-  const title = `${item.title}: ${VERDICT_WORDS[verdict] || verdict}`;
-  const AREAS = [["page", "website pages"], ["service", "service pages"], ["blog", "blog posts"], ["product", "products"]];
-  const where = AREAS.map(([k, l]) => `${l} (${(c.counts || {})[k] || 0})`).join(", ");
-  const at = (n) => c.items.filter((i) => i.level === n);
   const intro = [
-    `We opened ${plural(c.pagesChecked || 0, "page")} on ${host} - ${where} - in a real browser, on a computer (${((c.devices || [])[0] || {}).w || 1440} px) and a phone (${((c.devices || [])[1] || {}).w || 390} px), and tried the contact form, the floating buttons, accordions, tabs, sliders and pop-ups. Nothing was sent: every outgoing form request was stopped inside the browser.`,
+    `${qaScope(job, c)}, on a computer (${((c.devices || [])[0] || {}).w || 1440} px) and a phone (${((c.devices || [])[1] || {}).w || 390} px): the contact form, floating buttons, accordions, tabs, sliders and pop-ups were tried.`,
+    "Nothing was sent: every outgoing form request was stopped inside the browser.",
     ...(c.coverage || []),
-    `Must fix before launch: ${at(1).length ? plural(at(1).length, "item") : "nothing"}. Should fix: ${at(2).length ? plural(at(2).length, "item") : "nothing"}. Needs verification: ${at(3).length ? plural(at(3).length, "item") : "nothing"}.`,
   ];
-  const placeLine = (p) => (p.url ? `${p.label} - ${p.url}` : `${p.label} (every page it is on)`);
-  const blocks = [];
-  for (const [n, word] of [[1, "MUST FIX BEFORE LAUNCH"], [2, "SHOULD FIX"], [3, "NEEDS VERIFICATION"]]) {
-    if (!at(n).length) continue;
-    blocks.push({ head: true, name: `${word} (${at(n).length})`, lines: [] });
-    for (const i of at(n)) blocks.push({ name: i.name, lines: [...i.at.map(placeLine), ...(i.element ? [`Element: ${i.element}`] : []), `Action: ${i.action}`] });
-  }
-  const passed = c.items.passed || c.passed || [];
-  if (passed.length) blocks.push({ name: `Passed (${passed.length})`, lines: passed });
-  if ((c.unread || []).length) blocks.push({ name: `Could not be checked (${c.unread.length})`, lines: [...c.unread.map((u) => `${u.label} - ${u.url} (${u.why})`), "Action: Open these pages and try their forms and buttons by hand."] });
-  return LAYOUT.render({ title, intro, blocks, stamp: runStamp(job) });
+  return qaReport({ job, item, verdict, c, intro, rows: (i) => (i.element ? [`Element: ${i.element}`] : []), passed: c.items.passed || c.passed || [],
+    unreadFix: "Open these pages and try their forms and buttons by hand." });
 }
 const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
@@ -29945,7 +29917,7 @@ async function runOnboardingQaJob(job) {
     // The client's details: written once in the release approval task (user, 2026-11-05);
     // this task's own description fills in anything that one does not say.
     const approval = await tedReleaseApprovalInfo(clientId).catch((e) => { console.warn(`onboarding-qa: release approval task not read (${e.message})`); return null; });
-    const info = QA_INTAKE.mergeClientInfo([approval && { from: "release approval", info: approval.info }, { from: "QA task", info: QA_INTAKE.parseClientInfo(task && task.description) }]);
+    const info = QA_INTAKE.mergeClientInfo([approval && { from: "release approval", info: approval.info }, { from: "QA task", info: QA_INTAKE.parseClientInfo(P.afterPreRelease ? "" : task && task.description) }]);
     job.qa.intake = { given: info.given, missing: info.missing, fromPage: info.fromPage, from: info.from, approvalTaskId: approval ? approval.taskId : null };
     jobStep(job, 0, "done", `${site.businessName} - beta ${site.liveUrl}; ${info.given.length}/${QA_INTAKE.FIELDS.length} client details${approval ? ` (release approval task ${approval.taskId})` : ""}`);
     job.siteFacts = { repo: site.githubRepo || "", host: site.liveUrl ? TED_RUN_NOTES.hostOf(site.liveUrl) : "" };
@@ -30021,7 +29993,7 @@ async function runOnboardingQaJob(job) {
         job.qa[item.key] = { verdict: "Not run", error: String(e.message || e).slice(0, 300) };
         jobStep(job, R.step, "error", String(e.message || e).slice(0, 160));
         const sub = (job.qaSubtasks || {})[item.key];
-        if (sub && !P.dryRun) await tedAiComment(sub, qaAsciiHtml(`<p><strong>QA: ${esc(item.title)}: could not run</strong></p><p>${esc(String(e.message || e).slice(0, 300))}</p><p>It runs again when the QA Onboarding task is moved back to Not Started and to In Progress again.</p>`), `onboarding-qa:${sub}:error:${job.draftId}`, { rawHtml: true }).catch(() => {});
+        if (sub && !P.dryRun) await tedAiComment(sub, qaAsciiHtml(`<p><strong>QA: ${esc(item.title)}: could not run</strong></p><p>${esc(String(e.message || e).slice(0, 300))}</p><p>Move this subtask to In Progress to run this check again.</p>`), `onboarding-qa:${sub}:error:${job.draftId}`, { rawHtml: true }).catch(() => {});
       }
       saveJobs();
     }
@@ -30043,20 +30015,18 @@ async function runOnboardingQaJob(job) {
 
     // 10. The index on the task: one line per check, linked to its subtask.
     jobStep(job, 9, "running", "");
-    const rows = items.map((i) => {
-      const q = job.qa[i.key] || {}, sub = (job.qaSubtasks || {})[i.key];
-      const counts = q.error ? `could not run (${q.error})` : `${q.must || 0} must fix, ${q.should || 0} should fix, ${q.verify || 0} to verify`;
-      return `<li><strong>${esc(i.title)}</strong>: ${esc(VERDICT_WORDS[q.verdict] || q.verdict || "Not checked")} - ${esc(counts)}${sub ? ` - <a href="${tedTaskLink(sub)}">${tedTaskLink(sub)}</a>` : ""}</li>`;
-    }).join("");
+
     const missing = (info.missing || []).filter((k) => k !== "figma").map((k) => info.labels[k]);
     const vid = job.qa.videos;
-    const videoLine = wantVideos && vid ? `<p>Phone-view videos: ${vid.error ? `could not be made (${esc(vid.error)})` : `${vid.attached || 0} of ${vid.total || 0} page(s) attached to the Responsive sub-task`}.</p>` : "";
+    const videoLine = wantVideos && vid ? `Phone-view videos: ${vid.error ? `could not be made (${vid.error})` : `${vid.attached || 0} of ${vid.total || 0} page(s) attached to the Responsive sub-task`}.` : "";
     // QA runs once pre-release development is marked Completed, even with sub-tasks
     // still open (user, 2026-11-05): those are named here instead of holding QA back.
-    const openPre = (await qaPreReleaseState(clientId).catch(() => ({ open: [] }))).open || [];
-    const openLine = openPre.length ? `<p>Pre-release sub-tasks still open (${openPre.length}): ${esc(openPre.map((s) => s.title).join("; "))}.</p>` : "";
+    // On the pre-release task itself its subtasks are right there: not listed again.
+    const openPre = P.afterPreRelease ? [] : (await qaPreReleaseState(clientId).catch(() => ({ open: [] }))).open || [];
+    const openLine = openPre.length ? `Pre-release sub-tasks still open (${openPre.length}): ${openPre.map((s) => s.title).join("; ")}.` : "";
     // noIndex: a re-run of some checks leaves the task's index to whoever posts the full one.
-    if (!P.noIndex) await say(`<p><strong>Onboarding QA for ${esc(site.businessName)} - ${esc(site.liveUrl)}</strong></p><p>${docs.length} pages checked. Report only: nothing on the site was changed. Each check's full report is on its subtask.</p><ul>${rows}</ul>${videoLine}${openLine}${missing.length ? `<p>Client details not written in the "Obtain beta site release approval" task's description (listed as Needs Verification): ${esc(missing.join(", "))}.</p>` : ""}<p>Run ${esc(job.draftId)}. [automated: Growth99 Studio]</p>`, "index");
+    if (!P.noIndex) await say(onboardingQaIndexHtml(job, items, { business: site.businessName, liveUrl: site.liveUrl, pages: docs.length,
+      notes: [videoLine, openLine, missing.length ? `Client details not in the "Obtain beta site release approval" task's description (listed as Needs Verification): ${missing.join(", ")}.` : ""] }), "index");
     jobStep(job, 9, "done", P.dryRun ? "test run - nothing posted" : P.noIndex ? "index not posted (re-run of some checks)" : "posted");
     job.status = "done";
   } catch (e) {
@@ -30315,94 +30285,60 @@ async function tedReleaseApprovalInfo(clientId) {
   return { taskId: String(step.taskId), info: QA_INTAKE.parseClientInfo(t && t.description) };
 }
 
-// ---- Onboarding QA starts when pre-release is done (user, 2026-11-05) -------------
-// The developers finish the pre-release work and mark "Complete website pre-release
-// development" (release.pre_dev) Completed - TED also completes it by itself when its
-// last sub-task is completed. That starts Onboarding QA: the client's "QA Onboarding"
-// task is found, or created when the client has none (most do not), and the run
-// makes its own sub-tasks and records the phone-view videos. Moving the QA Onboarding
-// task to Not Started and to In Progress again still runs it again by hand.
+// ---- Onboarding QA rides the pre-release run (user, 2026-11-30) -----------------
+// Pre-release and QA report on ONE task: the pre-release task. Two runs, one after
+// the other - the pre-release run (checks, fixes, deploy) posts its "Pre-Release:"
+// subtasks and summary; when it finishes, Onboarding QA starts by itself on the same
+// task and posts its five "QA:" subtasks and its table there. No "QA Onboarding" task
+// is made any more (older ones still run by hand). Two runs, not more: QA's browser
+// checks already run one after another - three at once took the 3 GB server down
+// (TED 22823) - so more jobs would only add hand-offs.
+//
+// Marking the pre-release task Completed starts a pre-release run (the pre-release
+// webhook), and so QA again after it. One QA check runs again on its own when its
+// "QA: ..." subtask is moved to In Progress (startOnboardingQaFromTed).
 const isPreReleaseMain = (task) => !!task && !task.parentId
   && ((task.automation && task.automation.templateKey === "release.pre_dev") || PRE_RELEASE_PARENT_TITLE.test(String(task.title || "")));
-const qaAfterMark = (changeId) => `[onboarding qa for status change ${changeId}]`;
-const QA_AFTER_PENDING = new Map();   // pre-release task id -> its start in flight (two hooks hear the same move)
 
-// The client's newest top-level "QA Onboarding ..." task, or null. Read by client
-// name across every page of its task list (TED ignores a clientId filter there), and
-// kept to this client id: two clients can share a name.
-async function tedFindQaTask(clientId, clientName) {
-  if (!clientName) return null;
-  const found = [];
-  for (let page = 1; page <= 20; page++) {
-    const d = await tedFetchJson(`/api/tasks/all?pageSize=100&page=${page}&client=${encodeURIComponent(clientName)}`);
-    const items = (d && d.items) || [];
-    found.push(...items.filter((t) => t && !t.parentId && ONBOARDING_QA_TITLE.test(String(t.title || ""))
-      && (!clientId || !t.clientId || String(t.clientId) === String(clientId))));
-    if (!d || !d.hasNext || !items.length) break;
-  }
-  return found.sort((a, b) => Number(b.id) - Number(a.id))[0] || null;
+// After a pre-release run: QA on the same task. Not after a test run, a run scoped to
+// some checks, or one that stopped; once per task at a time. Returns the QA job or null.
+function chainOnboardingQa(prJob) {
+  const P = (prJob && prJob.payload) || {};
+  if (!prJob || prJob.status !== "done" || P.dryRun || P.noQa || !P.tedTaskId || (prJob.scopedTo || []).length) return null;
+  const taskId = String(P.tedTaskId);
+  const busy = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === taskId && (j.status === "queued" || j.status === "running"));
+  if (busy) return busy;
+  const job = enqueueOnboardingQaJob({ jobId: "onboarding-qa-" + Date.now(), tedTaskId: taskId, tedClientId: String(P.tedClientId || ""),
+    businessName: P.businessName || prJob.businessName || "", videos: true, afterPreRelease: prJob.draftId,
+    // The site the pre-release run just checked and deployed to, not a fresh guess.
+    ...(P.liveUrl ? { betaUrl: String(P.liveUrl) } : {}), ...(P.githubRepo ? { githubRepo: String(P.githubRepo) } : {}) });
+  console.log(`onboarding-qa: ${job.draftId} follows pre-release ${prJob.draftId} on task ${taskId}`);
+  return job;
 }
 
-// A new "QA Onboarding" task for the client, In Progress (this run is starting) and
-// assigned to AI, so moving it back to In Progress later runs QA again.
-async function tedCreateQaTask({ clientId, clientName, preReleaseTaskId }) {
-  const description = `<p>Created by Growth99 Studio when "Complete website pre-release development" (task ${esc(preReleaseTaskId)}) was marked Completed.</p>`
-    + `<p>Onboarding QA checks the beta site in a real browser on phones, tablets and computers. Its checks are this task's sub-tasks; the phone-view videos are on the Responsive sub-task.</p>`
-    + `<p>The client's details (business name, phone, email, address, booking link, social links, services, brand names, approved CTA, Growth99 business ID) are read from the description of the "Obtain beta site release approval" task. To run QA again, move this task to Not Started and then to In Progress.</p>`;
-  const created = await tedFetchJson("/api/tasks", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ title: "QA Onboarding", status: "In Progress", clientId: Number(clientId) || clientId, ...(clientName ? { clientName } : {}),
-      departmentName: "Onboarding Engineering", startDate: new Date().toISOString().slice(0, 10), aiAssigned: true, description: tedAscii(description) }),
-  });
-  if (!created || !created.id) return null;
-  // The department has been dropped on create before; this keeps it on the right board.
-  await tedFetchJson(`/api/tasks/${created.id}`, { method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ departmentName: "Onboarding Engineering" }) }).catch(() => {});
-  console.log(`onboarding-qa: created QA Onboarding task ${created.id} for ${clientName || "client " + clientId}`);
-  return created;
-}
-
-// task: the main pre-release task, as TED returns it. Once per move to Completed.
+// task: the main pre-release task, as TED returns it. Its move to Completed starts a
+// pre-release run, which QA follows (chainOnboardingQa) - so nothing starts here. A
+// manual run (force) runs QA on this task directly.
 async function startQaAfterPreRelease(task, opts = {}) {
   const fail = (m) => { const e = new Error(m); e.ignore = true; throw e; };
   if (!isPreReleaseMain(task)) fail("not the main pre-release task");
-  const key = String(task.id);
-  if (QA_AFTER_PENDING.has(key)) { const r = await QA_AFTER_PENDING.get(key).catch(() => null); return { dedupe: true, ...(r || {}) }; }
-  const p = (async () => {
-    if (!opts.force && !/^completed$/i.test(String(task.status || "").trim())) fail(`the main pre-release task is ${task.status || "without a status"} - Onboarding QA starts when it is Completed`);
-    const clientId = String(task.clientId || "");
-    const clientName = task.clientName && String(task.clientName) !== "[]" ? String(task.clientName) : "";
-    if (!clientId) fail(`task ${task.id} has no client`);
-    const busy = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedClientId) === clientId && (j.status === "queued" || j.status === "running"));
-    if (busy) return { dedupe: true, jobId: busy.draftId };
-    // An edit to a Completed task sends the same event again: the start comment carries the move's id.
-    const change = await tedLastCompleted(task.id).catch(() => null);
-    if (!opts.force) {
-      if (!change) fail("TED's history shows no move to Completed");
-      const said = (await tedTaskComments(task.id).catch(() => [])).some((c) => String(c.text || "").includes(qaAfterMark(change.id)));
-      if (said) fail("Onboarding QA was already started for this move to Completed - move the QA Onboarding task to Not Started and In Progress to run it again");
-    }
-    let qa = await tedFindQaTask(clientId, clientName);
-    let created = false;
-    if (!qa) {
-      if (opts.dryRun) fail("the client has no QA Onboarding task, and a test run does not create one");
-      qa = await tedCreateQaTask({ clientId, clientName, preReleaseTaskId: task.id });
-      if (!qa) throw new Error("the QA Onboarding task could not be created in TED");
-      created = true;
-    }
-    const job = enqueueOnboardingQaJob({ jobId: (opts.dryRun ? "onboarding-qa-dry-" : "onboarding-qa-") + Date.now(), tedTaskId: String(qa.id),
-      tedClientId: clientId, businessName: clientName, dryRun: !!opts.dryRun, videos: true,
-      preReleaseTaskId: String(task.id), changeId: change ? String(change.id) : "" });
-    if (!opts.dryRun) {
-      await tedSayAsAi(String(task.id), qaAsciiHtml(`<p><strong>Onboarding QA has started</strong> on the QA Onboarding task${created ? " (created for this client)" : ""}: <a href="${tedTaskLink(qa.id)}">${tedTaskLink(qa.id)}</a></p>`
-        + `<p>It checks the beta site in a real browser on phones, tablets and computers, and records the phone-view videos. The results go on that task's sub-tasks.</p><p>${esc(qaAfterMark(change ? change.id : job.draftId))}</p>`),
-        `qa-after-pre-release:${task.id}:${change ? change.id : job.draftId}`, { rawHtml: true }).catch(() => {});
-    }
-    return { jobId: job.draftId, qaTaskId: String(qa.id), created };
-  })();
-  QA_AFTER_PENDING.set(key, p);
-  try { return await p; } finally { QA_AFTER_PENDING.delete(key); }
+  if (!opts.force) fail("Onboarding QA runs right after the pre-release run now, on this same task - marking it Completed starts that run");
+  const clientId = String(task.clientId || "");
+  if (!clientId) fail(`task ${task.id} has no client`);
+  const busy = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === String(task.id) && (j.status === "queued" || j.status === "running"));
+  if (busy) return { dedupe: true, jobId: busy.draftId };
+  const job = enqueueOnboardingQaJob({ jobId: (opts.dryRun ? "onboarding-qa-dry-" : "onboarding-qa-") + Date.now(), tedTaskId: String(task.id),
+    tedClientId: clientId, businessName: task.clientName && String(task.clientName) !== "[]" ? String(task.clientName) : "",
+    dryRun: !!opts.dryRun, videos: true, afterPreRelease: "manual", only: opts.only || [],
+    ...(opts.betaUrl ? { betaUrl: String(opts.betaUrl) } : {}), ...(opts.githubRepo ? { githubRepo: String(opts.githubRepo) } : {}) });
+  return { jobId: job.draftId, qaTaskId: String(task.id) };
 }
+
+// "QA: Responsive - Phone, ..." -> its checklist item, or null.
+const qaItemForSubtask = (title) => {
+  const t = String(title || "").replace(/^\s*QA:\s*/i, "");
+  return /^\s*QA:/i.test(String(title || "")) ? ONBOARDING_QA_CHECKLIST.find((i) => i.title === t.trim() || t.startsWith(i.title.split(" - ")[0] + " - ")) || null : null;
+};
 
 // How a QA run is asked for in TED (2026-10-08, found on the live TED): "Assign to
 // AI" can be ticked only on the create form, and a subscription without a
@@ -30444,11 +30380,28 @@ async function startOnboardingQaFromTed(taskId, opts = {}) {
   if (busy) return { dedupe: true, jobId: busy.draftId };
   const task = await tedFetchJson(`/api/tasks/${taskId}`);
   if (!task || !task.id) { const e = new Error(`task ${taskId} could not be read`); e.ignore = true; throw e; }
-  // The main pre-release task marked Completed: pre-release is done, QA starts (and
-  // makes the client's QA Onboarding task when it has none). See startQaAfterPreRelease.
+  // The main pre-release task marked Completed: the pre-release run it starts brings QA
+  // with it (chainOnboardingQa). See startQaAfterPreRelease.
   if (isPreReleaseMain(task)) return startQaAfterPreRelease(task, opts);
-  // A subtask first: the QA run's own "QA: ..." subtasks must never start a run.
-  if (task.parentId) { const e = new Error("a subtask, not the Onboarding QA task itself"); e.ignore = true; throw e; }
+  // A "QA: ..." subtask moved to In Progress: that one check again, on the task it hangs
+  // off (user, 2026-11-30). Only In Progress on TED's own record: the run itself creates
+  // and edits these subtasks, and none of that may start a run.
+  if (task.parentId) {
+    const item = qaItemForSubtask(task.title);
+    if (!item) { const e = new Error("a subtask, not a QA check or the Onboarding QA task itself"); e.ignore = true; throw e; }
+    if (!opts.force && !QA_START_STATUS.test(String(task.status || "").trim())) {
+      const e = new Error(`the QA subtask is ${task.status || "without a status"} - it runs again when it is moved to In Progress`); e.ignore = true; throw e;
+    }
+    const parentId = String(task.parentId);
+    const again = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === parentId && (j.status === "queued" || j.status === "running"));
+    if (again) return { dedupe: true, jobId: again.draftId };
+    const parent = await tedFetchJson(`/api/tasks/${parentId}`).catch(() => null);
+    const job = enqueueOnboardingQaJob({ jobId: (opts.dryRun ? "onboarding-qa-dry-" : "onboarding-qa-") + Date.now(), tedTaskId: parentId,
+      tedClientId: String(task.clientId || (parent && parent.clientId) || ""), businessName: task.clientName || (parent && parent.clientName) || "",
+      dryRun: !!opts.dryRun, only: [item.key], noIndex: true, videos: false, rerunOf: String(task.id),
+      ...(isPreReleaseMain(parent) ? { afterPreRelease: "rerun" } : {}) });
+    return { jobId: job.draftId, check: item.key, parentTaskId: parentId };
+  }
   if (!ONBOARDING_QA_TITLE.test(String(task.title || ""))) { const e = new Error(`"${task.title}" is not an Onboarding QA task`); e.ignore = true; throw e; }
   if (task.aiAssigned === false && !opts.force) { const e = new Error("not assigned to AI"); e.ignore = true; throw e; }
   // From TED, only a task that is In Progress on TED's own record runs.
@@ -30554,9 +30507,13 @@ function runKey(job) {
 // One line on every comment saying which run wrote it. With duplicates now
 // possible on a re-run, "which of these three is current" has to be answerable
 // from the comment itself rather than from the timestamp beside it.
+// "Run 13 Oct 2026, 07:34 UTC". The time alone tells two runs apart for a reader
+// (user, 2026-11-27: the job id was noise); the id stays in each comment's eventKey.
 function runStamp(job) {
-  const when = job.finishedAt || job.startedAt || new Date().toISOString();
-  return `Run ${when.replace("T", " ").slice(0, 16)} UTC - ${runKey(job)}`;
+  const d = new Date(job.finishedAt || job.startedAt || Date.now());
+  const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const two = (x) => String(x).padStart(2, "0");
+  return `Run ${d.getUTCDate()} ${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`;
 }
 
 // Post every checklist item onto its own subtask. Sequential on purpose: thirteen
@@ -30628,22 +30585,46 @@ async function postChecklistToTed(job) {
 async function postPerformPrToTed(job, extra, phase = "final") {
   const taskId = job.payload && job.payload.tedTaskId;
   if (!taskId) return;
+  const { text, html } = performPrSummary(job, extra, phase);
+  // Keyed on the run, not just the task and phase. The release task must carry a
+  // comment from every run — that is the record that the run happened at all —
+  // and a task-scoped key does not produce one: TED answers 200 on a collision,
+  // keeps the old text and discards the new, so the second run's index never
+  // appears. See the note in postChecklistToTed.
+  const scoped = (job.scopedTo || []).length > 0;
+  const ai = await tedAiComment(taskId, html, `perform-pr:${taskId}:${phase}:${runKey(job)}`, { rawHtml: true });
+  if (ai.ok) {
+    if (!scoped) await closeTedTaskIfFinal(job, taskId, phase);
+    return;
+  }
+  console.warn(`TED AI comment failed (${ai.reason}) — falling back to a normal comment`);
+  tedComment(html || text, null, 0, String(taskId), { named: true });
+  if (!scoped) await closeTedTaskIfFinal(job, taskId, phase);
+}
+
+// The comment on the release task: what ran, a table of every check and its
+// result, and what happens to the task. { text, html }: the HTML carries the
+// tables (user, 2026-11-27: tables wherever they make it easier to read); the
+// text is the same in plain lines, for the job page and the logs.
+function performPrSummary(job, extra, phase = "final") {
   const f = job.prFindings || [];
   const dry = !!(job.payload && job.payload.dryRun);
   const scopeNames = (job.scopedTo || [])
-    .map((k) => (PRE_RELEASE_CHECKLIST.find((i) => i.key === k) || {}).title || k);
-  const scopeSuffix = scopeNames.length ? ` — this run covered ${scopeNames.join(", ")} only.` : "";
+    .map((k) => LAYOUT.shortName((PRE_RELEASE_CHECKLIST.find((i) => i.key === k) || {}).title || k));
+  const scopeSuffix = scopeNames.length ? ` This run covered ${scopeNames.join(", ")} only.` : "";
+  // Each part is plain text (one paragraph, "- " lines become a list) or { text, html }.
+  const parts = [];
   // Plain words throughout: this comment is read by whoever owns the release
   // task, not by a developer. No "CI", no "pull request is in".
-  const lines = phase === "interim"
-    ? [`The pre-release checks for ${job.businessName} have run. The fixes are now being published to the beta site — each check will report on its own subtask when that is done.${scopeSuffix}`]
-    : job.status === "error" || job.status === "cancelled"
-      ? [`Pre-release checks for ${job.businessName} stopped before finishing.${scopeSuffix}`]
-      : [`Pre-release checks ${dry ? "finished (test run — nothing on the site was changed)" : "finished"} for ${job.businessName}.${scopeSuffix}`];
+  if (phase === "interim") parts.push(`The pre-release checks for ${job.businessName} have run. The fixes are now being published to the beta site - each check will report on its own subtask when that is done.${scopeSuffix}`);
+  else if (job.status === "error" || job.status === "cancelled") parts.push(`Pre-release checks for ${job.businessName} stopped before finishing.${scopeSuffix}`);
+  else {
+    const head = `Pre-release checks: ${job.businessName}${dry ? " (test run - nothing on the site was changed)" : ""}`;
+    parts.push({ text: head + scopeSuffix, html: `<p><strong>${LAYOUT.esc(head)}</strong>${scopeSuffix ? `<br>${LAYOUT.esc(scopeSuffix.trim())}` : ""}</p>` });
+  }
 
-  // An index, not a report. The detail deliberately lives on the thirteen
-  // subtasks - repeating it here is what made the old single comment unreadable,
-  // and it is the thing this rewrite exists to stop doing.
+  // An index, not a report. The detail deliberately lives on the subtasks -
+  // repeating it here is what made the old single comment unreadable.
   const results = job.checklistResults || {};
   // A scoped run indexes only what it ran, and says so. The tally below counts
   // across all thirteen, which on a one-check run would read "1 fixed, 12 not
@@ -30656,37 +30637,41 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   const indexed = (scoped ? PRE_RELEASE_CHECKLIST.filter((i) => scoped.has(i.key)) : PRE_RELEASE_CHECKLIST).filter((i) => !(notShop && i.woo));
   if (phase !== "interim" && Object.keys(results).length) {
     const tally = (v) => indexed.filter((i) => results[i.key] === v).length;
-    const counts = [["Passed", tally("Pass")], [dry ? "Fix ready" : "Fixed", tally(dry ? "Fix ready" : "Fixed")], ["Fixed, not live yet", tally("Not live")],
-      ["Needs attention", tally("Needs attention")], ["Not applicable", tally("Skipped")], ["Not checked", indexed.filter((i) => !results[i.key] || results[i.key] === "Not run").length]]
-      .filter(([, n]) => n).map(([w, n]) => `${w}: ${n}`).join(" · ");
-    lines.push("", counts, "");
-    lines.push(...indexed.map((i) => `- ${i.title}: ${VERDICT_WORDS[results[i.key]] || "Not checked"}`));
-    if (notShop && !scoped) lines.push("- WooCommerce checks: not applicable - this site is not a shop.");
-    lines.push("", "Each check has its own Pre-Release subtask with the details and what to do next.");
+    const counts = [["Needs attention", tally("Needs attention")], ["Passed", tally("Pass")], [dry ? "Fix ready" : "Fixed", tally(dry ? "Fix ready" : "Fixed")], ["Fixed, not live yet", tally("Not live")],
+      ["Not applicable", tally("Skipped")], ["Not checked", indexed.filter((i) => !results[i.key] || results[i.key] === "Not run").length]]
+      .filter(([, n]) => n);
+    const word = (i) => VERDICT_WORDS[results[i.key]] || "Not checked";
+    const checks = { head: ["Check", "Result"], rows: indexed.map((i) => [LAYOUT.shortName(i.title), word(i)]) };
+    if (notShop && !scoped) checks.rows.push(["WooCommerce", "Not applicable - this site is not a shop"]);
+    parts.push({ text: [counts.map(([w, n]) => `${w}: ${n}`).join(" · "), "", ...LAYOUT.tableText(checks)].join("\n"),
+      // Each result and count with its status icon (user, 2026-11-27).
+      html: (counts.length ? `<table><tr>${counts.map(([w]) => `<th>${LAYOUT.withIcon(w)}</th>`).join("")}</tr><tr>${counts.map(([, n]) => `<td>${n}</td>`).join("")}</tr></table>` : "")
+        + `<table><tr><th>Check</th><th>Result</th></tr>${checks.rows.map(([c, r]) => `<tr><td>${LAYOUT.esc(c)}</td><td>${LAYOUT.withIcon(r)}</td></tr>`).join("")}</table>` });
+    parts.push(`Details and what to do are in each Pre-Release subtask.${!dry && !scoped && (job.payload || {}).tedTaskId && job.status === "done" && !(job.payload || {}).noQa ? " Onboarding QA starts next on this task: its results go on the QA subtasks." : ""}`);
   }
 
   // The two checks with no subtask of their own, because both need a merged and
   // deployed build. They have nowhere else to go, so they report here or nowhere.
   const deployOnly = f.filter((x) => x.task === "link-check" || x.task === "live-verify");
   if (deployOnly.length) {
-    lines.push("", `After publishing, ${plural(deployOnly.length, "link")} on the site did not open:`,
+    parts.push([`After publishing, ${plural(deployOnly.length, "link")} on the site did not open:`,
       ...collapseFindings(deployOnly, 3).slice(0, 8).map((x) => x.rollup
         ? `- …and ${(String(x.message).match(/(\d+) more/) || [])[1] || "more"} more`
-        : `- ${String(x.message).replace(/^(\d{3}) → /, "error $1: ")}`));
+        : `- ${String(x.message).replace(/^(\d{3}) → /, "error $1: ")}`)].join("\n"));
   }
   // Styling that did not load after publishing: the page is live but looks broken.
   const unstyled = (job.styleMissing || []);
   if (unstyled.length) {
     const origin = String((job.payload && job.payload.liveUrl) || "").replace(/\/+$/, "");
-    lines.push("", "After publishing, page styling did not load on these pages:",
-      ...unstyled.slice(0, 10).map((m) => `- ${origin}${m.page} — ${m.file} returns ${m.status || "no answer"}`), STYLE_FIX);
+    parts.push(["After publishing, page styling did not load on these pages:",
+      ...unstyled.slice(0, 10).map((m) => `- ${origin}${m.page} — ${m.file} returns ${m.status || "no answer"}`)].join("\n"), STYLE_FIX);
   }
-  if (extra) lines.push("", extra);
+  if (extra) parts.push(extra);
   // Say what the run is about to do to the ticket, in the comment that does it.
   // Nobody should have to infer a status change from the sidebar.
   if (phase === "final" && !dry && !scoped && !job.deployRejected) {
     const handBack = `This task is now ${PRE_RELEASE_HANDBACK_STATUS}: mark it Completed once the checks above are worked through.`;
-    lines.push("", job.prUrl
+    parts.push(job.prUrl
       ? `The fixes are published to the beta site. ${handBack}`
       : !job.error ? handBack
       : "The run stopped before finishing, so this task stays as it is.");
@@ -30694,23 +30679,13 @@ async function postPerformPrToTed(job, extra, phase = "final") {
   // The release task closes when the RELEASE is done. A run asked for one check
   // has not established that, whatever that check found, so it reports and
   // leaves the task open for the full run that will.
-  if (scoped) lines.push("", "Only some checks were re-run, so this task is left open.");
-  if (job.prUrl) lines.push("", `Changes: ${job.prUrl}`);
-  lines.push("", runStamp(job));
-  const text = lines.join("\n");
-  // Keyed on the run, not just the task and phase. The release task must carry a
-  // comment from every run — that is the record that the run happened at all —
-  // and a task-scoped key does not produce one: TED answers 200 on a collision,
-  // keeps the old text and discards the new, so the second run's index never
-  // appears. See the note in postChecklistToTed.
-  const ai = await tedAiComment(taskId, text, `perform-pr:${taskId}:${phase}:${runKey(job)}`);
-  if (ai.ok) {
-    if (!scoped) await closeTedTaskIfFinal(job, taskId, phase);
-    return;
-  }
-  console.warn(`TED AI comment failed (${ai.reason}) — falling back to a normal comment`);
-  tedComment(text, null, 0, String(taskId), { named: true });
-  if (!scoped) await closeTedTaskIfFinal(job, taskId, phase);
+  if (scoped) parts.push("Only some checks were re-run, so this task is left open.");
+  if (job.prUrl) parts.push(`Changes: ${job.prUrl}`);
+  parts.push({ text: runStamp(job), html: `<p><br>${LAYOUT.esc(runStamp(job))}</p>` });
+  return {
+    text: parts.map((p) => typeof p === "string" ? p : p.text).join("\n\n"),
+    html: parts.map((p) => typeof p === "string" ? tedHtml(p) : p.html).join(""),
+  };
 }
 
 // Hand the ticket back once the run is actually over: mark it done by the AI so
@@ -31592,6 +31567,8 @@ async function runPerformPrJob(job) {
     job.finishedAt = job.finishedAt || new Date().toISOString();
     saveJobs();
     COST_SINK = null;
+    // Onboarding QA follows on the same task (chainOnboardingQa).
+    try { chainOnboardingQa(job); } catch (e) { console.warn(`onboarding-qa: not started after ${job.draftId} (${e.message})`); }
   }
 }
 
@@ -32471,7 +32448,8 @@ const server = http.createServer(async (req, res) => {
       const evTitle = [body.data, body.trigger, body.task, body.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle : "").find(Boolean);
       // "Complete website pre-release development" marked Completed starts QA too (startQaAfterPreRelease).
       const preReleaseDone = !!evTitle && PRE_RELEASE_PARENT_TITLE.test(String(evTitle));
-      if (evTitle && !preReleaseDone && !ONBOARDING_QA_TITLE.test(String(evTitle))) return answer(200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA Onboarding task` });
+      const qaCheck = !!evTitle && !!qaItemForSubtask(evTitle);
+      if (evTitle && !preReleaseDone && !qaCheck && !ONBOARDING_QA_TITLE.test(String(evTitle))) return answer(200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA Onboarding task or a QA check` });
       // The request is moving the task to In Progress (see QA_START_STATUS). A change
       // to anything else - title, description, dates - is not one; neither is a move
       // to another status. Turned away here when the event says so, without a TED call.
@@ -37259,7 +37237,7 @@ module.exports = {
   // exercised against a real theme without cloning a repo or opening a PR.
   tedLiveSiteUrl, liveSiteWhy, tedPreReleaseSite, tedMissingComment, nameTokens, textNodesOutsideAnchors, extractSocials, themeBrandColor, themeLogoUrl, siteHostOf,
   findingsBusinessName, findingsContact, findingsClickable, findingsCta, findingsFavicon,
-  fetchLiveSitemap, sitemapLocs, urlSlug, sitemapKind, comparePages, groupServiceLocations, urlItemReport, checkSiteLinks, linksItemReport, stylePathsFor, checkPageStyles, checkIdentity, identityFindings, identityItemReport, elementorRegion, siteWideRegions, checkCtaSections, ctaItemReport, checkClickableContact, clickableIn, clickableItemReport, readRenderedSite, checkContent, contentItemReport, checkImages, imageCheckReport, imageNameProblems, imgBaseName, checkFavicon, faviconItemReport, faviconSnippetCode, checkSocialImage, socialItemReport, checkNotFound, notFoundProblems, notFoundItemReport, checkThemeConventions, themeProblems, themeItemReport, psiAreas, psiFailing, pageSpeedItemReport, checkWooStore, checkWooEmails, wooTestCart, siteAddressParts, wooStoreReport, wooEmailsReport, createPreReleaseSubtasks, nameVariantPairs, contentRuleIssues, namePageRows, sortPageRows, sitemapItemReport, resolveLiveSite,
+  fetchLiveSitemap, sitemapLocs, urlSlug, sitemapKind, comparePages, groupServiceLocations, urlItemReport, checkSiteLinks, linksItemReport, stylePathsFor, checkPageStyles, checkIdentity, identityFindings, identityItemReport, elementorRegion, siteWideRegions, checkCtaSections, ctaItemReport, checkClickableContact, clickableIn, clickableItemReport, readRenderedSite, checkContent, contentItemReport, checkImages, imageCheckReport, imageNameProblems, imgBaseName, checkFavicon, faviconItemReport, faviconSnippetCode, checkSocialImage, socialItemReport, checkNotFound, notFoundProblems, notFoundItemReport, checkThemeConventions, themeProblems, themeItemReport, psiAreas, psiFailing, pageSpeedItemReport, checkWooStore, checkWooEmails, wooTestCart, siteAddressParts, wooStoreReport, wooEmailsReport, createPreReleaseSubtasks, performPrSummary, onboardingQaIndexHtml, qaItemBlock, nameVariantPairs, contentRuleIssues, namePageRows, sortPageRows, sitemapItemReport, resolveLiveSite,
   splitLocationSlug, findingsUrlStructure, pageSpeedRun, findingsPageSpeed, psiReportUrl, collapseFindings,
   fixSpelling, fixCta, extractCtaBlock, performPrFixImages, cdnWebpUrl, imageSubject, uniqueImageName,
   writeRedirectMap, readRedirectMap, fixUrlStructure, findingsInternalLinks, bestRedirectTarget, fixInternalLinks, themeChromePages,
@@ -37288,7 +37266,7 @@ module.exports = {
   editReportHtml, writeEditReport, genericJobReportHtml, writeGenericJobReport,
   detectAttachmentKind, unzipEntry, extractDocxText, extractPdfText, isLegacyOfficeFile,
   PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport, scopedKeys, CHECK_KEY_BY_LABEL,
-  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, checkReadability, readabilityItemReport, readabilityVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, qaEventFacts, qaWebhookSkip, qaAfterWebhookSkip, startQaAfterPreRelease, tedFindQaTask, isPreReleaseMain, qaAfterMark, tedReleaseApprovalInfo, qaPreReleaseState, QA_CONCURRENCY, ONBOARDING_QA_STEPS, QA_START_STATUS, createOnboardingQaSubtasks, runOnboardingQaJob,
+  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, checkReadability, readabilityItemReport, readabilityVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, qaEventFacts, qaWebhookSkip, qaAfterWebhookSkip, startQaAfterPreRelease, chainOnboardingQa, qaItemForSubtask, isPreReleaseMain, tedReleaseApprovalInfo, qaPreReleaseState, QA_CONCURRENCY, ONBOARDING_QA_STEPS, QA_START_STATUS, createOnboardingQaSubtasks, runOnboardingQaJob,
   srcRead, srcWrite, findingsGitopsFavicon, fixGitops404, fixGitopsCallNow, fixGitopsBlogSidebar,
   gitopsFixImages, gitopsImageTargets, gitopsRewriteImages, webpUnderBudget,
   PRE_RELEASE_AUTOFIX, gitopsGroomLocalMedia, localMediaRefs, gitopsOptimiseImages, gitopsRepointExternal, encodeImageForSop, settleImageFindings,

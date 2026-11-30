@@ -444,6 +444,20 @@ function serve(routes) {
       const out = await handBackLog({ ...base(), prUrl: null, error: "theme not found" });
       assert.match(out, /62716 left open - the run stopped before finishing \(theme not found\)/);
     });
+    await t("the release task's summary is a table of every check and its result (2026-11-27)", () => {
+      const results = Object.fromEntries(S.PRE_RELEASE_CHECKLIST.filter((i) => !i.woo).map((i) => [i.key, i.key === "favicon" ? "Pass" : "Needs attention"]));
+      const job = { businessName: "Beauty Co", payload: { liveUrl: "https://prodteam.gogroth.com", tedTaskId: "62716" }, finishedAt: "2026-10-13T07:34:00Z",
+        checklistResults: results, woo: { isWoo: false }, prFindings: [], status: "done" };
+      const { text, html } = S.performPrSummary(job, null, "final");
+      assert.ok(html.startsWith("<p><strong>Pre-release checks: Beauty Co</strong></p><table><tr><th>&#10060; Needs attention</th><th>&#9745;&#65039; Passed</th></tr><tr><td>12</td><td>1</td></tr></table>"), html.slice(0, 200));
+      assert.ok(html.includes("<table><tr><th>Check</th><th>Result</th></tr><tr><td>Missing Pages Check</td><td>&#10060; Needs attention</td></tr>"), html);
+      assert.ok(html.includes("<tr><td>Favicon</td><td>&#9745;&#65039; Passed</td></tr>"), "a passed check is ticked");
+      assert.ok(html.includes("<tr><td>WooCommerce</td><td>&#10134; Not applicable - this site is not a shop</td></tr>"));
+      assert.ok(html.includes("<p>Details and what to do are in each Pre-Release subtask. Onboarding QA starts next on this task: its results go on the QA subtasks.</p>"), "QA follows on the same task (2026-11-30)");
+      assert.ok(html.endsWith("<p><br>Run 13 Oct 2026, 07:34 UTC</p>"), html.slice(-120));
+      assert.ok(text.includes("Check | Result\nMissing Pages Check | Needs attention"), text);
+      assert.ok(!/perform-pr-|Each check has its own/.test(text), "no job id, no old wording");
+    });
     await t("Responsive is not a pre-release check any more (13, 15 with WooCommerce); an older run's Responsive report still renders", () => {
       // 2026-11-05: it runs once, in Onboarding QA (TED 22823 - it took the server down in pre-release).
       const keys = S.PRE_RELEASE_CHECKLIST.filter((i) => !i.woo).map((i) => i.key);
@@ -459,7 +473,7 @@ function serve(routes) {
           items: [{ level: 1, area: "sidescroll", name: "Page scrolls sideways on phones", at: [{ label: "Home", url: "https://prodteam.gogroth.com/" }], seenAt: "phones 380 px", action: "Make the wide element fit the screen." }] } };
       const r = S.checklistItemReport(job, item);
       assert.strictEqual(r.verdict, "Needs attention");
-      assert.match(r.text, /^Responsive - Phone, Tablet & Desktop Layout Check/);
+      assert.match(r.text, /^Responsive: Needs attention/, "the comment names the check by its short name");
       assert.match(r.text, /Page scrolls sideways on phones/);
       assert.ok(r.html && /MUST FIX BEFORE LAUNCH/.test(r.html), "the QA report, as HTML");
     });
@@ -561,14 +575,16 @@ function serve(routes) {
         prFindings: many.map((r) => ({ task: "missing-pages", page: "(live site)", found: r.current, fix: "proposed", message: "x" })) };
       const r = S.checklistItemReport(job, item);
       assert.strictEqual(r.verdict, "Needs attention");
-      assert.match(r.text, /Page 39\nCurrent Site: https:\/\/btyco\.com\/p39\/\nDev Site: Not Found/);
-      assert.match(r.text, /IV Therapy\nCurrent Site: Not Found\nDev Site: https:\/\/prodteam\.gogroth\.com\/iv-therapy\//);
-      assert.match(r.text, /40 pages are missing on the dev site, 1 page is only on the dev site, 1 page is on both\./);
+      // Every page is a table row (2026-11-27): the missing ones, then dev-only, then both.
+      assert.match(r.text, /Page 39 \| \/p39\/ \(https:\/\/btyco\.com\/p39\/\)/);
+      assert.match(r.text, /Only on the dev site \(1\)\nPage \| Dev site\nIV Therapy \| \/iv-therapy\/ \(https:\/\/prodteam\.gogroth\.com\/iv-therapy\/\)/);
+      assert.match(r.text, /Missing on the dev site: 40 {2}\| {2}Only on the dev site: 1 {2}\| {2}On both: 1/);
       assert.ok(!/more|What happens next|Changes:/.test(r.text), "nothing folded away, no next-step or PR lines");
-      assert.match(r.html, /<p><strong>About<\/strong><\/p><table><tr><td width="110" nowrap><strong>Current Site<\/strong><\/td><td><a href="https:\/\/btyco\.com\/about\/">/);
-      // A page missing on the dev site is a numbered to-do (TED gives it a Done tick); the count line leads.
-      assert.match(r.html, /<ol start="1"><li><strong>Page \d+<\/strong><\/li><\/ol>/);
-      assert.match(r.html, /Missing on the dev site: 40 &nbsp;\|&nbsp; Only on the dev site: 1 &nbsp;\|&nbsp; On both: 1/);
+      assert.ok(r.html.includes('<tr><td>About</td><td><a href="https://btyco.com/about/">/about/</a></td><td><a href="https://prodteam.gogroth.com/about/">/about/</a></td></tr>'), r.html.slice(-600));
+      // The missing pages are one numbered to-do (TED gives it a Done tick) with all 40 in its table; the counts lead.
+      assert.ok(r.html.includes('<ol start="1"><li><strong>Missing on the dev site (40)</strong></li></ol><table><tr><th>Page</th><th>Current site</th></tr>'));
+      assert.strictEqual((r.html.match(/<td>Page \d+<\/td>/g) || []).length, 40);
+      assert.ok(r.html.includes("<table><tr><th>Missing on the dev site</th><th>Only on the dev site</th><th>On both</th></tr><tr><td>40</td><td>1</td><td>1</td></tr></table>"));
     });
   }
   await t("a page only the old site has is named from its address, like the onboarding team does", async () => {
@@ -585,25 +601,24 @@ function serve(routes) {
     const report = (liveSite) => S.checklistItemReport({ payload: { liveUrl: "https://prodteam.gogroth.com" }, draftId: "x", liveSite, pageRows: betaRows,
       prTasks: [{ label: "Pages from the live site", status: "skipped", detail: liveSite.reason }], prFindings: [] }, item);
     const listsBeta = (r) => {
-      assert.ok(r.text.includes("Beta Site URLs Added Below - 2 pages:"), r.text);
-      assert.ok(r.text.includes("About Us\nDev Site: https://prodteam.gogroth.com/about-us/") && r.text.includes("Our Gallery\nDev Site:"), r.text);
-      assert.ok(!/Current Site/.test(r.text), "no Current Site lines when nothing was compared");
+      assert.ok(r.text.includes("Beta site pages (2)\nPage | Dev site\nAbout Us | /about-us/ (https://prodteam.gogroth.com/about-us/)\nOur Gallery | /our-gallery/"), r.text);
+      assert.ok(!/Current site/i.test(r.text), "no Current site column when nothing was compared");
     };
     await t("no live site URL in TED: the comment says so and lists every beta page", () => {
       const r = report({ ok: false, state: "none", url: "", reason: "no live site URL in TED" });
-      assert.ok(r.text.startsWith("Missing Pages Check - Live vs Beta: No Live Site URL in TED\n\nNo live site URL is added in TED for this client"), r.text.slice(0, 200));
+      assert.ok(r.text.startsWith("Missing Pages Check: No Live Site URL in TED\n\nNo live site URL is added in TED for this client"), r.text.slice(0, 200));
       listsBeta(r);
     });
     await t("a live site URL in TED that does not open: said plainly, beta pages still listed", () => {
       const r = report({ ok: false, state: "unreachable", url: "https://btyco.com", reason: "the live site did not open (HTTP 0)" });
-      assert.ok(r.text.startsWith("Missing Pages Check - Live vs Beta: Live Site Did Not Open"), r.text.slice(0, 120));
+      assert.ok(r.text.startsWith("Missing Pages Check: Live Site Did Not Open"), r.text.slice(0, 120));
       assert.ok(r.text.includes("The live site URL in TED (btyco.com) did not open, so the pages could not be compared."), r.text);
       assert.ok(!/HTTP 0/.test(r.text), "no technical code in the comment");
       listsBeta(r);
     });
     await t("a live site with no sitemap, on any platform: said plainly, beta pages still listed", () => {
       const r = report({ ok: false, state: "no-sitemap", url: "https://btyco.com", reason: "no sitemap found on the live site" });
-      assert.ok(r.text.startsWith("Missing Pages Check - Live vs Beta: No Sitemap Found"), r.text.slice(0, 120));
+      assert.ok(r.text.startsWith("Missing Pages Check: No Sitemap Found"), r.text.slice(0, 120));
       assert.ok(r.text.includes("No sitemap was found on the live website (btyco.com), so the pages could not be compared."), r.text);
       listsBeta(r);
     });
@@ -691,8 +706,8 @@ function serve(routes) {
     const job = { payload: { liveUrl: beta }, draftId: "x", liveSite: { ok: true, url: "https://btyco.com/" }, pageRows: rows,
       prTasks: [{ label: "Pages from the live site", status: "pass", detail: "" }], prFindings: [] };
     const r = S.checklistItemReport(job, item);
-    assert.ok(r.text.includes(["SkinPen® Microneedling", "Current Site: https://btyco.com/services/skinpen-in-raleigh-nc/", "Dev Site:", "Location 1 - " + beta + "/services/skinpen-in-raleigh-nc/", "Location 2 - " + beta + "/services/skinpen-in-utah-la/"].join(String.fromCharCode(10))), r.text);
-    assert.ok(r.html.includes('<strong>Dev Site</strong></td><td><a href="' + beta + '/services/skinpen-in-raleigh-nc/">Location 1</a><br><a href="'), "each location is a link on its own line");
+    assert.ok(r.text.includes("SkinPen® Microneedling | /services/skinpen-in-raleigh-nc/ (https://btyco.com/services/skinpen-in-raleigh-nc/) | Location 1 (" + beta + "/services/skinpen-in-raleigh-nc/), Location 2 (" + beta + "/services/skinpen-in-utah-la/)"), r.text);
+    assert.ok(r.html.includes('<td><a href="' + beta + '/services/skinpen-in-raleigh-nc/">Location 1</a><br><a href="' + beta + '/services/skinpen-in-utah-la/">Location 2</a></td>'), "each location is a link on its own line, in the service's one row");
   });
   console.log("\nservice page URLs: location and the full list");
   {
@@ -724,23 +739,23 @@ function serve(routes) {
       const r = S.findingsUrlStructure([], {}, svc2(["botox-in-raleigh-nc", "Botox® in Raleigh, NC", "services"], ["fillers-in-raleigh-nc", "Fillers in Raleigh, NC", "services"], ["deka-consultation", "DEKA Consultation", "services"]));
       const { text, html, verdict } = report(r);
       assert.strictEqual(verdict, "Needs attention");
-      assert.ok(text.startsWith("Service Page URLs - Location Check: Needs attention"), text.slice(0, 80));
-      assert.ok(text.includes("Location: Raleigh, NC (single location) - taken from the service page addresses."));
-      assert.ok(text.includes("We checked 3 service pages on prodteam.gogroth.com: 1 needs a new address, 2 are correct."));
-      assert.ok(text.includes(["DEKA Consultation", "Current URL: " + beta + "/services/deka-consultation/", "Should Be: " + beta + "/services/deka-consultation-in-raleigh-nc/"].join(String.fromCharCode(10))), text);
-      assert.ok(text.includes(["Botox® in Raleigh, NC", "Current URL: " + beta + "/services/botox-in-raleigh-nc/", "Correct"].join(String.fromCharCode(10))));
+      assert.ok(text.startsWith("Service Page URLs: Needs attention"), text.slice(0, 80));
+      assert.ok(text.includes("Location: Raleigh, NC - taken from the service page addresses."), text);
+      assert.ok(text.includes("Need a new address: 1  |  Correct: 2"), text);
+      assert.ok(text.includes("Address needs the location (1)\nService | Current URL | Should be\nDEKA Consultation | /services/deka-consultation/ (" + beta + "/services/deka-consultation/) | /services/deka-consultation-in-raleigh-nc/ (" + beta + "/services/deka-consultation-in-raleigh-nc/)"), text);
+      assert.ok(text.includes("Correct (2)\nService | URL\nBotox® in Raleigh, NC | /services/botox-in-raleigh-nc/"), text);
       assert.ok(text.indexOf("DEKA Consultation") < text.indexOf("Botox®"), "pages needing a change come first");
       assert.ok(!/more|What happens next|Changes:/.test(text));
-      assert.ok(html.includes('<strong>Should Be</strong></td><td><a href="' + beta + '/services/deka-consultation-in-raleigh-nc/">'), html);
+      assert.ok(html.includes('<td>DEKA Consultation</td><td><a href="' + beta + '/services/deka-consultation/">/services/deka-consultation/</a></td><td><a href="' + beta + '/services/deka-consultation-in-raleigh-nc/">'), html);
     });
     await t("the multi-location comment has one block per service, a line per location", () => {
       const r = S.findingsUrlStructure([], {}, svc2(["botox", "Botox"], ["botox-in-austin-tx", "Botox in Austin, TX"], ["botox-in-dallas-tx", "Botox in Dallas, TX"],
         ["fillers", "Fillers"], ["fillers-in-austin-tx", "Fillers in Austin, TX"]));
       assert.strictEqual(r.mode, "multi");
       const { text } = report(r);
-      assert.ok(text.includes("Locations: Austin, TX, Dallas, TX (multi-location, 2 locations) - taken from the service page addresses."), text);
-      assert.ok(text.includes("We checked 2 services on prodteam.gogroth.com: 1 has pages missing, 1 is complete."));
-      assert.ok(text.includes(["Fillers", "Main Page: " + beta + "/fillers/", "Location 1 (Austin, TX): " + beta + "/fillers-in-austin-tx/", "Location 2 (Dallas, TX): Not Found"].join(String.fromCharCode(10))), text);
+      assert.ok(text.includes("Locations: Austin, TX, Dallas, TX - taken from the service page addresses. 2 services on prodteam.gogroth.com."), text);
+      assert.ok(text.includes("Pages missing: 1  |  Complete: 1"), text);
+      assert.ok(text.includes("Service | Main page | Austin, TX | Dallas, TX\nFillers | /fillers/ (" + beta + "/fillers/) | /fillers-in-austin-tx/ (" + beta + "/fillers-in-austin-tx/) | Not Found"), text);
       assert.ok(text.indexOf("Fillers") < text.indexOf("Botox"), "incomplete services come first");
     });
     await t("a menu category with services under it is not a service itself", () => {
@@ -825,21 +840,22 @@ function serve(routes) {
         prTasks: [{ label: "Internal links", status: "fail", detail: "" }], prFindings: problems.map((r) => ({ task: "internal-links", page: r.from.name, found: r.url, fix: "proposed", message: "x" })) };
       const { text, html, verdict } = S.checklistItemReport(job, item);
       assert.strictEqual(verdict, "Needs attention");
-      assert.ok(text.startsWith("Internal Links - Broken, Redirect & Live-Site Check: Needs attention"));
-      assert.ok(text.includes("menus (1), header, footer and templates (1), website pages (4), service pages (0), blog posts (1), products (1)"), text);
-      assert.ok(text.includes("1 broken, 2 point to the live site, 1 redirects, 4 work."), text);
-      const NL = String.fromCharCode(10);
-      assert.ok(text.includes(["Home", "Page: " + beta + "/", "Link: " + beta + "/gone/", "Where: Image", "Action: This page does not exist (404). Change the link to the right page, or remove it."].join(NL)), text);
-      assert.ok(text.includes("A & B Post" + NL + "Page: " + beta + "/a-post/"), "names are decoded");
-      assert.ok(text.includes("Action: This link goes to the live site, and the new site has no such page. Add the page, or link to another one - otherwise it breaks after launch."));
-      assert.ok(text.includes("Where: Text link \"membership\""), "the words a visitor clicks");
-      assert.ok(text.includes("Action: This link goes to the live site. Change it to " + beta + "/membership/ (the same page on the new site)."));
-      assert.ok(text.includes("Action: This address forwards to another one. Change the link to " + beta + "/new-page/ (where it ends up)."));
-      assert.ok(text.includes("Where: List item \"x\""));
-      assert.ok(text.indexOf("does not exist") < text.indexOf("goes to the live site") && text.indexOf("goes to the live site") < text.indexOf("forwards to"), "broken, then live, then redirects");
+      // One table per kind (2026-11-27): Page | Link | Where | what to change it to.
+      assert.ok(text.startsWith("Internal Links: Needs attention"), text.slice(0, 80));
+      assert.ok(text.includes("8 links on prodteam.gogroth.com"), text);
+      assert.ok(text.includes("Broken: 1  |  To the live site: 2  |  Redirect: 1  |  Work: 4"), text);
+      assert.ok(text.includes("Broken links (1)\nPage | Link | Where | Answer\nHome (" + beta + "/) | /gone/ (" + beta + "/gone/) | Image | 404"), text);
+      assert.ok(text.includes("A & B Post (" + beta + "/a-post/)"), "names are decoded");
+      assert.ok(text.includes("| No such page on the new site"), "a live-site page the new site lacks");
+      assert.ok(text.includes("Text link \"membership\""), "the words a visitor clicks");
+      assert.ok(text.includes("| btyco.com/membership/ (https://btyco.com/membership/) | Text link \"membership\" | /membership/ (" + beta + "/membership/)"), text);
+      assert.ok(text.includes("| /new-page/ (" + beta + "/new-page/)"), "the address a redirect ends at");
+      assert.ok(text.includes("List item \"x\""));
+      assert.ok(text.indexOf("Broken links") < text.indexOf("Links to the live site") && text.indexOf("Links to the live site") < text.indexOf("Links that redirect"), "broken, then live, then redirects");
       assert.ok(!/Status:/.test(text));
       assert.ok(!/What happens next|Changes:/.test(text));
-      assert.ok(html.includes('<strong>Fix</strong></td><td>This address forwards to another one. Change the link to <a href="' + beta + '/new-page/">'), html);
+      assert.ok(html.includes('<ol start="3"><li><strong>Links that redirect (1)</strong></li></ol><table><tr><th>Page</th><th>Link</th><th>Where</th><th>Ends at</th></tr>'), html);
+      assert.ok(html.includes("<p><strong>Fix:</strong> Change each link to the address it ends at.</p>"), html);
     });
     await t("a link the visitor cannot see is dropped; one WordPress rewrites is judged by the printed address", async () => {
       const page = { kind: "page", name: "Treatments", path: "/treatments/" };
@@ -926,13 +942,14 @@ function serve(routes) {
         prTasks: [{ label: "Business name", status: "fail", detail: "" }, { label: "Contact details", status: "fail", detail: "" }], prFindings: [...f.name, ...f.contact] };
       const { text, verdict } = S.checklistItemReport(job, item);
       assert.strictEqual(verdict, "Needs attention");
-      assert.ok(text.startsWith("Business Details - Name, Phone, Email & Address Check: Needs attention"), text.slice(0, 80));
+      assert.ok(text.startsWith("Business Details: Needs attention"), text.slice(0, 80));
       assert.ok(text.includes("Expected: Beauty Co (the client name in TED)"));
-      assert.ok(text.includes('Also spelled "BeautyCo"'));
-      assert.ok(text.includes('A Post - https://prodteam.gogroth.com/a-post/ - "At BeautyCo we care."'), text);
-      assert.ok(text.includes("Browser title says \"BeautyCo\" on 4 pages (website pages 2, blog posts 2) - this comes from one setting"), text);
-      assert.ok(text.includes("Different: (984) 833-2893 - 1 page:"));
-      assert.ok(text.includes("Refund & Returns - https://prodteam.gogroth.com/refund/ - \"") && text.includes("text message (984) 833-2893 today."), text);
+      // Every other spelling and number is a row: value | where | the words around it.
+      assert.ok(text.includes("Spelled | Where | Text"), text);
+      assert.ok(text.includes('BeautyCo | A Post (https://prodteam.gogroth.com/a-post/) | "At BeautyCo we care."'), text);
+      assert.ok(text.includes("Browser title says \"BeautyCo\" on 4 pages (website pages 2, blog posts 2) - one setting"), text);
+      assert.ok(text.includes("Different number | Where | Text"), text);
+      assert.ok(text.includes("(984) 833-2893 | Refund & Returns (https://prodteam.gogroth.com/refund/) | \"") && text.includes("text message (984) 833-2893 today."), text);
       assert.ok(text.includes("hello@beautycoraleigh.com - the only email on the site"));
       assert.ok(text.includes("1110 Mercantile Dr., Suite 100 Raleigh, NC 27609 - the only address on the site"));
       assert.ok(!/What happens next|Changes:/.test(text));
@@ -1008,10 +1025,10 @@ function serve(routes) {
         prFindings: [{ task: "cta", page: site + "/about-us/", found: site + "/about-us/", fix: "proposed", message: "x" }] };
       const { text, verdict } = S.checklistItemReport(job, item);
       assert.strictEqual(verdict, "Needs attention");
-      assert.ok(text.startsWith("CTA Section - Website & Service Pages Check: Needs attention"));
+      assert.ok(text.startsWith("CTA Section: Needs attention"), text.slice(0, 60));
       assert.ok(text.includes("Skipped (shop, thank-you and 404 pages): Cart, Custom 404, My account."), text);
-      assert.ok(text.includes("1 page has no CTA section, 3 have one."));
-      assert.ok(text.includes(["About Us", "Page: " + site + "/about-us/", "Action: Add a CTA section above the footer"].join(String.fromCharCode(10))), text);
+      assert.ok(text.includes("No CTA section: 1  |  Have one: 3"), text);
+      assert.ok(text.includes(["No CTA section (1)", "Page", "About Us (" + site + "/about-us/)", "Fix: Add a CTA section above the footer"].join(String.fromCharCode(10))), text);
       assert.ok(!text.includes("Pages with a CTA section") && !text.includes("BOOK AN APPOINTMENT TODAY"), "pages that pass are counted, not listed");
       assert.match(item.fix, /^Nothing is changed automatically\./);
       assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: CTA on Every Page", "84979"]])).rename, true);
@@ -1066,12 +1083,12 @@ function serve(routes) {
       const { text, verdict } = S.checklistItemReport(job, item);
       const NL = String.fromCharCode(10);
       assert.strictEqual(verdict, "Needs attention");
-      assert.ok(text.startsWith("Clickable Contact - Phone & Email Links Check: Needs attention"), text);
+      assert.ok(text.startsWith("Clickable Contact: Needs attention"), text);
       assert.ok(text.includes("3 call links and 0 email links work."), text);
-      assert.ok(text.includes(["Phone number not clickable: (984) 833-2893", `Refund Policy - ${site}/refund/ - "Questions? Call (984) 222-0026 or text (984) 833-2893 today. Write to"`, "Action: Make (984) 833-2893 a call link (tel:+19848332893)."].join(NL)), text);
+      assert.ok(text.includes(["Phone number not clickable: (984) 833-2893", "Where | Text", `Refund Policy (${site}/refund/) | "Questions? Call (984) 222-0026 or text (984) 833-2893 today. Write to"`, "Fix: Make (984) 833-2893 a call link (tel:+19848332893)."].join(NL)), text);
       assert.ok(text.includes("Call link goes to a different number: shows (984) 222-0026, dials (984) 833-2893"), text);
-      assert.ok(text.includes(["Email link does not work: mailto: hello@beautycoraleigh.com", 'Footer (every page) - "hello@beautycoraleigh.com"', "Action: Set the link to mailto:hello@beautycoraleigh.com (remove the space)."].join(NL)), text);
-      assert.ok(text.includes(["Could not be opened (1)", `Gone - ${site}/gone/`].join(NL)), text);
+      assert.ok(text.includes(["Email link does not work: mailto: hello@beautycoraleigh.com", "Where | Text", 'Footer (every page) | "hello@beautycoraleigh.com"', "Fix: Set the link to mailto:hello@beautycoraleigh.com (remove the space)."].join(NL)), text);
+      assert.ok(text.includes(["Could not be opened (1)", "Page", `Gone (${site}/gone/)`].join(NL)), text);
       assert.ok(!/What happens next|Changes:|tappable/.test(text));
       assert.match(item.fix, /^Nothing is changed automatically\./);
       assert.deepStrictEqual(S.checklistReuse(item, new Map([["Pre-Release: Clickable Contact", "84980"]])),
@@ -1181,16 +1198,17 @@ function serve(routes) {
       const { text, verdict } = S.checklistItemReport(job, item);
       const NL = String.fromCharCode(10);
       assert.strictEqual(verdict, "Needs attention");
-      assert.ok(text.startsWith("Spelling & Content - Typos, Placeholder & Wrong Content Check: Needs attention"), text);
-      assert.ok(text.includes(['"Lorem ipsum dolor sit amet, consectetur adipiscing elit."', "Footer (every page)"].join(NL)), text);
+      assert.ok(text.startsWith("Spelling & Content: Needs attention"), text);
+      assert.ok(text.includes(['Placeholder text: "Lorem ipsum dolor sit amet, consectetur adipiscing elit." (1 page)', "Page", "Footer (every page)"].join(NL)), text);
       assert.ok(text.includes('"Kelly" / "Kelley"') || text.includes('"Kelley" / "Kelly"'), text);
-      assert.ok(/Action: If "Kell(e)?y" is right, correct "Kell(e)?y" where it appears above\./.test(text), text);
-      assert.ok(text.includes(["Home", `Page: ${site}/`].join(NL)) && text.includes('"We recieve guests in Raleigh." → "We receive guests in Raleigh." (spelling)'), text);
-      assert.ok(text.includes("Page address: /summer-sale-on-treeatments/ - \"treeatments\" → \"treatments\""), text);
+      assert.ok(/Fix: If "Kell(e)?y" is right, correct "Kell(e)?y" in the places listed\./.test(text), text);
+      // Each mistake is a row: page | what it says | what it should say.
+      assert.ok(text.includes(`Spelling mistakes (1)${NL}Page | Found | Correct to${NL}Home (${site}/) | "We recieve guests in Raleigh." | "We receive guests in Raleigh."`), text);
+      assert.ok(/\| Page address \| "treeatments" \| "treatments"/.test(text), text);
       // Three levels: must fix, should fix (both listed), minor polish (counted only).
       assert.ok(text.indexOf("MUST FIX BEFORE LAUNCH") < text.indexOf("SHOULD FIX") && text.indexOf("SHOULD FIX") < text.indexOf("MINOR POLISH (counts only)"), text);
-      assert.ok(text.indexOf("Placeholder text (1)") < text.indexOf("SHOULD FIX") && text.indexOf("Spelling mistakes (1)") > text.indexOf("SHOULD FIX"), text);
-      assert.ok(text.includes("Website pages: 2 dashes, 1 word typed twice (on 1 page)"), text);
+      assert.ok(text.indexOf("Placeholder text:") < text.indexOf("SHOULD FIX") && text.indexOf("Spelling mistakes (1)") > text.indexOf("SHOULD FIX"), text);
+      assert.ok(text.includes("Website pages (1 page) | 2 dashes, 1 word typed twice"), text);
       assert.ok(!text.includes("(word typed twice)") && !text.includes("Replace each dash"), "minor items are counted, not listed");
       assert.ok(!/What happens next|Changes:/.test(text));
       assert.match(item.fix, /^Nothing is changed automatically\./);
@@ -1249,11 +1267,14 @@ function serve(routes) {
         prFindings: [{ task: "image-naming", page: site + "/", fix: "proposed", message: "x" }] };
       const { text, verdict } = S.checklistItemReport(job, item);
       assert.strictEqual(verdict, "Needs attention");
-      assert.ok(text.startsWith("Image Optimization - Size, Format, Dimensions & Naming Check: Needs attention"), text.slice(0, 120));
+      assert.ok(text.startsWith("Image Optimization: Needs attention"), text.slice(0, 120));
       assert.ok(text.indexOf("MUST FIX BEFORE LAUNCH") < text.indexOf("gone.webp") && text.indexOf("gone.webp") < text.indexOf("SHOULD FIX"), text);
-      // One line per image, grouped by problem, one Action per group.
-      assert.ok(text.includes(`Over 150 KB (1)\nBOTOX-zo-skin-health.png (background) - 858 KB (limit 150 KB) - Home - ${site}/\nAction: Compress each under 150 KB.`), text);
-      assert.ok(text.includes("Not .webp (") && text.includes("Bad file names ("), text);
+      // Should fix is one table: each image once, with everything wrong with it, and one Fix line.
+      assert.ok(text.includes(`Image | Problem | Page\n`), text);
+      assert.ok(text.includes(`BOTOX-zo-skin-health.png (background) | 858 KB; 3000 x 2000 px; .png | Home (${site}/)`), text);
+      assert.ok(!/the SOP says|should be .webp/.test(text), "the rule is said once, in the Fix line, not on every row");
+      assert.strictEqual(text.split("BOTOX-zo-skin-health.png").length - 1, 1, "each image is listed once");
+      assert.ok(/Fix: Under 150 KB, \.webp/.test(text), text);
       assert.ok(!text.includes("MINOR POLISH") && !text.includes("SOP format"), text);
       assert.ok(!/What happens next|Changes:/.test(text));
       assert.match(item.fix, S.PRE_RELEASE_AUTOFIX ? /fixed automatically/ : /^Nothing is changed automatically\./);
@@ -1338,14 +1359,14 @@ function serve(routes) {
       assert.deepStrictEqual(dry.prFindings.map((f) => f.found), ["lips-at-spaluxe-in-georgetown-tx.webp"]);
       assert.strictEqual(dry.prTasks.find((x) => x.label === "Image format + weight").status, "fixed");
       const { text } = S.checklistItemReport(dry, item);
-      assert.ok(text.includes("READY TO FIX - TEST RUN, NOTHING CHANGED") && text.includes("Botox-Hero-scaled-1.png (") && text.includes("→ Botox-Hero.webp ("), text);
-      assert.ok(text.includes("Switched from another website to this site's own copy (1)") && text.includes("Juvederm-Day-scaled-1.webp"), text);
+      assert.ok(text.includes("READY TO FIX - TEST RUN, NOTHING CHANGED") && text.includes("Botox-Hero-scaled-1.png (") && text.includes("| Botox-Hero.webp ("), text);
+      assert.ok(text.includes("Switched to this site's own copy (1)") && text.includes("Juvederm-Day-scaled-1.webp"), text);
       assert.ok(!/SHOULD FIX[\s\S]*Botox-Hero/.test(text) && text.includes("lips-at-spaluxe"), text);
       const real = mk(false);
       S.settleImageFindings(real);
       real.imageFix.rows = real.imageFix.rows.map((r, i) => i === 0 ? { ...r, live: false, liveWhy: "WordPress has no image for it yet" } : r);
       const t2 = S.checklistItemReport(real, item).text;
-      assert.ok(t2.includes("FIXED BY THIS RUN") && t2.includes("The old copies stay in the WordPress media library") && t2.includes("NOT seen on the page after the deploy"), t2);
+      assert.ok(t2.includes("FIXED BY THIS RUN") && t2.includes("The old copies stay in the media library") && t2.includes("NOT seen on the page after the deploy"), t2);
     });
   }
   console.log("\nFavicon: the SOP's two steps, on every page");
@@ -1393,7 +1414,7 @@ function serve(routes) {
     await t("the comment: passed, fixed and confirmed, or the steps for a person", () => {
       const pass = report(done, { prTasks: [{ label: "Favicon", status: "pass", detail: "" }] });
       assert.strictEqual(pass.verdict, "Pass");
-      assert.ok(pass.text.startsWith("Favicon - Site Icon & Search Results Check: Passed"), pass.text);
+      assert.ok(pass.text.startsWith("Favicon: Passed"), pass.text);
       assert.ok(pass.text.includes(`On all 3 pages: ${SC}`), pass.text);
       const fixed = report(missing, { prTasks: [{ label: "Favicon", status: "fixed", detail: "" }], faviconFix: { code: SC, checked: 3, missing: [] } });
       assert.ok(fixed.text.includes('Added by this run: the "Favicon Code" snippet') && fixed.text.includes("Confirmed after the deploy: the line is on 3 pages checked"), fixed.text);
@@ -1449,7 +1470,7 @@ function serve(routes) {
       const fixed = S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", prFindings: [], socialCheck: none,
         socialFix: { ref: "beauty-co-logo-social-share", seen: site + "/wp-content/uploads/beauty-co-logo-social-share.png", confirmed: true },
         prTasks: [{ label: "Social sharing image", status: "fixed", detail: "" }] }, item);
-      assert.ok(fixed.text.startsWith("Social Sharing Image - Home Page Logo Check: Fixed"), fixed.text);
+      assert.ok(fixed.text.startsWith("Social Sharing Image: Fixed"), fixed.text);
       assert.ok(fixed.text.includes("Confirmed after the deploy: the home page shares beauty-co-logo-social-share.png"), fixed.text);
       const pass = S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", prFindings: [], socialCheck: good, prTasks: [{ label: "Social sharing image", status: "pass", detail: "" }] }, item);
       assert.ok(pass.text.includes("Correct: the site's logo is the sharing image."), pass.text);
@@ -1493,8 +1514,8 @@ function serve(routes) {
       const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "notfound");
       const r = S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", notFoundCheck: bad, prFindings: [], prTasks: [{ label: "Custom 404", status: "fail", detail: "" }] }, item);
       assert.strictEqual(r.verdict, "Needs attention");
-      assert.ok(r.text.startsWith("Custom 404 Page - Wrong Links & Not Found Page Check: Needs attention"), r.text);
-      assert.ok(r.text.includes(`${site}/services/g99-missing-t/ - 404, shows the 404 page`), r.text);
+      assert.ok(r.text.startsWith("Custom 404 Page: Needs attention"), r.text);
+      assert.ok(r.text.includes(`${site}/services/g99-missing-t/ | 404, shows the 404 page`), r.text);
       assert.ok(r.text.includes("Action: Add a \"Home\" button to the 404 page."), r.text);
       assert.match(item.fix, /^Nothing is changed automatically\./);
       assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: Custom 404 Page", "84985"]])).rename, true);
@@ -1531,7 +1552,7 @@ function serve(routes) {
       const item = S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "theme");
       const r = S.checklistItemReport({ payload: { liveUrl: site }, draftId: "x", themeCheck: good, prFindings: [], prTasks: [{ label: "Call Now", status: "pass" }, { label: "BLVD button ID", status: "pass" }, { label: "Blog link colour", status: "pass" }] }, item);
       assert.strictEqual(r.verdict, "Pass");
-      assert.ok(r.text.startsWith("Growth99 Theme Conventions - Call Now, Booking & Blog Links Check: Passed"), r.text);
+      assert.ok(r.text.startsWith("Growth99 Theme Conventions: Passed"), r.text);
       assert.ok(r.text.includes("No Boulevard.") && r.text.includes("Correct: the Secondary brand colour."), r.text);
       assert.ok(r.text.includes("Plugin settings: active, number (984) 222-0026, shows on phones only, left corner, button colour #D0A990, icon colour #FFFFFF."), r.text);
       assert.deepStrictEqual(S.themeProblems({ ...good, callNow: { ...good.callNow, settings: { ...good.callNow.settings, active: false } } }).map((p) => p.part), ["callnow"]);
@@ -1577,11 +1598,11 @@ function serve(routes) {
       const F = S.findingsPageSpeed(runs);
       const r = S.checklistItemReport({ payload: { liveUrl: "https://prodteam.gogroth.com" }, draftId: "x", pageSpeed: runs, prFindings: F, prTasks: [{ label: "PageSpeed", status: F.length ? "fail" : "pass" }] }, item);
       assert.strictEqual(r.verdict, "Needs attention");
-      assert.ok(r.text.startsWith("PageSpeed - Mobile & Desktop Performance Check: Needs attention"), r.text);
-      assert.ok(r.text.includes("Phone: Performance 53 (below 70), Accessibility 94, Best Practices 92, SEO 66"), r.text);
-      assert.ok(r.text.includes("Computer: Performance 72 (below 90)"), r.text);
-      assert.ok(r.text.includes("Report: https://pagespeed.web.dev/report?url=x&form_factor=mobile"), r.text);
-      assert.ok(r.text.includes("(Google estimates: 3,010 ms could be saved)"), r.text);
+      assert.ok(r.text.startsWith("PageSpeed: Needs attention"), r.text);
+      assert.ok(r.text.includes("Phone | 53 (below 70) | 94 | 92 | 66 | Open (https://pagespeed.web.dev/report?url=x&form_factor=mobile)"), r.text);
+      assert.ok(r.text.includes("Computer | 72 (below 90)"), r.text);
+      assert.ok(r.text.includes("Device | Performance | Accessibility | Best practices | SEO | Report"), r.text);
+      assert.ok(r.text.includes("Google estimates 3,010 ms could be saved."), r.text);
       assert.ok(r.text.includes("1. Large images\nNone flagged."), r.text);
       assert.strictEqual(S.checklistReuse(item, new Map([["Pre-Release: PageSpeed (Mobile & Desktop)", "84987"]])).rename, true);
     });
@@ -1636,7 +1657,7 @@ function serve(routes) {
       const job = { payload: { liveUrl: site }, draftId: "x", woo: st, wooStore: ws, wooEmails: we, contentName: "Beauty Co", prFindings: [],
         prTasks: [{ label: "WooCommerce store", status: "fail" }, { label: "WooCommerce emails", status: "fail" }] };
       const a = S.checklistItemReport(job, S.PRE_RELEASE_CHECKLIST.find((i) => i.key === "woo-store"));
-      assert.ok(a.text.startsWith("WooCommerce - Store, Tax, Shipping & Payments Check: Needs attention"), a.text);
+      assert.ok(a.text.startsWith("WooCommerce Store: Needs attention"), a.text);
       assert.ok(a.text.includes("enter the store address as the site shows it (1110 Mercantile Dr., Suite 100 Raleigh, NC 27609)"), a.text);
       assert.ok(a.text.includes("Taxes: off.") && a.text.includes("tax $0.00"), a.text);
       assert.ok(a.text.includes("No shipping zones or methods are set up (WooCommerce > Settings > Shipping)"), a.text);

@@ -242,11 +242,60 @@ t("report: priority sections in order, every place with its link, missing detail
   const r = S.clientInfoItemReport(job, item, S.clientInfoVerdict(c));
   const m = r.text.indexOf("MUST FIX BEFORE LAUNCH"), s = r.text.indexOf("SHOULD FIX"), v = r.text.indexOf("NEEDS VERIFICATION");
   assert.ok(m > 0 && s > m && v > s, r.text);
-  assert.ok(r.text.includes(`Home - ${B}/ - "`), "places carry the page link and nearby words");
+  assert.ok(r.text.includes(`Home (${B}/) | "`), "places carry the page link and nearby words, as a table");
+  assert.ok(r.html.includes("<tr><th>Page</th><th>Text</th></tr>"), "Page | Text table");
   assert.ok(r.text.includes('Add a line "Booking Link: ..."'), r.text);
   assert.ok(r.text.includes("Passed ("));
   assert.ok(r.html.includes(`<a href="${B}/">`));
-  assert.ok(/^Client Info Match - .*: Needs attention/.test(r.text));
+  assert.ok(/^Client Info Match: Needs attention/.test(r.text), "the short name: the subtask carries the long one");
+});
+
+// The five QA reports share one shape (user, 2026-11-27): pages as a table, a
+// long name split into a short name and a Problem row, one Fix line, icons.
+t("a QA item: its pages side by side in one Where row ('and N more' kept), quoted words as a table, a link or long name on its own row", () => {
+  const many = Array.from({ length: 12 }, (_, k) => ({ label: `P${k}`, url: `${B}/p${k}/` }));
+  const a = S.qaItemBlock({ name: "Text is hard to read", at: [...many, { label: "and 65 more", url: "", heading: true }], action: "Darken it." });
+  assert.strictEqual(a.table, undefined, "pages alone are not a one-column table");
+  assert.strictEqual(a.where.length, 11, "10 pages, then 'and N more'");
+  assert.deepStrictEqual(a.where[0], { text: "P0", url: `${B}/p0/` });
+  assert.strictEqual(a.where[10], "and 67 more");
+  const keep = S.qaItemBlock({ name: "Text #c79b77 on #f8f6f2 is hard to read: contrast 2.3:1 (needs 4.5:1) - 3 elements", at: [], action: "x" });
+  assert.strictEqual(keep.name, "Text #c79b77 on #f8f6f2 is hard to read: contrast 2.3:1 (needs 4.5:1) - 3 elements", "a short tail stays in the name");
+  assert.strictEqual(a.fix, "Darken it.");
+  const b = S.qaItemBlock({ name: "Booking button goes to a different booking link: https://x.com/login", at: [{ label: "Home", url: `${B}/`, near: "Book now" }], action: "Point it." });
+  assert.strictEqual(b.name, "Booking button goes to a different booking link");
+  assert.deepStrictEqual(b.lines[0], ["Goes to", "https://x.com/login", true]);
+  assert.deepStrictEqual(b.table, { head: ["Page", "Text"], rows: [[{ text: "Home", url: `${B}/` }, '"Book now"']] });
+  const c = S.qaItemBlock({ name: "The contact form is taller than its box on phones (form 3641 px, box 2050 px) - the bottom (submit button) is cut off", at: [{ label: "Training", url: `${B}/t/` }], action: "Make it taller." });
+  assert.strictEqual(c.name, "The contact form is taller than its box on phones (form 3641 px, box 2050 px)");
+  assert.deepStrictEqual(c.lines, [["Problem", "the bottom (submit button) is cut off"]]);
+  assert.deepStrictEqual(c.where, [{ text: "Training", url: `${B}/t/` }], "one page is a Where row");
+  const d = S.qaItemBlock({ name: "Header does not stay on screen", at: [{ label: "Header", url: "", siteWide: true, pages: 40, example: { label: "Home", url: `${B}/` } }], action: "x" });
+  assert.deepStrictEqual(d.where[0], ["Header (40 pages)", { text: "e.g. Home", url: `${B}/` }]);
+});
+t("a QA report: short intro, icons on the counts and sections, pages it could not open as one table", () => {
+  const c = { items: [{ level: 2, name: "Words cut off", at: [{ label: "Home", url: `${B}/` }], seenAt: "phones 380 px", action: "Let it wrap." }],
+    unread: [{ label: "Custom 404", url: `${B}/custom-404/`, why: "HTTP 404" }], counts: { page: 3, service: 2 }, pagesChecked: 5 };
+  const item = S.ONBOARDING_QA_CHECKLIST.find((x) => x.key === "forms");
+  const r = S.formsItemReport({ draftId: "x", payload: { liveUrl: B }, formsCheck: c }, item, "Needs attention");
+  assert.ok(r.html.startsWith("<p><strong>Forms &amp; Interactive: &#10060; Needs attention</strong><br>5 pages of "), r.html.slice(0, 160));
+  assert.ok(r.html.includes("<th>&#9888;&#65039; Should fix</th>"), "icons on the counts");
+  assert.ok(r.html.includes("&#10068; <strong><u>COULD NOT BE CHECKED (1)</u></strong>"), r.html);
+  assert.ok(r.html.includes(`<tr><th>Page</th><th>Why</th></tr><tr><td><a href="${B}/custom-404/">Custom 404</a></td><td>HTTP 404</td></tr>`), r.html);
+  assert.ok(r.html.includes("<p><strong>Fix:</strong> Let it wrap.</p>"));
+  assert.ok(r.html.includes(`<tr><td width="110" nowrap><strong>Where</strong></td><td><a href="${B}/">Home</a></td></tr>`), r.html);
+  assert.ok(r.text.includes(`Where: Home (${B}/)`), r.text);
+  assert.ok(!/We opened|Must fix before launch:/.test(r.html), "no long method sentence, no count sentence");
+});
+t("the index on the QA Onboarding task is a table: each check linked, its result with an icon, its counts", () => {
+  const items = S.ONBOARDING_QA_CHECKLIST.filter((x) => ["responsive", "forms"].includes(x.key));
+  const job = { draftId: "x", finishedAt: "2026-10-23T06:37:00Z", qa: { responsive: { verdict: "Pass" }, forms: { verdict: "Needs attention", must: 1, should: 2, verify: 0 } }, qaSubtasks: { forms: "86386" } };
+  const h = S.onboardingQaIndexHtml(job, items, { business: "Beauty Co", liveUrl: B, pages: 5, notes: ["Missing: Business ID."] });
+  assert.ok(h.startsWith("<p><strong>Onboarding QA: Beauty Co</strong><br>5 pages of "), h.slice(0, 120));
+  assert.ok(h.includes("<th>Check</th><th>Result</th><th>&#10060; Must fix</th><th>&#9888;&#65039; Should fix</th><th>&#128269; To verify</th>"), h);
+  assert.ok(h.includes("<tr><td>Responsive</td><td>&#9745;&#65039; Passed</td><td>0</td><td>0</td><td>0</td></tr>"), h);
+  assert.ok(/<tr><td><a href="[^"]+\/86386">Forms &amp; Interactive<\/a><\/td><td>&#10060; Needs attention<\/td><td>1<\/td><td>2<\/td><td>0<\/td><\/tr>/.test(h), h);
+  assert.ok(h.includes("<br>Missing: Business ID.</p>") && h.endsWith("<p><br>Run 23 Oct 2026, 06:37 UTC [automated: Growth99 Studio]</p>"), h.slice(-200));
 });
 
 (async () => {
