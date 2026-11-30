@@ -134,8 +134,8 @@ t("a page read as plain HTML counts for the script and ID, never as 'buttons do 
 t("the reports say what was sampled and what was read as plain HTML, titles decoded", async () => {
   const s = Q.sampleTemplatePages(ROOT, DOCS);
   const lines = Q.coverageLines({ sampled: s.sampled, plain: 12, templates: ["Form CTA"] });
-  assert.ok(/^10 products use the same product template, so 4 were checked and the other 6 were not opened: Sunforgettable® Balm \(longest word in its title\); A Very Long Product Name That Wraps On Small Phones SPF 50 \(longest title\)/.test(lines[0]), lines[0]);
-  assert.ok(/12 pages have no form.*read only for the Growth99 script and business ID\. Shared sections \(Form CTA\) were tried once/.test(lines[1]), lines[1]);
+  assert.ok(/^Products: 4 of 10 opened, as they share one template \(Sunforgettable® Balm; A Very Long Product Name That Wraps On Small Phones SPF 50; /.test(lines[0]), lines[0]);
+  assert.ok(/12 pages with no form.*only read for the Growth99 script and business ID\. Shared sections \(Form CTA\) were tried once/.test(lines[1]), lines[1]);
   assert.ok(/could not be checked for it/.test(Q.coverageLines({ plain: 3, plainUntrusted: true })[0]));
 });
 
