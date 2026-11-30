@@ -132,6 +132,11 @@
       const r = await fetch("/api/revision-tracker/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ link, by: me() }) });
       const out = await r.json().catch(() => ({}));
       if (!r.ok) { showMsg("bad", esc(out.error || "Could not start (HTTP " + r.status + ").")); return; }
+      // Someone is already starting this same link: it shows under Runs once read.
+      if (out.starting && !out.jobId) {
+        showMsg("info", `This task is already being started${out.by ? " by " + esc(out.by) : ""}. It shows under Runs once the request has been read (a few minutes with Loom videos).`, { stay: true });
+        return;
+      }
       // A new run, or the one already going on that task: either way, its page.
       $("link").value = "";
       location.href = runUrl(out.jobId);

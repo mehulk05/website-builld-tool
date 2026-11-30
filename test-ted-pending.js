@@ -164,7 +164,7 @@ t("no beta site: the row is kept and says what to add in TED (Syracuse, 17 Nov)"
   assert.ok(!/out\.skipped\.push\(`\$\{client\.name\}: no beta site`\)/.test(src) && !/\n\s*if \(!site\) continue;/.test(src), "no longer dropped");
   assert.ok(src.includes("setup = TED_PENDING.siteSetupNeeded(info, lookupError)"), "the sweep fills it in");
   const page = fs.readFileSync(path.join(__dirname, "public/rt-item.js"), "utf8");
-  assert.ok(page.includes("Can't run yet: ${esc(x.setup)}") && page.includes("if (x.setup) acts.push"), "the request's page says it, in place of Run");
+  assert.ok(page.includes("Can't run yet: ${esc(x.setup)}") && page.includes("if (x.setup) {") && page.includes("Setup needed in TED"), "the request's page says it, in place of Run");
   assert.ok(fs.readFileSync(path.join(__dirname, "public/revision-tracker.js"), "utf8").includes("Can't run yet: setup needed in TED"), "and its row in the queue");
 });
 t("setup is stored, and cleared by the next sweep once TED has it", async () => {
@@ -297,6 +297,21 @@ t("the pages, and the one-item reads behind them", () => {
   assert.ok(src.includes("prev = brief(todo[i - 1]); next = brief(todo[i + 1])"), "Previous and Next in the to-do list");
   assert.ok(src.includes(".map((j) => tedRunView(j, pool))"), "the list and the page show a run the same way");
   assert.ok(src.includes("asJson ? json(res, ok ? 202 : 200, { ok, title, message: body })"), "Undo from the page reads its answer as JSON");
+});
+t("Run automation from a request's page: answered at once, never handed back mid-start (TED 96321, 30 Nov 2026)", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "latin1");
+  const item = fs.readFileSync(path.join(__dirname, "public/rt-item.js"), "utf8");
+  // The server starts in the background and remembers it, so a second click is not a second run.
+  assert.ok(src.includes("const TED_RUN_STARTING = new Map()") && src.includes("if (b.background) {"), "the start runs in the background");
+  assert.ok(src.includes("if (was && !was.error) return json(res, 202, { starting: true"), "a start in progress is not started twice");
+  assert.ok(src.includes("starting: starting ? { ...starting } : null"), "the request's page sees it");
+  assert.ok(src.includes("tedReadLoomCached(link, {"), "a Loom read is shared by the grader and the run");
+  // The page: Yes stays "Working…" through its own refreshes, and Run waits for re-grading and answers.
+  assert.ok(item.includes("background: true") && item.includes('working ? "Working…"'), "the page asks in the background and keeps Working…");
+  for (const said of ["Re-grading in progress", "Re-grading completed.", "Complete the remaining questions first.", "Starting the automation", "Automation completed", "Automation failed"]) {
+    assert.ok(item.includes(said), said);
+  }
+  assert.ok(item.includes("canRun = !x.setup && !starting && !x.grading && !qs"), "Run unlocks only when nothing is pending");
 });
 t("the lists only show what is there; everything else is on the task's page, with no pop-ups", () => {
   const list = fs.readFileSync(path.join(__dirname, "public/revision-tracker.js"), "utf8");

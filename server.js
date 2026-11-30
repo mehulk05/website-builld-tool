@@ -28,6 +28,23 @@ const ARCHIVE_PHOTOS = require("./lib/ted/archive-photos");
 // the old rule: its changes are the assigned developer's (3 Nov 2026).
 const LOOM = require("./lib/ted/loom");
 const TED_READ_LOOM = process.env.TED_READ_LOOM !== "0";
+// A Loom read is minutes of download, ffmpeg and Gemini (TED 96321: three videos, most
+// of a 5-minute start, 30 Nov 2026). The grader reads a request and its run reads it
+// again soon after, so one read per video is shared (in flight too) for a few hours.
+const TED_LOOM_CACHE = new Map();      // url -> { at, promise }
+const TED_LOOM_CACHE_MS = 3 * 3600000;
+function tedReadLoomCached(link, o) {
+  const now = Date.now();
+  for (const [k, v] of TED_LOOM_CACHE) if (now - v.at > TED_LOOM_CACHE_MS) TED_LOOM_CACHE.delete(k);
+  const hit = TED_LOOM_CACHE.get(link);
+  if (hit) return hit.promise;
+  const promise = LOOM.readLoom(link, o);
+  TED_LOOM_CACHE.set(link, { at: now, promise });
+  promise.catch(() => { if (TED_LOOM_CACHE.get(link) && TED_LOOM_CACHE.get(link).promise === promise) TED_LOOM_CACHE.delete(link); });
+  // Frames are held in memory: only the newest few videos are kept.
+  while (TED_LOOM_CACHE.size > 8) TED_LOOM_CACHE.delete(TED_LOOM_CACHE.keys().next().value);
+  return promise;
+}
 const SEO_FIELDS = require("./lib/ted/seo-fields");
 const LIVE_COPY = require("./lib/ted/live-copy");
 // TED requests: read properly, understood first, done item by item, reported per item.
@@ -7200,7 +7217,7 @@ async function tedRequestFrom(taskId, task, peopleComments, { includeTaskMedia =
   const looms = TED_READ_LOOM ? [...new Set(req.links.filter((l) => LOOM.loomId(l)))].slice(0, 3) : [];
   for (const link of looms) {
     try {
-      const r = await LOOM.readLoom(link, {
+      const r = await tedReadLoomCached(link, {
         fetch: async (url, init) => {
           const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(180000), ...(init || {}) });
           return { ok: res.ok, status: res.status, type: String(res.headers.get("content-type") || ""), buf: Buffer.from(await res.arrayBuffer()) };
@@ -7657,9 +7674,20 @@ async function startTedCommentRun(taskId, commentId, { dryRun = false } = {}) {
 // .status 422 and a plain message the page shows as it is.
 // from: the queue request it was run from ({requestId, chatAuthor, chatAt, clientId}), or null for a pasted link.
 // saved: the answers the team saved on that request ahead of the run ([{n, q, a, type}]).
+// Starts still reading TED, by request id ("<task>:<comment>" or "<task>:task", the
+// queue's own ids): { at, by, error, errorAt, jobId }. Reading a request can take
+// minutes (its pictures, Drive files and Loom videos), and the page asked again and
+// again while it did: "Working&" went back to "Yes, run it" and nothing showed
+// (TED 96321, 30 Nov 2026). The page now shows "Starting&" from this until the run
+// is there, or why it did not start.
+const TED_RUN_STARTING = new Map();
+const tedRunStartKey = (taskId, commentId) => String(taskId) + ":" + (commentId ? String(commentId) : "task");
+function tedBusyRunOnTask(taskId) {
+  return [...JOBS.values()].find((j) => j.type === "edit" && j.payload
+    && String(j.payload.tedSubtaskId) === String(taskId) && TED_RUN_BUSY.includes(j.status)) || null;
+}
 async function startTedManualRun(taskId, commentId, { by = "", from = null, saved = [] } = {}) {
-  const running = [...JOBS.values()].find((j) => j.type === "edit" && j.payload
-    && String(j.payload.tedSubtaskId) === String(taskId) && TED_RUN_BUSY.includes(j.status));
+  const running = tedBusyRunOnTask(taskId);
   if (running) return { dedupe: true, jobId: running.draftId, taskId, businessName: running.businessName, status: running.status };
   const { task, site, request, followup, earlierShots } = await tedPrepareRequest(taskId, commentId);
   const target = await resolveEditTarget(site);
@@ -19223,7 +19251,8 @@ function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
   cleanServiceList(A.growth_services).forEach(push);
   cleanServiceList(A.services_offered).forEach(push);
   // An entry that is not a service name is reported, never built: White Orchid's onboarding
-  // (2026-10-21) has a whole pasted brochure as one "service" — thousands of characters of bullets.
+  // (2026-10-21) has a whole pasted brochure as one "service" — thousands of characters of bullets;
+  // AIVI's (2026-11-20) had two marketing goals (plausibleServiceName).
   const rejected = ordered.filter((n) => !plausibleServiceName(n));
   const used = new Set(BASE_SLUGS); const all = [];
   for (const name of ordered.filter(plausibleServiceName)) {
@@ -19268,10 +19297,14 @@ function liveOnlyServices(livePaths, onboardingNames) {
   }
   return out;
 }
-/** A service name, not a sentence, a list or a pasted brochure. */
+/** A service name, not a sentence, a list, a pasted brochure or a marketing goal. */
 function plausibleServiceName(name) {
   const n = String(name || "");
-  return n.length > 0 && n.length <= 80 && !/[\n\r•|]/.test(n) && n.split(/\s+/).length <= 10;
+  // A goal for Growth99's marketing is not a treatment: AIVI Aesthetics (TED 2365, 2026-11-20) had "New-patient
+  // leads" and "Online visibility" from the HubSpot notes' Business Goals as services, and the first build made
+  // /new-patient-leads/ and /online-visibility/ service pages. Reported in `rejected`, never built.
+  const GOAL = /\b(?:leads?\s+gen\w*|leads|visibility|seo|search\s+rank\w*|rankings?|traffic|bookings|conversions?|roi|awareness|reviews|marketing|social\s+media|word[-\s]of[-\s]mouth|referrals|credibility)\b/i;
+  return n.length > 0 && n.length <= 80 && !/[\n\r•|]/.test(n) && n.split(/\s+/).length <= 10 && !GOAL.test(n);
 }
 
 /**
@@ -32994,7 +33027,9 @@ const server = http.createServer(async (req, res) => {
         const brief = (r) => (r ? { id: r.id, clientName: r.clientName || null } : null);
         if (i >= 0) { prev = brief(todo[i - 1]); next = brief(todo[i + 1]); position = { n: i + 1, of: todo.length }; }
       }
-      return json(res, 200, { request: tedPendingView(row), runs, prev, next, position, sweep: tedPendingSweepInfo(), grader: tedGradeInfo() });
+      const starting = TED_RUN_STARTING.get(tedRunStartKey(row.taskId, row.commentId)) || null;
+      return json(res, 200, { request: tedPendingView(row), runs, prev, next, position, sweep: tedPendingSweepInfo(), grader: tedGradeInfo(),
+        starting: starting ? { ...starting } : null });
     }
     // Requests from client chats (tedPendingSweep): ?status=pending|answered|started|manual|dismissed|all,
     // or several joined by commas ("manual,answered": done by hand).
@@ -33083,13 +33118,43 @@ const server = http.createServer(async (req, res) => {
         // Answers saved on the queue go in with it (lib/ted/grade.js).
         if (r) saved = r.answers || [];
       }
+      const busyRun = tedBusyRunOnTask(link.taskId);
+      if (busyRun) return json(res, 200, { dedupe: true, jobId: busyRun.draftId, taskId: link.taskId, businessName: busyRun.businessName, status: busyRun.status });
+      // Already being started (a second click, or someone else): said so, not started twice.
+      const key = tedRunStartKey(link.taskId, link.commentId);
+      const was = TED_RUN_STARTING.get(key);
+      if (was && !was.error) return json(res, 202, { starting: true, since: was.at, by: was.by, taskId: link.taskId });
+      const by = String(b.by || "").slice(0, 80);
+      const entry = { at: new Date().toISOString(), by, error: null, errorAt: null, jobId: null };
+      TED_RUN_STARTING.set(key, entry);
+      const plain = (e) => (e && e.status === 422 ? e.message : "Could not start: " + (e && e.message));
+      const start = startTedManualRun(link.taskId, link.commentId, { by, from, saved }).then((out) => {
+        if (out.dedupe) {
+          // Another run on the task began meanwhile: the page says which.
+          Object.assign(entry, { error: out.status === "awaiting-answers" ? "Another run on this task is waiting for answers. Answer it first, then run this."
+            : "Another run on this task is still going. Run this once it has finished.", errorAt: new Date().toISOString(), jobId: out.jobId || null });
+        } else if (TED_RUN_STARTING.get(key) === entry) TED_RUN_STARTING.delete(key);
+        return out;
+      }, (e) => {
+        if (!(e && e.status === 422)) console.warn("run automation " + link.taskId + ":", e && e.message);
+        Object.assign(entry, { error: plain(e), errorAt: new Date().toISOString() });
+        throw e;
+      });
+      // A failed start is shown on the request's page for a while, then forgotten.
+      start.finally(() => setTimeout(() => { if (TED_RUN_STARTING.get(key) === entry) TED_RUN_STARTING.delete(key); }, 30 * 60000)).catch(() => {});
+      // From a request's own page: answered at once. The page shows "Starting&" and
+      // then the run, so nothing waits on a request that may take minutes.
+      if (b.background) {
+        start.catch(() => {});
+        return json(res, 202, { starting: true, since: entry.at, by, taskId: link.taskId });
+      }
       try {
-        const out = await startTedManualRun(link.taskId, link.commentId, { by: String(b.by || "").slice(0, 80), from, saved });
+        const out = await start;
         return json(res, out.dedupe ? 200 : 202, out);
       } catch (e) {
-        if (e && e.status === 422) return json(res, 422, { error: e.message });
-        console.warn("run automation " + link.taskId + ":", e && e.message);
-        return json(res, 502, { error: "Could not start: " + (e && e.message) });
+        // Whoever pasted the link sees the error now; it is not kept for the page.
+        if (TED_RUN_STARTING.get(key) === entry) TED_RUN_STARTING.delete(key);
+        return json(res, e && e.status === 422 ? 422 : 502, { error: plain(e) });
       }
     }
     if (p === "/api/jobs") {

@@ -71,6 +71,16 @@
   .confirm p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--ink); white-space: pre-line; }
   .confirm .row { display: flex; gap: 8px; flex-wrap: wrap; }
   .acterr { margin-top: 8px; }
+  /* Where Run automation stands: regrading, questions left, starting, running, done. */
+  .gate { margin-top: 12px; font-size: 13.5px; line-height: 1.5; padding: 10px 14px; border-radius: 10px; background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--line); }
+  .gate b { color: inherit; }
+  .gate.info { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+  .gate.ok { background: var(--good-soft); color: var(--good-ink); border-color: transparent; }
+  .gate.warn { background: var(--warn-soft); color: var(--warn-ink); border-color: transparent; }
+  .gate.bad { background: var(--bad-soft); color: var(--bad-ink); border-color: transparent; }
+  .gate .linkbtn { margin-left: 6px; font-weight: 600; }
+  .gate a { margin-left: 6px; }
+  .btn[disabled] { opacity: .5; cursor: not-allowed; }
 
   /* Answer forms (rt-shared.js) */
   .askform { display: flex; flex-direction: column; gap: 12px; }
