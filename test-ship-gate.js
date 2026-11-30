@@ -9,12 +9,12 @@ const G = require("./lib/qa/ship-gate");
 const insp = require("./lib/browser/inspector");
 
 // One header like Aivi's (Elementor header template): left menu, logo, right menu, BOOK button.
-function page({ right = true, wideBook = false, rejuranTop = false, magnoliaDropdown = true, phone = "(818) 851-9900", form = true, brokenImg = false }) {
+function page({ right = true, wideBook = false, rejuranTop = false, magnoliaDropdown = true, phone = "(818) 851-9900", form = true, brokenImg = false, bodyHidden = false }) {
   const left = ["Services", ...(rejuranTop ? ["Rejuran® Healer in Agoura Hills"] : []), "Concerns", "Pricing", "Specials"]
     .map((t) => `<li><a href="/${t.toLowerCase().replace(/[^a-z]+/g, "-")}/">${t}</a></li>`).join("");
   const drop = magnoliaDropdown ? ["Botox", "Fillers", "Hydrafacial", "Microneedling"].map((t) => `<li><a href="/services/${t.toLowerCase()}/">${t}</a></li>`).join("") : "";
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
-    body{margin:0;font-family:sans-serif} header{display:flex;align-items:center;gap:12px;padding:10px 16px}
+    body{margin:0;font-family:sans-serif${bodyHidden ? ";overflow-x:hidden} .book.wide{margin-left:250px!important" : ""}} header{display:flex;align-items:center;gap:12px;padding:10px 16px}
     nav ul{display:flex;gap:12px;list-style:none;margin:0;padding:0} .book{display:inline-block;padding:10px 16px;border:1px solid #000;white-space:nowrap}
     .book.wide{padding:10px 28px;letter-spacing:1.68px;margin-left:330px} .drop{display:none;gap:8px;list-style:none;padding:0} header:hover + .drop{display:flex}
     @media (max-width:767px){ nav{display:none} } main{padding:16px} img{width:120px;height:80px}
@@ -43,7 +43,7 @@ async function t(name, fn) { try { await fn(); n++; console.log("ok   " + name);
 
 (async () => {
   if (!insp.available()) { console.log("SKIP: no browser (playwright) on this machine"); process.exit(0); }
-  const pages = { broken: page({ right: false, wideBook: true, rejuranTop: true }), fixed: page({}), magnolia: page({ magnoliaDropdown: false }),
+  const pages = { broken: page({ right: false, wideBook: true, rejuranTop: true }), fixed: page({}), magnolia: page({ magnoliaDropdown: false }), cutbook: page({ wideBook: true, bodyHidden: true }),
     wrongphone: page({ phone: "(310) 994-7816" }), noform: page({ form: false }) };
   const srv = http.createServer((q, r) => { const k = q.url.split("/")[1].split("?")[0]; if (pages[k]) { r.writeHead(200, { "content-type": "text/html" }); r.end(pages[k]); } else { r.writeHead(404); r.end(); } });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -102,6 +102,10 @@ async function t(name, fn) { try { await fn(); n++; console.log("ok   " + name);
   await t("no browser → every page check is a skip, not a block", async () => {
     const g = await G.runShipGate({ siteUrl: base, pages: [{ slug: "x", url: `${base}/broken` }], deploy: { status: "success" } }, { env, available: () => false, openPage: () => { throw new Error("no"); }, checkPages: null });
     assert.strictEqual(g.verdict, "unverified"); assert.ok(g.checks.slice(1).every((c) => c.result === "skip"));
+  });
+  await t("Aivi live (2026-11-30): body hides sideways scroll but BOOK is cut at 375 → fits fails", async () => {
+    const fit = (await gate("cutbook")).checks.find((c) => c.id === "fits");
+    assert.strictEqual(fit.result, "fail", fit.detail); assert.ok(/cut off/.test(fit.detail) && /BOOK/.test(fit.detail), fit.detail);
   });
   await t("a page that cannot be opened is a skip for fits", async () => {
     const g = await G.runShipGate({ siteUrl: base, pages: [{ slug: "x", url: "http://127.0.0.1:1/nothing" }], deploy: { status: "success" } }, { env, checkPages: null });
