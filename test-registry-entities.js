@@ -132,6 +132,57 @@ const row = (s, text, approved = true) => ({ section_id: s.section_id, text, tex
     assert.ok(!writes.some((w) => /^UPDATE content_page_sections SET text/.test(w.sql)));
   });
 
+  // Edited outside TED: the beta's wording becomes the next version (Contour, Dec 1: TED kept showing About's old text and
+  // H1s already fixed on beta). Only for the same page; anything else keeps the old flag.
+  const outsideRegistry = (stored, page) => {
+    const writes = [];
+    const q = async (sql, params) => {
+      if (/FROM content_pages p JOIN clients c/.test(sql)) return { rows: [page] };
+      if (/SELECT s\.\* FROM content_page_sections/.test(sql)) return { rows: stored };
+      if (/FROM clients c JOIN content_pages p ON p\.client_id = c\.id/.test(sql)) {
+        return { rows: [{ client_id: 1, client_key: "contour", beta_site_url: "https://contour.example", ted_client_id: 77 }] };
+      }
+      if (/INSERT INTO content_pages\b/.test(sql)) return { rows: [{ id: page.id, current_version: 1, status: page.status, inserted: false }] };
+      if (/SELECT section_id, text, text_hash/.test(sql)) return { rows: stored };
+      writes.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
+      return { rows: [] };
+    };
+    return { R: createRegistry({ q, quietMs: 3600000 }), writes };
+  };
+  const oldDermal = html("Dermal Fillers in 523 Hilltop Plaza, Suite 4, Virginia Beach", "Old copy about lips and cheeks with the street address.");
+  const newDermal = html("Dermal Fillers in Virginia Beach, VA", "Restore volume where it has thinned, with a plan built in your consultation.")
+    .replace("</main>", "<h2>Who it suits</h2><p>Adults with early volume loss in the cheeks or lips.</p></main>");
+  const dermalPage = { id: 61, slug: "dermal-fillers", url: "https://contour.example/dermal-fillers/", status: "pending_review", live_seen_at: new Date(0), ted_client_id: 77 };
+  const storedDermal = () => extractSections(oldDermal).map((s) => row(s, s.text, true));
+
+  await t("sync: a page edited outside TED takes the beta's wording as its next version (followed to /portfolio/)", async () => {
+    const { R, writes } = outsideRegistry(storedDermal(), dermalPage);
+    const out = await R.reconcile("contour", async () => ({ status: 200, url: "https://contour.example/portfolio/dermal-fillers/", html: newDermal }));
+    assert.deepStrictEqual(out.fromBeta.map((p) => [p.slug, p.version]), [["dermal-fillers", 2]]);
+    assert.deepStrictEqual(out.outside, [], "not reported as an unrecorded outside edit");
+    const inserted = writes.filter((w) => /INSERT INTO content_page_sections/.test(w.sql));
+    assert.ok(inserted.some((w) => w.params[5] === "Dermal Fillers in Virginia Beach, VA" && w.params[1] === 2), "the beta's H1 is in version 2");
+    assert.ok(inserted.every((w) => w.params[7] === false || w.params[5] === "About | Contour"), "changed sections go back to review");
+    assert.ok(writes.some((w) => /SET current_version = \$2/.test(w.sql) && w.params[2] === "pending_review"), "the page is pending review");
+    assert.ok(!writes.some((w) => /status = 'outside_edit'/.test(w.sql)), "not left flagged");
+  });
+
+  for (const [name, got] of [
+    ["the address landed on another page (WordPress guessed a similar slug)", { status: 200, url: "https://contour.example/portfolio/dermal-fillers-for-lips/", html: newDermal }],
+    ["no final address is known", { status: 200, html: newDermal }],
+    ["the page has no H1 / too little to be a page", { status: 200, url: "https://contour.example/dermal-fillers/", html: "<html><body><main><p>Coming soon, check back later.</p><p>Thanks.</p></main></body></html>" }],
+    ["it is an empty placeholder", { status: 200, url: "https://contour.example/dermal-fillers/", html: newDermal.replace("<main>", "<main class=\"g99-placeholder\">") }],
+  ]) {
+    await t(`sync: an outside edit is only flagged, not recorded, when ${name}`, async () => {
+      const { R, writes } = outsideRegistry(storedDermal(), dermalPage);
+      const out = await R.reconcile("contour", async () => got);
+      assert.deepStrictEqual(out.fromBeta, []);
+      assert.deepStrictEqual(out.outside.map((p) => p.slug), ["dermal-fillers"]);
+      assert.ok(writes.some((w) => /status = 'outside_edit'/.test(w.sql)), "flagged as before");
+      assert.ok(!writes.some((w) => /INSERT INTO content_page_sections/.test(w.sql)), "nothing recorded");
+    });
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();
