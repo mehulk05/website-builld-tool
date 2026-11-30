@@ -8021,13 +8021,17 @@ async function startTedAnswerRun(parentId, answers, { by = "" } = {}) {
 
 // The runs the Run Automation page lists: every edit run tied to a TED task,
 // newest first - started from the page, by the webhook, or by a follow-up comment.
+const isTedAutomationRun = (j) => !!(j && j.type === "edit" && j.payload && j.payload.tedSubtaskId && j.payload.tedManual);
 async function tedAutomationRuns(limit = 60) {
   const pool = await tedAutomationPool(limit);
   return pool
-    .filter((j) => j.type === "edit" && j.payload && j.payload.tedSubtaskId && j.payload.tedManual)
+    .filter(isTedAutomationRun)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
     .slice(0, limit)
-    .map((j) => {
+    .map((j) => tedRunView(j, pool));
+}
+// One run as the Run Automation page shows it: a row under Runs, and its own page.
+function tedRunView(j, pool) {
       const P = j.payload || {};
       return {
         jobId: j.draftId, status: j.status, businessName: j.businessName || P.businessName || "",
@@ -8049,7 +8053,29 @@ async function tedAutomationRuns(limit = 60) {
         // The pages the run changed (or was asked to), so the page can link straight to them.
         pages: [...new Set(((j.tedChecklist && j.tedChecklist.items) || []).filter((i) => i.action === "do").flatMap((i) => i.pages || []))].filter((x) => typeof x === "string" && x.startsWith("/")).slice(0, 5),
       };
-    });
+}
+// A task's own page (/revision-tracker/run/<id>, /revision-tracker/request/<id>):
+// the runs that belong to it, each followed by the runs that answer its questions,
+// oldest first. first(j) picks the runs to start from; extra: job ids to read from
+// the stored runs when they are older than the newest 200.
+async function tedRunsFor(first, extra = []) {
+  const pool = await tedAutomationPool(200);
+  const have = new Set(pool.map((j) => j.draftId));
+  if (HISTORY_DB.enabled()) {
+    for (const id of extra.filter((x) => x && !have.has(x))) {
+      const r = await HISTORY_DB.readJobRun(id).catch(() => null);
+      if (r && r.draftId) { pool.push(r); have.add(r.draftId); }
+    }
+  }
+  const runs = pool.filter(isTedAutomationRun).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  const out = [], seen = new Set();
+  const add = (j) => {
+    if (seen.has(j.draftId)) return;
+    seen.add(j.draftId); out.push(tedRunView(j, pool));
+    for (const k of runs) if (k.payload.tedAnswerOf === j.draftId) add(k);
+  };
+  for (const j of runs) if (first(j)) add(j);
+  return out;
 }
 
 // ---- Pending requests from client chats (Run Automation page) ----------------
@@ -32392,7 +32418,8 @@ const server = http.createServer(async (req, res) => {
       if (/^\s*\{/.test(raw || "")) { try { token = (JSON.parse(raw) || {}).t || ""; } catch (e) { token = ""; } }
       else token = new URLSearchParams(raw || "").get("t") || "";
       const d = verifyUndoToken(token);
-      const page = (title, body) => send(res, 200, "text/html", `<!doctype html><meta charset="utf-8"><title>${title}</title>`
+      const asJson = String(raw || "").trim().startsWith("{");
+      const page = (title, body, ok = false) => asJson ? json(res, ok ? 202 : 200, { ok, title, message: body }) : send(res, 200, "text/html", `<!doctype html><meta charset="utf-8"><title>${title}</title>`
         + `<body style="font:16px/1.6 system-ui;max-width:34rem;margin:12vh auto;padding:0 1.5rem;color:#111">`
         + `<h1 style="font-size:1.3rem">${title}</h1><p style="color:#555">${body}</p>`);
       if (!d) return page("This undo link is not valid", "Open the task in TED and use the most recent link there.");
@@ -32427,7 +32454,7 @@ const server = http.createServer(async (req, res) => {
 
       const running = [...JOBS.values()].find((j) => j.type === "restore" && j.payload && j.payload.undo
         && String(j.payload.sha) === String(pr.mergeCommitSha) && (j.status === "queued" || j.status === "running"));
-      if (running) return page("Already undoing that change", "It was started a moment ago and is on its way. The task will say when it is live.");
+      if (running) return page("Already undoing that change", "It was started a moment ago and is on its way. The task will say when it is live.", true);
 
       const job = enqueueRestoreJob({
         jobId: "undo-" + Date.now(),
@@ -32442,7 +32469,7 @@ const server = http.createServer(async (req, res) => {
       console.log(`undo: ${d.repo}#${d.pr} (${String(pr.mergeCommitSha).slice(0, 7)}) queued as ${job.draftId}`);
       return page("Undoing that change now",
         "It goes through the same checks as any other change, so it will be live in a couple of minutes."
-        + (d.taskId ? " The TED task will say when it is done." : ""));
+        + (d.taskId && !asJson ? " The TED task will say when it is done." : ""), true);
     }
 
     // TED: someone pressed Resume on a paused Beta site task. Outside the admin-key gate like
@@ -32963,6 +32990,33 @@ const server = http.createServer(async (req, res) => {
       if (!since) return json(res, 200, { runs: await tedAutomationRuns() });
       const runs = (await tedAutomationRuns(200)).filter((x) => !x.finishedAt || new Date(x.finishedAt) >= since || new Date(x.createdAt) >= since);
       return json(res, 200, { runs, since: since.toISOString() });
+    }
+    // One run for its own page (/revision-tracker/run/<id>): { run, answerRuns }.
+    if (p === "/api/revision-tracker/runs/one" && req.method === "GET") {
+      const id = String(u.searchParams.get("id") || "");
+      if (!id) return json(res, 422, { error: "id is required" });
+      const [run, ...answerRuns] = await tedRunsFor((j) => j.draftId === id, [id]);
+      if (!run) return json(res, 404, { error: "That run is not in the list." });
+      return json(res, 200, { run, answerRuns });
+    }
+    // One queue request for its own page (/revision-tracker/request/<id>): the request,
+    // the runs started from it (with their answer runs), and the requests either side
+    // of it in the to-do list, for Previous and Next.
+    if (p === "/api/revision-tracker/pending/one" && req.method === "GET") {
+      const id = String(u.searchParams.get("id") || "");
+      if (!id) return json(res, 422, { error: "id is required" });
+      const store = tedPendingStore();
+      const row = await store.get(id);
+      if (!row) return json(res, 404, { error: "That request is not in the list." });
+      const runs = await tedRunsFor((j) => (j.payload.tedQueue && j.payload.tedQueue.requestId === row.id) || j.draftId === row.jobId, [row.jobId]);
+      let prev = null, next = null, position = null;
+      if (row.status === "pending") {
+        const todo = await store.list({ status: "pending", limit: 1000 });
+        const i = todo.findIndex((r) => r.id === row.id);
+        const brief = (r) => (r ? { id: r.id, clientName: r.clientName || null } : null);
+        if (i >= 0) { prev = brief(todo[i - 1]); next = brief(todo[i + 1]); position = { n: i + 1, of: todo.length }; }
+      }
+      return json(res, 200, { request: tedPendingView(row), runs, prev, next, position, sweep: tedPendingSweepInfo(), grader: tedGradeInfo() });
     }
     // Requests from client chats (tedPendingSweep): ?status=pending|answered|started|manual|dismissed|all,
     // or several joined by commas ("manual,answered": done by hand).
@@ -35788,6 +35842,9 @@ const server = http.createServer(async (req, res) => {
     // Run Automation (hidden: not in the menu). See startTedManualRun.
     if (p === "/revision-tracker" || p === "/revision-tracker.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "revision-tracker.html")));
     if (p === "/revision-tracker.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "revision-tracker.js")));
+    // Each task's own page: a queue request, or a run (rt-item.js reads which from the address).
+    if (/^[/]revision-tracker[/](request|run)[/][^/]+[/]?$/.test(p)) return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "rt-item.html")));
+    if (p === "/rt-item.js" || p === "/rt-shared.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", p.slice(1))));
     if (p === "/revisions" || p === "/revisions.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "revisions.html")));
     if (p === "/revisions.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "revisions.js")));
 

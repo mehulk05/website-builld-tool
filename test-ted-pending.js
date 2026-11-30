@@ -163,8 +163,9 @@ t("no beta site: the row is kept and says what to add in TED (Syracuse, 17 Nov)"
   const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
   assert.ok(!/out\.skipped\.push\(`\$\{client\.name\}: no beta site`\)/.test(src) && !/\n\s*if \(!site\) continue;/.test(src), "no longer dropped");
   assert.ok(src.includes("setup = TED_PENDING.siteSetupNeeded(info, lookupError)"), "the sweep fills it in");
-  const page = fs.readFileSync(path.join(__dirname, "public/revision-tracker.js"), "utf8");
-  assert.ok(page.includes("Can't run yet: ${esc(x.setup)}") && page.includes("if (x.setup) out.push"), "the page says it, in place of Run");
+  const page = fs.readFileSync(path.join(__dirname, "public/rt-item.js"), "utf8");
+  assert.ok(page.includes("Can't run yet: ${esc(x.setup)}") && page.includes("if (x.setup) acts.push"), "the request's page says it, in place of Run");
+  assert.ok(fs.readFileSync(path.join(__dirname, "public/revision-tracker.js"), "utf8").includes("Can't run yet: setup needed in TED"), "and its row in the queue");
 });
 t("setup is stored, and cleared by the next sweep once TED has it", async () => {
   const s = createPendingStore();
@@ -283,6 +284,34 @@ t("every run created for a TED task marks its request started; chat events and t
   assert.ok(src.includes("P.tedAnsweredBy = [...(P.tedAnsweredBy || []), by]"), "who answered");
   assert.match(src, /runFrom: P\.tedRunFrom[\s\S]{0,120}answeredBy: P\.tedAnsweredBy/, "both shown in the Runs list");
   assert.ok(src.includes('["pending", "manual", "dismissed"].includes(b.status)'), "done manually from the page");
+});
+
+section("8. each request and each run on its own page (user, 30 Nov 2026)");
+
+t("the pages, and the one-item reads behind them", () => {
+  const src = fs.readFileSync(path.join(__dirname, "server.js"), "latin1");
+  assert.ok(src.includes("/^[/]revision-tracker[/](request|run)[/][^/]+[/]?$/.test(p)"), "both addresses serve rt-item.html");
+  assert.ok(fs.existsSync(path.join(__dirname, "public/rt-item.html")));
+  for (const r of ["/api/revision-tracker/runs/one", "/api/revision-tracker/pending/one"]) assert.ok(src.includes(`p === "${r}"`), r);
+  assert.ok(src.includes("tedRunsFor((j) => (j.payload.tedQueue && j.payload.tedQueue.requestId === row.id) || j.draftId === row.jobId"), "a request's runs: started from it");
+  assert.ok(src.includes("prev = brief(todo[i - 1]); next = brief(todo[i + 1])"), "Previous and Next in the to-do list");
+  assert.ok(src.includes(".map((j) => tedRunView(j, pool))"), "the list and the page show a run the same way");
+  assert.ok(src.includes("asJson ? json(res, ok ? 202 : 200, { ok, title, message: body })"), "Undo from the page reads its answer as JSON");
+});
+t("the lists only show what is there; everything else is on the task's page, with no pop-ups", () => {
+  const list = fs.readFileSync(path.join(__dirname, "public/revision-tracker.js"), "utf8");
+  const item = fs.readFileSync(path.join(__dirname, "public/rt-item.js"), "utf8");
+  const shared = fs.readFileSync(path.join(__dirname, "public/rt-shared.js"), "utf8");
+  for (const gone of ["window.confirm", "g99scrim", "openAskPanel", "data-prun", "data-pset", "/api/revision-tracker/pending/status", "/api/revision-tracker/answer"]) {
+    assert.ok(!list.includes(gone), "not on the list: " + gone);
+  }
+  assert.ok(list.includes("location.href = tr.dataset.href") && list.includes("location.href = runUrl(out.jobId)"), "a row, or a pasted link, opens its page");
+  assert.ok(!item.includes("window.confirm") && !item.includes("g99scrim") && !shared.includes("g99scrim"), "confirmed on the page");
+  for (const call of ["/api/revision-tracker/run", "/api/revision-tracker/pending/status", "/api/revision-tracker/pending/answers", "/api/revision-tracker/answer", "/api/undo", "/api/revision-tracker/pending/grade"]) {
+    assert.ok(item.includes(`"${call}"`), "on the task's page: " + call);
+  }
+  assert.ok(shared.includes("function answerForm(") && shared.includes("function bindAnswers("), "one answer form for both");
+  assert.ok(list.includes('sessionStorage.setItem("g99RtBack"') && item.includes('sessionStorage.getItem("g99RtBack")'), "Back returns to the list as it was");
 });
 
 (async () => {
