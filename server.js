@@ -36519,6 +36519,11 @@ const server = http.createServer(async (req, res) => {
           else if (chromeG && target.elementorPro && joinsG) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: true, templatesInRepo: true }));
           else if (chromeG && target.elementorPro) console.log("[gitops] " + require("./lib/oneshot/chrome").applyChrome(files, chromeG, { pagesOnly: pagesOnly || waveG, templatesInRepo: templatesInRepoG || waveG }));
           else if (chromeG) console.warn("[gitops] site header/footer kept in each page: Elementor Pro not detected on the site");
+          // The site's existing menu keeps its slug, or WordPress refuses a second menu with that name.
+          try {
+            const slugsG = require("./lib/oneshot/chrome").keepExistingMenuSlugs(files, fs.existsSync(path.join(tmpG, "resources", "menus.json")) ? fs.readFileSync(path.join(tmpG, "resources", "menus.json"), "utf8") : "");
+            if (slugsG.length) console.log("[gitops] menu slug kept from the site: " + slugsG.join(", "));
+          } catch (e) { console.warn("[gitops] menu slug check skipped: " + e.message); }
           let siteStandardG = null;
           // Links to the client's live site, and to pages this site has under another address (portfolio items, an
           // About page at /about/), are pointed at them before the site standard makes placeholder pages for what is
