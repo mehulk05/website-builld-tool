@@ -66,6 +66,13 @@ async function t(name, fn) { try { await fn(); n++; console.log("ok   " + name);
     assert.strictEqual(g.verdict, "pass", JSON.stringify(g.checks.filter((c) => c.result !== "pass"), null, 1));
     assert.deepStrictEqual(g.checks.map((c) => c.result), ["pass", "pass", "pass", "pass", "skip", "pass"]);
   });
+  await t("live ship (no menus.json): Rejuran at the top level of the header is caught from the page itself", async () => {
+    const g = await gate("broken", { menusDoc: null });
+    const m = g.checks.find((c) => c.id === "menu");
+    assert.strictEqual(m.result, "fail", m.detail); assert.ok(/rejuran/.test(m.detail));
+    const ok = await gate("fixed", { menusDoc: null });
+    assert.strictEqual(ok.checks.find((c) => c.id === "menu").result, "pass");
+  });
   await t("Magnolia: the Services dropdown links lost → header check fails and names them", async () => {
     const g = await gate("magnolia");
     const h = g.checks.find((c) => c.id === "header");

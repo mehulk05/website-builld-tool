@@ -1174,6 +1174,42 @@ function relatedRunCard(j) {
   </div>`;
 }
 
+// Ship gate (lib/qa/ship-gate.js): the live beta checked after the deploy, before "done". One row per check with
+// what was measured, the repair rounds, and "Real issue / False alarm" answers that tell us which checks to trust.
+function gateCard(j) {
+  const g = j.gate;
+  if (!g || !Array.isArray(g.checks)) return "";
+  const verdict = g.verdict === "pass" ? (j.gateRepaired ? { label: `Passed after repair round ${j.gateRepaired}`, cls: "good" } : { label: "Passed", cls: "good" })
+    : g.verdict === "blocked" ? { label: "Needs attention", cls: "bad" } : { label: "Could not verify", cls: "warn" };
+  const icon = (c) => (c.result === "pass" ? "✓" : c.result === "skip" ? "–" : c.mode === "block" ? "✗" : "!");
+  const tone = (c) => (c.result === "pass" ? "good" : c.result === "skip" ? "" : c.mode === "block" ? "bad" : "warn");
+  const rows = g.checks.map((c) => `
+    <tr data-gate-check="${esc(c.id)}">
+      <td style="width:28px;text-align:center" aria-hidden="true">${icon(c)}</td>
+      <td><b style="font-weight:500">${esc(c.name)}</b><div class="mute" style="font-size:12px">${c.mode === "block" ? "Blocks the ship" : "Warning only"}</div></td>
+      <td><span class="pill ${tone(c)}">${esc(c.result === "pass" ? "Pass" : c.result === "skip" ? "Not checked" : "Fail")}</span></td>
+      <td style="font-size:13px">${esc(c.detail || "")}</td>
+      <td style="white-space:nowrap">${c.result === "fail" ? `<button type="button" class="btn sm" data-gate-feedback="real" data-check="${esc(c.id)}">Real issue</button> <button type="button" class="btn sm" data-gate-feedback="false_alarm" data-check="${esc(c.id)}">False alarm</button>` : ""}</td>
+    </tr>`).join("");
+  const rounds = (g.rounds || []).map((r) => `<li><b style="font-weight:500">Repair round ${r.round}</b> · ${r.editJobId ? `<a href="/job?id=${encodeURIComponent(r.editJobId)}">${esc(r.editJobId)}</a>` : ""} · edit ${esc(r.editStatus || "")} · gate ${esc(r.verdict)}</li>`).join("");
+  const queued = (g.repairJobs || []).filter((x) => !(g.rounds || []).some((r) => r.round === x.round)).map((x) => `<li>Repair round ${x.round} ${x.jobId ? `queued: <a href="/job?id=${encodeURIComponent(x.jobId)}">${esc(x.jobId)}</a>` : `not started: ${esc(x.error || "")}`}</li>`).join("");
+  return `<div class="card pad" id="shipGate">
+    <div class="card-h" style="display:flex;align-items:center;gap:10px"><h2 style="margin:0">Ship gate</h2><span class="pill ${verdict.cls}">${esc(verdict.label)}</span>
+      <span class="mute" style="font-size:12px;margin-left:auto">Live beta at 375 / 768 / 1440 px · ${g.at ? esc(new Date(g.at).toLocaleString()) : ""}${g.ms ? ` · ${Math.round(g.ms / 1000)} s` : ""}</span></div>
+    <table class="tbl" style="width:100%;border-collapse:collapse;margin-top:8px"><tbody>${rows}</tbody></table>
+    ${rounds || queued ? `<div style="margin-top:12px"><b style="font-weight:600">Repairs</b><ul style="margin:6px 0 0 18px;padding:0">${rounds}${queued}</ul></div>` : ""}
+  </div>`;
+}
+// A person's answer on a failed check: stored with the gate's rows for the dashboard.
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("[data-gate-feedback]");
+  if (!b || typeof JOB === "undefined" || !JOB) return;
+  b.disabled = true;
+  fetch("/api/ship-gate/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jobId: JOB.draftId, check: b.dataset.check, feedback: b.dataset.gateFeedback }) })
+    .then((r) => { b.textContent = r.ok ? "Saved" : "Not saved"; }).catch(() => { b.textContent = "Not saved"; });
+});
+
 function render() {
   const j = JOB;
   // A finished restyle is not the end: its ship decides what the title chip says.
@@ -1224,6 +1260,7 @@ function render() {
     ${j.type === "services" && j.status === "done" ? sitePreviewCard(j) : ""}
 
     ${artifactCard(j)}
+    ${gateCard(j)}
 
     ${isEnrich && j.servicePages ? enrichDetailCard(j) : ""}
 
