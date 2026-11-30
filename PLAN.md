@@ -1,4 +1,28 @@
-# Plan: Embodied fix verification — close what is left  (started 2026-10-21)
+# Plan: Ship gate — verify every ship, repair automatically, never done while broken  (started 2026-11-30)
+
+Goal: after any ship to a client WordPress (TED task, manual run, retry), TED and the build tool only call it done when the live beta passes the gate at 375/768/1440; blockers go back to Claude for a scoped repair (max 3 rounds), else the job ends "Needs attention". Every result is stored per job for the later dashboard. Nothing ships worse than before.
+
+Safety rules: every check starts in warn mode (GATE_MODE per check, env); "can't check" (no browser, no live URL, no design) is a warning, never a block; a merged PR is live, so repairs go on top (no rollback); regression tests must pass before each step lands.
+
+| # | Task | Files / area | Status | Notes |
+|---|------|--------------|--------|-------|
+| 1 | Gate module: run all checks on a shipped page set | lib/qa/ship-gate.js (new) | ⏳ pending | deploy result, header/footer links vs before, fits 375/768/1440 (lib/qa/responsive), new page not top-level, design match where a design exists (lib/qa/design-match), phone/form/pictures; returns checks + blockers + warnings + evidence |
+| 2 | Regression suite from real failures | test-ship-gate.js (new), test-bank fixtures | ⏳ pending | must FAIL: Aivi Nov 30 header (no About/Contact/Shop, Rejuran top-level, BOOK 428px@375), Magnolia lost Services dropdown, menu-name deploy reject; must PASS: Aivi today |
+| 3 | Run the gate before "done" on every ship path | server.js runRestyleShip (~12748), finishPageShip (~11978), runJob gitops (~16073), services (~20344), header-repair (~12154), edit/restore (~18560) | ⏳ pending | one helper gateAfterShip(job); done set only after gate + header repair; job.gate saved |
+| 4 | Deploy honesty | server.js awaitRevisionDeploy (~27615), ~31534 | ⏳ pending | rejected deploy fails the job everywhere; deployUnconfirmed/noChanges = gate "can't verify" warning |
+| 5 | Header menus: keep every menu, all nav-menu widgets | lib/oneshot/chrome.js, lib/gitops/headerRepair.js | ⏳ pending | design with 2+ nav menus → one menu each (9001, 9002…); never drop a menu the site/repo has; existing slugs kept (keepExistingMenuSlugs, PR #331) |
+| 6 | New pages never top-level | lib/gitops/menu-add.js (~26-35) | ⏳ pending | no Services/Treatments parent → not added to the header menu, reported instead of pid=0 |
+| 7 | Gate report on the job page + TED comment | server.js job view + tedShipCallback (~12064) | ⏳ pending | per-check result, evidence, screenshots, repair rounds, overrides with reason |
+| 8 | Store gate results for the dashboard | build tool DB (gate_results), lib/qa/ship-gate.js | ⏳ pending | site, job, page, check, result, evidence, round, override; dashboard itself is later |
+| 9 | Repair loop: blockers → Claude, re-ship, re-gate | server.js (new repairAfterGate), lib/gitops/elementor-agent repair brief pattern | ⏳ pending | brief = measured findings scoped to the failing element/template; max 3 rounds; then status "needs-attention" |
+| 10 | Pre-ship check on a real WordPress | lib/gitops/sandbox (tedtest 1534) | ⏳ pending | behind a flag; render on sandbox before promoting to the client beta |
+| 11 | HTML allowlist in the Elementor agent | lib/gitops/elementor-agent (lint), sectionFallback.js | ⏳ pending | html only for form embed + tables; html nav → repair turn to rebuild natively; report nativeShare |
+| 12 | Switch checks warn → block | env GATE_MODE_* | ⏳ pending | per check, only after warn data shows few false alarms |
+| 13 | Aivi leftovers from the report | aiviaesthetics repo (beta) | ⏳ pending | About breadcrumb; 16 old service pages' html nav → shared header; Home treatments @768 to verify |
+
+## Archive
+
+### Plan: Embodied fix verification — close what is left  (started 2026-10-21)
 
 Goal: every non-infra item in "Embodied Fix Verification" (21 Oct) passes on the live beta after one redesign + ship run; infra items (plugins, redirects apply, launch) stay as they are.
 
@@ -20,7 +44,8 @@ Method: acceptance check first for each item (fails today), then fix + unit test
 | 12 | Acceptance checks for all of the above | lib/qa/audit-acceptance.js | ⏳ pending | |
 | 13 | Full Embodied run + live acceptance | local run | ⏳ pending | |
 
-## Archive
+(archived 2026-11-30)
+
 
 ### Plan: Embodied audit — close the build-tool gaps  (started 2026-10-20) — finished 2026-10-20
 
