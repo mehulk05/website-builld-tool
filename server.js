@@ -10299,7 +10299,14 @@ const SHIP_GATE = require("./lib/qa/ship-gate-runner").createGateRunner({
     jobStep(job, job.currentStep || 0, "done", `Ship gate passed after repair round ${round}`);
     if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
   },
-  onGaveUp: (job, gate, round) => { job.agentWarnings = [...(job.agentWarnings || []), `Ship gate: still failing after ${round} repair round(s): a person has to fix it.`]; },
+  // TED already got "failed" with the gate's reason when the ship was blocked; tell it again that repairs gave up.
+  onGaveUp: async (job, gate, round) => {
+    const msg = `Ship gate: still failing after ${round} repair round(s): a person has to fix it.`;
+    job.agentWarnings = [...(job.agentWarnings || []), msg];
+    job.error = `${msg} ${String(job.error || "").replace(/^Ship gate: needs attention — /, "")}`.slice(0, 1000);
+    const P = job.payload || {};
+    if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
+  },
 });
 // Novamira connections (lib/novamira/): made on first use, after the history database has migrated.
 let NOVAMIRA = null;
