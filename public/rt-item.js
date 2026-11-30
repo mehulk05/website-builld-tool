@@ -17,6 +17,9 @@
   let DATA = null;          // request: { request, runs, prev, next, position, grader }; run: { run, answerRuns }
   let confirming = "";      // the action waiting for its Yes: "run", "manual", "dismissed", "clear", "undo:<jobId>"
   let actErr = "";          // why the last action did not go through
+  let actNote = null;       // { kind, html }: what the last action did, shown under the buttons
+  let working = false;      // a Yes is being sent: a refresh must not give the button back
+  let sawGrading = false, gradedAt = 0;   // re-grading seen on this page, and when it finished
   let timer = null, msgTimer = null, held = false;
 
   // Back to the list the way it was left (revision-tracker.js keeps it for this tab).
@@ -37,9 +40,12 @@
   const list = (arr, cls) => arr.length ? `<ul class="items">${arr.map((t) => `<li class="${cls}">${esc(t)}</li>`).join("")}</ul>` : "";
   const tedLink = (taskId, commentId) => TED + taskId + (commentId ? "?tab=details&comment=" + commentId : "");
   function confirmBox(text, yes) {
+    // While the Yes is on its way, every redraw keeps it as "Working…" (the page
+    // refreshes itself every few seconds; it used to hand "Yes, run it" back).
     return `<div class="confirm" role="group" aria-label="Confirm"><p>${esc(text)}</p>
-      <div class="row"><button type="button" class="btn primary sm" data-yes>${esc(yes)}</button><button type="button" class="btn sm" data-no>Cancel</button></div></div>`;
+      <div class="row"><button type="button" class="btn primary sm" data-yes${working ? " disabled" : ""}>${working ? "Working…" : esc(yes)}</button><button type="button" class="btn sm" data-no${working ? " disabled" : ""}>Cancel</button></div></div>`;
   }
+  const gate = (kind, html) => `<div class="gate ${kind}" role="status">${html}</div>`;
 
   // ---- one run ----------------------------------------------------------------
   function runBlock(x, { showRequest = false } = {}) {
@@ -150,28 +156,82 @@
     if (confirming === "clear") parts.push(confirmBox("Clear every saved answer on this request? It is read again without them and asks its questions afresh.", "Yes, clear them"));
     return line || parts.length > 1 ? card("How much the tool can do", parts.join("")) : "";
   }
+  // The newest run started from this request (an answer run counts: it carries on the first).
+  const latestRun = (runs) => [...(runs || [])].sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))[0] || null;
+  // A run's state, said where the buttons are (user, 30 Nov 2026).
+  function runGate(r) {
+    if (!r) return gate("info", `<span class="spin"></span><b>Sent to automation.</b> The run shows under Runs below in a moment.`);
+    const link = `<a href="${esc(runUrl(r.jobId))}">Open the run</a>`;
+    if (isChecking(r)) return gate("info", `<span class="spin"></span><b>Automation started.</b> Checking the request against the beta site; any questions show under Runs below before anything changes. ${link}`);
+    if (isWaiting(r)) return gate("warn", `<b>The automation needs your answer</b> before it changes anything: ${plural(r.preQuestions.length, "question", "questions")} under Runs below. ${link}`);
+    if (r.status === "queued") return gate("info", `<span class="spin"></span><b>Automation queued:</b> waiting for its turn. ${link}`);
+    if (isLive(r)) return gate("info", `<span class="spin"></span><b>Automation running</b>${r.stepTotal ? `: step ${r.stepNo} of ${r.stepTotal}${r.step ? " · " + esc(r.step) : ""}` : ""}. ${link}`);
+    if (needsAnswer(r)) return gate("warn", `<b>Automation finished with questions.</b> Answer them under Runs below to finish it. ${link}`);
+    if (r.status === "cancelled") return gate("", `<b>Automation cancelled.</b> Put it back in the queue to run it again. ${link}`);
+    if (["error", "failed"].includes(r.status)) return gate("bad", `<b>Automation failed</b>${r.error ? ": " + esc(String(r.error).slice(0, 240).replace(/[.!?]?\s*$/, ".")) : "."} Put it back in the queue to run it again. ${link}`);
+    const res = r.result, page = r.betaUrl && (r.pages || [])[0] ? r.betaUrl.replace(/\/$/, "") + r.pages[0] : "";
+    const partly = res && res.total && res.done < res.total;
+    return gate(partly ? "warn" : "ok", `<b>Automation completed${res && res.total ? `: ${res.done} of ${res.total} done` : ""}.</b>${partly ? " The rest is listed under Runs below." : ""}`
+      + (page ? ` <a href="${esc(page)}" target="_blank" rel="noopener">Open the page ↗</a>` : "") + ` ${link}`);
+  }
   function actionsCard(x) {
     const acts = [];
     const qs = (x.questions || []).length;
+    const st = DATA.starting || null;              // a start still reading TED, or why it failed
+    const starting = !!(st && !st.error);
+    let state = "", canRun = false;
     if (x.status === "pending") {
-      // Missing in TED (no beta site / repo): nothing to run against until it is added.
-      if (x.setup) acts.push(`<span class="pill bad" title="${esc(x.setup)}">Setup needed in TED</span>`);
-      else acts.push(`<button type="button" class="btn primary" data-act="run">Run automation</button>`);
+      // Run automation waits for re-grading, then for the open questions; while it
+      // starts it says so. Each state is said here, next to the button.
+      let runBtn = `<button type="button" class="btn primary" data-act="run">Run automation</button>`;
+      const off = (label, why) => `<button type="button" class="btn primary" disabled aria-disabled="true" title="${esc(why)}">${esc(label)}</button>`;
+      if (x.setup) {
+        // Missing in TED (no beta site / repo): nothing to run against until it is added.
+        runBtn = `<span class="pill bad" title="${esc(x.setup)}">Setup needed in TED</span>`;
+      } else if (starting) {
+        runBtn = off("Starting…", "The automation is starting");
+        state = gate("info", `<span class="spin"></span><b>Starting the automation</b>${st.by ? ` (${esc(firstName(st.by))})` : ""}, since ${esc(when(st.at).replace(/^Today, /, ""))}. `
+          + `It reads the request in TED with its pictures, documents and any Loom videos, then checks it against the beta site. With videos this takes a few minutes. `
+          + `You can leave this page: it keeps going, and the run shows under Runs below.`);
+      } else if (x.grading) {
+        const g = DATA.grader || {}, ahead = x.grading === "queued" ? (g.queue || []).indexOf(x.id) + (g.current ? 1 : 0) : 0;
+        runBtn = off("Run automation", "Re-grading in progress");
+        state = gate("info", x.grading === "now"
+          ? `<span class="spin"></span><b>Re-grading in progress</b>${(x.answers || []).length ? " with the saved answers" : ""}. Please wait a few minutes; Run automation unlocks here when it is done.`
+          : `<span class="spin"></span><b>Waiting to be re-graded</b>${ahead > 0 ? ` (${plural(ahead, "request", "requests")} ahead)` : ""}. Run automation unlocks here once it has been read again.`);
+      } else if (qs) {
+        runBtn = off("Run automation", "Answer the open questions first");
+        state = gate("warn", `<b>${gradedAt ? `Re-grading completed, but ${plural(qs, "question is", "questions are")} still open.` : "Complete the remaining questions first."}</b> `
+          + `Answer the ${plural(qs, "question", "questions")} above and Save answers; Run automation unlocks once nothing is left to ask.`
+          + `<button type="button" class="linkbtn" data-goq>Go to the questions</button>`);
+      } else if (st && st.error) {
+        state = gate("bad", `<b>The last start did not go through.</b> ${esc(st.error)}${st.jobId ? ` <a href="${esc(runUrl(st.jobId))}">Open that run</a>` : ""} You can run it again.`);
+      } else if (gradedAt) {
+        state = gate("ok", `<b>Re-grading completed.</b> You can run it now: click Run automation.`);
+      }
+      canRun = !x.setup && !starting && !x.grading && !qs;
+      acts.push(runBtn);
       acts.push(`<button type="button" class="btn" data-act="manual" title="Someone made this change by hand">Done manually</button>`);
       acts.push(`<button type="button" class="btn" data-act="dismissed" title="Not a change to make">Ignore</button>`);
     } else if (["manual", "answered", "dismissed"].includes(x.status)) {
       acts.push(`<button type="button" class="btn" data-act="pending">Back to the queue</button>`);
+    } else if (x.status === "started") {
+      // Sent to automation: where the run is, and a way back if it did not work.
+      const r = latestRun(DATA.runs);
+      state = runGate(r);
+      if (r && (["error", "failed", "cancelled"].includes(r.status))) acts.push(`<button type="button" class="btn" data-act="pending">Back to the queue</button>`);
     }
-    if (!acts.length) return "";
+    if (!acts.length && !state) return "";
     let box = "";
-    if (confirming === "run") {
-      const saved = (x.answers || []).length ? `\n\nThe ${plural(x.answers.length, "answer", "answers")} saved here go in with it.` : "";
-      const open = qs ? `\n\n${plural(qs, "question is", "questions are")} still open: they are asked on this page before anything changes. You can answer them above first.` : "";
+    if (confirming === "run" && (canRun || working)) {
+      const n = (x.answers || []).length;
+      const saved = n ? `\n\n${n === 1 ? "The answer saved here goes" : `The ${n} answers saved here go`} in with it.` : "";
       const warn = (x.flags || []).length ? "\n\nCheck first: " + x.flags.join("; ") + "." : "";
-      box = confirmBox(`Run the automation for ${x.clientName || "this client"}?\n\nIt is checked against the beta site first; anything it cannot find is asked here before anything changes. Nothing is posted in TED.${saved}${open}${warn}`, "Yes, run it");
+      box = confirmBox(`Run the automation for ${x.clientName || "this client"}?\n\nIt is checked against the beta site first; anything it cannot find is asked here before anything changes. Nothing is posted in TED. Reading the request (and any Loom videos) can take a few minutes; you can leave the page while it does.${saved}${warn}`, "Yes, run it");
     } else if (confirming === "manual") box = confirmBox("Mark this as done by hand? It leaves the queue; you can put it back from Done manually.", "Yes, done manually");
     else if (confirming === "dismissed") box = confirmBox(`Ignore this request? It leaves the queue; you can put it back from "Ignored".`, "Yes, ignore it");
-    return card("What to do", `<div class="acts">${acts.join("")}</div>${box}${actErr ? `<div class="err acterr" role="alert">${esc(actErr)}</div>` : ""}`);
+    const note = actNote ? gate(actNote.kind, actNote.html) : "";
+    return card("What to do", `${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}${box}${state}${note}${actErr ? `<div class="err acterr" role="alert">${esc(actErr)}</div>` : ""}`);
   }
   function renderRequest() {
     const { request: x, runs = [], prev, next, position, grader } = DATA;
@@ -202,10 +262,13 @@
       questions = card(`${plural(qs.length, "question", "questions")} before it runs`, x.grading === "now"
         ? `<p class="hint"><span class="spin"></span>Being read again right now; the questions show here once it is done.</p>`
         : answerForm({ key: "q:" + x.id, ctx: x, questions: qs, submitLabel: "Save answers",
-          lead: "Answer these here and they are saved with the request for everyone. It is read again with your answers; once nothing is left to ask, Run automation goes straight to the change." }));
+          lead: "Answer these here and they are saved with the request for everyone. It is read again with your answers; once nothing is left to ask, Run automation goes straight to the change." }), ` id="questions"`);
     }
+    const startingNow = DATA.starting && !DATA.starting.error;
     const runsCard = card(runs.length ? plural(runs.length, "run", "runs") : "Runs",
-      runs.length ? runs.map((r) => runBlock(r)).join("") : `<p class="hint">Not run yet.${x.status === "pending" && !x.setup ? " Run automation above starts it, and its progress shows here." : ""}</p>`);
+      runs.length ? runs.map((r) => runBlock(r)).join("")
+        : startingNow ? `<p class="hint"><span class="spin"></span>Starting: the run shows here once the request has been read.</p>`
+        : `<p class="hint">Not run yet.${x.status === "pending" && !x.setup ? " Run automation above starts it, and its progress shows here." : ""}</p>`);
     $("page").innerHTML = [head, req, grade, questions, actionsCard(x), runsCard].filter(Boolean).join("");
   }
 
@@ -240,7 +303,8 @@
   function busy() {
     if (!DATA) return false;
     const runs = KIND === "request" ? DATA.runs || [] : [DATA.run, ...(DATA.answerRuns || [])];
-    return runs.some((x) => isLive(x) || isChecking(x) || (x.undo && x.undo.status === "undoing")) || !!(DATA.request && DATA.request.grading);
+    return runs.some((x) => isLive(x) || isChecking(x) || (x.undo && x.undo.status === "undoing")) || !!(DATA.request && DATA.request.grading)
+      || !!(DATA.starting && !DATA.starting.error);
   }
   function notFound(text) {
     $("page").innerHTML = card("", `<h1 style="margin:0 0 8px;font-size:22px">${esc(text)}</h1><p class="hint">It may have been removed, or the address is not quite right. <a href="${esc($("back").href)}">Back to the list</a></p>`);
@@ -254,6 +318,13 @@
       const out = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(out.error || "HTTP " + r.status);
       DATA = out;
+      // Re-grading seen here and now over: "Re-grading completed" by the buttons.
+      if (KIND === "request") {
+        const g = !!(out.request && out.request.grading);
+        if (sawGrading && !g) { gradedAt = Date.now(); actNote = null; }
+        if (g) gradedAt = 0;
+        sawGrading = g;
+      }
       render();
     } catch (e) {
       if (!DATA) $("page").innerHTML = card("", `<p class="err">Could not load this: ${esc(e.message)}</p>`);
@@ -269,18 +340,19 @@
   async function act(what) {
     const x = DATA && DATA.request;
     if (!x) return;
-    actErr = "";
+    actErr = ""; actNote = null;
     if (what === "run") {
-      const { ok, status, out } = await post("/api/revision-tracker/run", { link: x.link, by: me(), requestId: x.id });
+      // Answered at once (background): reading the request can take minutes, and the
+      // page shows "Starting…" from the server until the run is there.
+      const { ok, status, out } = await post("/api/revision-tracker/run", { link: x.link, by: me(), requestId: x.id, background: true });
       if (!ok) { actErr = out.error || "Could not start (HTTP " + status + ")."; return; }
+      gradedAt = 0;
       if (out.dedupe) {
-        showMsg("info", (out.status === "awaiting-answers"
+        actNote = { kind: "warn", html: esc(out.status === "awaiting-answers"
           ? "Another run on this task is waiting for answers. Answer it first, then run this."
           : "Another run on this task is still going. Run this once it has finished.")
-          + (out.jobId ? ` <a href="${esc(runUrl(out.jobId))}">Open that run</a>` : ""), { stay: true });
-        return;
+          + (out.jobId ? ` <a href="${esc(runUrl(out.jobId))}">Open that run</a>` : "") };
       }
-      showMsg("ok", `Checking the request for <b>${esc(out.businessName || x.clientName || "")}</b> against the site. Its progress shows under Runs below; any questions show there before anything changes.`);
       return;
     }
     const next = DATA.next;
@@ -302,8 +374,13 @@
 
   const page = $("page");
   page.addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-act], [data-undo], [data-pclear], [data-pgrade], [data-yes], [data-no]");
-    if (!b) return;
+    const b = e.target.closest("[data-act], [data-undo], [data-pclear], [data-pgrade], [data-yes], [data-no], [data-goq]");
+    if (!b || b.disabled) return;
+    if (b.matches("[data-goq]")) {
+      const q = $("questions");
+      if (q) { q.scrollIntoView({ block: "start", behavior: "smooth" }); const f = q.querySelector("input:not([type=hidden]), textarea"); if (f) setTimeout(() => f.focus({ preventScroll: true }), 400); }
+      return;
+    }
     if (b.matches("[data-no]")) { confirming = ""; render(); return; }
     if (b.matches("[data-act]")) {
       // Back to the queue needs no Yes; the rest are confirmed on the page.
@@ -323,6 +400,8 @@
     }
     if (b.matches("[data-yes]")) {
       const what = confirming;
+      if (working) return;
+      working = true;
       b.disabled = true; b.textContent = "Working…";
       try {
         if (what.startsWith("undo:")) await undo(what.slice(5));
@@ -331,6 +410,7 @@
           if (!ok) showMsg("bad", esc(out.error || "Could not clear them (HTTP " + status + ")."));
         } else await act(what);
       } catch (err) { actErr = "Could not reach the tool: " + err.message; }
+      working = false;
       confirming = "";
       await load();
     }
@@ -342,7 +422,9 @@
     if (kind === "q") {
       const { ok, status, out } = await post("/api/revision-tracker/pending/answers", { id, by: me(), answers });
       if (!ok) return out.error || "Could not save (HTTP " + status + ").";
-      showMsg("ok", "Answers saved. The request is read again with them; the grade and any further questions show here.");
+      // Said by the buttons, where Run automation waits for the re-grade (not at the top of the page).
+      actNote = { kind: "ok", html: "<b>Answers saved.</b> The request is read again with them." };
+      gradedAt = 0;
     } else {
       const { ok, status, out } = await post("/api/revision-tracker/answer", { jobId: id, by: me(), answers });
       if (!ok) return out.error || "Could not send (HTTP " + status + ").";
