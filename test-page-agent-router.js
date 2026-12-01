@@ -24,8 +24,8 @@ t("a page Claude names that is not ticked is refused", () => {
   assert.strictEqual(r.action, "ask"); assert.ok(/not one of the pages you ticked/.test(r.text));
 });
 t("jobs run on one page at a time", () => assert.strictEqual(decide({ action: "native", slugs: ["botox-dysport", "hydrafacial"] }, [BOTOX, HYDRA]).action, "ask"));
-t("native on an old page / move on a new page explain instead of starting", () => {
-  assert.ok(/old design/.test(decide({ action: "native", slugs: ["about"] }, [ABOUT]).text));
+t("native is not refused for an old-design page (it can be Elementor); move on a new page explains", () => {
+  assert.deepStrictEqual(decide({ action: "native", slugs: ["about"] }, [ABOUT]), { action: "native", slugs: ["about"] }, "About on prod: old label, 100% Elementor");
   assert.ok(/already in the new design/.test(decide({ action: "move", slugs: ["botox-dysport"] }, [BOTOX]).text));
   assert.strictEqual(decide({ action: "move", slugs: ["about"] }, [ABOUT, BOTOX]).action, "move");
 });
@@ -34,6 +34,12 @@ t("Claude's own question is passed on; unknown actions become a free answer", ()
   assert.strictEqual(decide({ action: "delete-site" }, [ABOUT]).action, "answer");
   assert.strictEqual(decide({ action: "answer" }, []).action, "answer", "a free question needs no page");
   assert.strictEqual(decide({ action: "check" }, []).action, "ask");
+});
+t("a page missing from the beta (404) is answered, never checked or moved", () => {
+  const GONE = { slug: "chemical-peels", title: "Chemical peels", design: "missing" };
+  const r = decide({ action: "check", slugs: ["chemical-peels"] }, [GONE, ABOUT]);
+  assert.strictEqual(r.action, "answer"); assert.ok(/not on the beta site/.test(r.text), r.text);
+  assert.deepStrictEqual(decide({ action: "check", slugs: ["chemical-peels", "about"] }, [GONE, ABOUT]).slugs, ["about"]);
 });
 t("parseIntent reads the JSON in Claude's reply, or null", () => {
   assert.deepStrictEqual(parseIntent('Sure:\n```json\n{"action":"check","slugs":["about"]}\n```'), { action: "check", slugs: ["about"] });

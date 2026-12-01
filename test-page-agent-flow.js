@@ -107,9 +107,9 @@ const lastJob = (ev) => ev.filter((e) => e.type === "job").pop().job;
     await s.agent.startMove(s.ctx("", OLD), { slug: "chemical-peels" });
     assert.ok(/already running/.test(msgs(s.events).pop().text)); assert.strictEqual(lastJob(s.events).status, "failed");
   });
-  await t("make-native on an old page explains instead of starting; free questions go to Claude (AC5)", async () => {
+  await t("make-native on a page with no repo file and no live page says so; free questions go to Claude (AC5)", async () => {
     const s = setup(); await s.agent.message(s.ctx("make it 100% elementor", OLD));
-    assert.ok(/old design/.test(msgs(s.events)[0].text)); assert.strictEqual(s.prs.length, 0);
+    assert.ok(/could not open/.test(msgs(s.events)[0].text), msgs(s.events)[0].text); assert.strictEqual(s.prs.length, 0);
     await s.agent.message(s.ctx("Why is the banner dark?", NEW));
     assert.strictEqual(msgs(s.events)[1].text, "Claude says: Why is the banner dark?");
   });
@@ -141,6 +141,46 @@ const lastJob = (ev) => ev.filter((e) => e.type === "job").pop().job;
     const s = setup({ intent: async () => ({ action: "check", slugs: ["stub"] }) });
     await s.agent.message(s.ctx("how much is the stub page", [...NEW, { slug: "stub", design: "new" }]));
     assert.strictEqual(msgs(s.events).length, 1); assert.ok(/^stub is a placeholder/.test(msgs(s.events)[0].text));
+  });
+  // Pages built outside TED: no elementor.json in the repo, scored from the live beta page (prod Aivi, 1 Dec 2026).
+  const liveHtml = (widgets) => '<html><body><div data-elementor-type="wp-page">' + widgets + '<p>' + "Real words on this page. ".repeat(20) + '</p></div></body></html>';
+  const NATIVE_W = '<div data-widget_type="heading.default" data-id="a"><h2>Acne scar</h2></div>'.repeat(5);
+  const HTML_W = '<div data-widget_type="html.default" data-id="h"><div class="elementor-widget-container"><table><tr><td>x</td></tr></table></div></div>';
+  const live = (html) => ({ readLiveHtml: async () => html });
+  await t("check on a page with no repo file scores the live page (source live), not 'could not read'", async () => {
+    const s = setup({ ...live(liveHtml(NATIVE_W + HTML_W)), intent: async () => ({ action: "check", slugs: ["acne-scar-subcision"] }) });
+    await s.agent.message({ ...s.ctx("how much is acne scar", [{ slug: "acne-scar-subcision", title: "Acne scar subcision", design: "old" }]) });
+    const m = msgs(s.events)[0];
+    assert.ok(m.text.startsWith("Acne scar subcision is 83% native Elementor (read from the live page)"), m.text);
+    assert.strictEqual(m.card.source, "live"); assert.strictEqual(m.card.html, 1);
+  });
+  await t("make-native on a live-only page with HTML blocks explains (no PR possible), lists the blocks", async () => {
+    const s = setup({ ...live(liveHtml(NATIVE_W + HTML_W)), intent: async () => ({ action: "native", slugs: ["acne-scar-subcision"] }) });
+    await s.agent.message(s.ctx("make acne scar 100%", [{ slug: "acne-scar-subcision", title: "Acne scar subcision", design: "old" }])); await tick(30);
+    const m = msgs(s.events)[0];
+    assert.ok(/built outside TED/.test(m.text) && /WordPress editor/.test(m.text), m.text); assert.strictEqual(m.card.kind, "check"); assert.strictEqual(s.prs.length, 0);
+  });
+  await t("make-native on a live-only page already 100% says nothing to change (About on prod)", async () => {
+    const s = setup({ ...live(liveHtml(NATIVE_W)), intent: async () => ({ action: "native", slugs: ["about"] }) });
+    await s.agent.message(s.ctx("make the about page 100% elementor", [{ slug: "about", title: "About Us", design: "old" }])); await tick(30);
+    assert.ok(/^About Us is already 100% native Elementor/.test(msgs(s.events)[0].text), msgs(s.events)[0].text); assert.strictEqual(s.prs.length, 0);
+  });
+  await t("a placeholder page is called a placeholder, from the live page too", async () => {
+    const s = setup({ readLiveHtml: async () => '<div data-elementor-type="wp-page"><div class="g99-placeholder" data-widget_type="text-editor.default">Soon</div></div>', intent: async () => ({ action: "check", slugs: ["concerns"] }) });
+    await s.agent.message(s.ctx("check concerns", [{ slug: "concerns", title: "Concerns", design: "old" }]));
+    assert.ok(/placeholder page with no content/.test(msgs(s.events)[0].text));
+  });
+  await t("a page edited outside TED is scored from the live page even when the repo has a (stale) file", async () => {
+    let read = 0;
+    const s = setup({ ...live(liveHtml(NATIVE_W)), readPageDoc: async () => { read++; return botox(); }, intent: async () => ({ action: "check", slugs: ["about"] }) });
+    await s.agent.message(s.ctx("check about", [{ slug: "about", title: "About Us", design: "new", outside: true }]));
+    const m = msgs(s.events)[0];
+    assert.strictEqual(m.card.source, "live"); assert.strictEqual(read, 0, "the repo copy is not read"); assert.ok(/About Us is 100%/.test(m.text), m.text);
+  });
+  await t("progress line names pages by their title", async () => {
+    const s = setup({ ...live(liveHtml(NATIVE_W)), intent: async () => ({ action: "check", slugs: ["about"] }) });
+    await s.agent.message(s.ctx("check about", [{ slug: "about", title: "About Us", design: "old" }]));
+    assert.ok(s.events.some((e) => e.type === "status" && e.text === "Checking About Us on the beta site"));
   });
   console.log(`${n} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
 })();

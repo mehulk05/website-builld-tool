@@ -31954,6 +31954,8 @@ const server = http.createServer(async (req, res) => {
     // status read (GET /api/theme): TED's migration banner counts every beta page from it.
     const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
       || (p === "/api/theme" && req.method === "GET")
+      // TED's "Sync pages": read every beta page live and record pages in the new design built outside TED.
+      || (p === "/api/theme/sync" && req.method === "POST")
       // TED's review step plans the migration before it starts (read-only).
       || (p === "/api/theme/plan" && req.method === "POST")
       // TED's Website › Design tab (site design v5): the one inventory, templates, page context, the pilot OK.
@@ -33755,6 +33757,13 @@ const server = http.createServer(async (req, res) => {
       const last = CU.last();
       const stale = !last || Date.now() - new Date(last.checkedAt).getTime() > 60 * 1000;
       try { return json(res, 200, u.searchParams.get("fresh") === "1" && stale ? await CU.check() : (last || await CU.check())); }
+      catch (e) { return json(res, 503, { error: e.message }); }
+    }
+    // Sync pages (lib/theme-migration/liveDesign.js): ?client=<beta url> → { ok, checked, added, removed, at }.
+    if (p === "/api/theme/sync" && req.method === "POST") {
+      const key = HISTORY_DB.clientKey(String(u.searchParams.get("client") || ""));
+      if (!key) return json(res, 400, { error: "client is required" });
+      try { return json(res, 200, await themeMigration().syncLive(key)); }
       catch (e) { return json(res, 503, { error: e.message }); }
     }
     if (p === "/api/theme" && req.method === "GET") {
@@ -36654,7 +36663,7 @@ const server = http.createServer(async (req, res) => {
               const unknownG = SL.unknownSlugs(files, tmpG, { liveOrigin: liveOriginG });
               const redirectsG = unknownG.length ? await SL.probeRedirects(unknownG, body.liveUrl || onb.betaSiteUrl || "") : new Map();
               linkNotesG = SL.fixLinks(files, tmpG, { liveOrigin: liveOriginG, redirects: redirectsG });
-              if (linkNotesG.length) console.log("[gitops] " + linkNotesG.join(" � "));
+              if (linkNotesG.length) console.log("[gitops] " + linkNotesG.join(" � "));
             } catch (e) { console.warn("[gitops] page links not resolved:", e.message); linkNotesG = [`page links not resolved: ${e.message}`]; }
           }
           if (standardG) {
