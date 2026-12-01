@@ -28,7 +28,7 @@ const path = require("path");
 const DOC_DIRS = ["pages", "astra-portfolios", "templates", "posts", "products"];
 let SHARED_INDEX = null;   // set per render: template id -> { title, pages }
 const DEVICES = ["desktop", "tablet", "mobile"];
-const VERBS = ["MOVE", "REMOVE", "DUPLICATE", "COPY", "REPLACE", "HIDE", "SHOW"];
+const VERBS = ["MOVE", "REMOVE", "DUPLICATE", "COPY", "REPLACE", "HIDE", "SHOW", "ORDER"];
 
 function parseSelector(sel) {
   const m = String(sel || "").match(/^layout(?:@([a-z0-9,_-]+))?$/i);
@@ -98,6 +98,14 @@ function outline(elements, maxDepth = 99) {
         const name = firstText(c);
         lines.push(`${pad}  [${c.id}] item ${i + 1}${name ? ` "${clip(name, 50)}"` : ""}`);
       });
+      // A plain list's rows (an icon list, social icons): numbered, with where
+      // each goes, so a reorder or a removal can name them (ORDER / REMOVE ITEM).
+      const lk = listKey(el);
+      const rows = lk ? el.settings[lk] : [];
+      if (lk && rows.length <= 40 && rows.some((r) => rowLabel(r))) rows.forEach((r, i) => {
+        const to = rowLink(r);
+        lines.push(`${pad}  item ${i + 1} "${clip(rowLabel(r), 50)}"${to ? ` -> ${clip(to, 60)}` : ""}`);
+      });
     } else {
       const kids = (el.elements || []).length;
       const name = firstText(el);
@@ -122,6 +130,10 @@ function header(rel, refs) {
     "       MOVE <id> BEFORE <id>        MOVE <id> AFTER <id>        MOVE <id> INTO <id> FIRST|LAST",
     "       REMOVE <id> CONTAINING \"<words inside it>\" NOT \"<neighbouring heading>; <another>\"",
     "       REMOVE <accordion/tabs/carousel id> ITEM <n> CONTAINING \"<its words>\"   (one FAQ/tab/slide: its title AND content)",
+    "       REMOVE <list id> ITEM <n> CONTAINING \"<its words>\"   (one row of an icon list / social icons, with its link)",
+    "       ORDER <list id> ITEMS <n>, <n>, ...   (a list's rows in a new order, numbered as the outline shows them;",
+    "                                    every row not removed is named once. Each row moves WITH its link and icon —",
+    "                                    never reorder a list by rewriting its words in ::doc, the links would stay behind)",
     "                                    (both checked: CONTAINING proves it is the right element, NOT that it",
     "                                    is not one level too high — e.g. a whole team instead of one card)",
     "       DUPLICATE <id>               (the copy goes right after it; or add BEFORE|AFTER <id> / INTO <id> FIRST|LAST)",
@@ -173,6 +185,10 @@ function parseCommands(text) {
     let m;
     const pos = (m, i) => (m[i] ? { rel: m[i], target: m[i + 1] } : m[i + 2] ? { rel: m[i + 3] === "FIRST" ? "FIRST" : "LAST", target: m[i + 2], into: true } : m[i + 4] ? { end: true } : null);
     if ((m = line.match(new RegExp(`^MOVE\\s+${id}${where}\\s*$`)))) cmds.push({ op: "MOVE", id: m[1], at: pos(m, 2), line });
+    // "ORDER <list> ITEMS 7, 2, 4": a list's rows in a new order, each row whole.
+    else if ((m = line.match(new RegExp(`^ORDER\\s+${id}\\s+ITEMS?\\s+(\\d+(?:\\s*,\\s*\\d+)*)\\s*$`)))) {
+      cmds.push({ op: "ORDER", id: m[1], order: m[2].split(",").map((n) => Number(n.trim())), line });
+    }
     // "REMOVE <accordion> ITEM 3 CONTAINING "<its question>"" - one FAQ row by its
     // place, as the ::doc keys number it (items.3), proven by its words (test bank, 4 Nov).
     else if ((m = line.match(new RegExp(`^REMOVE\\s+${id}\\s+ITEM\\s+(\\d+)\\s+CONTAINING\\s+"([^"]+)"\\s*$`)))) {
@@ -224,6 +240,29 @@ function inStep(parent) {
   return Array.isArray(rows) && rows.length === (parent.elements || []).length;
 }
 const PAIRED_NAME = { "nested-accordion": "accordion", "nested-tabs": "tab set", "nested-carousel": "carousel" };
+
+// A plain list keeps each row whole in ONE settings array: an icon list's row is
+// its words, its link and its icon. Reordering it by rewriting the words in ::doc
+// left every link where it was - Solara's footer Treatments list sent
+// "Personalized Consultation" to /biohacking-aesthetics/ (job edit-1796097886635,
+// 1 Dec 2026). So rows are moved and removed here, as rows.
+function listKey(el) {
+  if (!el || el.elType !== "widget" || pairedKey(el)) return null;
+  for (const [k, v] of Object.entries(el.settings || {})) {
+    if (Array.isArray(v) && v.length && v.every((r) => r && typeof r === "object" && !Array.isArray(r))) return k;
+  }
+  return null;
+}
+const rowLabel = (r) => strip((r && (r.text || r.title || r.item_title || r.tab_title || (r.social_icon && r.social_icon.value))) || "");
+function rowLink(r) {
+  const dyn = r && r.__dynamic__ && r.__dynamic__.link;
+  if (typeof dyn === "string" && dyn) {
+    const id = (decodeURIComponent(dyn).match(/"post_id"\s*:\s*"?(\d+)/) || [])[1];
+    return id ? `page #${id}` : "a linked page";
+  }
+  const u = r && r.link && r.link.url;
+  return typeof u === "string" ? u.trim() : "";
+}
 
 // The words an element shows, for checking a removal takes what it says it does.
 function visibleText(el, out = []) {
@@ -467,7 +506,19 @@ function applyLayout(doc, text, root, file) {
     if (!c.itemOf) continue;
     const w = locate(elements, c.itemOf);
     const key = w && pairedKey(w.el);
-    if (!key) { problems.push(`${c.line}: ${c.itemOf} is not an accordion, tab set or carousel`); continue; }
+    const lk = w && !key && listKey(w.el);
+    if (lk) {
+      // One row of a plain list: the row goes, the list stays.
+      const rows = w.el.settings[lk];
+      const want = c.itemWords.toLowerCase().replace(/\s+/g, " ").trim();
+      const holds = (i) => !!rows[i] && rowLabel(rows[i]).toLowerCase().replace(/\s+/g, " ").includes(want);
+      const any = rows.map((_, i) => i).filter(holds);
+      const i = holds(c.index - 1) ? c.index - 1 : any.length === 1 ? any[0] : -1;
+      if (i < 0) { problems.push(`${c.line}: no single item of ${c.itemOf} holds "${c.itemWords}"`); continue; }
+      c.listRow = { key: lk, row: rows[i], label: rowLabel(rows[i]) };
+      continue;
+    }
+    if (!key) { problems.push(`${c.line}: ${c.itemOf} is not an accordion, tab set, carousel or list`); continue; }
     const kids = w.el.elements || [], rows = w.el.settings[key] || [];
     const want = c.itemWords.toLowerCase().replace(/\s+/g, " ").trim();
     const holds = (i) => [JSON.stringify(rows[i] || {}), visibleText(kids[i] || {}).join(" ")].join(" ").toLowerCase().replace(/\s+/g, " ").includes(want);
@@ -477,7 +528,32 @@ function applyLayout(doc, text, root, file) {
     c.id = String(kids[i].id);
     c.contains = visibleText(kids[i]).join(" ").slice(0, 40) || c.itemWords;
   }
+  // Rows of one list taken out by REMOVE ITEM: an ORDER of that list names the rest.
+  const goneRows = new Set(cmds.filter((c) => c.listRow).map((c) => c.listRow.row));
   for (const c of cmds) {
+    if (c.listRow) {
+      if (cmds.some((o) => o !== c && o.listRow && o.listRow.row === c.listRow.row)) problems.push(`${c.line}: that row is removed twice`);
+      const w = locate(elements, c.itemOf);
+      if (w && w.el.settings[c.listRow.key].every((r) => goneRows.has(r))) problems.push(`${c.line}: that would leave the list ${c.itemOf} with no rows — remove the list itself`);
+      continue;
+    }
+    if (c.op === "ORDER") {
+      const w = !removed.has(c.id) && locate(elements, c.id);
+      const lk = w && listKey(w.el);
+      if (!w) { problems.push(`${c.line}: there is no element ${c.id} on this page`); continue; }
+      if (!lk) { problems.push(`${c.line}: ${c.id} is not a list${pairedKey(w.el) ? " — move an accordion, tab or slide item with MOVE <item id> BEFORE|AFTER <item id>" : ""}`); continue; }
+      const rows = w.el.settings[lk];
+      const keep = rows.map((r, i) => i + 1).filter((n) => !goneRows.has(rows[n - 1]));
+      const bad = c.order.filter((n) => !keep.includes(n));
+      const twice = c.order.filter((n, i) => c.order.indexOf(n) !== i);
+      const missing = keep.filter((n) => !c.order.includes(n));
+      if (bad.length) problems.push(`${c.line}: ${c.id} has no item ${bad.join(", ")}${bad.some((n) => n <= rows.length) ? " left (it is removed)" : ""}`);
+      else if (twice.length) problems.push(`${c.line}: item ${[...new Set(twice)].join(", ")} named twice`);
+      else if (missing.length) problems.push(`${c.line}: name every row once — item ${missing.join(", ")} is missing (REMOVE ${c.id} ITEM <n> CONTAINING "<words>" to take a row out)`);
+      else if (c.order.join(",") === keep.join(",")) problems.push(`${c.line}: the list is already in that order`);
+      else c.list = { key: lk, rows: c.order.map((n) => rows[n - 1]) };
+      continue;
+    }
     if (["MOVE", "REMOVE", "DUPLICATE", "REPLACE", "HIDE", "SHOW"].includes(c.op) && !exists(c.id)) { problems.push(`${c.line}: there is no element ${c.id} on this page`); continue; }
     const here = c.op === "COPY" ? null : locate(elements, c.id);
     const targetParent = (at) => (at && exists(at.target) ? (at.into ? locate(elements, at.target).el : locate(elements, at.target).parent) : null);
@@ -542,6 +618,30 @@ function applyLayout(doc, text, root, file) {
   // browser check looks at (removed/added ids are worked out below).
   const report = { updated: 0, moved: 0, removed: 0, added: 0, hidden: 0, cascaded: [], reflowed: [], removedText: [], changedIds: [] };
   for (const c of cmds) {
+    if (c.listRow) {
+      const rows = locate(elements, c.itemOf).el.settings[c.listRow.key];
+      const i = rows.indexOf(c.listRow.row);
+      if (i >= 0) rows.splice(i, 1);
+      report.removedText.push(clip(c.listRow.label, 80));
+      report.removed++;
+      if (!report.changedIds.includes(String(c.itemOf))) report.changedIds.push(String(c.itemOf));
+      report.updated++;
+      continue;
+    }
+    if (c.op === "ORDER") {
+      const el = locate(elements, c.id).el;
+      const before = el.settings[c.list.key].filter((r) => !goneRows.has(r));
+      el.settings[c.list.key] = c.list.rows;
+      // The list's new order, for the after-deploy check (as a menu move reports it).
+      const labels = c.list.rows.map(rowLabel);
+      (report.menuOrder || (report.menuOrder = {}))[c.id] = labels;
+      report.moved = report.moved || 0;
+      report.movedLabels = (report.movedLabels || []).concat(c.list.rows.filter((r, i) => before[i] !== r).map(rowLabel));
+      report.moved++;
+      if (!report.changedIds.includes(String(c.id))) report.changedIds.push(String(c.id));
+      report.updated++;
+      continue;
+    }
     if (c.op === "MOVE") {
       const cur = locate(elements, c.id);
       const key = pairedKey(cur.parent);

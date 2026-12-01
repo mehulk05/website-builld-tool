@@ -8987,6 +8987,10 @@ function tedItemFiles(root, it, pages) {
           // The header's and footer's look is set in Elementor's Style tab, on
           // their own widgets — the menu's font size is one setting there.
           if (/^(style|menu|layout|section|other)$/.test(it.kind)) out.push(`resources/templates/${slug}/elementor.json::style`);
+          // A footer's lists (icon lists of links) are reordered and pruned as ROWS
+          // in the structure view: offered only the words, the editor relabelled the
+          // rows and every link stayed behind (Solara, edit-1796097886635).
+          if (/^(menu|layout|section)$/.test(it.kind)) out.push(`resources/templates/${slug}/elementor.json::layout`);
         }
       }
       // The menu's labels and order - not for a style item, whose only honest
@@ -16295,6 +16299,7 @@ const GITOPS_CONVENTIONS = `This website is stored as Elementor content in JSON,
 - A path ending "::links" is every link on a page (and every button, image or card that could have one) with where it goes; "resources/site.json::links" is the same for the WHOLE SITE, grouped by target. Use them — never ::doc — to change where something points, make an image or card clickable, open in the same or a new tab, remove a link, turn words in a paragraph into a link, or re-point every link to one target at once ("all Book Now buttons" → the site-wide view, one RELINK command). You do not rewrite the list: return the view with LINK / UNLINK / TAB / RELINK / LINK WORDS commands added at the end, exactly as its header shows. Write this site's own pages as {{SITE_URL}}/<path>/.
 - A path ending "::layout" is a page's STRUCTURE: an outline of its sections and elements by id. Use it — never ::doc — to move, remove, duplicate, hide on mobile/tablet/desktop, or copy in a section from another page (pages it may copy from are listed at its end). You do not rewrite the outline: return the view with MOVE / REMOVE / DUPLICATE / COPY / REPLACE / HIDE / SHOW commands added at the end, exactly as its header shows. A structural change and a wording change on the same page are two files: ::layout for the structure, ::doc for the words. Each location's pages are written separately: "use the same design as the other location's page" means REPLACE … KEEP TEXT, never a plain REPLACE or COPY, which would bring the other page's words.
 - ORDER OF LINES INSIDE ONE BLOCK. When the things to put in order are lines inside ONE block — links in an "html" block, list lines in one text field — there is nothing to move in ::layout: rewrite that block in ::doc with the very same lines (markup, links, classes) in the new order. Only separate elements are moved in ::layout.
+- LIST ROWS. An icon list or social-icons list (a footer's column of links) keeps each row as its own words, link and icon; in ::doc each row's words are a separate block. Never reorder, remove or swap such rows by rewriting those blocks — the links stay where they were and every label opens another page. Put them in order with ORDER <list id> ITEMS <n>, <n>, … and take one out with REMOVE <list id> ITEM <n> CONTAINING "<its words>", both in ::layout; only a row's own wording (a rename) is changed in ::doc.
 - SCREENS. A work-order line "ONLY ON THESE SCREENS" limits the change to phones, tablets or desktops; every other screen must look exactly as before. In ::doc a "shows on:" line above a block says where that copy is visible. Phone-only wording: change the copy that shows on mobile only. Phone-only style, size or spacing: set the setting's _mobile key in ::style (tablet: its _tablet key); only when ::style is not offered, add a rule to the page's ::css inside "@media (max-width: <mobile breakpoint>px)" aimed at ".elementor-element-<id>" (tablet: between the mobile and tablet breakpoints; desktop: above the tablet breakpoint). Phone-only show/hide: HIDE/SHOW in ::layout. If the only copy of wording that must differ by screen shows on every screen, change nothing for it and say why.
 - Never delete a page, post or product: this repository is the site's desired state, so a removal here deletes it from the live site. Retiring a page is a status change and is not your call.
 - Do not touch image URLs, element ids, class names or the site's palette unless the request is explicitly about them.`;
@@ -18222,7 +18227,8 @@ async function runEditJob(job) {
         if (owner) (gateOwners.get(real) || gateOwners.set(real, new Set()).get(real)).add(owner);
         if (owner) owner.wrote = (owner.wrote || 0) + 1;
         // A menu move: the menu's new order, for the after-deploy check.
-        if (owner && wrote && wrote.menuOrder) { owner.menuOrder = wrote.menuOrder; owner.moved = (owner.moved || []).concat(wrote.moved || []); }
+        // (A list ORDER in ::layout reports its labels as movedLabels; its "moved" is a count.)
+        if (owner && wrote && wrote.menuOrder) { owner.menuOrder = wrote.menuOrder; owner.moved = (owner.moved || []).concat(Array.isArray(wrote.moved) ? wrote.moved : wrote.movedLabels || []); }
         if (owner && wrote && Array.isArray(wrote.styled)) owner.styled = (owner.styled || []).concat(wrote.styled);
         if (wrote && Array.isArray(wrote.idsRemoved)) {
           const d = gateDeclared.get(real) || gateDeclared.set(real, { removed: new Set(), added: new Set() }).get(real);
