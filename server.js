@@ -12223,6 +12223,18 @@ async function runBatchPagesJob(job) {
         try { const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 G99Bot" } }); return { status: r.status, text: await r.text() }; }
         catch (e) { return { status: 0, text: "" }; }
       },
+      // Pages the live check found in the new design: recorded like pages a TED move shipped (page_designs), so
+      // TED's Website tab shows them as "New design" and not as "edited outside TED".
+      recordShipped: async (slugs) => {
+        const tedId = P.tedClientId || job.tedClientId;
+        const key = tedId ? await clientKeyOfTed(tedId) : null;
+        if (!key) return;
+        const tm = themeMigration();
+        const design = await tm.currentTheme(key);
+        if (!design) return;
+        await tm.recordShipped(key, slugs, design.job_id, job.draftId);
+        console.log(`[${job.draftId}] recorded ${slugs.length} page(s) in the new design for ${key}`);
+      },
     });
     job.status = "done";
   } catch (e) {
