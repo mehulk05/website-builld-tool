@@ -81,7 +81,7 @@ t("one inventory: counts, kinds, template notes and page context from one payloa
     templates: [{ kind: "service", ref_slug: "botox-dysport", auto: true }, { kind: "home", ref_slug: "home", auto: true }],
     contexts: [{ slug: "xeomin", context: "Only for adults; no prices." }],
     designs: [{ job_id: "restyle-2", created_at: "2026-11-24T04:30:00Z", name: "New design" }, { job_id: "build-1", created_at: "2026-10-22T00:00:00Z", name: "Old design" }] });
-  assert.deepStrictEqual(w.counts, { total: 6, inNew: 3, moving: 0, inOld: 3, attention: 0 });
+  assert.deepStrictEqual(w.counts, { total: 6, inNew: 3, moving: 0, inOld: 3, missing: 0, empty: 0, attention: 0 });
   assert.strictEqual(w.design.new.jobId, "restyle-2");
   assert.strictEqual(w.design.old.length, 1);
   const by = Object.fromEntries(w.pages.map((p) => [p.slug, p]));
@@ -94,12 +94,27 @@ t("one inventory: counts, kinds, template notes and page context from one payloa
   assert.strictEqual(w.run, null);
 });
 
+t("one inventory: a page edited outside TED is new + outside; a 404 page is missing; a live placeholder is empty (Aivi, 1 Dec 2026)", () => {
+  const st = { clientKey: "aivi", betaUrl: "https://a.test", pages: [
+    { slug: "about", path: "/about/", title: "About Us", design: "new", outside: true },
+    { slug: "chemical-peels", path: "/chemical-peels/", title: "Chemical peels", design: "missing", liveWhy: "the page is not on the beta site (404)" },
+    { slug: "concerns", path: "/concerns/", title: "Concerns", design: "empty" },
+    { slug: "acne-scar-subcision", path: "/acne-scar-subcision/", title: "Acne scar", design: "old", liveWhy: "draws its own header and menu" }] };
+  const w = W.buildWebsite({ status: st });
+  const by = Object.fromEntries(w.pages.map((p) => [p.slug, p]));
+  assert.deepStrictEqual([by.about.design, by.about.outside], ["new", true]);
+  assert.strictEqual(by["chemical-peels"].design, "missing");
+  assert.strictEqual(by.concerns.design, "empty");
+  assert.deepStrictEqual([by["acne-scar-subcision"].design, by["acne-scar-subcision"].liveWhy], ["old", "draws its own header and menu"]);
+  assert.deepStrictEqual(w.counts, { total: 4, inNew: 1, moving: 0, inOld: 1, missing: 1, empty: 1, attention: 0 });
+});
+
 t("one inventory: Aivi's 2-day-old run shows its pages as stuck, with a date", () => {
   const m = { id: 7, status: "running", phase: "theme", createdAt: "2026-11-24T04:30:00Z", heartbeatAt: "2026-11-24T05:35:00Z",
     counts: { running: 2 }, pages: [{ slug: "xeomin", status: "running", updatedAt: "2026-11-24T05:35:00Z" }, { slug: "daxxify", status: "running", updatedAt: "2026-11-24T05:35:00Z" }] };
   const w = W.buildWebsite({ status: aivi(m), now: Date.parse("2026-11-26T10:00:00Z") });
   assert.strictEqual(w.run.stale, true);
-  assert.deepStrictEqual(w.counts, { total: 6, inNew: 3, moving: 0, inOld: 1, attention: 2 });
+  assert.deepStrictEqual(w.counts, { total: 6, inNew: 3, moving: 0, inOld: 1, missing: 0, empty: 0, attention: 2 });
   const x = w.pages.find((p) => p.slug === "xeomin");
   assert.deepStrictEqual({ design: x.design, note: x.note }, { design: "stuck", note: "no report since 2026-11-24" });
   const fresh = W.buildWebsite({ status: aivi({ ...m, heartbeatAt: "2026-11-26T09:55:00Z" }), now: Date.parse("2026-11-26T10:00:00Z") });
