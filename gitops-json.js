@@ -228,6 +228,74 @@ function newHtmlBlock(html) {
   };
 }
 
+// A list's row is its words AND its link and icon (an icon list, FAQ rows). In
+// ::doc each row's words are their own block, so a model asked to reorder a list
+// rewrites the words row by row - and every link stays where it was. Solara's
+// footer (job edit-1796097886635, 1 Dec 2026) sent "Personalized Consultation" to
+// /biohacking-aesthetics/. When two or more rows come back carrying another row's
+// old words, that is a reorder: the rows move whole, each with its own link, and
+// keep any rename made at their new place. When the rows cannot be told apart,
+// nothing is written - a person or ::layout's ORDER does it.
+const labelOf = (s) => String(s == null ? "" : s).replace(/<[^>]+>/g, " ").replace(/&nbsp;|&#160;/g, " ")
+  .replace(/&amp;/g, "&").toLowerCase().replace(/\s+/g, " ").trim();
+function similarLabel(a, b) {
+  if (!a || !b) return false;
+  if (Math.min(a.length, b.length) >= 4 && (a.includes(b) || b.includes(a))) return true;
+  const words = (s) => new Set(s.split(/[^a-z0-9]+/).filter((w) => w.length >= 3));
+  const A = words(a), B = words(b);
+  const both = [...A].filter((w) => B.has(w)).length;
+  return both > 0 && both / new Set([...A, ...B]).size >= 0.5;
+}
+function rowsFollowLabels(el, list, oldRows, report) {
+  const cur = el.settings[list];
+  const n = oldRows.length;
+  if (!Array.isArray(cur) || cur.length < n) return;
+  for (const sub of ITEM_TEXT_KEYS) {
+    const O = oldRows.map((r) => labelOf(r && r[sub]));
+    const N = cur.slice(0, n).map((r) => labelOf(r && r[sub]));
+    const changed = (i) => N[i] !== O[i];
+    const shifted = O.map((_, i) => i).filter((i) => changed(i) && N[i] && O.some((o, j) => j !== i && o === N[i]));
+    if (shifted.length < 2) continue;
+    // Which old row each place now shows: its own when its words did not change,
+    // else the row whose words it took (exactly, then near enough), else - one
+    // place and one row left - the row renamed there.
+    const src = O.map((_, i) => (changed(i) ? -1 : i));
+    const used = new Set(src.filter((j) => j >= 0));
+    for (let i = 0; i < n; i++) {
+      if (src[i] >= 0) continue;
+      const j = O.findIndex((o, k) => !used.has(k) && o === N[i]);
+      if (j >= 0) { src[i] = j; used.add(j); }
+    }
+    for (let progress = true; progress;) {
+      progress = false;
+      for (let i = 0; i < n; i++) {
+        if (src[i] >= 0) continue;
+        const cands = O.map((_, k) => k).filter((k) => !used.has(k) && similarLabel(N[i], O[k]));
+        if (cands.length === 1) { src[i] = cands[0]; used.add(cands[0]); progress = true; }
+      }
+    }
+    const open = src.map((j, i) => (j < 0 ? i : -1)).filter((i) => i >= 0);
+    const free = O.map((_, k) => k).filter((k) => !used.has(k));
+    if (open.length === 1 && free.length === 1) { src[open[0]] = free[0]; used.add(free[0]); }
+    if (src.some((j) => j < 0)) {
+      throw new Error(`the rows of the list in ${el.id} came back with each other's words, so their links would stay behind — reorder the rows in ::layout (ORDER ${el.id} ITEMS <n>, <n>, …), not by rewriting their words`);
+    }
+    const rows = src.map((j, i) => {
+      const row = JSON.parse(JSON.stringify(oldRows[j]));
+      // A rename made at this place (its words differ from what this place
+      // said before) belongs to the row that now stands here.
+      for (const k of ITEM_TEXT_KEYS) if (cur[i] && typeof cur[i][k] === "string" && cur[i][k] !== (oldRows[i] || {})[k]) row[k] = cur[i][k];
+      return row;
+    });
+    el.settings[list] = rows.concat(cur.slice(n));
+    const shown = rows.map((r) => String(r[sub] || ""));
+    (report.menuOrder || (report.menuOrder = {}))[String(el.id)] = shown;
+    report.moved = (report.moved || []).concat(shown.filter((_, i) => src[i] !== i));
+    (report.reorderedLists || (report.reorderedLists = [])).push(`${el.id}.${list}`);
+    return;
+  }
+}
+
 // Applies a rewritten ::doc view back onto the parsed JSON. Reports unknown
 // markers rather than throwing on them: a model that hallucinates one marker
 // should not cost the caller the twelve edits it got right.
@@ -244,6 +312,7 @@ function applyDoc(doc, text) {
   const report = { updated: 0, added: 0, unchanged: 0, unknown: [], duplicated: [], changedIds: [] };
   const inserts = [];
   const origLen = new Map();   // "<id>\0<list>" -> row count before this edit
+  const listsBefore = new Map(); // "<id>\0<list>" -> the list's rows before this edit
   let lastTopIndex = -1;
 
   MARK_RE.lastIndex = 0;
@@ -285,9 +354,14 @@ function applyDoc(doc, text) {
     if (sameText(value, hit.value)) { report.unchanged++; continue; }
     const el = findById(doc.elements, id);
     if (!el || !el.settings) { report.unknown.push(`${id} ${key}`); continue; }
+    const rowKey = /^([A-Za-z0-9_]+)\.(\d+)\.([A-Za-z0-9_]+)$/.exec(key);
+    if (rowKey && Array.isArray(el.settings[rowKey[1]]) && !listsBefore.has(`${id}\u0000${rowKey[1]}`)) {
+      listsBefore.set(`${id}\u0000${rowKey[1]}`, { el, list: rowKey[1], rows: JSON.parse(JSON.stringify(el.settings[rowKey[1]])) });
+    }
     if (setSetting(el, key, value)) { report.updated++; if (!report.changedIds.includes(id)) report.changedIds.push(id); }
     else report.unknown.push(`${id} ${key}`);
   }
+  for (const { el, list, rows } of listsBefore.values()) rowsFollowLabels(el, list, rows, report);
   // Right to left, so an earlier insertion does not shift a later index.
   inserts.sort((a, b) => b.afterTopIndex - a.afterTopIndex);
   for (const ins of inserts) {
