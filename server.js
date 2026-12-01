@@ -32004,7 +32004,7 @@ const server = http.createServer(async (req, res) => {
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
     // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status. And the theme
     // status read (GET /api/theme): TED's migration banner counts every beta page from it.
-    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/build-pages/batch", "/api/ted/build-pages/batch/status", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
+    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/build-pages/batch", "/api/ted/build-pages/batch/status", "/api/ted/build-pages/designs", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
       || (p === "/api/theme" && req.method === "GET")
       // TED's "Sync pages": read every beta page live and record pages in the new design built outside TED.
       || (p === "/api/theme/sync" && req.method === "POST")
@@ -35866,6 +35866,43 @@ const server = http.createServer(async (req, res) => {
         template: b.template ? String(b.template) : null, cleanup: b.cleanup !== false, dryRun: !!b.dryRun, rules: String(b.rules || "").slice(0, 20000),
         requestedBy: req.headers["x-user-email"] || "" });
       return json(res, 202, { ok: true, jobId: job.draftId, pages: pages.map((x) => x.slug), repo: probe.repo });
+    }
+    // TED's "Rebuild in a design": the designs a batch can copy (service pages and portfolio items with a real layout)
+    // and the service pages it can rebuild, read from the site repo's deploy branch. ?client=<beta URL>[&repo=G99agency/x][&tedClientId=]
+    if (p === "/api/ted/build-pages/designs") {
+      const client = u.searchParams.get("client") || "";
+      const key = HISTORY_DB.clientKey(client);
+      if (!key) return json(res, 400, { error: "client (the beta site URL) is required" });
+      const scan = await HISTORY_DB.latestScan(key).catch(() => null);
+      const named = /^G99agency\/[A-Za-z0-9._-]+$/.test(u.searchParams.get("repo") || "") ? u.searchParams.get("repo") : "";
+      const probe = { type: "batch-pages", repo: normalizeRepo(scan && scan.repo) || (scan && scan.repo) || named, payload: {} };
+      if (!probe.repo && u.searchParams.get("tedClientId")) await prepareForShip(probe, u.searchParams.get("tedClientId"));
+      if (!probe.repo) return json(res, 409, { error: "this client has no site repo yet" });
+      const cacheKey = String(probe.repo).toLowerCase();
+      global.__designsCache = global.__designsCache || new Map();
+      const hit = global.__designsCache.get(cacheKey);
+      if (hit && Date.now() - hit.at < 5 * 60e3 && u.searchParams.get("fresh") !== "1") return json(res, 200, hit.body);
+      const dir = path.join(os.tmpdir(), "g99designs-" + uniqueStamp());
+      try {
+        const branch = await resolveDeployBranch(probe.repo);
+        await cloneDeployBranch(probe.repo, dir, branch, { depth: 1 });
+        const list = require("./lib/batchpages/designs").listDesigns(dir);
+        // Checked live without following redirects: a page the site redirects (/x/ -> /portfolio/x/) is never seen, so
+        // it is no design and rebuilding it changes nothing a visitor sees (aiviaesthetics, 2026-12-01).
+        const base = String((scan && scan.beta_url) || client).replace(/\/+$/, "");
+        const live = new Map();
+        const urls = [...new Set(list.pages.map((x) => x.url))];
+        for (let i = 0; i < urls.length; i += 8) await Promise.all(urls.slice(i, i + 8).map(async (url) => {
+          try { const r = await fetch(base + url, { redirect: "manual", headers: { "User-Agent": "Mozilla/5.0 G99Bot" } }); live.set(url, { code: r.status, to: r.headers.get("location") || null }); }
+          catch (e) { live.set(url, { code: 0, to: null }); }
+        }));
+        const tag = (x) => ({ ...x, live: (live.get(x.url) || {}).code || 0, redirectsTo: (live.get(x.url) || {}).to ? String(live.get(x.url).to).replace(base, "") : null });
+        const body = { repo: probe.repo, branch, designs: list.designs.map(tag).filter((x) => x.live === 200), pages: list.pages.map(tag) };
+        global.__designsCache.set(cacheKey, { at: Date.now(), body });
+        return json(res, 200, body);
+      } catch (e) {
+        return json(res, 502, { error: "could not read the site repo: " + String(e.message || e).replace(/x-access-token:[^@]+@/g, "").slice(0, 200) });
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }
     if (p === "/api/ted/build-pages/batch/status") {
       const id = u.searchParams.get("id") || "";
