@@ -1,7 +1,7 @@
 // lib/page-agent/router.js — checks Claude's intent against the ticked pages; never guesses.
 "use strict";
 const assert = require("assert");
-const { decide, parseIntent } = require("./lib/page-agent/router");
+const { decide, parseIntent, firstSentences } = require("./lib/page-agent/router");
 
 let n = 0;
 const t = (name, fn) => { fn(); n++; console.log("ok   " + name); };
@@ -44,6 +44,13 @@ t("a page missing from the beta (404) is answered, never checked or moved", () =
 t("parseIntent reads the JSON in Claude's reply, or null", () => {
   assert.deepStrictEqual(parseIntent('Sure:\n```json\n{"action":"check","slugs":["about"]}\n```'), { action: "check", slugs: ["about"] });
   assert.strictEqual(parseIntent("no idea"), null);
+});
+
+t("free answers keep 3 sentences and never cut a number or drop text (PR #340 review)", () => {
+  assert.strictEqual(firstSentences("The page is 95.5% native Elementor. It has 2 HTML blocks."), "The page is 95.5% native Elementor. It has 2 HTML blocks.");
+  assert.strictEqual(firstSentences("One. Two! Three? Four. Five."), "One. Two! Three?");
+  assert.strictEqual(firstSentences("No punctuation at all"), "No punctuation at all");
+  assert.strictEqual(firstSentences("  Spaced\n out.   Lines  "), "Spaced out. Lines");
 });
 
 console.log(`${n} passed`);
