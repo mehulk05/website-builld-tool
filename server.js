@@ -10316,6 +10316,29 @@ async function poolExtrasCached(key, load, ttlMs = 60000) {
   return value;
 }
 const HISTORY_DB = require("./lib/history/db");
+
+// Ship gate (lib/qa/ship-gate.js, lib/qa/ship-gate-runner.js): every ship to a client WordPress is checked on the live
+// beta before it is called done; a blocked ship gets repair edits (max 3) and is re-checked. Aivi, 2026-11-30: a manual
+// run ended "done" with the header's right menu gone and every page scrolling sideways on phones.
+const SHIP_GATE = require("./lib/qa/ship-gate-runner").createGateRunner({
+  jobs: JOBS, saveJobs: () => saveJobs(), jobStep: (...a) => jobStep(...a),
+  enqueueEdit: (p) => enqueueEditJob(p), resolveEditTarget: (w) => resolveEditTarget(w),
+  saveRows: (r) => HISTORY_DB.saveShipGate(r),
+  onRepaired: async (job, gate, round) => {
+    const P = job.payload || {};
+    jobStep(job, job.currentStep || 0, "done", `Ship gate passed after repair round ${round}`);
+    if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
+  },
+  // TED already got "failed" with the gate's reason when the ship was blocked; tell it again that repairs gave up.
+  onGaveUp: async (job, gate, round) => {
+    const msg = `Ship gate: still failing after ${round} repair round(s): a person has to fix it.`;
+    job.agentWarnings = [...(job.agentWarnings || []), msg];
+    job.error = `${msg} ${String(job.error || "").replace(/^Ship gate: needs attention — /, "")}`.slice(0, 1000);
+    const P = job.payload || {};
+    if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
+  },
+});
+
 // Design agent on TED's Website tab (lib/page-agent): Elementor %, make a page 100% native, move via the agent.
 let PAGE_AGENT = null;
 function pageAgent() {
@@ -12189,6 +12212,8 @@ async function runHeaderRepairJob(job) {
     await localApi("/api/pr-merge", { prUrl: job.prUrl });
     jobStep(job, 2, "done", job.prUrl);
     await awaitRevisionDeploy(job, 3, P.liveUrl, base);
+    await SHIP_GATE.afterShip(job, { step: 3, liveUrl: P.liveUrl, repo, pages: [{ slug: "home" }] });
+    if (job.status === "error") throw new Error(job.error);
     jobStep(job, 3, "done", job.deployUnconfirmed ? `Merged into ${base}, deploy not confirmed` : "Live: every new page shows the shared header");
     job.status = "done";
     if (P.ted) await tedHeaderEvent(P.ted, { status: "repaired", jobId: job.draftId, prUrl: job.prUrl, message: `Shared header made from ${r.from}: ${r.pages} page(s), menu of ${r.menu} item(s).` });
@@ -12739,6 +12764,7 @@ async function runRestyleShip(job) {
         }
       }
     }
+    job._gateBefore = P.target ? (String(process.env.GATE_SANDBOX || "").toLowerCase() === "on" ? await SHIP_GATE.before(P.target.liveUrl) : null) : await SHIP_GATE.before(src.liveUrl);
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const seo = restyleSeo(pages, live, renames);
     if (Object.keys(seo).length) jobStep(job, STEP, "running", `SEO from the live site: ${Object.keys(seo).filter((k) => pages.some((pg) => pg.slug === k)).join(", ")}`);
@@ -12784,7 +12810,12 @@ async function runRestyleShip(job) {
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Preview-vs-live check failed: ${String(e.message || e).slice(0, 200)}`]; }
     try { await restyleShipDesignMatch(job, STEP, src, designDir, onSite); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Design check failed: ${String(e.message || e).slice(0, 200)}`]; }
-    job.status = "done";
+    // A sandbox ship (P.target, e.g. tedtest) is gated too when GATE_SANDBOX=on: a real WordPress checked before a client beta is touched.
+    const gateUrl = P.target ? (String(process.env.GATE_SANDBOX || "").toLowerCase() === "on" ? P.target.liveUrl : "") : src.liveUrl;
+    if (gateUrl) await SHIP_GATE.afterShip(job, { step: STEP, liveUrl: gateUrl, repo: P.target ? (P.target.repo || src.repo) : src.repo, before: job._gateBefore, noChanges: !!push.noChanges,
+      pages: onSite.map((pg) => ({ slug: pg.slug, wpSlug: pg.wpSlug, isNew: !(job._gateBefore && job._gateBefore.headerLinks.length) ? false
+        : !job._gateBefore.headerLinks.some((l) => String(l.href || "").replace(/\/+$/, "").endsWith("/" + (pg.wpSlug || pg.slug))) })) });
+    if (job.status !== "error") job.status = "done";
     if (P.target) jobStep(job, STEP, "done", `Sandbox ship to ${P.target.liveUrl}: nothing recorded for the client`);
     if (P.restyleJobId && !P.target) unremind({ clientKey: key, kind: "restyle_ready", ref: P.restyleJobId });
     // A page shipped in the design a person picked over its changed words: store it as the site's latest
@@ -16038,6 +16069,7 @@ async function runJob(job) {
       console.log(`  STOP_BEFORE_PR=on: ${job.draftId} stopped before the push. Review at ${job.siteUrl}`);
       return;
     }
+    job._gateBefore = outputFormat === "gitops" ? await SHIP_GATE.before(job.liveUrl) : null;
     const push = await localApi("/api/push-wordpress", { theme, skipRebind: true, githubRepo: job.repo, liveUrl: job.liveUrl, answers: A, siteDir: job.buildDir || undefined, format: outputFormat === "gitops" ? "gitops" : undefined, ...(job.oneshotPushPages ? { pages: job.oneshotPushPages, servicePages: job.oneshotPushPages.map((pg) => pg.slug) } : {}) }, 15 * 60 * 1000);
     job.prUrl = push.prUrl; job.branch = push.branch;
     if (push.portfolioNote) job.agentWarnings = [...(job.agentWarnings || []), push.portfolioNote];
@@ -16114,6 +16146,9 @@ async function runJob(job) {
       await awaitApprovalIfNeeded(job, "g99-" + slug, 5);
       if (!job.mergedExternally) await localApi("/api/pr-merge", { prUrl: job.prUrl });
       await awaitRevisionDeploy(job, 5, job.liveUrl, base);
+      await SHIP_GATE.afterShip(job, { step: 5, liveUrl: job.liveUrl, repo: job.repo, before: job._gateBefore,
+        pages: (job.oneshotPushPages || [{ slug: "home" }]).slice(0, 8).map((pg) => ({ slug: pg.slug, wpSlug: pg.wpSlug })) });
+      if (job.status === "error") throw new Error(job.error);
       // Same tail as a theme build: live check, after-audit + report, TED artifacts.
       // Skipping it (as this branch used to) left cro_audit_after and the
       // MOCKUPS_CAPTURED / SERVICE_PAGES_CREATED pushes silently unfired.
@@ -18648,6 +18683,7 @@ async function runEditJob(job) {
     try { job.reportUrl = writeEditReport(job); } catch (e) { console.warn("edit report write failed:", e.message); }
     saveJobs(); COST_SINK = null;
     postStatus(job);   // terminal: done | error | cancelled (+ siteUrl/prUrl/scores)
+    if (job.payload && job.payload.gateOf) SHIP_GATE.onEditDone(job).catch((e) => console.warn("ship gate re-check failed:", e.message));
   }
 }
 // Snapshot restore: put the theme tree back exactly as it was at one commit and
@@ -20372,6 +20408,7 @@ async function pushServicePages(job, P, services, siteDir) {
     try { await convertSiteToElementor(job, { siteDir, pages, step: STEP }); }
     catch (e) { console.warn(`[services ${job.draftId}] Elementor conversion failed, pushing html widgets:`, e.message); }
   }
+  job._gateBefore = await SHIP_GATE.before(parent.liveUrl);
   jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${parent.repo}…`);
   mirrorToParent(job, "running", `Pushing ${pages.length} page(s) to WordPress…`);
   const push = await localApi("/api/push-wordpress", {
@@ -20387,6 +20424,8 @@ async function pushServicePages(job, P, services, siteDir) {
   jobStep(job, STEP, "running", `Merging PR into ${base}…`);
   await localApi("/api/pr-merge", { prUrl: push.prUrl });
   await awaitRevisionDeploy(job, STEP, parent.liveUrl, base);
+  await SHIP_GATE.afterShip(job, { step: STEP, liveUrl: parent.liveUrl, repo: parent.repo, before: job._gateBefore,
+    pages: (pages || []).slice(0, 12).map((pg) => ({ slug: pg.slug, wpSlug: pg.wpSlug, isNew: true })) });
 }
 // {header, footer} straight out of the model, so it can be spliced into every
 // page verbatim rather than re-parsed out of a full document each time.
@@ -20817,6 +20856,7 @@ async function runServicesJob(job) {
       console.warn(`[services ${job.draftId}] could not store pages for preview (non-fatal):`, e.message);
     }
     await pushServicePages(job, P, services, siteDir);
+    if (job.status === "error") throw new Error(job.error);
     job.status = "done";
     mirrorToParent(job, "done", `${services.length} service page(s) added`);
     // The next batch: the same run's payload; selectServices skips the pages now on the site.
@@ -33313,6 +33353,18 @@ const server = http.createServer(async (req, res) => {
       return json(res, r.code, r.body);
     }
     // Retry a finished job — re-enqueue the same payload as a fresh job.
+    // Ship gate: a person says whether a failed check was a real issue or a false alarm (the latest run of that check).
+    if (p === "/api/ship-gate/feedback" && req.method === "POST") {
+      const { jobId, check, feedback } = JSON.parse(await readBody(req) || "{}");
+      if (!jobId || !check || !["real", "false_alarm"].includes(feedback)) return json(res, 400, { error: "jobId, check and feedback (real | false_alarm) are required" });
+      const r = await HISTORY_DB._internals.q("UPDATE ship_gate_results SET feedback = $3 WHERE id = (SELECT max(id) FROM ship_gate_results WHERE job_id = $1 AND check_id = $2)", [String(jobId), String(check), feedback]);
+      if (!r) return json(res, 503, { error: "history database is not reachable" });
+      return json(res, 200, { ok: true, updated: r.rowCount });
+    }
+    // Ship gate rows of one job (every run and repair round), for the job page and the later dashboard.
+    if (p.startsWith("/api/ship-gate/") && req.method === "GET") {
+      return json(res, 200, { rows: await HISTORY_DB.shipGateRows(decodeURIComponent(p.slice("/api/ship-gate/".length))) });
+    }
     if (p === "/api/job-retry" && req.method === "POST") {
       const { id, contentSource } = JSON.parse(await readBody(req) || "{}");
       const j = JOBS.get(id); if (!j) return json(res, 404, { error: "job not found" });
@@ -36587,6 +36639,8 @@ const server = http.createServer(async (req, res) => {
           try {
             const slugsG = require("./lib/oneshot/chrome").keepExistingMenuSlugs(files, fs.existsSync(path.join(tmpG, "resources", "menus.json")) ? fs.readFileSync(path.join(tmpG, "resources", "menus.json"), "utf8") : "");
             if (slugsG.length) console.log("[gitops] menu slug kept from the site: " + slugsG.join(", "));
+            const mergedG = require("./lib/oneshot/chrome").mergeExistingMenus(files, fs.existsSync(path.join(tmpG, "resources", "menus.json")) ? fs.readFileSync(path.join(tmpG, "resources", "menus.json"), "utf8") : "");
+            if (mergedG.length) console.log("[gitops] menus merged with the site: " + mergedG.join(", "));
           } catch (e) { console.warn("[gitops] menu slug check skipped: " + e.message); }
           let siteStandardG = null;
           // Links to the client's live site, and to pages this site has under another address (portfolio items, an
