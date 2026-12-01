@@ -17,10 +17,10 @@ t("pre-release checks: the note goes on the pre-release task, and says to re-app
   assert.ok(/Pre-release checks did not finish/.test(n.html) && /Obtain beta site release approval/.test(n.html), n.html);
   assert.ok(/2026-10-23 06:20 UTC/.test(n.html) && !/\[automated: Growth99 Studio\]/.test(n.html));
 });
-t("Onboarding QA: on the QA task, Not Started then In Progress", () => {
+t("Onboarding QA on an older QA task: a QA subtask to In Progress (moving the task starts nothing)", () => {
   const n = cutOffNote({ type: "onboarding-qa", draftId: "onboarding-qa-1", payload: { tedTaskId: "91709" } }, AT);
   assert.strictEqual(n.taskId, "91709");
-  assert.ok(/Onboarding QA did not finish/.test(n.html) && /Not Started, then to In Progress/.test(n.html));
+  assert.ok(/Onboarding QA did not finish/.test(n.html) && /move a QA subtask to In Progress/.test(n.html) && !/Not Started/.test(n.html));
 });
 t("phone videos: on the Responsive sub-task", () => {
   const n = cutOffNote({ type: "pre-release-videos", draftId: "pre-release-videos-1", payload: { tedSubtaskId: "91708", tedParentId: "60041" } }, AT);
