@@ -10316,6 +10316,15 @@ async function poolExtrasCached(key, load, ttlMs = 60000) {
   return value;
 }
 const HISTORY_DB = require("./lib/history/db");
+// Design agent on TED's Website tab (lib/page-agent): Elementor %, make a page 100% native, move via the agent.
+let PAGE_AGENT = null;
+function pageAgent() {
+  if (!PAGE_AGENT) PAGE_AGENT = require("./lib/page-agent/wire").createWiring({ ghToken: (k) => ghToken(k), resolveDeployBranch: (r) => resolveDeployBranch(r),
+    waitForGitopsDeployment: (...a) => waitForGitopsDeployment(...a), themeMigration: () => themeMigration(), claudeCall: (...a) => CLAUDE.claudeCall(...a),
+    bumpUsage: (k) => bumpUsage(k), clientKey: (x) => HISTORY_DB.clientKey(x), tedPost: (ev) => tedFetchJson("/api/page-agent/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ev) }), dataDir: process.env.PAGE_AGENT_DIR || DIR,
+    log: (m) => console.log("[page-agent] " + m) });
+  return PAGE_AGENT;
+}
 // Novamira connections (lib/novamira/): made on first use, after the history database has migrated.
 let NOVAMIRA = null;
 function novamiraService() {
@@ -31910,7 +31919,7 @@ const server = http.createServer(async (req, res) => {
       // TED's Website › Design tab (site design v5): the one inventory, templates, page context, the pilot OK.
       || ((p === "/api/theme/website" || p === "/api/theme/thumb") && req.method === "GET")
       || ((p === "/api/theme/templates" || p === "/api/theme/page-context") && req.method === "PUT")
-      || (/^\/api\/theme\/migration\/\d+\/approve-pilot$/.test(p) && req.method === "POST")) && !!process.env.WEBHOOK_SECRET
+      || (/^\/api\/theme\/migration\/\d+\/approve-pilot$/.test(p) && req.method === "POST") || p.startsWith("/api/page-agent/")) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
     // Webhooks, the undo link and TED's service calls carry their own credential and are not gated here.
     const apiExempt = p.startsWith("/api/webhook/") || p === "/api/undo" || tedServiceCall;
@@ -35590,6 +35599,8 @@ const server = http.createServer(async (req, res) => {
     //   onboarding — a service the client listed: built by the services job, with the content team's notes;
     //   live       — a page of the client's live site the beta lacks (coverage scan): built by build-pages/next.
     // Never over a page the beta already has: the scan can be older than the last push.
+    // TED design agent (lib/page-agent/wire.js): same webhook secret as /api/ted/build-page.
+    if (p.startsWith("/api/page-agent/") && await pageAgent().handle(p, req, res, { readBody, json, query: u.searchParams })) return;
     if (p === "/api/ted/build-page" && req.method === "POST") {
       const b = JSON.parse(await readBody(req) || "{}");
       const key = HISTORY_DB.clientKey(b.client || "");
