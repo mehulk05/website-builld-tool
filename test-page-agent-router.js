@@ -1,37 +1,43 @@
-// lib/page-agent/router.js — what each chat message makes the agent do (AC5–AC9).
+// lib/page-agent/router.js — checks Claude's intent against the ticked pages; never guesses.
 "use strict";
 const assert = require("assert");
-const { route } = require("./lib/page-agent/router");
+const { decide, parseIntent } = require("./lib/page-agent/router");
 
 let n = 0;
 const t = (name, fn) => { fn(); n++; console.log("ok   " + name); };
-const NEW = [{ slug: "botox-dysport", design: "new" }], OLD = [{ slug: "chemical-peels", design: "old" }];
+const ABOUT = { slug: "about", title: "About", design: "old" }, ACNE = { slug: "acne-scar-subcision", title: "Acne scar subcision", design: "old" };
+const BOTOX = { slug: "botox-dysport", design: "new" }, HYDRA = { slug: "hydrafacial", design: "new" };
 
-t("questions about the score are a check, not a job", () => {
-  for (const q of ["What is the Elementor % on this page?", "How good is this page?", "check elementor", "which html widgets are not native"]) {
-    assert.strictEqual(route(q, NEW).action, "check", q);
-  }
+t("the page Claude names wins over the first ticked one (prod, 1 Dec: acne scar answered as About)", () => {
+  assert.deepStrictEqual(decide({ action: "check", slugs: ["acne-scar-subcision"] }, [ABOUT, ACNE]), { action: "check", slugs: ["acne-scar-subcision"] });
 });
-t("asking for 100% / native starts the native job only on a new-design page", () => {
-  for (const q of ["Make it 100% elementor", "make this page fully native", "convert the html to elementor", "fix the html"]) assert.strictEqual(route(q, NEW).action, "native", q);
-  assert.deepStrictEqual([route("Make it 100% elementor", OLD).action, route("Make it 100% elementor", OLD).reason], ["answer", "old pages must move first"]);
+t("check on several pages scores each", () => {
+  assert.deepStrictEqual(decide({ action: "check", slugs: ["about", "acne-scar-subcision"] }, [ABOUT, ACNE]).slugs, ["about", "acne-scar-subcision"]);
 });
-t("move asks only for an old page; a new page gets an explanation", () => {
-  assert.strictEqual(route("Move Chemical peels to the new design", OLD).action, "move");
-  assert.strictEqual(route("migrate this page", OLD).slug, "chemical-peels");
-  assert.strictEqual(route("move it to the new design", NEW).action, "answer");
+t("no page named and several ticked → asks which, never takes the first", () => {
+  const r = decide({ action: "check", slugs: [] }, [ABOUT, ACNE]);
+  assert.strictEqual(r.action, "ask"); assert.ok(/About or Acne scar subcision/.test(r.text), r.text);
 });
-t("mixed pick: move targets the old page, native the new one", () => {
-  const both = [...NEW, ...OLD];
-  assert.strictEqual(route("move to new design", both).slug, "chemical-peels");
-  assert.strictEqual(route("make it 100%", both).slug, "botox-dysport");
+t("no page named and one ticked → that page", () => assert.deepStrictEqual(decide({ action: "check", slugs: [] }, [BOTOX]).slugs, ["botox-dysport"]));
+t("a page Claude names that is not ticked is refused", () => {
+  const r = decide({ action: "native", slugs: ["xeomin"] }, [BOTOX]);
+  assert.strictEqual(r.action, "ask"); assert.ok(/not one of the pages you ticked/.test(r.text));
 });
-t("compare and free questions", () => {
-  assert.strictEqual(route("Compare with the approved design", NEW).action, "compare");
-  assert.strictEqual(route("Why does the banner look dark?", NEW).action, "answer");
-  assert.strictEqual(route("Why is the FAQ not native?", NEW).action, "answer", "a why-question gets an explanation, not the card (local UI run)");
-  assert.strictEqual(route("Which blocks on this page are not native?", NEW).action, "check");
+t("jobs run on one page at a time", () => assert.strictEqual(decide({ action: "native", slugs: ["botox-dysport", "hydrafacial"] }, [BOTOX, HYDRA]).action, "ask"));
+t("native on an old page / move on a new page explain instead of starting", () => {
+  assert.ok(/old design/.test(decide({ action: "native", slugs: ["about"] }, [ABOUT]).text));
+  assert.ok(/already in the new design/.test(decide({ action: "move", slugs: ["botox-dysport"] }, [BOTOX]).text));
+  assert.strictEqual(decide({ action: "move", slugs: ["about"] }, [ABOUT, BOTOX]).action, "move");
 });
-t("no page picked → ask to pick one", () => assert.strictEqual(route("make it 100%", []).action, "pick"));
+t("Claude's own question is passed on; unknown actions become a free answer", () => {
+  assert.deepStrictEqual(decide({ action: "ask", question: "Which page?" }, [ABOUT]), { action: "ask", slugs: [], text: "Which page?" });
+  assert.strictEqual(decide({ action: "delete-site" }, [ABOUT]).action, "answer");
+  assert.strictEqual(decide({ action: "answer" }, []).action, "answer", "a free question needs no page");
+  assert.strictEqual(decide({ action: "check" }, []).action, "ask");
+});
+t("parseIntent reads the JSON in Claude's reply, or null", () => {
+  assert.deepStrictEqual(parseIntent('Sure:\n```json\n{"action":"check","slugs":["about"]}\n```'), { action: "check", slugs: ["about"] });
+  assert.strictEqual(parseIntent("no idea"), null);
+});
 
 console.log(`${n} passed`);

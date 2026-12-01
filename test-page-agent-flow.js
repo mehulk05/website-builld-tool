@@ -24,6 +24,14 @@ function setup(over = {}) {
     convertPage: async ({ html }) => ({ doc: { elements: [{ id: "n", elType: "container", settings: {}, elements: [
       w("icon-list", { icon_list: [...html.matchAll(/<li>(.*?)<\/li>/g)].map((m) => ({ text: m[1] })) }, "il")] }] } }),
     answer: async (q) => "Claude says: " + q,
+    // Stand-in for Claude reading the message (wire.js intent): fixed answers for the test messages.
+    intent: async (text, pages) => {
+      const s = pages.map((p) => p.slug);
+      if (/^why/i.test(text)) return { action: "answer", slugs: [] };
+      if (/move/i.test(text)) return { action: "move", slugs: s };
+      if (/make it|100%$/i.test(text)) return { action: "native", slugs: s };
+      return { action: "check", slugs: s };
+    },
     migrate: async ({ slug }) => ({ id: 41 }),
     migration: async () => ({ status: "running", pages: [{ slug: "chemical-peels", status: "shipped" }] }),
     post: async (url, ev) => events.push(ev),
@@ -118,6 +126,21 @@ const lastJob = (ev) => ev.filter((e) => e.type === "job").pop().job;
   await t("jobs are saved and restored", async () => {
     const s = setup(); await s.agent.message(s.ctx("make it 100%", NEW)); await tick(50);
     assert.strictEqual(s.saved()[0].status, "review");
+  });
+  await t("live progress: status events come before the reply", async () => {
+    const s = setup(); await s.agent.message(s.ctx("elementor %", NEW));
+    const types = s.events.map((e) => e.type + (e.text && e.type === "status" ? ":" + e.text : ""));
+    assert.deepStrictEqual(types.slice(0, 3), ["status:Reading your message", "status:Checking botox-dysport on the beta site", "message"]);
+  });
+  await t("Claude not answering the routing step → says so, starts nothing, no guess", async () => {
+    const s = setup({ intent: async () => { throw new Error("timeout"); } });
+    await s.agent.message(s.ctx("make it 100%", NEW)); await tick(30);
+    assert.ok(/couldn't read that message/.test(msgs(s.events).pop().text)); assert.strictEqual(s.prs.length, 0);
+  });
+  await t("check on two ticked pages, the named one only", async () => {
+    const s = setup({ intent: async () => ({ action: "check", slugs: ["stub"] }) });
+    await s.agent.message(s.ctx("how much is the stub page", [...NEW, { slug: "stub", design: "new" }]));
+    assert.strictEqual(msgs(s.events).length, 1); assert.ok(/^stub is a placeholder/.test(msgs(s.events)[0].text));
   });
   console.log(`${n} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
 })();
