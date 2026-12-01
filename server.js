@@ -5888,9 +5888,11 @@ async function tedFetchJson(path, init) {
 async function fetchLiveHtml(url) {
   try {
     const { BROWSER_HEADERS } = require("./lib/designgen");
-    const r = await fetch(url + (url.includes("?") ? "&" : "?") + "g99nocache=" + Date.now(), { redirect: "follow", headers: BROWSER_HEADERS });
+    const CB = require("./lib/cache-buster");
+    const r = await fetch(CB.withCacheBuster(url), { redirect: "follow", headers: BROWSER_HEADERS });
     if (r.status === 404 || r.status === 410 || !r.ok) return { status: r.status };
-    return { status: r.status, html: await r.text() };
+    // url: the address the page ended on after redirects (a sync records an outside edit only for the same page).
+    return { status: r.status, url: CB.withoutCacheBuster(r.url || url), html: await r.text() };
   } catch (e) { return { status: 0, error: e.message }; }
 }
 async function sendContentEvent(evt) {
@@ -10336,6 +10338,16 @@ const SHIP_GATE = require("./lib/qa/ship-gate-runner").createGateRunner({
     if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
   },
 });
+
+// Design agent on TED's Website tab (lib/page-agent): Elementor %, make a page 100% native, move via the agent.
+let PAGE_AGENT = null;
+function pageAgent() {
+  if (!PAGE_AGENT) PAGE_AGENT = require("./lib/page-agent/wire").createWiring({ ghToken: (k) => ghToken(k), resolveDeployBranch: (r) => resolveDeployBranch(r),
+    waitForGitopsDeployment: (...a) => waitForGitopsDeployment(...a), themeMigration: () => themeMigration(), claudeCall: (...a) => CLAUDE.claudeCall(...a),
+    bumpUsage: (k) => bumpUsage(k), clientKey: (x) => HISTORY_DB.clientKey(x), tedPost: (ev) => tedFetchJson("/api/page-agent/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ev) }), dataDir: process.env.PAGE_AGENT_DIR || DIR,
+    log: (m) => console.log("[page-agent] " + m) });
+  return PAGE_AGENT;
+}
 // Novamira connections (lib/novamira/): made on first use, after the history database has migrated.
 let NOVAMIRA = null;
 function novamiraService() {
@@ -31947,7 +31959,7 @@ const server = http.createServer(async (req, res) => {
       // TED's Website › Design tab (site design v5): the one inventory, templates, page context, the pilot OK.
       || ((p === "/api/theme/website" || p === "/api/theme/thumb") && req.method === "GET")
       || ((p === "/api/theme/templates" || p === "/api/theme/page-context") && req.method === "PUT")
-      || (/^\/api\/theme\/migration\/\d+\/approve-pilot$/.test(p) && req.method === "POST")) && !!process.env.WEBHOOK_SECRET
+      || (/^\/api\/theme\/migration\/\d+\/approve-pilot$/.test(p) && req.method === "POST") || p.startsWith("/api/page-agent/")) && !!process.env.WEBHOOK_SECRET
       && (req.headers["x-webhook-secret"] || "") === process.env.WEBHOOK_SECRET;
     // Webhooks, the undo link and TED's service calls carry their own credential and are not gated here.
     const apiExempt = p.startsWith("/api/webhook/") || p === "/api/undo" || tedServiceCall;
@@ -34132,18 +34144,25 @@ const server = http.createServer(async (req, res) => {
         // its published pages are imported as version 1, then it syncs like any other (Revitalize, 17 Nov 2026).
         let imported = null;
         const known = await HISTORY_DB.clientIdOf(key);
-        // Known and started by a beta import: pages added on the beta since (or missed: Astra Portfolio service
-        // pages before 17 Nov) are imported now. A site the build tool built is left to its builds.
-        const reImport = known && (await HISTORY_DB.firstEngineOf(key)) === "beta-import";
-        if (!known || reImport) {
+        // Every sync adds the beta's pages the history does not have yet (pages already stored are never re-imported):
+        // pages made in WordPress, Astra Portfolio items missed before 17 Nov, and betas rebuilt outside the build tool.
+        // Until Dec 2026 a site the build tool built was left to its builds, so Contour's beta, rebuilt 23-26 Nov outside
+        // the tool, had about 30 pages TED never showed (and three listed as "not built" while live).
+        // A known site keeps syncing when the import cannot run (WordPress REST off): that is said, not fatal.
+        let importError = null;
+        try {
           imported = await require("./lib/history/beta-import").importBeta({
             betaUrl, tedClientId, db: HISTORY_DB,
             betaPageList: (u) => COVERAGE_SCAN.betaPageList(u),
             fetchText: (u) => designAgentFetchText(u),
-            existing: reImport ? await HISTORY_DB.latestSlugs(key) : null,
+            existing: known ? await HISTORY_DB.latestSlugs(key) : null,
           });
           console.log(`ted-content-sync: imported ${imported.imported.length} beta page(s) for ${key} (TED client ${tedClientId})`
             + (imported.failed.length ? `; could not read ${imported.failed.join(", ")}` : ""));
+        } catch (e) {
+          if (!known) throw e;
+          importError = e.message;
+          console.warn(`ted-content-sync: new beta pages of ${key} not imported: ${e.message}`);
         }
         await HISTORY_DB.registry.linkTedClient(key, tedClientId);
         const recorded = await HISTORY_DB.registry.backfill(key);
@@ -34152,7 +34171,8 @@ const server = http.createServer(async (req, res) => {
           ...(imported && (imported.imported.length || !known) ? { imported: imported.imported.length, importedPages: imported.imported,
             skippedPlaceholders: imported.skipped, skippedLegalPages: imported.utility, couldNotRead: imported.failed } : {}),
           recorded: recorded.filter((r) => r.kind !== "unchanged").map((r) => ({ slug: r.slug, kind: r.kind })),
-          removed: scan.removed, outsideEdits: scan.outside, matching: scan.same.length, notLive: scan.notLive });
+          removed: scan.removed, outsideEdits: scan.outside, updatedFromBeta: scan.fromBeta, matching: scan.same.length, notLive: scan.notLive,
+          ...(importError ? { importError } : {}) });
       } catch (e) {
         return json(res, e.status || 502, { error: e.message });
       }
@@ -35631,6 +35651,8 @@ const server = http.createServer(async (req, res) => {
     //   onboarding — a service the client listed: built by the services job, with the content team's notes;
     //   live       — a page of the client's live site the beta lacks (coverage scan): built by build-pages/next.
     // Never over a page the beta already has: the scan can be older than the last push.
+    // TED design agent (lib/page-agent/wire.js): same webhook secret as /api/ted/build-page.
+    if (p.startsWith("/api/page-agent/") && await pageAgent().handle(p, req, res, { readBody, json, query: u.searchParams })) return;
     if (p === "/api/ted/build-page" && req.method === "POST") {
       const b = JSON.parse(await readBody(req) || "{}");
       const key = HISTORY_DB.clientKey(b.client || "");

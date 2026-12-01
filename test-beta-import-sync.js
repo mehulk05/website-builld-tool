@@ -87,7 +87,7 @@ test("S7: every page unreadable → 409, nothing written", async () => {
   assert.strictEqual(db.calls.clients.length, 0);
 });
 
-test("S2/S8/S9: sync endpoint imports only when the site is unknown; guards stay before it", () => {
+test("S2/S8/S9: every sync imports the beta's missing pages (a built site too); guards stay before it", () => {
   const src = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
   const ep = src.slice(src.indexOf('p === "/api/webhook/ted-content-sync"'), src.indexOf("await HISTORY_DB.registry.reconcile(key, fetchLiveHtml"));
   const guard = ep.indexOf('a.action !== "sync"');
@@ -96,9 +96,12 @@ test("S2/S8/S9: sync endpoint imports only when the site is unknown; guards stay
   const imp = ep.indexOf("importBeta(");
   assert.ok(guard > 0 && other > 0 && noBeta > 0 && imp > 0, "all present");
   assert.ok(guard < imp && other < imp && noBeta < imp, "every guard runs before the import");
-  assert.match(ep, /const reImport = known && \(await HISTORY_DB\.firstEngineOf\(key\)\) === "beta-import";/,
-    "a known site re-imports only when its history began with a beta import (a built site syncs as before)");
-  assert.match(ep, /existing: reImport \? await HISTORY_DB\.latestSlugs\(key\) : null,/, "a re-sync imports only missing pages");
+  // Every sync adds the beta's pages the history lacks, a built site included (Contour, rebuilt outside the tool 23-26 Nov
+  // 2026: about 30 pages TED never showed). Only missing pages: a known site passes the slugs it already has.
+  assert.doesNotMatch(ep, /firstEngineOf|reImport/, "no longer limited to sites whose history began with a beta import");
+  assert.match(ep, /existing: known \? await HISTORY_DB\.latestSlugs\(key\) : null,/, "a re-sync imports only missing pages");
+  // A known site still syncs (removed / edited / matching) when the import cannot run; only a first import is fatal.
+  assert.match(ep, /\} catch \(e\) \{\s*\n\s*if \(!known\) throw e;\s*\n\s*importError = e\.message;/, "a known site's import failure is not fatal");
   assert.doesNotMatch(ep, /no pages have been built for/, "the dead-end 404 is gone");
 });
 
@@ -113,11 +116,12 @@ test("legal / system pages are left out (TED's 'other' list), and named", async 
   const db = fakeDb();
   const r = await importBeta({
     betaUrl: beta, db,
-    betaPageList: async () => ({ ok: true, pages: ["/", "/about/", "/privacy-policy/", "/terms-of-use/", "/thank-you/", "/custom-404/"].map((p) => ({ path: p })) }),
+    // rox-appointment-dashboard: a booking plugin's account screen on Contour's beta (Dec 2026), not content to approve.
+    betaPageList: async () => ({ ok: true, pages: ["/", "/about/", "/privacy-policy/", "/terms-of-use/", "/thank-you/", "/custom-404/", "/rox-appointment-dashboard/"].map((p) => ({ path: p })) }),
     fetchText: async (u) => page(u),
   });
   assert.deepStrictEqual(r.imported.sort(), ["about", "home"]);
-  assert.deepStrictEqual(r.utility.sort(), ["custom-404", "privacy-policy", "terms-of-use", "thank-you"]);
+  assert.deepStrictEqual(r.utility.sort(), ["custom-404", "privacy-policy", "rox-appointment-dashboard", "terms-of-use", "thank-you"]);
 });
 
 test("portfolio: published Astra Portfolio items are imported with the pages (Goldman: 19 service pages)", async () => {
