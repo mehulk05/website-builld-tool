@@ -11378,7 +11378,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
-  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "blog-page": runBlogPageJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
+  const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "batch-pages": runBatchPagesJob, "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "blog-page": runBlogPageJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
   try {
     await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job));
     if (job && job.status === "done" && PRESENCE_AFTER.has(job.type)) schedulePresenceCheck(job);
@@ -12165,6 +12165,74 @@ async function tedHeaderEvent(ted, header) {
     await tedFetchJson(u.pathname + u.search, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ header: { status: header.status, message: String(header.message || "").slice(0, 500), jobId: header.jobId || null, prUrl: header.prUrl || null } }) });
   } catch (e) { console.warn("design-agent: TED header event failed:", e.message); }
+}
+
+// ---- Batch service pages (lib/batchpages): N pages from one template page in one job, one PR ----------------
+// "Build a page" took 20-25 min a page (agent writing + photo agent + Elementor conversion; aiviaesthetics,
+// 2026-12-01). A batch fills the template page's copy and photo spots with one JSON call per page, 7 at a time,
+// replaces any existing page for the same treatment on its own slug (one page per treatment, duplicates to draft,
+// menu once), ships one PR and checks the live site.
+const BATCH_PAGES_STEPS = ["Read the site", "Plan: one page per treatment", "Write the pages (Claude)", "Save pages, menu and links", "Ship (one PR) and deploy", "Check the live site"];
+function enqueueBatchPagesJob(payload) {
+  const job = {
+    type: "batch-pages", draftId: "batch-pages-" + uniqueStamp(), businessId: null,
+    businessName: payload.business || payload.client || "Site", repo: payload.repo, liveUrl: payload.client,
+    status: "queued", currentStep: 0, steps: BATCH_PAGES_STEPS.map((label) => ({ label, status: "pending", detail: "" })),
+    payload, prUrl: null, branch: null, error: null, cost: { gemini: 0, stitch: 0 }, cancelRequested: false, awaitingApproval: false,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+  };
+  JOBS.set(job.draftId, job);
+  JOB_QUEUE.push(job.draftId); saveJobs();
+  processJobQueue();
+  return job;
+}
+async function runBatchPagesJob(job) {
+  const P = job.payload;
+  job.status = "running"; job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
+  const tmp = path.join(os.tmpdir(), "g99batch-" + uniqueStamp());
+  fs.mkdirSync(tmp, { recursive: true });
+  const repo = job.repo;
+  try {
+    if (!repo) throw new Error("no site repo for this client");
+    const claudeJSON = async (parts, schema) => { const t = await CLAUDE.claudeCallJSON(parts, schema, { timeoutMs: 600000 }); bumpUsage("claude"); return t; };
+    await require("./lib/batchpages/job").runBatch(job, {
+      tmp, log: (m) => console.log(`[${job.draftId}] ${m}`),
+      step: (i, status, msg) => jobStep(job, i, status, msg),
+      callJSON: claudeJSON,
+      askJson: (prompt, schema) => claudeJSON([{ text: prompt }], schema),
+      cloneRepo: async (dir) => { const branch = await resolveDeployBranch(repo); await cloneDeployBranch(repo, dir, branch, { depth: 1 }); job.branch = branch; return { branch }; },
+      commitAndShip: async ({ dir, branch, message, title, body }) => {
+        const head = `g99/batch-pages-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}`;
+        let c = await sh(["git", "checkout", "-b", head], dir);
+        await sh(["git", "add", "-A", "--", "resources"], dir);
+        c = await sh([...BOT_GIT, "commit", "-m", message], dir);
+        if (c.code) throw new Error("commit failed: " + (c.stderr || c.stdout).slice(-160));
+        c = await sh(["git", "push", "-u", "origin", head], dir);
+        if (c.code) throw new Error("push failed: " + String(c.stderr).replace(/x-access-token:[^@]+@/g, "").slice(-200));
+        c = await sh(["gh", "pr", "create", "--repo", repo, "--base", branch, "--head", head, "--title", title, "--body", body], dir);
+        job.prUrl = (c.stdout.match(/https:\/\/github\.com\/\S+/) || [""])[0];
+        if (!job.prUrl) throw new Error("PR create failed: " + c.stderr.slice(-200));
+        await localApi("/api/pr-merge", { prUrl: job.prUrl });
+        return { prUrl: job.prUrl, sha: await prMergeSha(job.prUrl) };
+      },
+      waitDeploy: async (sha) => {
+        try { const dep = await waitForGitopsDeployment(job.liveUrl, sha, job.branch); job.deployedSha = dep.sha; return { conclusion: "success" }; }
+        catch (e) { return { conclusion: e.message }; }
+      },
+      fetchText: async (url) => {
+        try { const r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 G99Bot" } }); return { status: r.status, text: await r.text() }; }
+        catch (e) { return { status: 0, text: "" }; }
+      },
+    });
+    job.status = "done";
+  } catch (e) {
+    job.status = "error"; job.error = String(e.message || e);
+    jobStep(job, Math.max(0, job.currentStep || 0), "error", job.error);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    job.finishedAt = new Date().toISOString();
+    saveJobs();
+  }
 }
 
 const HEADER_REPAIR_STEPS = ["Pull latest code", "Find the site header", "Push + merge", "Wait for WordPress"];
@@ -31987,7 +32055,7 @@ const server = http.createServer(async (req, res) => {
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
     // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status. And the theme
     // status read (GET /api/theme): TED's migration banner counts every beta page from it.
-    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
+    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/build-pages/batch", "/api/ted/build-pages/batch/status", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
       || (p === "/api/theme" && req.method === "GET")
       // TED's "Sync pages": read every beta page live and record pages in the new design built outside TED.
       || (p === "/api/theme/sync" && req.method === "POST")
@@ -35837,6 +35905,44 @@ const server = http.createServer(async (req, res) => {
       const ship = queueRestyleShip(src);
       return json(res, 202, { ok: true, jobId: ship.draftId, slugs: ship.payload.slugs || [] });
     }
+    // TED's batch: N service pages as one job (lib/batchpages). Body {client (beta URL), tedClientId, business, location,
+    // pages:[{slug, title, doc?, notes?}], template?, cleanup?, dryRun?, rules?}. One page per treatment: a page whose
+    // treatment the site already has replaces it on its own slug.
+    if (p === "/api/ted/build-pages/batch" && req.method === "POST") {
+      const b = JSON.parse(await readBody(req) || "{}");
+      const key = HISTORY_DB.clientKey(b.client || "");
+      if (!key) return json(res, 400, { error: "client (the beta site URL) is required" });
+      const pages = (Array.isArray(b.pages) ? b.pages : []).map((x) => ({ slug: String(x.slug || "").trim().toLowerCase().replace(/^\/+|\/+$/g, ""), title: String(x.title || "").trim().slice(0, 140),
+        ...(x.doc ? { doc: String(x.doc).slice(0, 60000) } : {}), ...(x.notes ? { notes: String(x.notes).slice(0, 12000) } : {}),
+        ...(/^[a-z0-9][a-z0-9-]{0,79}$/.test(String(x.like || "")) ? { like: String(x.like) } : {}) }))
+        .filter((x) => /^[a-z0-9][a-z0-9-]{0,79}$/.test(x.slug) && x.title);
+      if (!pages.length) return json(res, 400, { error: "pages: at least one {slug, title}" });
+      if (pages.length > 80) return json(res, 400, { error: "at most 80 pages in one batch" });
+      const scan = await HISTORY_DB.latestScan(key).catch(() => null);
+      // The repo: the scan's, else TED's client record (prepareForShip), else one the caller names (G99agency only).
+      const named = /^G99agency\/[A-Za-z0-9._-]+$/.test(String(b.repo || "")) ? String(b.repo) : "";
+      const probe = { type: "batch-pages", repo: normalizeRepo(scan && scan.repo) || (scan && scan.repo) || named, payload: {} };
+      if (!probe.repo || b.tedClientId) await prepareForShip(probe, b.tedClientId);
+      if (!probe.repo) return json(res, 409, { error: "this client has no site repo yet" });
+      const busy = [...JOBS.values()].find((j) => j.type === "batch-pages" && ["queued", "running"].includes(j.status) && String(j.repo).toLowerCase() === String(probe.repo).toLowerCase());
+      if (busy) return json(res, 409, { error: "a batch for this site is already running", jobId: busy.draftId });
+      const job = enqueueBatchPagesJob({ client: (scan && scan.beta_url) || b.client, repo: probe.repo, tedClientId: b.tedClientId || null, business: b.business || key,
+        location: String(b.location || ""), facts: { business: b.business || key, location: String(b.location || ""), ...(b.facts || {}) }, pages,
+        template: b.template ? String(b.template) : null, cleanup: b.cleanup !== false, dryRun: !!b.dryRun, rules: String(b.rules || "").slice(0, 20000),
+        requestedBy: req.headers["x-user-email"] || "" });
+      return json(res, 202, { ok: true, jobId: job.draftId, pages: pages.map((x) => x.slug), repo: probe.repo });
+    }
+    if (p === "/api/ted/build-pages/batch/status") {
+      const id = u.searchParams.get("id") || "";
+      const rec = JOBS.get(id) || (await HISTORY_DB.readJobRun(id).catch(() => null));
+      if (!rec || rec.type !== "batch-pages") return json(res, 404, { error: "no batch with that id" });
+      const steps = (rec.steps || []).map((x) => ({ label: x.label, status: x.status, detail: x.detail || "" }));
+      const n = ((rec.payload || {}).pages || []).length;
+      return json(res, 200, { id, status: rec.status, error: rec.error || null, steps, prUrl: rec.prUrl || null,
+        pages: (rec.batch && rec.batch.pages) || [], duplicates: (rec.batch && rec.batch.duplicates) || [], live: (rec.batch && rec.batch.live) || [],
+        menuCheck: (rec.batch && rec.batch.menuCheck) || [], notes: (rec.batch && rec.batch.notes) || [],
+        startedAt: rec.startedAt || null, finishedAt: rec.finishedAt || null, etaSeconds: 180 + Math.ceil(n / 7) * 75 });
+    }
     if (p === "/api/ted/build-page/status") {
       const id = u.searchParams.get("id") || "";
       const live = JOBS.get(id);
@@ -35870,7 +35976,16 @@ const server = http.createServer(async (req, res) => {
       const onSite = new Set((await HISTORY_DB.latestPages(key).catch(() => [])).map((pg) => pg.slug));
       const answers = fresh ? withServiceList(parent.payload.answers, fresh) : parent.payload.answers;
       const sel = selectServices(answers, MAX_NEW_SERVICE_PAGES, { has: (slug) => onSite.has(slug) });
-      const left = sel.all.filter((x) => !onSite.has(x.slug));
+      // Pages a batch shipped (lib/batchpages) are not in the page history (no html generation): a service counts as
+      // built when a finished batch shipped a page for the same treatment (TED kept listing them as missing, 2026-12-01).
+      const DD = require("./lib/batchpages/dedupe");
+      const shipped = new Set();
+      for (const j of (await HISTORY_DB.listJobRuns({ clientKey: key, limit: 200 }).catch(() => [])).filter((r) => r.type === "batch-pages" && r.status === "done" && r.batch)) {
+        const place = DD.placeWords((j.payload && j.payload.location) || "");
+        for (const pg of j.batch.pages || []) if (pg.ok) shipped.add(DD.treatmentKey(pg.title, place)), shipped.add(DD.treatmentKey(pg.slug, place));
+      }
+      const viaBatch = (x) => shipped.has(DD.treatmentKey(x.name, DD.placeWords(""))) || shipped.has(DD.treatmentKey(x.slug, DD.placeWords("")));
+      const left = sel.all.filter((x) => !onSite.has(x.slug) && !viaBatch(x));
       // A missing service that reads like a page the site already has (the first build used older
       // names: "Botox & Neuromodulators" built, "Botox & Dysport" listed now) is flagged, not chosen,
       // so a second page about the same thing is never built without a person saying so.
