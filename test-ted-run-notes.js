@@ -79,7 +79,7 @@ t("the beta site did not load; QA waiting for pre-release", () => {
   assert.strictEqual(why("fetch failed: getaddrinfo ENOTFOUND x.gogroth.com").code, "site-down");
   const r = N.reasonFor("prerelease-open", { open: 3, total: 13, again: QA });
   assert.strictEqual(r.why, "3 of 13 pre-release tasks are not Completed yet.");
-  assert.strictEqual(r.fix, "Mark every pre-release task Completed, then move this task back to Not Started, then to In Progress again.");
+  assert.strictEqual(r.fix, "Mark every pre-release task Completed, then move a QA subtask to In Progress to run that check again.");
 });
 t("anything else: one plain line - no tokens, paths or stack", () => {
   const r = why("Unexpected token < in JSON at position 0 while reading https://x-access-token:ghs_SECRET@github.com/G99agency/x.git from /tmp/g99ppr-123/resources/site.json\n    at JSON.parse");
@@ -145,7 +145,7 @@ t("Playwright's launch error reads as no-browser, not 'something went wrong'", (
   const r = N.fromError(live, { again: N.KINDS["onboarding-qa"].again });
   assert.strictEqual(r.code, "no-browser");
   assert.match(r.why, /browser on our server could not start/);
-  assert.match(r.fix, /move this task back to Not Started/);
+  assert.match(r.fix, /move a QA subtask to In Progress/);
   assert.strictEqual(N.fromError("browserType.launch: Executable doesn't exist at /x").code, "no-browser");
 });
 t("QA checks the browser can start before it runs any check", () => {

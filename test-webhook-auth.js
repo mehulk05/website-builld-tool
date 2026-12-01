@@ -338,23 +338,18 @@ const post = (headers, body) => fetch(`http://127.0.0.1:${PORT}/api/webhook/ted-
       assert.strictEqual((await vid({}, { data: { id: "800" } })).status, 401);
       assert.strictEqual((await vid({ "x-ted-webhook-secret": "nope" }, { data: { id: "800" } })).status, 401);
     });
-    // Since 2026-11-05 this hook starts Onboarding QA when the MAIN pre-release task is
-    // Completed; the old Responsive sub-task records nothing (QA records the videos).
+    // Retired 2026-12-01: Onboarding QA follows the pre-release run itself, so every event
+    // here - the main pre-release task Completed included - is ignored without a TED call.
     const MAIN = "Complete website pre-release development";
-    await t("phone videos: another sub-task, the old Responsive sub-task, another change, another status - turned away without a TED call", async () => {
-      for (const [data, re] of [[{ id: "802", title: "Pre-Release: Favicon - Site Icon & Search Results Check", changedFields: ["status"], status: "Completed" }, /not the main pre-release task/],
-        [{ id: "800", title: RESP, changedFields: ["status"], status: "Completed" }, /recorded by Onboarding QA now/],
-        [{ id: "801", title: MAIN, changedFields: ["description"] }, /only description changed/],
-        [{ id: "801", title: MAIN, changedFields: ["status"], status: "In Progress" }, /moved to In Progress, not Completed/]]) {
+    await t("phone videos: retired - every event is answered 200 and ignored, without a TED call", async () => {
+      for (const data of [{ id: "802", title: "Pre-Release: Favicon - Site Icon & Search Results Check", changedFields: ["status"], status: "Completed" },
+        { id: "800", title: RESP, changedFields: ["status"], status: "Completed" },
+        { id: "801", title: MAIN, changedFields: ["status"], status: "Completed" }]) {
         const r = await vid({ "x-ted-webhook-secret": "vid-s3cret" }, { event: "TASK_UPDATED", data });
         const body = await r.json();
         assert.strictEqual(r.status, 200, JSON.stringify(body));
-        assert.ok(body.ignored && re.test(body.reason), JSON.stringify(body));
+        assert.ok(body.ignored && /this webhook is retired/.test(body.reason), JSON.stringify(body));
       }
-    });
-    await t("the main pre-release task moved to Completed goes on to read TED (to start Onboarding QA)", async () => {
-      const r = await vid({ "x-ted-webhook-secret": "vid-s3cret" }, { event: "TASK_UPDATED", data: { id: "801", title: MAIN, changedFields: ["status"], status: "Completed" } });
-      assert.strictEqual(r.status, 502, "reached the TED lookup (unreachable here)");
     });
   } finally { s.child.kill(); }
 

@@ -76,44 +76,21 @@ const ted = http.createServer(async (req, res) => {
 });
 
 let S;
-t("the title decides: only a title starting 'QA Onboarding' starts a run", async () => {
-  for (const s of ["QA Onboarding", "QA Onboarding 2", "qa onboarding - Beauty Co", "  QA  Onboarding: second round"]) assert.ok(S.ONBOARDING_QA_TITLE.test(s), s);
-  for (const s of ["Onboarding QA", "Pre-Release: QA", "QA: Responsive - Phone", "Complete QA pre-release testing", "Onboarding", "QA Onboardings", "New QA Onboarding"]) assert.ok(!S.ONBOARDING_QA_TITLE.test(s), s);
-});
-t("refused, without a run: a subtask, a task not assigned to AI, a task with another title", async () => {
-  // 503 is the main pre-release task: since 2026-11-30 its pre-release run brings QA, it starts none itself.
-  for (const [id, re] of [["502", /subtask/], ["501", /not assigned to AI/], ["503", /runs right after the pre-release run now/]]) {
-    await assert.rejects(S.startOnboardingQaFromTed(id), (e) => e.ignore && re.test(e.message), id);
-  }
-});
-t("an Onboarding QA task assigned to AI starts one run; a second event while it runs is the same run", async () => {
-  const a = await S.startOnboardingQaFromTed("500", { dryRun: true });
-  assert.ok(/^onboarding-qa-dry-/.test(a.jobId), JSON.stringify(a));
-  const b = await S.startOnboardingQaFromTed("500", { dryRun: true });
-  assert.ok(b.dedupe && b.jobId === a.jobId, JSON.stringify(b));
-});
-t("not before pre-release: an open Pre-Release task stops the run, and the QA task is told which", async () => {
-  SUBS["62716"][1].status = "In Progress";
-  try {
+t("from TED only a QA subtask starts anything: a 'QA Onboarding' task, the pre-release task and other tasks start no run (user, 2026-12-01)", async () => {
+  for (const id of ["500", "501", "503", "504", "505"]) {
     const before = calls.length;
-    await assert.rejects(S.startOnboardingQaFromTed("505"),
-      (e) => e.ignore && /waiting for pre-release: 1 of 2 Pre-Release tasks are not Completed/.test(e.message) && e.preRelease.open[0].title === "Favicon Check");
-    const said = calls.slice(before).filter((c) => c.method === "POST" && /^\/api\/tasks\/505\/comments/.test(c.url));
-    assert.strictEqual(said.length, 1, JSON.stringify(calls.slice(before).map((c) => c.method + " " + c.url)));
-    // Why (with the open tasks under it) and what to do, in plain words (user, 29 Oct 2026).
-    assert.ok(said[0].body.includes("<strong>Why:</strong> 1 of 2 pre-release tasks are not Completed yet.</p><ul><li>Favicon Check - In Progress")
-      && /back to Not Started, then to In Progress again/.test(said[0].body), said[0].body.slice(0, 400));
-    // A dry run is held back the same way but posts nothing.
-    const mark = calls.length;
-    await assert.rejects(S.startOnboardingQaFromTed("505", { dryRun: true }), (e) => e.ignore && /waiting for pre-release/.test(e.message));
-    assert.ok(!calls.slice(mark).some((c) => c.method === "POST"), "a dry run posted to TED");
-    // A manual run (force) is for testing and is not held back.
-    const forced = await S.startOnboardingQaFromTed("505", { dryRun: true, force: true });
-    assert.ok(/^onboarding-qa-dry-/.test(forced.jobId), JSON.stringify(forced));
-  } finally { SUBS["62716"][1].status = "Completed"; }
+    await assert.rejects(S.startOnboardingQaFromTed(id), (e) => e.ignore && /starts no QA run - Onboarding QA runs by itself after the pre-release run/.test(e.message), id);
+    assert.ok(!calls.slice(before).some((c) => c.method === "POST"), `task ${id}: nothing posted to TED`);
+  }
+  // A QA subtask without In Progress on TED's record does not run either.
+  await assert.rejects(S.startOnboardingQaFromTed("502"), (e) => e.ignore && /runs again when it is moved to In Progress/.test(e.message));
+  assert.strictEqual(S.ONBOARDING_QA_TITLE, undefined, "the 'QA Onboarding' title no longer means anything");
 });
-t("not before pre-release: a client whose pre-release never ran is told so", async () => {
-  await assert.rejects(S.startOnboardingQaFromTed("504", { dryRun: true }), (e) => e.ignore && /pre-release has not run for this client yet/.test(e.message));
+t("a manual run (force) on an older QA Onboarding task starts one run; a second request while it runs is the same run", async () => {
+  const a = await S.startOnboardingQaFromTed("500", { dryRun: true, force: true });
+  assert.ok(/^onboarding-qa-dry-/.test(a.jobId), JSON.stringify(a));
+  const b = await S.startOnboardingQaFromTed("500", { dryRun: true, force: true });
+  assert.ok(b.dedupe && b.jobId === a.jobId, JSON.stringify(b));
 });
 t("TED's events: only a move to In Progress asks for a run", async () => {
   const skip = (data, extra = {}) => S.qaWebhookSkip({ event: "TASK_UPDATED", data: { id: "86945", ...data }, ...extra });
@@ -128,14 +105,6 @@ t("TED's events: only a move to In Progress asks for a run", async () => {
   // Nothing said about the status: TED's own record of the task decides.
   assert.strictEqual(skip({}), "");
 });
-t("TED's record decides: a task that is not In Progress does not run", async () => {
-  TASKS["506"] = { id: "506", title: "QA Onboarding 4", clientId: "2264", clientName: "Beauty Co", aiAssigned: true, parentId: null, status: "Not Started" };
-  await assert.rejects(S.startOnboardingQaFromTed("506", { dryRun: true, requireInProgress: true }),
-    (e) => e.ignore && /the task is Not Started - QA starts when it is moved to In Progress/.test(e.message));
-  TASKS["506"].status = "In Progress";
-  const ok = await S.startOnboardingQaFromTed("506", { dryRun: true, requireInProgress: true });
-  assert.ok(/^onboarding-qa-dry-/.test(ok.jobId), JSON.stringify(ok));
-});
 t("a real run says it was picked up at once, then why it did not run, in plain words (user, 29 Oct 2026)", async () => {
   TASKS["507"] = { id: "507", title: "QA Onboarding 5", clientId: "2264", clientName: "Beauty Co", aiAssigned: true, parentId: null, status: "In Progress" };
   const before = calls.length;
@@ -148,7 +117,7 @@ t("a real run says it was picked up at once, then why it did not run, in plain w
   const notRun = said()[1] || "";
   assert.ok(notRun.includes("<strong>Onboarding QA for Beauty Co did not run.</strong>")
     && notRun.includes("<strong>Why:</strong> The client&#39;s TED profile has no GitHub repo.".replace("&#39;", "'"))
-    && notRun.includes("<strong>To fix:</strong> Add the GitHub repo to the client in TED, then move this task back to Not Started, then to In Progress again.")
+    && notRun.includes("<strong>To fix:</strong> Add the GitHub repo to the client in TED, then move a QA subtask to In Progress to run that check again.")
     && notRun.includes(`/job?id=${jobId}`), JSON.stringify(said()));
   assert.ok(!said().some((x) => /automated/.test(x)));
 });
@@ -201,7 +170,7 @@ t("no QA after a test run, a run scoped to some checks, one that stopped, or one
 });
 t("the main pre-release task marked Completed starts no QA of its own (its pre-release run brings QA); a manual run puts QA on that task, no QA task made", async () => {
   TASKS["9002"] = { id: "9002", title: MAIN, status: "Completed", clientId: "5555", clientName: "Shine Spa", parentId: null };
-  await assert.rejects(S.startOnboardingQaFromTed("9002"), (e) => e.ignore && /runs right after the pre-release run now, on this same task/.test(e.message));
+  await assert.rejects(S.startOnboardingQaFromTed("9002"), (e) => e.ignore && /starts no QA run - Onboarding QA runs by itself after the pre-release run/.test(e.message));
   const before = CREATED.length;
   const r = await S.startOnboardingQaFromTed("9002", { force: true, dryRun: true });
   const P = S.JOBS.get(r.jobId).payload;
@@ -229,18 +198,15 @@ t("QA on the pre-release task says how to run it again there, not on a QA Onboar
   const note = require("./lib/cut-off-note").cutOffNote({ type: "onboarding-qa", draftId: "x", payload: { tedTaskId: "9001", afterPreRelease: "perform-pr-1" } });
   assert.ok(/move a QA subtask to In Progress/.test(note.html), note.html);
 });
-t("re-running by hand: a QA task moved to In Progress runs once pre-release development is Completed, even with a sub-task still open", async () => {
+t("an older QA Onboarding task moved to In Progress starts nothing, even once pre-release development is Completed", async () => {
   SUBS["62716"][1].status = "In Progress";
   TASKS["62716"] = { id: "62716", title: MAIN, status: "Completed", clientId: "2264", clientName: "Beauty Co", parentId: null };
   try {
-    const r = await S.startOnboardingQaFromTed("505", { dryRun: true });
-    assert.ok(/^onboarding-qa-dry-/.test(r.jobId) || r.dedupe, JSON.stringify(r));
+    await assert.rejects(S.startOnboardingQaFromTed("505", { dryRun: true }), (e) => e.ignore && /starts no QA run/.test(e.message));
   } finally { SUBS["62716"][1].status = "Completed"; delete TASKS["62716"]; }
 });
-t("TED's events for the main pre-release task: only its move to Completed", () => {
-  assert.strictEqual(S.qaAfterWebhookSkip({ event: "TASK_UPDATED", data: { changedFields: ["status"], status: "Completed" } }), "");
-  assert.ok(/moved to In Progress/.test(S.qaAfterWebhookSkip({ data: { changedFields: ["status"], status: "In Progress" } })));
-  assert.ok(/only dueDate changed/.test(S.qaAfterWebhookSkip({ data: { changedFields: ["dueDate"] } })));
+t("the main pre-release task: told apart from other tasks; its own events have no filter of their own any more", () => {
+  assert.strictEqual(S.qaAfterWebhookSkip, undefined);
   assert.ok(S.isPreReleaseMain({ id: 1, title: MAIN }) && S.isPreReleaseMain({ id: 1, title: "x", automation: { templateKey: "release.pre_dev" } }));
   assert.ok(!S.isPreReleaseMain({ id: 1, title: MAIN, parentId: 9 }) && !S.isPreReleaseMain({ id: 1, title: "QA Onboarding" }));
 });

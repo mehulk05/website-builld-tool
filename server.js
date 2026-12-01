@@ -30040,8 +30040,8 @@ function formsItemReport(job, item, verdict) {
 const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs attention" : "Pass");
 
 // ---- Onboarding QA: the job -------------------------------------------------------
-// Started by moving a TED task titled "QA Onboarding ..." (made with Assign to AI
-// ticked) to In Progress, or by /api/onboarding-qa-run. Reads the
+// Started after a pre-release run, on its task (chainOnboardingQa); one check again
+// when its "QA: ..." subtask is moved to In Progress; or by /api/onboarding-qa-run. Reads the
 // client's details from the task description, refuses a beta site that is not the
 // one the repository deploys, makes (or reuses) one subtask per check, runs the
 // checks one after another and posts each report on its subtask as it finishes,
@@ -30050,10 +30050,6 @@ const formsVerdict = (c) => (c.items.length || (c.unread || []).length ? "Needs 
 // The checks' full results (screenshots, picture thumbnails) are kept in memory
 // for the report and dropped; the job record keeps verdicts and report text only,
 // so jobs.json never carries megabytes of pictures.
-// The task a PM makes by hand: a parent task whose title starts "QA Onboarding"
-// ("QA Onboarding", "QA Onboarding 2", ...), the client's answers in its
-// description, Assign to AI ticked. No TED template key - the title is the key.
-const ONBOARDING_QA_TITLE = /^\s*qa\s+onboarding\b/i;
 const ONBOARDING_QA_STEPS = ["Read the task and the client", "Check the beta site", "Read the site's pages",
   "Responsive", "Images & Videos", "Forms & Interactive", "Client Info Match", "Readability & Visibility", "Phone-view videos", "Post the index"];
 // Pages open in the browser one at a time (QA_BROWSER_CONCURRENCY): at three at once
@@ -30343,22 +30339,6 @@ async function tedLastCompleted(taskId) {
     .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))[0] || null;
 }
 const videoMark = (changeId) => `[videos for status change ${changeId}]`;
-// Why a TED event to the video webhook is not worth a TED call ("" = it may be):
-// a task that is neither the Responsive sub-task nor the main pre-release task, a
-// change that is not the status, or a move to anything but Completed.
-function videoWebhookSkip(body) {
-  const b = body && typeof body === "object" ? body : {};
-  const evTitle = [b.data, b.trigger, b.task, b.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle || o.subtaskTitle : "").find(Boolean);
-  // The old "Pre-Release: Responsive" sub-task no longer records anything: the videos
-  // are Onboarding QA's, which the main pre-release task marked Completed starts.
-  if (evTitle && PRE_RELEASE_VIDEO_TITLE.test(String(evTitle))) return "the phone-view videos are recorded by Onboarding QA now - it starts when the main pre-release task is marked Completed";
-  if (evTitle && !PRE_RELEASE_PARENT_TITLE.test(String(evTitle))) return `"${String(evTitle).slice(0, 80)}" is not the main pre-release task`;
-  const ev = qaEventFacts(b);
-  if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return `only ${ev.changed.join(", ") || "nothing"} changed`;
-  if (ev.status && !/^completed$/i.test(ev.status)) return `moved to ${ev.status}, not Completed`;
-  return "";
-}
-
 // What the TED webhooks were answered, newest first, so "why didn't it run?" has
 // an answer: an ignored event is a 200 like an accepted one, and TED keeps only
 // the last status (Bright Eyes 91708, 2026-10-23: "200 OK", no videos, no reason
@@ -30532,13 +30512,15 @@ async function tedReleaseApprovalInfo(clientId) {
 // the other - the pre-release run (checks, fixes, deploy) posts its "Pre-Release:"
 // subtasks and summary; when it finishes, Onboarding QA starts by itself on the same
 // task and posts its five "QA:" subtasks and its table there. No "QA Onboarding" task
-// is made any more (older ones still run by hand). Two runs, not more: QA's browser
+// is made any more. Two runs, not more: QA's browser
 // checks already run one after another - three at once took the 3 GB server down
 // (TED 22823) - so more jobs would only add hand-offs.
 //
+// One trigger for a full QA run, the pre-release run finishing (user, 2026-12-01).
 // Marking the pre-release task Completed starts a pre-release run (the pre-release
 // webhook), and so QA again after it. One QA check runs again on its own when its
-// "QA: ..." subtask is moved to In Progress (startOnboardingQaFromTed).
+// "QA: ..." subtask is moved to In Progress (startOnboardingQaFromTed). Nothing else
+// in TED starts QA: not a "QA Onboarding" task, not the pre-release task's own event.
 const isPreReleaseMain = (task) => !!task && !task.parentId
   && ((task.automation && task.automation.templateKey === "release.pre_dev") || PRE_RELEASE_PARENT_TITLE.test(String(task.title || "")));
 
@@ -30558,13 +30540,11 @@ function chainOnboardingQa(prJob) {
   return job;
 }
 
-// task: the main pre-release task, as TED returns it. Its move to Completed starts a
-// pre-release run, which QA follows (chainOnboardingQa) - so nothing starts here. A
-// manual run (force) runs QA on this task directly.
+// A manual run (/api/onboarding-qa-run) on the main pre-release task, as TED returns
+// it: QA on this task directly, without a pre-release run first.
 async function startQaAfterPreRelease(task, opts = {}) {
   const fail = (m) => { const e = new Error(m); e.ignore = true; throw e; };
   if (!isPreReleaseMain(task)) fail("not the main pre-release task");
-  if (!opts.force) fail("Onboarding QA runs right after the pre-release run now, on this same task - marking it Completed starts that run");
   const clientId = String(task.clientId || "");
   if (!clientId) fail(`task ${task.id} has no client`);
   const busy = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === String(task.id) && (j.status === "queued" || j.status === "running"));
@@ -30603,34 +30583,25 @@ function qaEventFacts(body) {
 function qaWebhookSkip(body) {
   const ev = qaEventFacts(body);
   if (ev.aiAssigned === false) return "not assigned to AI";
-  if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return `only ${ev.changed.join(", ") || "nothing"} changed - QA starts when the task is moved to In Progress`;
-  if (ev.status && !QA_START_STATUS.test(ev.status)) return `moved to ${ev.status} - QA starts when the task is moved to In Progress`;
+  if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return `only ${ev.changed.join(", ") || "nothing"} changed - a QA check runs again when its subtask is moved to In Progress`;
+  if (ev.status && !QA_START_STATUS.test(ev.status)) return `moved to ${ev.status} - a QA check runs again when its subtask is moved to In Progress`;
   return "";
 }
-// The same for the main pre-release task: only its move to Completed starts QA.
-function qaAfterWebhookSkip(body) {
-  const ev = qaEventFacts(body);
-  if (ev.changed && !ev.changed.some((f) => /^(status|taskStatus)$/i.test(f))) return `only ${ev.changed.join(", ") || "nothing"} changed - Onboarding QA starts when pre-release development is marked Completed`;
-  if (ev.status && !/^completed$/i.test(ev.status)) return `moved to ${ev.status} - Onboarding QA starts when pre-release development is marked Completed`;
-  return "";
-}
-
-// From a TED event: is this an Onboarding QA task, assigned to AI, not already running?
+// From TED, only a "QA: ..." subtask moved to In Progress starts anything: that one
+// check again. A full run follows the pre-release run (chainOnboardingQa), never a TED
+// event. force (/api/onboarding-qa-run, for testing) also runs QA on a top-level task.
 async function startOnboardingQaFromTed(taskId, opts = {}) {
   // Already running for this task: the same run, without asking TED again.
   const busy = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
   if (busy) return { dedupe: true, jobId: busy.draftId };
   const task = await tedFetchJson(`/api/tasks/${taskId}`);
   if (!task || !task.id) { const e = new Error(`task ${taskId} could not be read`); e.ignore = true; throw e; }
-  // The main pre-release task marked Completed: the pre-release run it starts brings QA
-  // with it (chainOnboardingQa). See startQaAfterPreRelease.
-  if (isPreReleaseMain(task)) return startQaAfterPreRelease(task, opts);
   // A "QA: ..." subtask moved to In Progress: that one check again, on the task it hangs
   // off (user, 2026-11-30). Only In Progress on TED's own record: the run itself creates
   // and edits these subtasks, and none of that may start a run.
   if (task.parentId) {
     const item = qaItemForSubtask(task.title);
-    if (!item) { const e = new Error("a subtask, not a QA check or the Onboarding QA task itself"); e.ignore = true; throw e; }
+    if (!item) { const e = new Error("a subtask, not a QA check"); e.ignore = true; throw e; }
     if (!opts.force && !QA_START_STATUS.test(String(task.status || "").trim())) {
       const e = new Error(`the QA subtask is ${task.status || "without a status"} - it runs again when it is moved to In Progress`); e.ignore = true; throw e;
     }
@@ -30644,34 +30615,12 @@ async function startOnboardingQaFromTed(taskId, opts = {}) {
       ...(isPreReleaseMain(parent) ? { afterPreRelease: "rerun" } : {}) });
     return { jobId: job.draftId, check: item.key, parentTaskId: parentId };
   }
-  if (!ONBOARDING_QA_TITLE.test(String(task.title || ""))) { const e = new Error(`"${task.title}" is not an Onboarding QA task`); e.ignore = true; throw e; }
-  if (task.aiAssigned === false && !opts.force) { const e = new Error("not assigned to AI"); e.ignore = true; throw e; }
-  // From TED, only a task that is In Progress on TED's own record runs.
-  if (opts.requireInProgress && !QA_START_STATUS.test(String(task.status || "").trim())) {
-    const e = new Error(`the task is ${task.status || "without a status"} - QA starts when it is moved to In Progress`); e.ignore = true; throw e;
-  }
-  const running = [...JOBS.values()].find((j) => j.type === "onboarding-qa" && j.payload && String(j.payload.tedTaskId) === String(taskId) && (j.status === "queued" || j.status === "running"));
-  if (running) return { dedupe: true, jobId: running.draftId };
-  // Not before pre-release is done. A manual run (force) is for testing and skips this.
   if (!opts.force) {
-    const pre = await qaPreReleaseState(String(task.clientId || ""));
-    // Done when the developers marked the main pre-release task Completed, or when
-    // every pre-release sub-task is (user, 2026-11-05).
-    if (!pre.mainCompleted && (!pre.total || pre.open.length)) {
-      const why = !pre.total ? "pre-release has not run for this client yet"
-        : `${pre.open.length} of ${pre.total} Pre-Release tasks are not Completed`;
-      const list = pre.open.map((s) => `<li>${esc(s.title)} - ${esc(s.status || "no status")}</li>`).join("");
-      if (!opts.dryRun) {
-        const reason = TED_RUN_NOTES.reasonFor("prerelease-open", { open: pre.open.length, total: pre.total, again: TED_RUN_NOTES.KINDS["onboarding-qa"].again });
-        // The open tasks listed under "Why"; no dated line, the key already says which state this is.
-        const html = TED_RUN_NOTES.notRunComment({ kind: "onboarding-qa", business: task.clientName || "", reason })
-          .replace(/<p>Checked [^<]*<\/p>$/, "").replace("<p><strong>To fix:", `${list ? `<ul>${list}</ul>` : ""}<p><strong>To fix:`);
-        await tedSayAsAi(String(taskId), qaAsciiHtml(html),
-          `onboarding-qa:${taskId}:waiting:${pre.open.length}:${pre.total}`, { rawHtml: true }).catch(() => {});
-      }
-      const e = new Error(`waiting for pre-release: ${why}`); e.ignore = true; e.preRelease = pre; throw e;
-    }
+    const e = new Error(`"${task.title}" starts no QA run - Onboarding QA runs by itself after the pre-release run, and a QA check runs again when its subtask is moved to In Progress`);
+    e.ignore = true; throw e;
   }
+  // A manual run: on the pre-release task as after a pre-release run, on any other task as it is.
+  if (isPreReleaseMain(task)) return startQaAfterPreRelease(task, opts);
   const job = enqueueOnboardingQaJob({ jobId: (opts.dryRun ? "onboarding-qa-dry-" : "onboarding-qa-") + Date.now(), tedTaskId: String(taskId),
     tedClientId: String(task.clientId || ""), businessName: task.clientName || "", dryRun: !!opts.dryRun, only: opts.only || [],
     ...(opts.betaUrl ? { betaUrl: String(opts.betaUrl) } : {}), ...(opts.githubRepo ? { githubRepo: String(opts.githubRepo) } : {}), ...(opts.noIndex ? { noIndex: true } : {}) });
@@ -32692,10 +32641,10 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // Onboarding QA from TED: a task titled "QA Onboarding ...", made with Assign to
-    // AI ticked, moved to In Progress. Same secret and payload shapes as the revision
-    // webhook; a TED subscription for task updates (no template key) points here.
-    // Anything else is answered 200 and ignored.
+    // Onboarding QA from TED: a "QA: ..." subtask moved to In Progress runs that check
+    // again. Same secret and payload shapes as the revision webhook; a TED subscription
+    // for task updates (no template key) points here. Anything else is answered 200 and
+    // ignored - a full QA run follows the pre-release run, never an event here.
     if (p === "/api/webhook/onboarding-qa" && req.method === "POST") {
       const secret = webhookSecret("TED_SUBTASK_WEBHOOK_SECRET");
       if (!secret) return json(res, 401, { error: "webhook not configured on this deployment" });
@@ -32708,30 +32657,28 @@ const server = http.createServer(async (req, res) => {
       const { taskId, isPing } = tedSubtaskIdFromPayload(body);
       if (!taskId) return isPing ? answer(200, { ok: true, test: true, message: "Endpoint reachable and authenticated." }) : answer(422, { error: "no task id in payload" });
       if (String(body.event || body.eventType || body.type || "").toUpperCase() === "TASK_COMMENT_ADDED") return answer(200, { ignored: true, taskId, reason: "comments do not start a QA run" });
-      // This subscription has no template key to narrow it (QA Onboarding tasks are
-      // made by hand), so it hears every task update in TED. When the event names
-      // the task, a title that is not "QA Onboarding ..." is turned away here,
-      // without a TED call - TED allows the tool 120 calls a minute.
+      // This subscription has no template key to narrow it, so it hears every task
+      // update in TED. When the event names the task, a title that is not a QA check is
+      // turned away here, without a TED call - TED allows the tool 120 calls a minute.
       const evTitle = [body.data, body.trigger, body.task, body.target].map((o) => o && typeof o === "object" ? o.title || o.taskTitle : "").find(Boolean);
-      // "Complete website pre-release development" marked Completed starts QA too (startQaAfterPreRelease).
-      const preReleaseDone = !!evTitle && PRE_RELEASE_PARENT_TITLE.test(String(evTitle));
-      const qaCheck = !!evTitle && !!qaItemForSubtask(evTitle);
-      if (evTitle && !preReleaseDone && !qaCheck && !ONBOARDING_QA_TITLE.test(String(evTitle))) return answer(200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA Onboarding task or a QA check` });
-      // The request is moving the task to In Progress (see QA_START_STATUS). A change
+      if (evTitle && !qaItemForSubtask(evTitle)) return answer(200, { ignored: true, taskId, reason: `"${String(evTitle).slice(0, 80)}" is not a QA check - Onboarding QA runs by itself after the pre-release run` });
+      // The request is moving the subtask to In Progress (see QA_START_STATUS). A change
       // to anything else - title, description, dates - is not one; neither is a move
       // to another status. Turned away here when the event says so, without a TED call.
-      const why = preReleaseDone ? qaAfterWebhookSkip(body) : qaWebhookSkip(body);
+      const why = qaWebhookSkip(body);
       if (why) return answer(200, { ignored: true, taskId, reason: why });
       try {
-        const out = await startOnboardingQaFromTed(taskId, { dryRun: !!body.dryRun, requireInProgress: true });
+        const out = await startOnboardingQaFromTed(taskId, { dryRun: !!body.dryRun });
         return answer(202, { accepted: true, taskId, ...out });
       } catch (e) {
         if (e && e.ignore) return answer(200, { ignored: true, taskId, reason: e.message });
         return answer(502, { taskId, error: `could not start Onboarding QA for ${taskId}: ${e.message}` });
       }
     }
-    // Pre-release phone videos: TED's "Subtask Activity" webhook under release.pre_dev
-    // (task-row "Subtask edited"). Only the Responsive sub-task moved to Completed counts.
+    // Retired (user, 2026-12-01). This was the pre-release phone-video webhook, and later
+    // started Onboarding QA when the pre-release task was marked Completed. QA follows the
+    // pre-release run now (chainOnboardingQa), so every event is answered 200 and ignored,
+    // without a TED call, until TED's subscription to it is deleted.
     if (p === "/api/webhook/pre-release-videos" && req.method === "POST") {
       const secret = webhookSecret("TED_SUBTASK_WEBHOOK_SECRET");
       if (!secret) return json(res, 401, { error: "webhook not configured on this deployment" });
@@ -32740,22 +32687,10 @@ const server = http.createServer(async (req, res) => {
       if (sent !== secret) return json(res, 401, { error: "bad webhook secret" });
       let body = {};
       try { body = JSON.parse(await readBody(req) || "{}"); } catch (e) { return json(res, 400, { error: "bad json" }); }
-      const answer = (code, out) => { noteWebhook("pre-release-videos", body, code, out); return json(res, code, out); };
-      const { taskId, isPing } = tedSubtaskIdFromPayload(body);
-      if (!taskId) return isPing ? answer(200, { ok: true, test: true, message: "Endpoint reachable and authenticated." }) : answer(422, { error: "no task id in payload" });
-      // Turned away without a TED call when the event says enough (videoWebhookSkip).
-      const why = videoWebhookSkip(body);
-      if (why) return answer(200, { ignored: true, taskId, reason: why });
-      // Since 2026-11-05 the main pre-release task marked Completed starts Onboarding QA,
-      // which records the phone-view videos itself (startQaAfterPreRelease). A sub-task
-      // read here is turned away there ("a subtask, not the Onboarding QA task itself").
-      try {
-        const out = await startOnboardingQaFromTed(taskId, { dryRun: !!body.dryRun });
-        return answer(202, { accepted: true, taskId, ...out });
-      } catch (e) {
-        if (e && e.ignore) return answer(200, { ignored: true, taskId, reason: e.message });
-        return answer(502, { taskId, error: `could not start Onboarding QA for ${taskId}: ${e.message}` });
-      }
+      const { taskId } = tedSubtaskIdFromPayload(body);
+      const out = { ignored: true, taskId, reason: "this webhook is retired - Onboarding QA runs by itself after the pre-release run" };
+      noteWebhook("pre-release-videos", body, 200, out);
+      return json(res, 200, out);
     }
     // What the TED webhooks were answered (noteWebhook): ?hook=pre-release-videos | onboarding-qa.
     if (p === "/api/admin/webhook-log" && req.method === "GET") {
@@ -37702,7 +37637,7 @@ module.exports = {
   closeSupersededPerformPrs, reusableChecklistSubtasks, checklistReuse, checklistDescription, buildLogoShareCard,
   fileSubject, confirmDeadLinks, verifyFixesLive, fixBusinessNameEverywhere, nameVariantRe, plainResult, plainFinding,
   tedComment, tedUpdateTask, tedAiComment, tedHtml, closeTedTaskIfFinal, PRE_RELEASE_HANDBACK_STATUS,
-  startPreReleaseVideosFromTed, runPreReleaseVideosJob, tedLastCompleted, PRE_RELEASE_VIDEO_TITLE, PRE_RELEASE_PARENT_TITLE, videoWebhookSkip, noteWebhook, WEBHOOK_LOG, healInterruptedRuns,
+  startPreReleaseVideosFromTed, runPreReleaseVideosJob, tedLastCompleted, PRE_RELEASE_VIDEO_TITLE, PRE_RELEASE_PARENT_TITLE, noteWebhook, WEBHOOK_LOG, healInterruptedRuns,
   noteOwedOutcome, settleOwedOutcome, flushOwedTedOutcomes, tedPostOutcome, tedOutcomeComment,
   tedReviewOutcomeComment, mintUndoToken, verifyUndoToken, prMergeInfo, undoConflictMessage, readBuildInfo,
   resolveDeployBranch, waitForGitopsDeployment, changedPagePath, changedTexts, sectionSelectorFor, tedOutcomeShot,
@@ -37724,7 +37659,7 @@ module.exports = {
   editReportHtml, writeEditReport, genericJobReportHtml, writeGenericJobReport,
   detectAttachmentKind, unzipEntry, extractDocxText, extractPdfText, isLegacyOfficeFile,
   PRE_RELEASE_CHECKLIST, checklistVerdict, checklistItemReport, scopedKeys, CHECK_KEY_BY_LABEL,
-  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, checkReadability, readabilityItemReport, readabilityVerdict, ONBOARDING_QA_TITLE, startOnboardingQaFromTed, qaEventFacts, qaWebhookSkip, qaAfterWebhookSkip, startQaAfterPreRelease, chainOnboardingQa, qaItemForSubtask, isPreReleaseMain, tedReleaseApprovalInfo, qaPreReleaseState, QA_CONCURRENCY, ONBOARDING_QA_STEPS, QA_START_STATUS, createOnboardingQaSubtasks, runOnboardingQaJob,
+  ONBOARDING_QA_CHECKLIST, checkClientInfo, clientInfoItemReport, clientInfoVerdict, anchorsIn, serviceMatches, sameBooking, bookingKey, listedServices, ctaTemplate, checkResponsive, responsiveItems, responsiveItemReport, responsiveVerdict, checkFormsInteractive, formsItems, formsItemReport, formsVerdict, checkMedia, mediaItems, mediaItemReport, mediaVerdict, checkReadability, readabilityItemReport, readabilityVerdict, startOnboardingQaFromTed, qaEventFacts, qaWebhookSkip, startQaAfterPreRelease, chainOnboardingQa, qaItemForSubtask, isPreReleaseMain, tedReleaseApprovalInfo, qaPreReleaseState, QA_CONCURRENCY, ONBOARDING_QA_STEPS, QA_START_STATUS, createOnboardingQaSubtasks, runOnboardingQaJob,
   srcRead, srcWrite, findingsGitopsFavicon, fixGitops404, fixGitopsCallNow, fixGitopsBlogSidebar,
   gitopsFixImages, gitopsImageTargets, gitopsRewriteImages, webpUnderBudget,
   PRE_RELEASE_AUTOFIX, gitopsGroomLocalMedia, localMediaRefs, gitopsOptimiseImages, gitopsRepointExternal, encodeImageForSop, settleImageFindings,
