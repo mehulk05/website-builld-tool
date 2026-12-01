@@ -358,6 +358,22 @@ async function resolveDeployBranch(repo) {
   DEPLOY_BRANCH_CACHE.set(repo, { branch, at: Date.now() });
   return branch;
 }
+// A deploy applies resources/site.json with nobody logged in, and WordPress refuses
+// a new site title for that user - the whole release is rejected ("Access denied.").
+// The title is set by people in WP admin, so before a push the repository takes the
+// live site's title and tagline (lib/gitops/site-identity.js). Returns what changed.
+async function followLiveSiteTitle(dir, siteUrl, label) {
+  try {
+    const r = await require("./lib/gitops/site-identity").followLive(dir, siteUrl);
+    if (r.file) console.log(`[gitops] ${label}: site.json now matches WordPress - ${r.changed.map((c) => `${c.field} "${c.from}" -> "${c.to}"`).join(", ")} (a deploy cannot rename the site)`);
+    else if (!r.live) console.warn(`[gitops] ${label}: could not read the site title from ${siteUrl || "(no site address)"} - site.json left as it is`);
+    return r.changed;
+  } catch (e) {
+    console.warn(`[gitops] ${label}: site title not checked: ${e.message}`);
+    return [];
+  }
+}
+
 // The clone every revision job starts from, on the deploy branch. Shallow by
 // default; a restore passes depth 0 because it needs the history its sha is in.
 async function cloneDeployBranch(repo, dir, branch, { depth = 1, retry = sh } = {}) {
@@ -12203,6 +12219,7 @@ async function runHeaderRepairJob(job) {
 
     jobStep(job, 2, "running", "Pushing + opening PR…");
     const branch = `g99/shared-header-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}`;
+    await followLiveSiteTitle(tmp, P.liveUrl, `header repair ${job.draftId}`);
     await run(["git", "checkout", "-b", branch], tmp);
     await run(["git", "add", "-A", "--", "resources"], tmp);
     let c = await run([...BOT_GIT, "commit", "-m", `Shared site header + menu for ${job.businessName}`], tmp);
@@ -18565,6 +18582,11 @@ async function runEditJob(job) {
       return;
     }
     jobStep(job, 4, "running", "Pushing + opening PR…");
+    // The site's title as WordPress has it, or the deploy is refused whole (Derm, edit-1796107962126).
+    if (gitops && !localRepo) {
+      const host = job.siteConnection && job.siteConnection.site && job.siteConnection.site.host;
+      job.siteTitleFollowed = await followLiveSiteTitle(tmp, host ? `https://${host}` : P.liveUrl, `edit ${job.draftId}`);
+    }
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
     const branch = `g99/edit-${P.themeSlug.replace(/^g99-/, "")}-${stamp}`;
     await run(["git", "checkout", "-b", branch], tmp);
@@ -18910,6 +18932,8 @@ async function runRestoreJob(job) {
 
     // 3 — push + PR
     jobStep(job, 2, "running", "Pushing + opening PR…");
+    // A restored site.json carries the title of its day; WordPress's own stays (or the deploy is refused).
+    if ((P.kind === "gitops" || GJ.isGitopsRoot(tmp)) && P.liveUrl) await followLiveSiteTitle(tmp, P.liveUrl, `restore ${job.draftId}`);
     await run(["git", "add", "-A", "--", P.themePath, ...(P.muPath ? [P.muPath] : [])], tmp);
     const title = P.undo
       ? `Undo ${P.undoSrc === "edit" ? "" : "content "}change ${P.sha.slice(0, 7)} for ${P.businessName}`
@@ -31513,6 +31537,11 @@ async function runPerformPrJob(job) {
     }
 
     jobStep(job, 8, "running", "Pushing + opening PR...");
+    // The beta site's title as WordPress has it, or the deploy is refused whole (see followLiveSiteTitle).
+    const connHost = job.siteConnection && job.siteConnection.site && job.siteConnection.site.host;
+    if (connHost && GJ.isGitopsRoot(tmp) && (await followLiveSiteTitle(tmp, `https://${connHost}`, `pre-release ${job.draftId}`)).length) {
+      await run(["git", "add", "--", "resources/site.json"], tmp);
+    }
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
     const branch = `g99/perform-pr-${P.themeSlug.replace(/^g99-/, "")}-${stamp}`;
     const title = `Pre-release ${P.businessName}: automated checks + fixes`;
