@@ -12225,14 +12225,14 @@ async function runBatchPagesJob(job) {
       },
       // Pages the live check found in the new design: recorded like pages a TED move shipped (page_designs), so
       // TED's Website tab shows them as "New design" and not as "edited outside TED".
-      recordShipped: async (slugs) => {
+      recordShipped: async (slugs, pageSecs = {}) => {
         const tedId = P.tedClientId || job.tedClientId;
         const key = tedId ? await clientKeyOfTed(tedId) : null;
         if (!key) return;
         const tm = themeMigration();
         const design = await tm.currentTheme(key);
         if (!design) return;
-        await tm.recordShipped(key, slugs, design.job_id, job.draftId, { startedAt: job.startedAt || job.createdAt, prUrl: job.prUrl || "", by: P.by || job.startedBy || "", kind: "batch-pages" });
+        await tm.recordShipped(key, slugs, design.job_id, job.draftId, { startedAt: job.startedAt || job.createdAt, prUrl: job.prUrl || "", by: P.by || job.startedBy || "", kind: "batch-pages", pageSecs });
         console.log(`[${job.draftId}] recorded ${slugs.length} page(s) in the new design for ${key}`);
       },
     });
