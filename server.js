@@ -35875,7 +35875,7 @@ const server = http.createServer(async (req, res) => {
       if (busy) return json(res, 409, { error: "a batch for this site is already running", jobId: busy.draftId });
       const job = enqueueBatchPagesJob({ client: (scan && scan.beta_url) || b.client, repo: probe.repo, tedClientId: b.tedClientId || null, business: b.business || key,
         location: String(b.location || ""), facts: { business: b.business || key, location: String(b.location || ""), ...(b.facts || {}) }, pages,
-        template: b.template ? String(b.template) : null, cleanup: b.cleanup !== false, dryRun: !!b.dryRun, rules: String(b.rules || "").slice(0, 20000),
+        template: b.template ? String(b.template) : null, cleanup: b.cleanup !== false, keepPhotos: !!b.keepPhotos, dryRun: !!b.dryRun, rules: String(b.rules || "").slice(0, 20000),
         requestedBy: req.headers["x-user-email"] || "" });
       return json(res, 202, { ok: true, jobId: job.draftId, pages: pages.map((x) => x.slug), repo: probe.repo });
     }
