@@ -32016,7 +32016,7 @@ const server = http.createServer(async (req, res) => {
     // starts builds with (BUILD_TOOL_WEBHOOK_SECRET there, WEBHOOK_SECRET here) — never the admin password.
     // Also its "Build this page" on a page not built yet: /api/ted/build-page and its status. And the theme
     // status read (GET /api/theme): TED's migration banner counts every beta page from it.
-    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/build-pages/batch", "/api/ted/build-pages/batch/status", "/api/ted/build-pages/designs", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
+    const tedServiceCall = (["/api/services-remaining", "/api/ted/build-page", "/api/ted/build-page/status", "/api/ted/build-page/check", "/api/ted/build-page/menu", "/api/ted/build-page/ship", "/api/ted/build-pages/batch", "/api/ted/build-pages/split", "/api/ted/build-pages/batch/status", "/api/ted/build-pages/designs", "/api/ted/queue", "/api/blog-page", "/api/blog-page/push", "/api/blog-page/status"].includes(p)
       || (p === "/api/theme" && req.method === "GET")
       // TED's "Sync pages": read every beta page live and record pages in the new design built outside TED.
       || (p === "/api/theme/sync" && req.method === "POST")
@@ -35861,6 +35861,7 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client (the beta site URL) is required" });
       const pages = (Array.isArray(b.pages) ? b.pages : []).map((x) => ({ slug: String(x.slug || "").trim().toLowerCase().replace(/^\/+|\/+$/g, ""), title: String(x.title || "").trim().slice(0, 140),
         ...(x.doc ? { doc: String(x.doc).slice(0, 60000) } : {}), ...(x.notes ? { notes: String(x.notes).slice(0, 12000) } : {}),
+        ...(x.mode === "mine" || x.mode === "ai" ? { mode: x.mode } : {}),
         ...(/^[a-z0-9][a-z0-9-]{0,79}$/.test(String(x.like || "")) ? { like: String(x.like) } : {}) }))
         .filter((x) => /^[a-z0-9][a-z0-9-]{0,79}$/.test(x.slug) && x.title);
       if (!pages.length) return json(res, 400, { error: "pages: at least one {slug, title}" });
@@ -35878,6 +35879,20 @@ const server = http.createServer(async (req, res) => {
         template: b.template ? String(b.template) : null, cleanup: b.cleanup !== false, keepPhotos: !!b.keepPhotos, dryRun: !!b.dryRun, rules: String(b.rules || "").slice(0, 20000),
         requestedBy: req.headers["x-user-email"] || "" });
       return json(res, 202, { ok: true, jobId: job.draftId, pages: pages.map((x) => x.slug), repo: probe.repo });
+    }
+    // TED's New service pages, "one file for all pages": Claude splits one content document into each page's part.
+    // Body {doc, pages:[{slug, title}]} -> {parts: {slug: text}} ("" when the document has nothing for that page).
+    if (p === "/api/ted/build-pages/split" && req.method === "POST") {
+      const b = JSON.parse(await readBody(req) || "{}");
+      const doc = String(b.doc || "").slice(0, 120000);
+      const pages = (Array.isArray(b.pages) ? b.pages : []).slice(0, 10).map((x) => ({ slug: String(x.slug || ""), title: String(x.title || "").slice(0, 140) }))
+        .filter((x) => /^[a-z0-9][a-z0-9-]{0,79}$/.test(x.slug) && x.title);
+      if (!doc.trim() || !pages.length) return json(res, 400, { error: "doc and pages are required" });
+      try {
+        const parts = await require("./lib/batchpages/split").splitDoc({ doc, pages,
+          callJSON: async (q, schema) => { const t = await CLAUDE.claudeCallJSON(q, schema, { timeoutMs: 300000 }); bumpUsage("claude"); return t; } });
+        return json(res, 200, { parts });
+      } catch (e) { return json(res, 502, { error: "could not split the document: " + String(e.message || e).slice(0, 200) }); }
     }
     // TED's "Rebuild in a design": the designs a batch can copy (service pages and portfolio items with a real layout)
     // and the service pages it can rebuild, read from the site repo's deploy branch. ?client=<beta URL>[&repo=G99agency/x][&tedClientId=]
