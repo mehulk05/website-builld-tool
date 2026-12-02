@@ -35861,7 +35861,7 @@ const server = http.createServer(async (req, res) => {
       if (!key) return json(res, 400, { error: "client (the beta site URL) is required" });
       const pages = (Array.isArray(b.pages) ? b.pages : []).map((x) => ({ slug: String(x.slug || "").trim().toLowerCase().replace(/^\/+|\/+$/g, ""), title: String(x.title || "").trim().slice(0, 140),
         ...(x.doc ? { doc: String(x.doc).slice(0, 60000) } : {}), ...(x.notes ? { notes: String(x.notes).slice(0, 12000) } : {}),
-        ...(x.mode === "mine" || x.mode === "ai" ? { mode: x.mode } : {}),
+        ...(x.mode === "mine" || x.mode === "ai" ? { mode: x.mode } : {}), ...(x.fresh ? { fresh: true } : {}),
         ...(/^[a-z0-9][a-z0-9-]{0,79}$/.test(String(x.like || "")) ? { like: String(x.like) } : {}) }))
         .filter((x) => /^[a-z0-9][a-z0-9-]{0,79}$/.test(x.slug) && x.title);
       if (!pages.length) return json(res, 400, { error: "pages: at least one {slug, title}" });
@@ -35876,7 +35876,7 @@ const server = http.createServer(async (req, res) => {
       if (busy) return json(res, 409, { error: "a batch for this site is already running", jobId: busy.draftId });
       const job = enqueueBatchPagesJob({ client: (scan && scan.beta_url) || b.client, repo: probe.repo, tedClientId: b.tedClientId || null, business: b.business || key,
         location: String(b.location || ""), facts: { business: b.business || key, location: String(b.location || ""), ...(b.facts || {}) }, pages,
-        template: b.template ? String(b.template) : null, cleanup: b.cleanup !== false, keepPhotos: !!b.keepPhotos, dryRun: !!b.dryRun, rules: String(b.rules || "").slice(0, 20000),
+        template: b.template ? String(b.template) : null, cleanup: b.cleanup !== false, keepPhotos: !!b.keepPhotos, addToMenu: !!b.addToMenu, dryRun: !!b.dryRun, rules: String(b.rules || "").slice(0, 20000),
         requestedBy: req.headers["x-user-email"] || "" });
       return json(res, 202, { ok: true, jobId: job.draftId, pages: pages.map((x) => x.slug), repo: probe.repo });
     }
