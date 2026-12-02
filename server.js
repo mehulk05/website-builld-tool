@@ -12232,7 +12232,7 @@ async function runBatchPagesJob(job) {
         const tm = themeMigration();
         const design = await tm.currentTheme(key);
         if (!design) return;
-        await tm.recordShipped(key, slugs, design.job_id, job.draftId);
+        await tm.recordShipped(key, slugs, design.job_id, job.draftId, { startedAt: job.startedAt || job.createdAt, prUrl: job.prUrl || "", by: P.by || job.startedBy || "", kind: "batch-pages" });
         console.log(`[${job.draftId}] recorded ${slugs.length} page(s) in the new design for ${key}`);
       },
     });
@@ -12948,7 +12948,7 @@ async function runRestyleShip(job) {
       // Only pages this ship replaced are in the new design (a kept page still shows the old one).
       const replaced = job.shipResult ? new Set(job.shipResult.replaced) : null;
       const slugs = job._shipSrc.slugs.filter((s) => !bad.has(s) && (!replaced || replaced.has(s)));
-      if (slugs.length) await themeMigration().recordShipped(job._shipSrc.key, slugs, job._shipSrc.designJobId, job.draftId);
+      if (slugs.length) await themeMigration().recordShipped(job._shipSrc.key, slugs, job._shipSrc.designJobId, job.draftId, { startedAt: job.startedAt || job.createdAt, prUrl: job.prUrl || "", by: job.startedBy || "", kind: job.type || "ship" });
     }
   } catch (e) { console.warn(`[restyle-ship ${job.draftId}] could not record the pages' design: ${e.message}`); }
   if (P.ted && P.ted.callbackUrl) await tedShipCallback(P.ted, job);
