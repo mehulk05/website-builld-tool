@@ -35862,6 +35862,9 @@ const server = http.createServer(async (req, res) => {
       const pages = (Array.isArray(b.pages) ? b.pages : []).map((x) => ({ slug: String(x.slug || "").trim().toLowerCase().replace(/^\/+|\/+$/g, ""), title: String(x.title || "").trim().slice(0, 140),
         ...(x.doc ? { doc: String(x.doc).slice(0, 60000) } : {}), ...(x.notes ? { notes: String(x.notes).slice(0, 12000) } : {}),
         ...(x.mode === "mine" || x.mode === "ai" ? { mode: x.mode } : {}), ...(x.fresh ? { fresh: true } : {}),
+        // TED Import from content: the menu group the page goes in (["Services", "Fillers"]) and its menu label.
+        ...(Array.isArray(x.menuPath) ? { menuPath: x.menuPath.slice(0, 3).map((m) => String(m || "").trim().slice(0, 60)).filter(Boolean) } : {}),
+        ...(x.menuTitle ? { menuTitle: String(x.menuTitle).trim().slice(0, 100) } : {}),
         ...(/^[a-z0-9][a-z0-9-]{0,79}$/.test(String(x.like || "")) ? { like: String(x.like) } : {}) }))
         .filter((x) => /^[a-z0-9][a-z0-9-]{0,79}$/.test(x.slug) && x.title);
       if (!pages.length) return json(res, 400, { error: "pages: at least one {slug, title}" });
