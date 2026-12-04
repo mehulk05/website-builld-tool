@@ -6863,8 +6863,11 @@ async function resumePausedBuild(draftId, by, opts = {}) {
   if (!job) return { ok: false, status: 404, error: "job not found" };
   if (job.status !== "paused") return { ok: false, status: 409, error: `job is ${job.status}, not paused` };
   const liveSite = !!(job.paused && LIVE_GATE.isLiveSiteReason(job.paused.reason));
-  const reference = liveSite ? LIVE_GATE.siteUrl(opts.referenceUrl) : "";
-  if (liveSite && !reference) {
+  // "Build without a reference site" in TED: no URL to check; the house layouts stand in and the
+  // brand comes from the onboarding form (lib/sitegen/live-site.js HOUSE_LAYOUTS).
+  const noSite = liveSite && !!opts.noSite;
+  const reference = liveSite && !noSite ? LIVE_GATE.siteUrl(opts.referenceUrl) : "";
+  if (liveSite && !noSite && !reference) {
     return { ok: false, status: 409, error: "this build needs a reference site to build from — give one on the Beta site task in TED" };
   }
   // Claimed before the first await: two Resume presses (TED and this tool, or two people) must
@@ -6878,7 +6881,7 @@ async function resumePausedBuild(draftId, by, opts = {}) {
   // The chosen reference must be a public site that reads: otherwise page generation would quietly
   // fall back to another layout and the build would look as if it had used this one. Refused here,
   // TED puts the Rebuild button back and shows why.
-  if (liveSite) {
+  if (liveSite && !noSite) {
     const DESIGNGEN = require("./lib/designgen");
     const ref = await LIVE_GATE.checkReference(reference, {
       fetchHtml: (url) => DESIGNGEN.fetchReferenceHtml(url, (m) => console.log(`[reference ${job.draftId}] ${m}`)),
@@ -6888,15 +6891,18 @@ async function resumePausedBuild(draftId, by, opts = {}) {
   job.payload.tedClientId = probe.payload.tedClientId;
   if (liveSite) {
     const P = job.payload;
-    P.liveSiteOverride = { url: reference, by: by || "unknown", at: new Date().toISOString(),
+    P.liveSiteOverride = { url: reference, noSite, by: by || "unknown", at: new Date().toISOString(),
       reason: job.paused.reason, siteTried: job.paused.siteTried || P.existingWebsite || "",
       // What the payload said before, so the run's record (and a later rebuild) can still see it.
       previous: { existingWebsite: P.existingWebsite || "", referenceWebsite: P.referenceWebsite || "",
         referenceWebsite2: P.referenceWebsite2 || "", layoutSource: P.layoutSource || "" } };
     // The chosen site leads the layout references; a reference the client named on the form follows
     // (unless the client already named a second one, kept as it was).
-    if (P.referenceWebsite && LIVE_GATE.siteUrl(P.referenceWebsite) !== reference && !P.referenceWebsite2) P.referenceWebsite2 = P.referenceWebsite;
-    P.referenceWebsite = reference;
+    if (noSite) { P.referenceWebsite = ""; P.referenceWebsite2 = ""; }
+    else {
+      if (P.referenceWebsite && LIVE_GATE.siteUrl(P.referenceWebsite) !== reference && !P.referenceWebsite2) P.referenceWebsite2 = P.referenceWebsite;
+      P.referenceWebsite = reference;
+    }
     P.existingWebsite = "";
     P.layoutSource = "";
   }
@@ -6908,7 +6914,7 @@ async function resumePausedBuild(draftId, by, opts = {}) {
   if (!JOB_QUEUE.includes(job.draftId)) JOB_QUEUE.push(job.draftId);
   saveJobs();
   postStatus(job);
-  console.log(`build ${job.draftId} (${job.businessName}) resumed by ${by || "unknown"} -> ${probe.repo}, ${probe.liveUrl}${liveSite ? " · reference site " + reference : ""}`);
+  console.log(`build ${job.draftId} (${job.businessName}) resumed by ${by || "unknown"} -> ${probe.repo}, ${probe.liveUrl}${noSite ? " · no reference site (house layout)" : liveSite ? " · reference site " + reference : ""}`);
   processJobQueue();
   return { ok: true, draftId: job.draftId, repo: probe.repo, betaUrl: probe.liveUrl };
 }
@@ -15276,6 +15282,10 @@ async function runJob(job) {
     const file = path.join(DIR, "onboarding.json");
     const onb = JSON.parse(fs.readFileSync(file, "utf8"));
     onb.answers = { ...onb.answers, ...(P.answers || {}) };
+    // The file's logo belongs to whoever submitted last: use this job's own, and never another
+    // client's when this job carries none.
+    if (P.logoUrl) onb.logoUrl = P.logoUrl;
+    else if (P.draftId && onb.draftId && String(onb.draftId) !== String(P.draftId)) onb.logoUrl = null;
     if (P.existingWebsite) onb.existingWebsite = P.existingWebsite;
     // Resumed with a reference site chosen in TED: the client's site is deliberately skipped, and
     // the shared onboarding.json must not hand page generation another client's site instead.
@@ -15886,6 +15896,8 @@ async function runJob(job) {
         // The brand the client confirmed on the onboarding form, when there is
         // one — the agent used to ignore it and read the reference instead.
         brand: (job.payload || {}).brand || null,
+        // "Build without a reference site" in TED: lay it out from the house layouts.
+        houseLayout: !!((job.payload || {}).liveSiteOverride || {}).noSite,
         // CLAUDE.claudeCall, not a bare claudeCall — there is no such binding in
         // this file. Wrapped so the agent's spend lands in this job's meter, the
         // same way designgen's calls are wrapped at boot.
@@ -15942,7 +15954,7 @@ async function runJob(job) {
       // Chosen in TED, not a fallback this run fell into: say so, with who chose it.
       if (job.liveSiteFallback && PL.liveSiteOverride) {
         const o = PL.liveSiteOverride;
-        job.liveSiteFallback.reason = `${o.siteTried ? o.siteTried + " " : ""}${o.reason === "existing_site_missing" ? "was not given" : "could not be read"} — reference site chosen in TED by ${o.by}`;
+        job.liveSiteFallback.reason = `${o.siteTried ? o.siteTried + " " : ""}${o.reason === "existing_site_missing" ? "was not given" : "could not be read"} — ${o.noSite ? "built without a reference site (house layout)" : "reference site chosen"} in TED by ${o.by}`;
         job.liveSiteFallback.existingWebsite = o.siteTried || "";
       }
       // The sources listed before the build assumed the live site (or the reference) supplied the
@@ -32281,6 +32293,9 @@ const server = http.createServer(async (req, res) => {
         // the build target from the deal — without these the job used env defaults
         betaSiteUrl, betaSiteRepo, receivedAt, source: "onboarding form",
         brand: confirmedBrand,
+        // This job's own logo: onboarding.json holds whichever client submitted last, so a resumed build
+        // read another client's logo from it.
+        logoUrl: body.logoUrl || undefined,
         // HubSpot identity, carried through so this job's own artifact push to TED (screenshots +
         // service pages) can resolve the right client unambiguously — companyId especially, since
         // businessId alone is reused across clone/test businesses. See tedPushArtifacts().
@@ -32620,7 +32635,7 @@ const server = http.createServer(async (req, res) => {
       const results = [];
       // The reference site (existing-site pauses) comes from TED's own record, never from the body.
       for (const j of paused) results.push(await resumePausedBuild(j.draftId, "TED" + (gate.requestedBy ? " (" + gate.requestedBy + ")" : ""),
-        { referenceUrl: gate.referenceUrl || "" }));
+        { referenceUrl: gate.referenceUrl || "", noSite: !!gate.noSite }));
       const ok = results.filter((r) => r.ok);
       return json(res, ok.length ? 202 : 409, { ok: ok.length > 0, resumed: ok.map((r) => r.draftId), results });
     }
