@@ -117,5 +117,16 @@ t("a page shown twice (native + the whole page as one html widget) is caught; a 
   assert.deepStrictEqual(sectionsShownTwice({ doc: twice, html, wordsOf: DA.wordsOf }), ["2a Hero", "2a Welcomes"], "the nav is skipped: a menu twice is normal");
 });
 
+// Twin Cities Periodontics, restyle-ship-1796791943172: the reviews slider's "01 / 03" counter was not in the native
+// section, so "What Our Patients Say" was swapped for the design's code and then flattened to text and images.
+t("a slider's counter (01 / 03) is not a lost word: the native section stays", () => {
+  const html = `<body><main><section data-screen-label="2a Reviews"><h2>What Our Patients Say</h2>
+    <p>I recently had a dental implant at Twin Cities Periodontics.</p><div class="count"><span>01</span> / <span>03</span></div></section></main></body>`;
+  const doc = { elements: [box("c1", heading("What Our Patients Say"), heading("I recently had a dental implant at Twin Cities Periodontics."))] };
+  const r = keepLostSections({ doc, html, ...W });
+  assert.strictEqual(r.doc, null, `kept: ${r.replaced.join(", ")}`);
+  assert.deepStrictEqual(r.missing, []);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

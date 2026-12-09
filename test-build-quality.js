@@ -104,5 +104,12 @@ t("each HTML widget says when and why it happened, from what the run recorded", 
   assert.ok(BQ.html(q).includes("When it happened"));
 });
 
+t("a draft page (the media holder, a service's retired Page) is not in the report", () => {
+  const f = files();
+  f.set("resources/pages/g99-media/elementor.json", JSON.stringify({ elements: [] }));
+  f.set("resources/pages/g99-media/resource.json", JSON.stringify({ slug: "g99-media", status: "draft" }));
+  assert.ok(!BQ.measure(f).pages.some((p) => p.slug === "g99-media"));
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
