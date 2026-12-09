@@ -174,5 +174,49 @@ t("a saved section this push made that no page uses is not shipped; the repo's o
   assert.ok(!files.has("resources/templates/g99-section-aaa/resource.json") && files.has("resources/templates/g99-section-bbb/resource.json"));
 });
 
+// Twin Cities Periodontics, restyle-ship-1796791943172: About moved to the live /about-us/, then the ship scope did
+// not count about-us as shipped and put it back. The live About stayed the old page, and its banner and Consultation
+// CTA never shipped ("Consultation CTA | not used").
+t("a page moved to its live address stays in the ship, with its banner and CTA templates", () => {
+  const fs = require("fs"), os = require("os"), path = require("path");
+  const { topLevelChunks } = require("./lib/gitops/compile");
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), "g99-mv-site-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "g99-mv-repo-"));
+  fs.mkdirSync(path.join(site, "assets"), { recursive: true });
+  for (const f of ["index.html", "about.html"]) fs.writeFileSync(path.join(site, f), "<html><body><main><h1>x</h1></main></body></html>");
+  fs.writeFileSync(path.join(site, "assets", SS.MARK), JSON.stringify({ pages: [{ file: "index.html", slug: "home" }, { file: "about.html", slug: "about" }],
+    renames: { about: { slug: "about-us", label: "About Us" } }, businessName: "Twin Cities Periodontics" }));
+  for (const s of ["home", "about-us"]) {
+    fs.mkdirSync(path.join(repo, "resources", "pages", s), { recursive: true });
+    fs.writeFileSync(path.join(repo, "resources", "pages", s, "resource.json"), JSON.stringify({ slug: s, git_id: `page-${s}-g99gen` }));
+  }
+  fs.writeFileSync(path.join(repo, "resources", "site.json"), JSON.stringify({ blogname: "tcp", show_on_front: "page" }));
+  const files = new Map([
+    ["resources/pages/home/elementor.json", page([header(), section("h1s", "Welcome to the practice, gentle gum care for the whole family."), cta("home", "For Patients", "Schedule Today"), footer()])],
+    ["resources/pages/home/resource.json", JSON.stringify({ slug: "home", git_id: "page-home-g99gen", page_template: "default" })],
+    ["resources/pages/about/elementor.json", page([header(), banner("about", "About Us", "team"), section("as", "Our doctors and team care for gums and implants."), cta("about", "Meet the Team", "Book a Visit"), footer()])],
+    ["resources/pages/about/resource.json", JSON.stringify({ slug: "about", git_id: "page-about-g99gen", page_template: "default" })],
+  ]);
+  const r = SS.applySiteStandard(files, site, { repoDir: repo, topLevelChunks });
+  assert.ok(files.has("resources/pages/about-us/elementor.json") && !files.has("resources/pages/about/elementor.json"), [...files.keys()].filter((k) => /pages\//.test(k)).join(" "));
+  assert.ok(!r.notes.some((n) => /left as they are.*about-us/.test(n)), r.notes.filter((n) => /left as/.test(n)).join(" | "));
+  const about = files.get("resources/pages/about-us/elementor.json");
+  const ids = [...about.matchAll(/"template_id":\s*"(\d+)"/g)].map((m) => m[1]);
+  const idOf = (slug) => { const x = files.get(`resources/templates/${slug}/resource.json`); return x ? String(JSON.parse(x).wp_post_id) : null; };
+  const ctas = [...files.keys()].filter((k) => /templates\/g99-(consultation-cta|cta-[^/]+)\/resource\.json$/.test(k)).map((k) => k.split("/")[2]);
+  assert.ok(ctas.length && ctas.some((s) => ids.includes(idOf(s))), `about-us places ${ids.join(",")}; CTAs ${ctas.join(",")}`);
+  fs.rmSync(site, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true });
+});
+
+t("an old service Page moved to WP Portfolio is unpublished, not left live", () => {
+  const SP = require("./lib/gitops/servicePortfolio");
+  const files = new Map();
+  const old = { "gum-disease-treatment": { resource: { slug: "gum-disease-treatment", git_id: "page-gum-g99gen", status: "publish", publication_approved: true }, doc: '{"elements":[]}' } };
+  assert.deepStrictEqual(SP.retireOldPages(files, ["gum-disease-treatment", "new-one"], old), ["gum-disease-treatment"]);
+  const r = JSON.parse(files.get("resources/pages/gum-disease-treatment/resource.json"));
+  assert.deepStrictEqual([r.status, r.publication_approved, r.git_id], ["draft", false, "page-gum-g99gen"]);
+  assert.ok(files.has("resources/pages/gum-disease-treatment/elementor.json") && !files.has("resources/pages/new-one/resource.json"));
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

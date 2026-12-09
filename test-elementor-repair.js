@@ -96,6 +96,13 @@ const run = (docs, briefs) => convertPage({ slug: "t-" + Date.now() + Math.rando
     assert.ok(r.doc);
     assert.deepStrictEqual(models, ["default", "default"]);
   });
+  await t("the source's page background is set by the tool, with no Claude round", async () => {
+    const briefs = [];
+    const html = SRC.replace("<html>", "<html><head><style>body{background:#ffffff}</style></head>");
+    const r = await convertPage({ slug: "t-bg" + Date.now(), html, call: fakeClaude([page([H("w1")])], briefs) });
+    assert.ok(r.doc && briefs.length === 1, `${briefs.length} call(s): ${r.reason}`);
+    assert.strictEqual(r.doc.document_settings.background_color, "#ffffff");
+  });
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

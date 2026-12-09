@@ -12356,7 +12356,9 @@ function exactCopiesLostWords(siteDir, list) {
     for (const w of DA.wordsOf(strings.join(" "))) have.set(w, (have.get(w) || 0) + 1);
     const missing = [];
     const html = fs.readFileSync(path.join(siteDir, pg.file), "utf8");
+    const { wordMatters } = require("./lib/gitops/elementor-agent/sectionFallback");
     for (const w of DA.wordsOf(DA.bodyOf(html))) {
+      if (!wordMatters(w)) continue;   // a slider's "01 / 03" counter is not a lost word
       if (have.get(w)) have.set(w, have.get(w) - 1); else missing.push(w);
     }
     if (!missing.length) continue;
@@ -12928,9 +12930,12 @@ async function runRestyleShip(job) {
         if (sv.slugs.length) jobStep(job, STEP, "running", `Service page(s) as WP Portfolio items: ${sv.slugs.map((s) => `${s} (${sv.why[s]})`).join(", ")}`);
       } catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Service pages not worked out, they stay Pages (${String(e.message || e).slice(0, 120)})`]; }
     }
+    job.pageAddresses = Object.fromEntries(pages.filter((pg) => pg.wpSlug && pg.wpSlug !== pg.slug).map((pg) => [pg.slug, pg.wpSlug]));
     const push = await localApi("/api/push-wordpress", {
       format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo, menuAdd: P.menuAdd, servicePages,
     }, 15 * 60 * 1000);
+    if ((push.portfolioRetired || []).length) jobStep(job, STEP, "running", `Old Page(s) unpublished now that they are WP Portfolio items: ${push.portfolioRetired.map((s) => "/" + s + "/").join(", ")}`);
+
     const kept = keptRevisedNote(job, push);
     // What this ship really replaced (lib/gitops/ship-result.js). A ship that replaced no page is not a
     // ship: it ends as an error naming the pages, and TED hands the preview back (Contour, 13 Nov 2026).
@@ -13000,6 +13005,10 @@ async function runRestyleShip(job) {
     if (e.nothingToShip) { job.status = "done"; jobStep(job, STEP, "done", String(e.message)); }
     else { job.status = "error"; job.error = String(e.message || e); jobStep(job, STEP, "error", job.error); }
   }
+  // A finished ship's step is finished too: the gate's last line ("Ship gate passed") left it spinning on a done
+  // job (Twin Cities Periodontics, restyle-ship-1796791943172).
+  const last = (job.steps || [])[STEP];
+  if (job.status === "done" && last && last.status === "running") jobStep(job, STEP, "done", last.detail || "Done");
   job.finishedAt = new Date().toISOString();
   saveJobs();
   // A sandbox ship ends here: the client's coverage, TED, the header job and the page build are not touched.
@@ -37050,6 +37059,13 @@ const server = http.createServer(async (req, res) => {
             if (skippedApproved.length) console.log(`[gitops] ${repo}: kept approved page(s) ${skippedApproved.map((x) => x.slug).join(", ")}`);
           }
           const skippedSlugs = new Set([...skippedRevised, ...skippedApproved].map((x) => x.slug));
+          // A service page that moves to WP Portfolio below leaves its old Page behind on WordPress: removing its
+          // folder from the repo does not remove the page. Its files are kept here so it can be unpublished.
+          const oldServicePageG = {};
+          for (const s of Array.isArray(body.servicePages) ? body.servicePages : []) {
+            const dir = path.join(tmpG, "resources", "pages", String(s));
+            try { oldServicePageG[s] = { resource: JSON.parse(fs.readFileSync(path.join(dir, "resource.json"), "utf8")), doc: fs.readFileSync(path.join(dir, "elementor.json"), "utf8") }; } catch (e) { /* not on the site yet */ }
+          }
           for (const pslug of pages) if (!skippedSlugs.has(pslug)) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           // A menu this push rewrites: links the site's header shows today that the new menu lacks (lib/gitops/menu-guard.js).
           let menuLostG = [];
@@ -37064,7 +37080,7 @@ const server = http.createServer(async (req, res) => {
           } catch (e) { console.warn("[gitops] menu check skipped:", e.message); }
           // Service pages go to WP Portfolio, not Pages (lib/gitops/servicePortfolio.js). Last, so every step above saw
           // them as pages. A services run carries no menu: the repo's menu is fixed too, so its items follow the move.
-          let portfolioNoteG = "", portfolioMovedG = [], portfolioBaseG = "";
+          let portfolioNoteG = "", portfolioMovedG = [], portfolioBaseG = "", portfolioRetiredG = [];
           if (Array.isArray(body.servicePages) && body.servicePages.length) {
             try {
               const SP = require("./lib/gitops/servicePortfolio");
@@ -37083,6 +37099,10 @@ const server = http.createServer(async (req, res) => {
               const permalinksG = (() => { try { return JSON.parse(fs.readFileSync(path.join(tmpG, "resources", "permalinks.json"), "utf8")); } catch (e) { return null; } })();
               const sp = SP.moveServicesToPortfolio(files, body.servicePages, { existing: existingItem, permalinks: permalinksG, linkBase: decG.linkBase });
               for (const s of sp.moved) fs.rmSync(path.join(tmpG, "resources", "pages", s), { recursive: true, force: true });
+              // The old Page of a moved service is unpublished (draft), never left live beside the Portfolio item
+              // (Twin Cities Periodontics, Dec 2026: /gum-disease-treatment/ stayed up with 18 html widgets).
+              portfolioRetiredG = SP.retireOldPages(files, sp.moved, oldServicePageG);
+              if (portfolioRetiredG.length) console.log(`[gitops] ${repo}: old Page(s) unpublished: ${portfolioRetiredG.join(", ")}`);
               if (sp.moved.length) console.log(`[gitops] ${repo}: ${sp.moved.length} service page(s) as WP Portfolio items: ${sp.moved.join(", ")}`);
               portfolioMovedG = sp.moved; portfolioBaseG = decG.linkBase;
               }
@@ -37255,7 +37275,7 @@ const server = http.createServer(async (req, res) => {
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size, siteStandard: siteStandardG, deadLinks: deadG.removed, menuNotes: typeof menuNotesG === "undefined" ? [] : menuNotesG,
             menuLost: typeof menuLostG === "undefined" ? [] : menuLostG, siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved, portfolioNote: portfolioNoteG || null,
-            portfolioMoved: portfolioMovedG, portfolioBase: portfolioBaseG, buildQuality: buildQualityG });
+            portfolioMoved: portfolioMovedG, portfolioBase: portfolioBaseG, portfolioRetired: portfolioRetiredG, buildQuality: buildQualityG });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });
