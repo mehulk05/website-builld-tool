@@ -208,6 +208,37 @@ t("a page moved to its live address stays in the ship, with its banner and CTA t
   fs.rmSync(site, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true });
 });
 
+// Twin Cities Periodontics, 9 Dec 2026 (restyle-ship-1796797371127): the ship's settings give About its live address
+// (wpSlug "about-us") before the push moves it there. The test above had no wpSlug, so it passed while the real ship
+// still dropped About and kept the old /about-us/.
+t("a page whose settings already carry its live address (wpSlug) is shipped there, not the old page", () => {
+  const fs = require("fs"), os = require("os"), path = require("path");
+  const { topLevelChunks } = require("./lib/gitops/compile");
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), "g99-mv2-site-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "g99-mv2-repo-"));
+  fs.mkdirSync(path.join(site, "assets"), { recursive: true });
+  for (const f of ["index.html", "about.html"]) fs.writeFileSync(path.join(site, f), "<html><body><main><h1>x</h1></main></body></html>");
+  fs.writeFileSync(path.join(site, "assets", SS.MARK), JSON.stringify({ pages: [{ file: "index.html", slug: "home" }, { file: "about.html", slug: "about", wpSlug: "about-us" }],
+    renames: { about: { slug: "about-us", label: "About Us", path: "/about-us/" } }, businessName: "Twin Cities Periodontics" }));
+  for (const s of ["home", "about-us"]) {
+    fs.mkdirSync(path.join(repo, "resources", "pages", s), { recursive: true });
+    fs.writeFileSync(path.join(repo, "resources", "pages", s, "resource.json"), JSON.stringify({ slug: s, git_id: `page-${s === "about-us" ? "about" : s}-g99gen` }));
+  }
+  fs.writeFileSync(path.join(repo, "resources", "site.json"), JSON.stringify({ blogname: "tcp", show_on_front: "page" }));
+  const NEW = "Our doctors and team care for gums and implants, the new About.";
+  const files = new Map([
+    ["resources/pages/home/elementor.json", page([header(), section("h1s", "Welcome to the practice, gentle gum care for the whole family."), footer()])],
+    ["resources/pages/home/resource.json", JSON.stringify({ slug: "home", git_id: "page-home-g99gen", page_template: "default" })],
+    ["resources/pages/about/elementor.json", page([header(), section("as", NEW), footer()])],
+    ["resources/pages/about/resource.json", JSON.stringify({ slug: "about", git_id: "page-about-g99gen", page_template: "default" })],
+  ]);
+  assert.deepStrictEqual(SS.inThisPush(JSON.parse(fs.readFileSync(path.join(site, "assets", SS.MARK), "utf8")), files).pages.map((p) => p.slug), ["home", "about"]);
+  const r = SS.applySiteStandard(files, site, { repoDir: repo, topLevelChunks });
+  assert.ok(!r.notes.some((n) => /left as they are.*about-us/.test(n)), r.notes.filter((n) => /left as/.test(n)).join(" | "));
+  assert.ok((files.get("resources/pages/about-us/elementor.json") || "").includes("the new About"), "the new About ships at /about-us/");
+  fs.rmSync(site, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true });
+});
+
 t("an old service Page moved to WP Portfolio is unpublished, not left live", () => {
   const SP = require("./lib/gitops/servicePortfolio");
   const files = new Map();

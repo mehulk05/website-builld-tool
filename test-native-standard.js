@@ -24,10 +24,11 @@ t("a dialog container becomes a popup template; its button opens it; the page ke
   const r = SS.dialogPopups(files, null);
   const page = JSON.parse(files.get("resources/pages/about/elementor.json"));
   assert.deepStrictEqual(page.elements.map((e) => e.id), ["c1"]);
-  const res = JSON.parse(files.get("resources/templates/g99-popup-about--bio-anthony-skinner/resource.json"));
+  const res = JSON.parse(files.get("resources/templates/g99-popup-about-bio-anthony-skinner/resource.json"));
   assert.strictEqual(res.elementor_template_type, "popup");
+  assert.deepStrictEqual([res.git_id, res.g99_popup_page], ["template-g99-popup-about--bio-anthony-skinner", "about"]);
   assert.ok(res.wp_post_id >= 991010, String(res.wp_post_id));
-  const tpl = JSON.parse(files.get("resources/templates/g99-popup-about--bio-anthony-skinner/elementor.json"));
+  const tpl = JSON.parse(files.get("resources/templates/g99-popup-about-bio-anthony-skinner/elementor.json"));
   assert.strictEqual(tpl.document_settings.width.size, 680);
   assert.ok(!("g99_popup" in tpl.elements[0].settings));
   const b1 = page.elements[0].elements[1].settings;
@@ -44,6 +45,31 @@ t("a page's own popup survives a ship of that page only (shipScope), another pag
   assert.ok(files.has("resources/templates/g99-popup-about--bio-a/resource.json"));
   assert.ok(!files.has("resources/templates/g99-popup-contact--map/resource.json"));
   assert.ok(!files.has("resources/templates/g99-header/elementor.json"));
+});
+
+t("a popup under the new name (as WordPress names it) belongs to its page too", () => {
+  const files = new Map([["resources/pages/about-us/elementor.json", "{}"],
+    ["resources/templates/g99-popup-about-us-bio-a/resource.json", JSON.stringify({ g99_popup_page: "about-us" })],
+    ["resources/templates/g99-popup-contact-map/resource.json", JSON.stringify({ g99_popup_page: "contact" })]]);
+  SS.shipScope(files, new Map(), { pages: [{ slug: "about", wpSlug: "about-us" }] }, null);
+  assert.ok(files.has("resources/templates/g99-popup-about-us-bio-a/resource.json"));
+  assert.ok(!files.has("resources/templates/g99-popup-contact-map/resource.json"));
+});
+
+// Twin Cities Periodontics, 9 Dec 2026: the ship wrote g99-popup-about-us--bio-x, WordPress named the post
+// g99-popup-about-us-bio-x, the admin sync exported it there, and the next deploy made six "-2" copies.
+t("a re-ship updates the site's popup: WordPress's folder name, the site's git_id and post ID, the old folder removed", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pop-"));
+  const put = (rel, o) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), JSON.stringify(o)); };
+  put("resources/templates/g99-popup-about--bio-anthony-skinner/resource.json", { git_id: "template-g99-popup-about--bio-anthony-skinner", wp_post_id: 991234 });
+  put("resources/templates/g99-popup-about-bio-anthony-skinner/resource.json", { git_id: "template-g99-popup-about-bio-anthony-skinner-r2", wp_post_id: 991999 });
+  const files = new Map([["resources/pages/about/elementor.json", JSON.stringify(aboutDoc())]]);
+  const r = SS.dialogPopups(files, repo);
+  const res = JSON.parse(files.get("resources/templates/g99-popup-about-bio-anthony-skinner/resource.json"));
+  assert.deepStrictEqual([res.git_id, res.wp_post_id], ["template-g99-popup-about--bio-anthony-skinner", 991234], "the post the site has, by its git_id");
+  assert.deepStrictEqual(r.removeDirs, ["resources/templates/g99-popup-about--bio-anthony-skinner"]);
+  assert.ok(![...files.keys()].some((k) => k.includes("--bio")));
+  fs.rmSync(repo, { recursive: true, force: true });
 });
 
 t("html widgets: a graphic, a table and a Google map are reported; forms and other embeds are fine", () => {
