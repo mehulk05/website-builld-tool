@@ -66,6 +66,36 @@ const run = (docs, briefs) => convertPage({ slug: "t-" + Date.now() + Math.rando
     const r = await run([page([H("w1")])], briefs);
     assert.ok(r.doc && briefs.length === 1);
   });
+  await t("a relative image whose file the source page has is pointed there without a Claude round", async () => {
+    const briefs = [];
+    const img = W("w2", "image", { image: { url: "assets/img/provider-white-coat.jpg", id: "" } });
+    const r = await run([page([H("w1"), img])], briefs);
+    assert.ok(r.doc && briefs.length === 1, `${briefs.length} call(s)`);
+    assert.strictEqual(r.doc.elements[0].elements[1].settings.image.url, GOOD);
+  });
+  await t("a relative image the ship's media manifest knows goes to its Media Library address", async () => {
+    const siteDir = fs.mkdtempSync(path.join(require("os").tmpdir(), "g99-media-"));
+    fs.mkdirSync(path.join(siteDir, "assets"));
+    fs.writeFileSync(path.join(siteDir, "assets", "_media.json"), JSON.stringify({ monthPath: "2026/12", media: [{ ref: "twin-cities-team", file: "twin-cities-team.webp", src: "assets/img/team.jpg" }] }));
+    const briefs = [];
+    const r = await convertPage({ slug: "t-m" + Date.now(), html: SRC, siteDir, call: fakeClaude([page([H("w1"), W("w2", "image", { image: { url: "./assets/img/team.jpg" } })])], briefs) });
+    assert.ok(r.doc && briefs.length === 1);
+    assert.strictEqual(r.doc.elements[0].elements[1].settings.image.url, "{{SITE_URL}}/wp-content/uploads/2026/12/twin-cities-team.webp");
+  });
+  await t("repair rounds run on the same model as the conversion", async () => {
+    const models = [];
+    let n = 0;
+    const docs = [page([H("w1"), BAD_IMG("w2")]), page([H("w1")])];
+    const call = async (parts, opts) => {
+      models.push((opts || {}).claudeModel || "default");
+      const work = /Working folder: (\S+)/.exec(parts[0].text)[1];
+      fs.writeFileSync(path.join(work, "out", "elementor.json"), JSON.stringify(docs[Math.min(n++, 1)]));
+      return "done";
+    };
+    const r = await convertPage({ slug: "t-r" + Date.now(), html: SRC, call });
+    assert.ok(r.doc);
+    assert.deepStrictEqual(models, ["default", "default"]);
+  });
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

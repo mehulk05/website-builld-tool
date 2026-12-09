@@ -275,7 +275,9 @@ t("the push hook: kit written to the repo's active kit, pages on Default with th
 
 // Magnolia / White Orchid, 9 Nov 2026: a repo with no active kit. Styles became g99-* kit classes whose rules were
 // never written anywhere; the pages lost the gold button marks, breadcrumb, hours and membership styling.
-t("no active kit: inline styles and page CSS stay where they are, no class without a rule", () => {
+// Twin Cities Periodontics, Dec 2026: the same repo shape shipped with no kit at all (Elementor's default colours).
+// Now the ship adds the kit resource (the deploy adopts the site's "default-kit" post), and every class has its rule.
+t("no kit resource in the repo: the kit is added, every g99-* class the page uses has its rule in it", () => {
   const site = fs.mkdtempSync(path.join(os.tmpdir(), "g99-std-nokit-"));
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "g99-std-nokit-repo-"));
   fs.mkdirSync(path.join(site, "assets"), { recursive: true });
@@ -293,10 +295,14 @@ t("no active kit: inline styles and page CSS stay where they are, no class witho
   ]);
   const r = SS.applySiteStandard(files, site, { repoDir: repo, topLevelChunks });
   const out = files.get("resources/pages/home/elementor.json");
-  assert.ok(!/g99-[a-z]/.test(out.replace(/g99-(?:sec|form-embed)/g, "")), "no g99-* class was made: " + (out.match(/g99-[\w-]+/g) || []).join(", "));
-  assert.ok(/style=\\"display:block;white-space:nowrap\\"/.test(out), "the inline style is still on the text");
-  assert.ok(/elementor-button::after/.test(JSON.parse(out).document_settings.custom_css), "the page CSS is still on the page");
-  assert.ok(r.warnings.some((w) => /No active kit: inline styles and page CSS were left where they are/.test(w)), r.warnings.join(" | "));
+  const res = JSON.parse(files.get("resources/templates/default-kit/resource.json"));
+  assert.deepStrictEqual([res.slug, res.git_id, res.elementor_template_type, res.is_active_kit, res.publication_approved], ["default-kit", "template-default-kit", "kit", true, true]);
+  const kitDoc = JSON.parse(files.get("resources/templates/default-kit/elementor.json")).document_settings;
+  assert.ok(kitDoc.system_colors.length === 4 && kitDoc.custom_colors.length > 0, "the kit has the design's colours");
+  const kitCss = kitDoc.custom_css || "";
+  for (const c of new Set((out.replace(/g99-(?:sec|form-embed)\b[\w-]*/g, "").match(/g99-[a-z][\w-]*/g) || []))) assert.ok(kitCss.includes("." + c), `class ${c} has no rule in the kit`);
+  assert.ok(r.notes.some((n) => /Site Kit resource added/.test(n)), r.notes.join(" | "));
+  assert.ok(!r.warnings.some((w) => /Site Kit not written|No active kit/.test(w)), r.warnings.join(" | "));
   fs.rmSync(site, { recursive: true, force: true }); fs.rmSync(repo, { recursive: true, force: true });
 });
 
