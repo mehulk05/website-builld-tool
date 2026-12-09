@@ -70,17 +70,24 @@ Write exactly one file: `out/elementor.json`
 | `<img>` | `image` |
 | CTA links styled as buttons | `button` |
 | icon + label lists, nav link rows, bullet lists | `icon-list` (`view: "inline"` for horizontal rows) |
-| icon + title + text tile | `icon-box`; but when the source draws its own icon, keep THAT icon, never a Font Awesome one in its place (outline icons became solid: Magnolia, Nov 2026): an `<img>` of the icon → an `image` widget (or `image-box`) with that upload; an inline `<svg>` → a small `html` widget holding the `<svg>` exactly as written (with its own stroke/fill colours made explicit from the CSS, e.g. `stroke="#B8945A"` for `currentColor`), and the title and text as `heading` / `text-editor` beside it |
+| icon + title + text tile | `icon-box`; but when the source draws its own icon, keep THAT icon, never a Font Awesome one in its place (outline icons became solid: Magnolia, Nov 2026): the icon's `<img>` → an `image-box`, or a container with an `image` widget (that file, at its width) and the title and text as `heading` / `text-editor` beside it |
+| `<img data-g99-svg>`: the design's own graphics, saved as files before you start (curves under headings, quote marks, card icons, ornaments) | `image` widget with that file at the img's `width` (and its alignment); inside a card or tile as above. **Never** an `html` widget for a graphic |
+| an inline `<svg>` still in the page (a sprite or an animated one the build could not save as a file) | the closest native widget that shows the same thing (`icon` with a Font Awesome match for a plain UI arrow, a `divider` for a line); `html` only if nothing fits, and the report lists it |
+| eyebrow: a small (often uppercase, letter-spaced) label above a title ("Welcome to", "Our Services") | `heading` with `header_size: "p"` and its own typography and colour — never `text-editor`, never part of the title |
 | photo + title (+ text) card | `image-box`, or a container with `image` + `heading` + `text-editor` when the card has more parts |
 | star rating + quote + name | `testimonial` (set `testimonial_job`, "" when there is none — unset shows "Designer") or container with `heading`/`text-editor`; stars as text ★★★★★ in a `text-editor`, never `star-rating` (its icon font may not load: empty boxes) |
 | thin rule / accent line | `divider` |
 | social links | `social-icons` |
 | tab chips + panels (`role="tab"`, a selector that swaps a panel) | `nested-tabs` (see Interactive widgets) |
+| filter chips over a card grid (buttons that show only one category's cards: `data-filter`, `data-category`, `data-svc-grid`, a script that hides cards) | `nested-tabs`: one tab per chip, in the chip order and with the chip's label; each panel holds the cards of that category (the "All" chip → a tab with every card). Style the tab titles as the source styles its chips |
+| a `<dialog>` or modal a button opens (doctor bios, "Read more" details) | an Elementor Popup (see Popups) |
+| `<table>` (a comparison or price table) | a container per row (`flex_direction: "row"`, cells as child containers with an equal `width`, header cells as `heading` with `header_size: "p"`, body cells as `text-editor`), the source's borders, header background and row stripes as container settings. Tablet keeps the columns; on phones a table of 3 columns or fewer keeps them (smaller text), wider ones stack each row into a card (`flex_direction_mobile: "column"`) |
+| a Google Maps `<iframe>` | `google_maps` widget with the place's `address` (from the iframe's `q=` or the page's address), `zoom` and the iframe's `height` |
 | FAQ, `<details>`, any open/close list | `nested-accordion` (see Interactive widgets) — style its titles exactly as the source draws the toggle: a small underlined "Read bio +" link stays a small underlined link (`title_*` typography and colour, no border, no background, no padding), never Elementor's default boxed bar |
 | a slider / carousel (cards in a track with prev/next arrows or dots, `[class*=slide]`, `[class*=carousel]`) | `nested-carousel` (one child container per slide, `slides_to_show` as the source shows them, arrows and dots on when the source has them) — never a fixed row of all slides |
 | `<video>` | `video` with `video_type: "hosted"` and `hosted_url: {"url": "<the src>", "id": ""}` |
 | `<div class="g99-form-embed">` (the client's Growth99 form) | `html` with that div **exactly as it is** (script + iframe) |
-| maps/iframes, animated tickers/marquees, anything with no native equivalent | `html` (last resort) |
+| other iframes (a booking widget, a video embed with no file), animated tickers/marquees, anything with no native equivalent | `html` (last resort) |
 
 Target: **≥ 85% of widgets native**. Use `html` only where no widget fits.
 
@@ -113,6 +120,25 @@ widget, and `settings` lists the titles in the same order as `elements`.
 `nested-accordion` is the same shape with `"items": [{"_id", "item_title"}]` instead of `tabs`. Style
 the titles with `title_typography_*` / `title_color` / `title_active_color` (tabs: `tabs_title_*`),
 the same values the source uses. The number of titles and of child containers must match.
+
+## Popups
+
+A `<dialog>` or modal that a button opens (each doctor's bio behind "Read bio") becomes an Elementor Popup. You
+write it as a top-level container **at the end of the page**, and the build moves it into a Popup template:
+
+- the container: `settings` `{"_title": "Popup: <what it is>", "g99_popup": "<slug>", ...}` holding the dialog's
+  content as native widgets, styled as the dialog (its width as `boxed_width`, padding, background), one per dialog;
+- the button or link that opens it: `"link": {"url": "#g99-popup:<slug>"}` with the same slug;
+- the dialog's own close button is left out (the popup has one).
+
+Slugs: lowercase words and hyphens, unique in the page (`bio-anthony-skinner`).
+
+## Names in the Navigator
+
+Every top-level container's `_title` is the section's name, so a person finds it in the editor: the source's
+`data-screen-label` without its numbering ("2a Reviews" → "Reviews"), else its `id` or main class in words
+("schedule" → "Schedule"), else its heading. Name the containers inside a section by their role too ("Intro",
+"Cards", "Card", "Image column", "Text column").
 
 ## Images
 
@@ -155,12 +181,55 @@ never emit a backslash escape anywhere in the file.
 
 ## Responsive — mandatory
 
-- **Every heading ≥ 34px** gets `typography_font_size_tablet` and
-  `typography_font_size_mobile` (phone ≤ 34px). A long single word at desktop
-  size overflows a 375px screen and makes the whole page render cut off.
-- Section padding gets `padding_mobile` (typically 56–72px top/bottom, 20px sides).
-- Header on phones: stack (`flex_direction_mobile: "column"`), and set
+Every element gets its tablet and phone look **set**, not left to Elementor's defaults. The team's reference sites
+carry 50–120 tablet/mobile settings per page. First take what the source itself says (its `@media` rules, its
+`clamp()` values: see "Sizes that follow the screen"); where the source says nothing for a breakpoint, use the
+team standard below.
+
+- **Every heading ≥ 24px** gets `typography_font_size_tablet` and `typography_font_size_mobile`. A long single word
+  at desktop size overflows a 375px screen and makes the whole page render cut off.
+- **Every top-level container** sets `padding_tablet` and `padding_mobile`.
+- **Every row container** (`flex_direction: "row"`) sets `flex_direction_mobile` (and `flex_direction_tablet` when the
+  columns stack on tablet too) and its children's `width_tablet` / `width_mobile` — on purpose, even when the row
+  stays a row (a logo + menu icon row keeps `"row"`).
+- Gaps: `flex_gap_tablet` / `flex_gap_mobile` on rows and card grids.
+- Header on phones: the menu hides below desktop (the build adds the menu icon and its popup), and set
   `sticky_on: ["desktop","tablet"]` if the header is sticky.
+
+The team standard (Growth99 reference sites):
+
+| Section padding | Desktop | Tablet | Mobile |
+|---|---|---|---|
+| Hero / page title | the source's | same | 30px all, or 5% 14% |
+| Standard content | 120 48px (or 5–8%) | 10% all | 10% 15% (or 13–15% all) |
+| Contact / CTA band | 5% all | same | 8% 12% |
+| Footer columns | 20–30px | 15px | 20px |
+
+| Font size | Desktop | Tablet | Mobile |
+|---|---|---|---|
+| Hero title h1 | 55–68px | 45–55px | 30–40px |
+| Section heading h2 | 40–60px | 30–45px | 25–35px |
+| Sub-heading h3 | 24–32px | 22–28px | 18–24px |
+| Card title | 20–25px | 18–20px | 16–18px |
+| Body text | 16–18px | 15–16px | 15–16px |
+| Eyebrow, button text | as desktop | same | same |
+
+| Column widths | Desktop | Tablet | Mobile |
+|---|---|---|---|
+| Two equal columns | 50 / 50 | 100 (stack) | stack |
+| 60 / 40 | 60 / 40 | 100 | stack |
+| 70 / 30 | 70 / 30 | keep | stack |
+| Three cards | 33% each | 50% + wrap | 100% |
+| Four cards | 25% each | 50% + wrap | 100% |
+
+Image beside text: on phones put the text first unless the source shows the image first
+(`flex_direction_mobile: "column-reverse"` when the image comes first in the row and the source stacks text on top).
+
+| Gap | Desktop | Tablet | Mobile |
+|---|---|---|---|
+| Between major columns | 60–64px | 30–40px | 20–30px |
+| Widgets stacked in a column | 24–32px | — | 10–15px |
+| Card grid | 20–40px | 10–20px | 0–20px |
 
 ## Gotchas — each of these broke a real page
 
@@ -237,10 +306,10 @@ that adds `is-visible` / `in-view`), and `@keyframes` animations. Then:
 
 ## Page custom CSS
 
-`document_settings.custom_css` is for what no control can express (font
-imports, rounded image-box photos, ticker animation, a hover effect). Scope
-every rule to an element: `.elementor-element-<id> ...`. Keep it short — if you
-are writing layout in CSS, you should be using container settings instead.
+`document_settings.custom_css` is the **last resort**, for what no control can express (rounded image-box photos,
+ticker animation, a hover effect, an animation Elementor's entrance animations cannot do). Check the widget's and
+container's own controls first. Scope every rule to an element: `.elementor-element-<id> ...`. Keep it short — if
+you are writing layout in CSS, you should be using container settings instead.
 
 ## Self-audit — do this before you finish
 
@@ -249,7 +318,11 @@ Re-read `out/elementor.json` and check, fixing anything that fails:
 1. Every source block has a top-level container, in order; no text was dropped or reworded.
 2. No `_grid_row_span` / `_grid_column_span` anywhere.
 3. Every child of a `flex_direction: "row"` container has `width`.
-4. Every heading with font size ≥ 34px has `_tablet` and `_mobile` sizes.
+4. Every heading with font size ≥ 24px has `_tablet` and `_mobile` sizes; every top-level container has
+   `padding_tablet` and `padding_mobile`; every row container sets `flex_direction_mobile`.
+4a. No graphic (`<img data-g99-svg>`, an `<svg>`) is in an `html` widget; maps are `google_maps`; tables are
+   containers; every filter-chip grid is `nested-tabs`; every dialog is a `g99_popup` container with its opener linked.
+4b. Every top-level container's `_title` is the section's name.
 5. Every grid container has `_tablet` and `_mobile` columns, and `grid_rows_grid`
    (plus `_tablet` / `_mobile`) equal to its real row count.
 6. Every image has an absolute `url`; no widget has only `height`.
