@@ -287,6 +287,33 @@ const BODY = { scanId: 77, siteUrl: "https://miramaestudio.com/", items: ITEMS }
     assert.strictEqual(res.body.status, "failed");
     assert.match(res.body.error, /browser gone/);
   });
+  await t("queue: a result TED cannot take right now (restart / deploy) is posted again, not lost", async () => {
+    const tries = [];
+    const q = R.createQueue({
+      run: async () => ({ status: "done", rechecked: [{ issue_key: "A-1", verdict: "fixed" }], issues: [] }),
+      post: async (path, body) => {
+        if (!path.endsWith("/result")) return;
+        tries.push(body.status);
+        if (tries.length < 3) throw new Error(tries.length === 1 ? "fetch failed" : "HTTP 502: bad gateway");
+      },
+      heartbeatMs: 1000, resultRetryMs: [5, 5, 5],
+    });
+    q.add({ scanId: 11, siteUrl: "https://a.com", items: [] });
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepStrictEqual(tries, ["done", "done", "done"]);
+  });
+  await t("queue: a 4xx answer to the result is not retried", async () => {
+    const results = [];
+    const q = R.createQueue({
+      run: async () => ({ status: "done", rechecked: [], issues: [] }),
+      post: async (path, body) => { if (path.endsWith("/result")) { results.push(body.status); throw new Error("HTTP 400: status is required"); } },
+      heartbeatMs: 1000, resultRetryMs: [5, 5, 5],
+    });
+    q.add({ scanId: 12, siteUrl: "https://a.com", items: [] });
+    await new Promise((r) => setTimeout(r, 80));
+    // the done result once, then the one "failed" fallback (also refused, also not retried)
+    assert.deepStrictEqual(results, ["done", "failed"]);
+  });
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
