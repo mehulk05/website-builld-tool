@@ -12147,7 +12147,8 @@ function shipOf(restyle) {
   if (!ship) return restyle.shipJobId ? { id: restyle.shipJobId, status: "unknown" } : null;
   const step = (ship.steps || [])[0] || {};
   return { id: ship.draftId, status: ship.status, detail: step.detail || "", error: ship.error || null,
-    startedAt: ship.startedAt, finishedAt: ship.finishedAt, prUrl: ship.prUrl || null };
+    startedAt: ship.startedAt, finishedAt: ship.finishedAt, prUrl: ship.prUrl || null,
+    buildQuality: ship.buildQuality || null, buildDuplicates: ship.buildDuplicates || [] };
 }
 
 /**
@@ -12378,18 +12379,40 @@ function exactCopiesLostWords(siteDir, list) {
     for (const w of DA.wordsOf(strings.join(" "))) have.set(w, (have.get(w) || 0) + 1);
     const missing = [];
     const html = fs.readFileSync(path.join(siteDir, pg.file), "utf8");
+    const { wordMatters } = require("./lib/gitops/elementor-agent/sectionFallback");
     for (const w of DA.wordsOf(DA.bodyOf(html))) {
+      if (!wordMatters(w)) continue;   // a slider's "01 / 03" counter is not a lost word
       if (have.get(w)) have.set(w, have.get(w) - 1); else missing.push(w);
     }
     if (!missing.length) continue;
     // Only the source sections that hold the lost words go back as html; the rest stays native. A few menu
     // words used to cost the whole page (Embodied, restyle-ship-1792419666223: home, about, sex-therapy).
+    // Never the whole page (Twin Cities Periodontics, Dec 2026: the page shipped twice, native and as one html
+    // widget): words no single section can carry back stay lost, and the report names them.
     const kept = require("./lib/gitops/elementor-agent/sectionFallback").keepLostSections({ doc: s.doc, html, wordsOf: DA.wordsOf, bodyOf: DA.bodyOf });
-    if (kept.doc) { stored[pg.slug] = { ...s, doc: kept.doc }; lost.push({ slug: pg.slug, missing, sections: kept.replaced }); }
-    else { delete stored[pg.slug]; lost.push({ slug: pg.slug, missing, wholePage: true }); }
+    if (kept.doc) stored[pg.slug] = { ...s, doc: kept.doc };
+    lost.push({ slug: pg.slug, missing, sections: kept.replaced, notPlaced: kept.stillMissing, refused: kept.refused });
   }
   if (lost.length) fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(stored));
   return lost;
+}
+
+/** Converted pages that show a section of their design twice (sectionFallback.js sectionsShownTwice). */
+function pagesShownTwice(siteDir, list) {
+  const DA = require("./lib/design-agent");
+  const { sectionsShownTwice } = require("./lib/gitops/elementor-agent/sectionFallback");
+  let stored = {};
+  try { stored = JSON.parse(fs.readFileSync(agentDocsFile(siteDir), "utf8")); } catch (e) { return []; }
+  const out = [];
+  for (const pg of list) {
+    const s = stored[pg.slug];
+    if (!s || !s.doc || !pg.file) continue;
+    let html = "";
+    try { html = fs.readFileSync(path.join(siteDir, pg.file), "utf8"); } catch (e) { continue; }
+    const twice = sectionsShownTwice({ doc: s.doc, html, wordsOf: DA.wordsOf });
+    if (twice.length) out.push({ slug: pg.slug, sections: twice });
+  }
+  return out;
 }
 
 /**
@@ -12774,6 +12797,15 @@ async function runRestyleShip(job) {
     }
     // A design approved as a zip: its images go to WordPress with the pages (WebP, the main build's
     // media path), so "assets/hero.jpg" in a copied page is not a broken link on the beta.
+    // The design's inline graphics (curves, icons, quote marks) as SVG files the image step uploads, so the agent
+    // builds Image widgets from them instead of html widgets (lib/gitops/svgAssets.js; Twin Cities: 33 html widgets).
+    if (src.payload.designPackage) {
+      try {
+        const sv = require("./lib/gitops/svgAssets").extractSiteSvgs(siteDir, pages);
+        if (sv.notes.length) jobStep(job, STEP, "running", sv.notes.join(" · "));
+        if (sv.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...sv.warnings];
+      } catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Inline graphics left as they are (${String(e.message || e).slice(0, 120)})`]; }
+    }
     const shipMedia = await restyleShipPackageMedia(job, src, siteDir, pages, { designDir, logo });
     if (shipMedia) jobStep(job, STEP, "running", shipMedia);
     if (standard) {
@@ -12784,6 +12816,8 @@ async function runRestyleShip(job) {
       fs.writeFileSync(path.join(siteDir, "assets", require("./lib/gitops/siteStandard").MARK), JSON.stringify({
         pages, wave: !!P.wave, businessName: job.businessName || "", menu, menuFrom: designMenu ? "the design's header" : live && live.menu && live.menu.length ? live.origin : "the redesigned header",
         renames, stickyBar: prep.stickyBar, logo, form: job.siteStandard.form,
+        // The colours and fonts the package's README names: the kit's palette for a design styled inline (Claude Design).
+        designNotes: designDir ? require("./lib/gitops/siteStandard").readDesignNotes(designDir) : null,
         // The client's live site: links the design makes to it point at the beta instead (lib/gitops/site-links.js).
         liveSite: live ? live.origin : null,
         // For the audit fixes after the push's standard pass (lib/gitops/auditFixes.js): the site's phone and the
@@ -12830,11 +12864,20 @@ async function runRestyleShip(job) {
     const exact = new Set([...((src.payload.copies || []).map((c) => String(c.slug))), ...(src.payload.replicaOf ? [String(src.payload.replicaOf)] : [])]);
     const lost = exactCopiesLostWords(siteDir, pages.filter((pg) => exact.has(pg.slug)));
     if (lost.length) {
-      const line = lost.map((l) => l.wholePage
-        ? `${l.slug}: whole page as html widgets (the lost words could not be placed: ${l.missing.slice(0, 6).join(" ")})`
-        : `${l.slug}: native, ${l.sections.length} section(s) kept as html (${l.missing.slice(0, 6).join(" ")})`).join("; ");
+      const line = lost.map((l) => `${l.slug}: native, ${l.sections.length} section(s) kept as html${l.sections.length ? ` (${l.sections.join(", ")})` : ""}`
+        + (l.notPlaced.length ? `; ${l.notPlaced.length} word(s) not on the page, to add by hand: ${l.notPlaced.slice(0, 8).join(" ")}` : "")
+        + (l.refused.length ? `; not kept as html because it is more than one section: ${l.refused.join(", ")}` : "")).join(" | ");
       console.warn(`[restyle-ship ${job.draftId}] exact copies, words lost in conversion — ${line}`);
       job.agentWarnings = [...(job.agentWarnings || []), `Exact copies: ${line}`];
+    }
+    job.keptSections = lost;
+    // A page that shows a section twice passes the word check (every word is there): checked on its own.
+    const twice = pagesShownTwice(siteDir, pages);
+    job.buildDuplicates = twice;
+    if (twice.length) {
+      const line = twice.map((d) => `${d.slug}: ${d.sections.join(", ")}`).join("; ");
+      console.warn(`[restyle-ship ${job.draftId}] sections shown twice — ${line}`);
+      job.agentWarnings = [...(job.agentWarnings || []), `Sections shown twice (remove the extra copy): ${line}`];
     }
     // A wave ships only pages that end up like the design's: no header of their own, on the design's
     // template (lib/theme-migration/designPages.js waveGuard). The rest keep the old design.
@@ -12898,15 +12941,31 @@ async function runRestyleShip(job) {
     jobStep(job, STEP, "running", `Pushing ${pages.length} page(s) to ${src.repo}…`);
     const seo = restyleSeo(pages, live, renames);
     if (Object.keys(seo).length) jobStep(job, STEP, "running", `SEO from the live site: ${Object.keys(seo).filter((k) => pages.some((pg) => pg.slug === k)).join(", ")}`);
+    // Service pages go to WP Portfolio at /services/<slug>/ (beta build standard; Twin Cities, Dec 2026: the design
+    // ship sent no list, so its gum disease page shipped as a Page). The push moves them (lib/gitops/servicePortfolio.js).
+    let servicePages;
+    if (!P.wave) {
+      try {
+        const sv = require("./lib/gitops/servicePortfolio").serviceSlugs({ pages, menu: (prep && prep.menu) || [],
+          htmlOf: (pg) => { try { return fs.readFileSync(path.join(siteDir, pg.file), "utf8"); } catch (e) { return ""; } },
+          livePathOf: (pg) => (renames[pg.slug] && renames[pg.slug].path) || "" });
+        servicePages = sv.slugs;
+        if (sv.slugs.length) jobStep(job, STEP, "running", `Service page(s) as WP Portfolio items: ${sv.slugs.map((s) => `${s} (${sv.why[s]})`).join(", ")}`);
+      } catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Service pages not worked out, they stay Pages (${String(e.message || e).slice(0, 120)})`]; }
+    }
+    job.pageAddresses = Object.fromEntries(pages.filter((pg) => pg.wpSlug && pg.wpSlug !== pg.slug).map((pg) => [pg.slug, pg.wpSlug]));
     const push = await localApi("/api/push-wordpress", {
-      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo, menuAdd: P.menuAdd,
+      format: "gitops", skipRebind: true, githubRepo: src.repo, liveUrl: src.liveUrl, siteDir, businessName: job.businessName || "", overwriteRevised: P.overwriteRevised === true, pages, pagesOnly: true, seo, menuAdd: P.menuAdd, servicePages,
     }, 15 * 60 * 1000);
+    if ((push.portfolioRetired || []).length) jobStep(job, STEP, "running", `Old Page(s) unpublished now that they are WP Portfolio items: ${push.portfolioRetired.map((s) => "/" + s + "/").join(", ")}`);
+
     const kept = keptRevisedNote(job, push);
     // What this ship really replaced (lib/gitops/ship-result.js). A ship that replaced no page is not a
     // ship: it ends as an error naming the pages, and TED hands the preview back (Contour, 13 Nov 2026).
     // A wave keeps its own bookkeeping (theme migration: keptOld), so only its result is recorded.
     const SR = require("./lib/gitops/ship-result");
     job.shipResult = SR.shipResult({ pages, skippedRevised: push.skippedRevised, skippedApproved: push.skippedApproved });
+    if (push.buildQuality) job.buildQuality = require("./lib/gitops/buildQuality").explain(push.buildQuality, job);
     if (job.shipResult.outcome === "nothing" && !P.wave) {
       // The push opened its PR before the pages were found kept: close it, so nobody merges a PR that ships none
       // of this request's pages (White Orchid live test, 17 Nov 2026: PR #8 stayed open, unmerged).
@@ -12932,6 +12991,9 @@ async function runRestyleShip(job) {
       await awaitRevisionDeploy(job, STEP, src.liveUrl, base);
       if (kept) jobStep(job, STEP, "done", kept);
     }
+    // A service page moved to WP Portfolio lives at /services/<slug>/ (or the plugin's own base): the checks below
+    // read it there.
+    for (const pg of pages) if ((push.portfolioMoved || []).includes(pg.wpSlug || pg.slug)) pg.wpSlug = [push.portfolioBase, pg.wpSlug || pg.slug].filter(Boolean).join("/");
     // Only the pages this ship put on the site are checked: a kept page is not the preview's page.
     const onSite = pages.filter((pg) => job.shipResult.replaced.includes(pg.slug));
     try { await restyleShipReadable(job, STEP, src, siteDir, onSite); }
@@ -12940,6 +13002,8 @@ async function runRestyleShip(job) {
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Preview-vs-live check failed: ${String(e.message || e).slice(0, 200)}`]; }
     try { await restyleShipDesignMatch(job, STEP, src, designDir, onSite); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Design check failed: ${String(e.message || e).slice(0, 200)}`]; }
+    // A page the readability check re-shipped as html widgets is HTML now: Build quality says so, and why.
+    if (job.buildQuality) require("./lib/gitops/buildQuality").explain(job.buildQuality, job);
     // A sandbox ship (P.target, e.g. tedtest) is gated too when GATE_SANDBOX=on: a real WordPress checked before a client beta is touched.
     const gateUrl = P.target ? (String(process.env.GATE_SANDBOX || "").toLowerCase() === "on" ? P.target.liveUrl : "") : src.liveUrl;
     if (gateUrl) await SHIP_GATE.afterShip(job, { step: STEP, liveUrl: gateUrl, repo: P.target ? (P.target.repo || src.repo) : src.repo, before: job._gateBefore, noChanges: !!push.noChanges,
@@ -12964,6 +13028,10 @@ async function runRestyleShip(job) {
     if (e.nothingToShip) { job.status = "done"; jobStep(job, STEP, "done", String(e.message)); }
     else { job.status = "error"; job.error = String(e.message || e); jobStep(job, STEP, "error", job.error); }
   }
+  // A finished ship's step is finished too: the gate's last line ("Ship gate passed") left it spinning on a done
+  // job (Twin Cities Periodontics, restyle-ship-1796791943172).
+  const last = (job.steps || [])[STEP];
+  if (job.status === "done" && last && last.status === "running") jobStep(job, STEP, "done", last.detail || "Done");
   job.finishedAt = new Date().toISOString();
   saveJobs();
   // A sandbox ship ends here: the client's coverage, TED, the header job and the page build are not touched.
@@ -15228,14 +15296,32 @@ async function convertSiteToElementor(job, o = {}) {
     const r = results[p.slug] || { reason: "not converted" };
     if (r.doc) {
       docs[p.slug] = { hash: pageHash(p.html), doc: r.doc };
-      job.elementorAgent[p.slug] = { widgets: r.report.total, native: Math.round(r.report.nativeShare * 100), secs: r.report.secs };
+      job.elementorAgent[p.slug] = agentPageRecord(r);
     } else {
-      job.elementorAgent[p.slug] = { fallback: String(r.reason).slice(0, 300) };
+      job.elementorAgent[p.slug] = agentPageRecord(r);
       console.warn(`[elementor-agent ${job.draftId}] ${p.slug}: ${r.reason} — shipping the html-widget page`);
     }
   }
   fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(docs));
   saveJobs();
+}
+
+/**
+ * What the run keeps about one page's conversion, so "why is this section HTML?" can be answered afterwards:
+ * the widget count and native share, the rule problems the gate found first and how many repair rounds fixed,
+ * the blocks the gate left out (isolate.js), the html widgets the agent chose itself with the reason they should
+ * be native, and for a refused page the reason and its remaining problems.
+ */
+function agentPageRecord(r) {
+  const rep = r.report || {};
+  const extra = {
+    ...(rep.firstProblems ? { firstProblems: rep.firstProblems, repaired: rep.repaired || 0 } : {}),
+    ...(rep.dropped && rep.dropped.length ? { dropped: rep.dropped.slice(0, 20) } : {}),
+    ...(rep.htmlDisallowed && rep.htmlDisallowed.length ? { htmlByAgent: rep.htmlDisallowed.slice(0, 20) } : {}),
+    ...(rep.autofixed ? { autofixed: rep.autofixed } : {}),
+  };
+  if (r.doc) return { widgets: rep.total, native: Math.round(rep.nativeShare * 100), secs: rep.secs, ...extra };
+  return { fallback: String(r.reason).slice(0, 300), ...(rep.problems && rep.problems.length ? { problems: rep.problems.slice(0, 12) } : {}), ...extra };
 }
 
 // The agent documents that still match the pages about to ship (see above).
@@ -19341,6 +19427,8 @@ function genericJobReportHtml(job) {
   const humanActions = [];
   if (job.status === "error") humanActions.push(`The run failed: ${job.error || "see the failed step above"}.${job.prUrl ? ` Inspect the open branch/PR (${job.prUrl}) then fix and re-push, or retry the run.` : " Retry the run once the underlying issue is fixed."}`);
   if (job.awaitingApproval && !job.approved) humanActions.push(`This site requires approval before merge.${job.prUrl ? ` Open the pull request (${job.prUrl})` : " Open the job"} and approve it to ship the change.`);
+  if (job.buildQuality && job.buildQuality.toFix) humanActions.push(`Rebuild ${job.buildQuality.toFix} HTML widget(s) with native widgets (see Build quality).`);
+  if ((job.buildDuplicates || []).length) humanActions.push("Remove the extra copy of the sections shown twice (see Build quality).");
   if (!humanActions.length && job.status === "done") humanActions.push("None — the run completed and merged cleanly.");
 
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(typeLabel)} report — ${e(job.businessName)}</title></head>
@@ -19368,6 +19456,8 @@ function genericJobReportHtml(job) {
   </table>
   ${changed && changed.length ? `<h2 style="font-size:16px;margin:28px 0 10px">Files changed</h2>
   <ul style="font-size:13px;color:#444">${changed.map((f) => `<li><code>${e(typeof f === "string" ? f : (f.op ? `${f.op} ` : "") + f.path)}</code></li>`).join("")}</ul>` : ""}
+
+  ${job.buildQuality ? require("./lib/gitops/buildQuality").html(job.buildQuality, { duplicates: job.buildDuplicates || [] }) : ""}
 
   <h2 style="font-size:16px;margin:28px 0 10px">Human action needed</h2>
   <ul style="margin:0;padding-left:20px;font-size:13.5px;color:${humanActions.length === 1 && job.status === "done" ? "#1f7a55" : "#20222a"}">
@@ -37010,6 +37100,13 @@ const server = http.createServer(async (req, res) => {
             if (skippedApproved.length) console.log(`[gitops] ${repo}: kept approved page(s) ${skippedApproved.map((x) => x.slug).join(", ")}`);
           }
           const skippedSlugs = new Set([...skippedRevised, ...skippedApproved].map((x) => x.slug));
+          // A service page that moves to WP Portfolio below leaves its old Page behind on WordPress: removing its
+          // folder from the repo does not remove the page. Its files are kept here so it can be unpublished.
+          const oldServicePageG = {};
+          for (const s of Array.isArray(body.servicePages) ? body.servicePages : []) {
+            const dir = path.join(tmpG, "resources", "pages", String(s));
+            try { oldServicePageG[s] = { resource: JSON.parse(fs.readFileSync(path.join(dir, "resource.json"), "utf8")), doc: fs.readFileSync(path.join(dir, "elementor.json"), "utf8") }; } catch (e) { /* not on the site yet */ }
+          }
           for (const pslug of pages) if (!skippedSlugs.has(pslug)) fs.rmSync(path.join(tmpG, "resources", "pages", pslug), { recursive: true, force: true });
           // A menu this push rewrites: links the site's header shows today that the new menu lacks (lib/gitops/menu-guard.js).
           let menuLostG = [];
@@ -37024,7 +37121,7 @@ const server = http.createServer(async (req, res) => {
           } catch (e) { console.warn("[gitops] menu check skipped:", e.message); }
           // Service pages go to WP Portfolio, not Pages (lib/gitops/servicePortfolio.js). Last, so every step above saw
           // them as pages. A services run carries no menu: the repo's menu is fixed too, so its items follow the move.
-          let portfolioNoteG = "";
+          let portfolioNoteG = "", portfolioMovedG = [], portfolioBaseG = "", portfolioRetiredG = [];
           if (Array.isArray(body.servicePages) && body.servicePages.length) {
             try {
               const SP = require("./lib/gitops/servicePortfolio");
@@ -37043,10 +37140,18 @@ const server = http.createServer(async (req, res) => {
               const permalinksG = (() => { try { return JSON.parse(fs.readFileSync(path.join(tmpG, "resources", "permalinks.json"), "utf8")); } catch (e) { return null; } })();
               const sp = SP.moveServicesToPortfolio(files, body.servicePages, { existing: existingItem, permalinks: permalinksG, linkBase: decG.linkBase });
               for (const s of sp.moved) fs.rmSync(path.join(tmpG, "resources", "pages", s), { recursive: true, force: true });
+              // The old Page of a moved service is unpublished (draft), never left live beside the Portfolio item
+              // (Twin Cities Periodontics, Dec 2026: /gum-disease-treatment/ stayed up with 18 html widgets).
+              portfolioRetiredG = SP.retireOldPages(files, sp.moved, oldServicePageG);
+              if (portfolioRetiredG.length) console.log(`[gitops] ${repo}: old Page(s) unpublished: ${portfolioRetiredG.join(", ")}`);
               if (sp.moved.length) console.log(`[gitops] ${repo}: ${sp.moved.length} service page(s) as WP Portfolio items: ${sp.moved.join(", ")}`);
+              portfolioMovedG = sp.moved; portfolioBaseG = decG.linkBase;
               }
             } catch (e) { throw new Error(`service pages could not be moved to WP Portfolio (${e.message}) - nothing was pushed`); }
           }
+          // What the run report's Build quality section shows (lib/gitops/buildQuality.js): measured on what ships.
+          let buildQualityG = null;
+          try { buildQualityG = require("./lib/gitops/buildQuality").measure(files); } catch (e) { console.warn(`[gitops] ${repo}: build quality not measured (${e.message})`); }
           for (const [rel, content] of files) { const to = path.join(tmpG, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, content); }
           writeArtifactMedia(tmpG, siteDirG);
 
@@ -37210,7 +37315,8 @@ const server = http.createServer(async (req, res) => {
           fs.rmSync(tmpG, { recursive: true, force: true });
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size, siteStandard: siteStandardG, deadLinks: deadG.removed, menuNotes: typeof menuNotesG === "undefined" ? [] : menuNotesG,
-            menuLost: typeof menuLostG === "undefined" ? [] : menuLostG, siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved, portfolioNote: portfolioNoteG || null });
+            menuLost: typeof menuLostG === "undefined" ? [] : menuLostG, siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved, portfolioNote: portfolioNoteG || null,
+            portfolioMoved: portfolioMovedG, portfolioBase: portfolioBaseG, portfolioRetired: portfolioRetiredG, buildQuality: buildQualityG });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });

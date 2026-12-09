@@ -44,7 +44,9 @@ t("docKeepsBackground: page Style settings or a body rule in custom CSS; nothing
   assert.strictEqual(RD.docKeepsBackground({}, null), true, "a source without a page background asks for nothing");
 });
 
-t("Elementor agent: a document without the source's page background fails the gate", async () => {
+// Since Dec 2026 the source's background is set by the tool (one right answer, no Claude round), so a document
+// without it ships with it rather than failing the gate.
+t("Elementor agent: a document without the source's page background gets it set", async () => {
   const fs = require("fs"), path = require("path");
   const { convertPage } = require("./lib/gitops/elementor-agent");
   const docWith = (ds) => ({ schema_version: 1, elementor_version: "3", document_settings: ds, elements: [{ id: "c000001", elType: "container", settings: {}, elements: [
@@ -54,9 +56,9 @@ t("Elementor agent: a document without the source's page background fails the ga
     fs.writeFileSync(path.join(work, "out", "elementor.json"), JSON.stringify(docWith(ds)));
     return "done";
   } });
-  const dropped = await run({ custom_css: "" });
-  assert.strictEqual(dropped.doc, null);
-  assert.ok(/page background #0b1114/.test(dropped.reason), dropped.reason);
+  const set = await run({ custom_css: "" });
+  assert.ok(set.doc, set.reason);
+  assert.strictEqual(String(set.doc.document_settings.background_color).toLowerCase(), "#0b1114");
   const kept = await run({ background_background: "classic", background_color: "#0B1114", custom_css: "body{background:#0B1114}" });
   assert.ok(kept.doc, kept.reason);
 });

@@ -1210,6 +1210,37 @@ document.addEventListener("click", (e) => {
     .then((r) => { b.textContent = r.ok ? "Saved" : "Not saved"; }).catch(() => { b.textContent = "Not saved"; });
 });
 
+// ---- build quality (design ship, lib/gitops/buildQuality.js) ------------------------------------------------
+// How native the shipped site is, and what a person has to finish: every HTML widget with why it is html and how
+// to rebuild it, sections shown twice, the templates and where each is used, kit and responsive coverage.
+function buildQualityCard(j) {
+  const q = j.buildQuality || (j.ship && j.ship.buildQuality);
+  if (!q) return "";
+  const dup = j.buildDuplicates || (j.ship && j.ship.buildDuplicates) || [];
+  const fixes = (q.html || []).filter((x) => !x.ok);
+  const td = (v, warn) => `<td style="padding:7px 10px;vertical-align:top;border-top:1px solid var(--line, #eef0f6)${warn ? ";background:rgba(255,170,60,.08)" : ""}">${esc(v)}</td>`;
+  const table = (head, rows) => `<div style="overflow-x:auto;margin:6px 0 16px"><table style="width:100%;border-collapse:collapse;font-size:13px">
+    <tr>${head.map((h) => `<th style="text-align:left;padding:7px 10px;color:var(--muted);font-weight:600">${esc(h)}</th>`).join("")}</tr>${rows.join("")}</table></div>`;
+  const tr = (cells, warn) => `<tr>${cells.map((c) => td(c, warn)).join("")}</tr>`;
+  const h3 = (t) => `<h3 style="font-size:13.5px;margin:14px 0 2px">${esc(t)}</h3>`;
+  const pct = (a, b) => `${a} of ${b} (${b ? Math.round((a / b) * 100) : 100}%)`;
+  const whole = (q.pages || []).filter((p) => p.wholePage).map((p) => p.slug);
+  return `<div class="card pad">
+    <div class="card-h"><h2>Build quality</h2><span class="card-sub">${esc(q.native)}% native · ${fixes.length ? `${fixes.length} HTML widget${fixes.length === 1 ? "" : "s"} to rebuild` : "nothing to rebuild"}${dup.length ? ` · ${dup.length} page${dup.length === 1 ? "" : "s"} with a section shown twice` : ""}</span></div>
+    ${whole.length ? `<p style="color:var(--bad, #c0392b);font-size:13px;margin:8px 0">Whole page as HTML: ${esc(whole.join(", "))}</p>` : ""}
+    ${h3("Pages")}${table(["Page", "Kind", "Native", "HTML widgets", "To rebuild"], (q.pages || []).map((p) => tr([p.url || p.slug, p.kind, `${p.native}%`, p.html, p.needsWork], p.needsWork || p.wholePage)))}
+    ${fixes.length ? h3("HTML widgets to rebuild") + table(["Where", "What", "Why it is HTML", "When it happened", "How to rebuild"], fixes.map((x) => tr([`${x.page} › ${x.section}`, x.what, x.why, x.when || "", x.fix], true))) : ""}
+    ${dup.length ? h3("Sections shown twice") + table(["Page", "Remove the extra copy of"], dup.map((d) => tr([d.slug, (d.sections || []).join(", ")], true))) : ""}
+    ${h3("Templates")}${table(["Template", "Kind", "Used on"], (q.templates || []).map((t) => tr([t.title, t.where, t.usedOn], t.usedOn === "not used")))}
+    ${h3("Site Kit and responsive")}${table(["Check", "Result"], [
+      tr(["Colours linked to the kit", pct(q.kit.coloursLinked, q.kit.colours)], q.kit.colourPct < 80),
+      tr(["Fonts linked to the kit", pct(q.kit.fontsLinked, q.kit.fonts)], q.kit.fontPct < 80),
+      tr(["Sections with tablet/mobile spacing", pct(q.responsive.sectionsMobile, q.responsive.sections)], q.responsive.sectionPct < 80),
+      tr(["Rows that stack on mobile", pct(q.responsive.rowsMobile, q.responsive.rows)], q.responsive.rowPct < 80),
+      tr(["Service pages in WP Portfolio", (q.portfolio || []).join(", ") || "none"], false)])}
+  </div>`;
+}
+
 function render() {
   const j = JOB;
   // A finished restyle is not the end: its ship decides what the title chip says.
@@ -1261,6 +1292,7 @@ function render() {
 
     ${artifactCard(j)}
     ${gateCard(j)}
+    ${buildQualityCard(j)}
 
     ${isEnrich && j.servicePages ? enrichDetailCard(j) : ""}
 
