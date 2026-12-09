@@ -12845,6 +12845,7 @@ async function runRestyleShip(job) {
       console.warn(`[restyle-ship ${job.draftId}] exact copies, words lost in conversion — ${line}`);
       job.agentWarnings = [...(job.agentWarnings || []), `Exact copies: ${line}`];
     }
+    job.keptSections = lost;
     // A page that shows a section twice passes the word check (every word is there): checked on its own.
     const twice = pagesShownTwice(siteDir, pages);
     job.buildDuplicates = twice;
@@ -12936,7 +12937,7 @@ async function runRestyleShip(job) {
     // A wave keeps its own bookkeeping (theme migration: keptOld), so only its result is recorded.
     const SR = require("./lib/gitops/ship-result");
     job.shipResult = SR.shipResult({ pages, skippedRevised: push.skippedRevised, skippedApproved: push.skippedApproved });
-    if (push.buildQuality) job.buildQuality = push.buildQuality;
+    if (push.buildQuality) job.buildQuality = require("./lib/gitops/buildQuality").explain(push.buildQuality, job);
     if (job.shipResult.outcome === "nothing" && !P.wave) {
       // The push opened its PR before the pages were found kept: close it, so nobody merges a PR that ships none
       // of this request's pages (White Orchid live test, 17 Nov 2026: PR #8 stayed open, unmerged).
@@ -12973,6 +12974,8 @@ async function runRestyleShip(job) {
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Preview-vs-live check failed: ${String(e.message || e).slice(0, 200)}`]; }
     try { await restyleShipDesignMatch(job, STEP, src, designDir, onSite); }
     catch (e) { job.agentWarnings = [...(job.agentWarnings || []), `Design check failed: ${String(e.message || e).slice(0, 200)}`]; }
+    // A page the readability check re-shipped as html widgets is HTML now: Build quality says so, and why.
+    if (job.buildQuality) require("./lib/gitops/buildQuality").explain(job.buildQuality, job);
     // A sandbox ship (P.target, e.g. tedtest) is gated too when GATE_SANDBOX=on: a real WordPress checked before a client beta is touched.
     const gateUrl = P.target ? (String(process.env.GATE_SANDBOX || "").toLowerCase() === "on" ? P.target.liveUrl : "") : src.liveUrl;
     if (gateUrl) await SHIP_GATE.afterShip(job, { step: STEP, liveUrl: gateUrl, repo: P.target ? (P.target.repo || src.repo) : src.repo, before: job._gateBefore, noChanges: !!push.noChanges,
@@ -15261,14 +15264,32 @@ async function convertSiteToElementor(job, o = {}) {
     const r = results[p.slug] || { reason: "not converted" };
     if (r.doc) {
       docs[p.slug] = { hash: pageHash(p.html), doc: r.doc };
-      job.elementorAgent[p.slug] = { widgets: r.report.total, native: Math.round(r.report.nativeShare * 100), secs: r.report.secs };
+      job.elementorAgent[p.slug] = agentPageRecord(r);
     } else {
-      job.elementorAgent[p.slug] = { fallback: String(r.reason).slice(0, 300) };
+      job.elementorAgent[p.slug] = agentPageRecord(r);
       console.warn(`[elementor-agent ${job.draftId}] ${p.slug}: ${r.reason} — shipping the html-widget page`);
     }
   }
   fs.writeFileSync(agentDocsFile(siteDir), JSON.stringify(docs));
   saveJobs();
+}
+
+/**
+ * What the run keeps about one page's conversion, so "why is this section HTML?" can be answered afterwards:
+ * the widget count and native share, the rule problems the gate found first and how many repair rounds fixed,
+ * the blocks the gate left out (isolate.js), the html widgets the agent chose itself with the reason they should
+ * be native, and for a refused page the reason and its remaining problems.
+ */
+function agentPageRecord(r) {
+  const rep = r.report || {};
+  const extra = {
+    ...(rep.firstProblems ? { firstProblems: rep.firstProblems, repaired: rep.repaired || 0 } : {}),
+    ...(rep.dropped && rep.dropped.length ? { dropped: rep.dropped.slice(0, 20) } : {}),
+    ...(rep.htmlDisallowed && rep.htmlDisallowed.length ? { htmlByAgent: rep.htmlDisallowed.slice(0, 20) } : {}),
+    ...(rep.autofixed ? { autofixed: rep.autofixed } : {}),
+  };
+  if (r.doc) return { widgets: rep.total, native: Math.round(rep.nativeShare * 100), secs: rep.secs, ...extra };
+  return { fallback: String(r.reason).slice(0, 300), ...(rep.problems && rep.problems.length ? { problems: rep.problems.slice(0, 12) } : {}), ...extra };
 }
 
 // The agent documents that still match the pages about to ship (see above).

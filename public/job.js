@@ -1229,7 +1229,7 @@ function buildQualityCard(j) {
     <div class="card-h"><h2>Build quality</h2><span class="card-sub">${esc(q.native)}% native · ${fixes.length ? `${fixes.length} HTML widget${fixes.length === 1 ? "" : "s"} to rebuild` : "nothing to rebuild"}${dup.length ? ` · ${dup.length} page${dup.length === 1 ? "" : "s"} with a section shown twice` : ""}</span></div>
     ${whole.length ? `<p style="color:var(--bad, #c0392b);font-size:13px;margin:8px 0">Whole page as HTML: ${esc(whole.join(", "))}</p>` : ""}
     ${h3("Pages")}${table(["Page", "Kind", "Native", "HTML widgets", "To rebuild"], (q.pages || []).map((p) => tr([p.url || p.slug, p.kind, `${p.native}%`, p.html, p.needsWork], p.needsWork || p.wholePage)))}
-    ${fixes.length ? h3("HTML widgets to rebuild") + table(["Where", "What", "Why it is HTML", "How to rebuild"], fixes.map((x) => tr([`${x.page} › ${x.section}`, x.what, x.why, x.fix], true))) : ""}
+    ${fixes.length ? h3("HTML widgets to rebuild") + table(["Where", "What", "Why it is HTML", "When it happened", "How to rebuild"], fixes.map((x) => tr([`${x.page} › ${x.section}`, x.what, x.why, x.when || "", x.fix], true))) : ""}
     ${dup.length ? h3("Sections shown twice") + table(["Page", "Remove the extra copy of"], dup.map((d) => tr([d.slug, (d.sections || []).join(", ")], true))) : ""}
     ${h3("Templates")}${table(["Template", "Kind", "Used on"], (q.templates || []).map((t) => tr([t.title, t.where, t.usedOn], t.usedOn === "not used")))}
     ${h3("Site Kit and responsive")}${table(["Check", "Result"], [

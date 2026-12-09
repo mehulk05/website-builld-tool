@@ -89,5 +89,20 @@ t("the report section names the faults and the duplicates", () => {
   assert.strictEqual(BQ.html(null), "");
 });
 
+t("each HTML widget says when and why it happened, from what the run recorded", () => {
+  const q = BQ.measure(files());
+  const refused = q.html.filter((x) => !x.ok).map((x) => x.page)[0];
+  const job = { elementorAgent: { [refused]: { fallback: "3 rule violation(s): image w2: image url not absolute" } },
+    readability: { reshipped: ["contact-us"] } };
+  BQ.explain(q, job);
+  for (const x of q.html) assert.ok(x.when, `${x.page} › ${x.section} has no cause`);
+  assert.ok(q.html.filter((x) => x.page === refused && !x.ok).every((x) => /refused/.test(x.when) && /image url/.test(x.why)));
+  const re = q.html.find((x) => x.page === "contact-us" && /After deploy/.test(x.when));
+  assert.ok(re && re.what === "whole page");
+  BQ.explain(q, job);
+  assert.strictEqual(q.html.filter((x) => x.page === "contact-us" && /After deploy/.test(x.when)).length, 1, "calling it again adds nothing");
+  assert.ok(BQ.html(q).includes("When it happened"));
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
