@@ -12710,7 +12710,7 @@ async function runRestyleShip(job) {
     // header/footer templates or kit: siteStandard.js runs its page-level part only (MARK "wave").
     const standard = (process.env.RESTYLE_SITE_STANDARD || "on").toLowerCase() !== "off";
     const designDir = await restyleDesignDir(src);
-    let prep = null, live = null, renames = {}, logo = null, tedPhone = null, siteMismatch = null;
+    let prep = null, live = null, renames = {}, logo = null, tedPhone = null, siteMismatch = null, sitePhone = null;
     if (standard) {
       const LU = require("./lib/gitops/liveUrls"), RP = require("./lib/gitops/restylePrep");
       let form = null;
@@ -12766,6 +12766,7 @@ async function runRestyleShip(job) {
       }
       // The live site's phone over the mockup's; placeholder text reported (restylePrep useSiteFacts).
       const facts = RP.useSiteFacts(siteDir, pages, live, tedPhone);
+      sitePhone = { phone: facts.phone, keep: facts.keep || [] };
       if (facts.notes.length) jobStep(job, STEP, "running", `Site facts: ${facts.notes.join(" · ")}`);
       if (facts.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...facts.warnings];
       job._g99Form = form;
@@ -12799,7 +12800,9 @@ async function runRestyleShip(job) {
         liveSite: live ? live.origin : null,
         // For the audit fixes after the push's standard pass (lib/gitops/auditFixes.js): the site's phone and the
         // Growth99 form's embed, for a contact page that has no form.
-        phone: tedPhone ? require("./lib/gitops/sitePhone").digitsOf(tedPhone) : null,
+        // The phone the site facts decided (the design's when the real site shows it), not TED's raw number.
+        phone: sitePhone ? sitePhone.phone : tedPhone ? require("./lib/gitops/sitePhone").digitsOf(tedPhone) : null,
+        phoneKeep: sitePhone ? sitePhone.keep : [],
         formEmbed: job._g99Form && job._g99Form.embedHtml ? { embedHtml: job._g99Form.embedHtml, formName: job._g99Form.formName, formId: job._g99Form.formId, businessId: job._g99Form.businessId } : null }, null, 2));
       prep.menu = menu;
     }
@@ -12955,6 +12958,9 @@ async function runRestyleShip(job) {
     }
     if (Array.isArray(push.menuNotes) && push.menuNotes.length) job.menuNotes = push.menuNotes;
     if (Array.isArray(push.menuLost) && push.menuLost.length) job.agentWarnings = [...(job.agentWarnings || []), require("./lib/gitops/menu-guard").describe(push.menuLost)];
+    if (push.portfolioNote) job.agentWarnings = [...(job.agentWarnings || []), push.portfolioNote];
+    if (Array.isArray(push.portfolioLeftLive) && push.portfolioLeftLive.length) job.agentWarnings = [...(job.agentWarnings || []),
+      require("./lib/gitops/servicePortfolio").describeLeftLive(push.portfolioLeftLive)];
     if (push.siteStandard) {
       job.siteStandard = { ...(job.siteStandard || {}), shipped: push.siteStandard.notes };
       if (push.siteStandard.warnings.length) job.agentWarnings = [...(job.agentWarnings || []), ...push.siteStandard.warnings.map((w) => `Build check: ${w}`)];
@@ -36912,7 +36918,7 @@ const server = http.createServer(async (req, res) => {
           // Links to the client's live site, and to pages this site has under another address (portfolio items, an
           // About page at /about/), are pointed at them before the site standard makes placeholder pages for what is
           // still missing (lib/gitops/site-links.js; Magnolia Home ship, 18 Nov 2026: 7 placeholders, 2 live-site links).
-          let linkNotesG = [];
+          let linkNotesG = [], removedPagesG = [];
           if (standardG) {
             try {
               const SL = require("./lib/gitops/site-links");
@@ -36920,13 +36926,21 @@ const server = http.createServer(async (req, res) => {
               const unknownG = SL.unknownSlugs(files, tmpG, { liveOrigin: liveOriginG });
               const redirectsG = unknownG.length ? await SL.probeRedirects(unknownG, body.liveUrl || onb.betaSiteUrl || "") : new Map();
               linkNotesG = SL.fixLinks(files, tmpG, { liveOrigin: liveOriginG, redirects: redirectsG });
+              // Pages removed on purpose get no placeholder (SL.removedPages): what is still unknown after the fixes.
+              const stillUnknownG = SL.unknownSlugs(files, tmpG, { liveOrigin: liveOriginG });
+              removedPagesG = stillUnknownG.length ? await SL.removedPages(repo, baseG, stillUnknownG, { token: await ghToken("read") }) : [];
+              if (removedPagesG.length) linkNotesG.push(`no placeholder for page(s) removed from the site: ${removedPagesG.join(", ")} (their links are taken off)`);
               if (linkNotesG.length) console.log("[gitops] " + linkNotesG.join(" � "));
             } catch (e) { console.warn("[gitops] page links not resolved:", e.message); linkNotesG = [`page links not resolved: ${e.message}`]; }
           }
           if (standardG) {
-            try { siteStandardG = SS.applySiteStandard(files, siteDirG, { repoDir: tmpG, topLevelChunks: require("./lib/gitops/compile").topLevelChunks, log: (m) => console.log("[gitops] " + m) }); }
+            try { siteStandardG = SS.applySiteStandard(files, siteDirG, { repoDir: tmpG, removedPages: removedPagesG, topLevelChunks: require("./lib/gitops/compile").topLevelChunks, log: (m) => console.log("[gitops] " + m) }); }
             catch (e) { console.warn("[gitops] site standard skipped:", e.message); siteStandardG = { notes: [], warnings: [`site standard skipped: ${e.message}`] }; }
             if (siteStandardG && linkNotesG.length) siteStandardG.notes = [...linkNotesG, ...(siteStandardG.notes || [])];
+            // Folders the site standard replaced under another name (a popup under its old "--" name) leave the repo.
+            for (const rel of (siteStandardG && siteStandardG.removeDirs) || []) {
+              if (/^resources\/templates\/[^/]+$/.test(rel)) fs.rmSync(path.join(tmpG, rel), { recursive: true, force: true });
+            }
           } else if (fs.existsSync(path.join(siteDirG, "assets", SS.MARK))) console.warn("[gitops] site standard skipped: Elementor Pro not detected on the site");
           // Links to pages the site does not have yet are REPORTED, never removed: every page of the existing site and every onboarding service is built and stays linked (lib/site-plan.js). Pruned on a copy only.
           const repoSlugsG = (() => { try { return fs.readdirSync(path.join(tmpG, "resources", "pages")); } catch { return []; } })();
@@ -37080,7 +37094,7 @@ const server = http.createServer(async (req, res) => {
           } catch (e) { console.warn("[gitops] menu check skipped:", e.message); }
           // Service pages go to WP Portfolio, not Pages (lib/gitops/servicePortfolio.js). Last, so every step above saw
           // them as pages. A services run carries no menu: the repo's menu is fixed too, so its items follow the move.
-          let portfolioNoteG = "", portfolioMovedG = [], portfolioBaseG = "", portfolioRetiredG = [];
+          let portfolioNoteG = "", portfolioMovedG = [], portfolioBaseG = "", portfolioRetiredG = [], portfolioLeftLiveG = [];
           if (Array.isArray(body.servicePages) && body.servicePages.length) {
             try {
               const SP = require("./lib/gitops/servicePortfolio");
@@ -37103,6 +37117,11 @@ const server = http.createServer(async (req, res) => {
               // (Twin Cities Periodontics, Dec 2026: /gum-disease-treatment/ stayed up with 18 html widgets).
               portfolioRetiredG = SP.retireOldPages(files, sp.moved, oldServicePageG);
               if (portfolioRetiredG.length) console.log(`[gitops] ${repo}: old Page(s) unpublished: ${portfolioRetiredG.join(", ")}`);
+              // An old Page whose folder an earlier push already removed cannot be unpublished from here (the repo no
+              // longer knows its git_id), and WordPress keeps it live. Twin Cities Periodontics, 9 Dec 2026: the first
+              // ship moved Gum Disease Treatment to Portfolio before pages were retired; the re-ship found no folder
+              // and /gum-disease-treatment/ stayed up beside the Portfolio item. Said, so someone unpublishes it.
+              portfolioLeftLiveG = await SP.oldPagesStillLive(sp.moved.filter((s) => !portfolioRetiredG.includes(s)), body.liveUrl || onb.betaSiteUrl || "");
               if (sp.moved.length) console.log(`[gitops] ${repo}: ${sp.moved.length} service page(s) as WP Portfolio items: ${sp.moved.join(", ")}`);
               portfolioMovedG = sp.moved; portfolioBaseG = decG.linkBase;
               }
@@ -37275,7 +37294,7 @@ const server = http.createServer(async (req, res) => {
           if (!prUrlG && r.code) throw new Error("PR create failed: " + r.stderr.slice(-200));
           return json(res, 200, { format: "gitops", branch: branchG, prUrl: prUrlG, pages, files: files.size, siteStandard: siteStandardG, deadLinks: deadG.removed, menuNotes: typeof menuNotesG === "undefined" ? [] : menuNotesG,
             menuLost: typeof menuLostG === "undefined" ? [] : menuLostG, siteZip: zipRel || null, commit: shaG, repo, committedFiles: filesG, baseBranch: baseG, skippedRevised, skippedApproved, portfolioNote: portfolioNoteG || null,
-            portfolioMoved: portfolioMovedG, portfolioBase: portfolioBaseG, portfolioRetired: portfolioRetiredG, buildQuality: buildQualityG });
+            portfolioMoved: portfolioMovedG, portfolioBase: portfolioBaseG, portfolioRetired: portfolioRetiredG, portfolioLeftLive: portfolioLeftLiveG, buildQuality: buildQualityG });
         } catch (e) {
           try { fs.rmSync(tmpG, { recursive: true, force: true }); } catch (_) {}
           return json(res, 500, { error: e.message, steps: stepsG });

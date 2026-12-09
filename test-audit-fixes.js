@@ -42,6 +42,27 @@ t("#1 the mockup's studio strip above the hero goes; the mockup phone becomes th
   assert.ok(/571-539-7006/.test(JSON.stringify(d)) && !/703-677-1103/.test(JSON.stringify(d)));
 });
 
+t("#1 the site's phone with the design's kept numbers: a fax line the design kept is not swapped", () => {
+  const files = site([...header(), ...page("contact", [c("s2", {}, [w("b", "heading", { title: "Contact", header_size: "h1" }),
+    w("c", "text-editor", { editor: "Call 952-935-9009 · Fax 952-935-1006 · old 202-280-4401" })])])]);
+  AF.oneHeader(files, { phone: "9529359009", keep: ["9529359009", "9529351006"] });
+  const t = JSON.stringify(doc(files, "contact"));
+  assert.ok(t.includes("Fax 952-935-1006") && t.includes("old 952-935-9009") && !t.includes("202-280-4401"), t);
+});
+
+t("a menu link to a WP Portfolio item is not a dead page link; a link to a missing page still goes", () => {
+  const item = (id, title, extra) => ({ source_id: id, parent_source_id: 0, title, url: "", type: "custom", object: "custom", ...extra });
+  const menus = { menus: [{ slug: "main", items: [
+    item(1, "Services", { url: "{{SITE_URL}}/services/", type: "post_type", object: "page", object_slug: "services" }),
+    { ...item(2, "All-on-X", { url: "{{SITE_URL}}/astra-portfolio/all-on-x/", type: "post_type", object: "astra-portfolio", object_slug: "all-on-x" }), parent_source_id: 1 },
+    item(3, "Gone", { url: "{{SITE_URL}}/nowhere/" }),
+  ] }] };
+  const files = site([...page("services", [c("s", {}, [w("h", "heading", { title: "Services", header_size: "h1" })])]), ["resources/menus.json", JSON.stringify(menus)]]);
+  AF.liveLinks(files);
+  const left = JSON.parse(files.get("resources/menus.json")).menus[0].items.map((i) => i.title);
+  assert.deepStrictEqual(left, ["Services", "All-on-X"]);
+});
+
 t("#3 every page on the Default template with the theme title hidden", () => {
   const files = site(page("about", []));
   AF.oneTemplate(files);

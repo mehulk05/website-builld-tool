@@ -53,6 +53,16 @@ t("ship: no phone in TED or on the live site → pages unchanged, and the run sa
   assert.ok(/Phone not checked/.test(r.warnings[0]), r.warnings.join());
 });
 
+// Twin Cities Periodontics, 9 Dec 2026: the design's 952-935-9009 was kept (the real site shows it), but the steps after
+// the conversion were given TED's (202) 280-4401 and put it on every page. The decision goes with the result.
+t("ship: the design's number kept here is the site's phone for the steps after (not TED's)", () => {
+  const s = site([["home", "<p>Call 952-935-9009 · Fax 952-935-1006</p>"]]);
+  const r = RP.useSiteFacts(s.dir, s.pages, { phone: "9529359009", phones: ["9529359009", "9529351006"] }, "(202) 280-4401");
+  assert.strictEqual(r.phone, "9529359009");
+  assert.deepStrictEqual(r.keep.sort(), ["9529351006", "9529359009"]);
+  assert.strictEqual(fs.readFileSync(path.join(s.dir, "home.html"), "utf8"), "<p>Call 952-935-9009 · Fax 952-935-1006</p>");
+});
+
 t("ship: lorem ipsum is reported by page, never shipped silently", () => {
   const s = site([["home", "<h1>Your glow</h1><p>Lorem ipsum dolor sit amet, consectetur adipiscing elit.</p>"], ["about", "<p>Real words.</p>"],
     ["contact", "<style>/* lorem ipsum */</style><p>Real words.</p>"]]);
