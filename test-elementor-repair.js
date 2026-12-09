@@ -82,7 +82,7 @@ const run = (docs, briefs) => convertPage({ slug: "t-" + Date.now() + Math.rando
     assert.ok(r.doc && briefs.length === 1);
     assert.strictEqual(r.doc.elements[0].elements[1].settings.image.url, "{{SITE_URL}}/wp-content/uploads/2026/12/twin-cities-team.webp");
   });
-  await t("repair rounds run on the smaller model; the conversion keeps the default", async () => {
+  await t("repair rounds run on the same model as the conversion", async () => {
     const models = [];
     let n = 0;
     const docs = [page([H("w1"), BAD_IMG("w2")]), page([H("w1")])];
@@ -94,7 +94,7 @@ const run = (docs, briefs) => convertPage({ slug: "t-" + Date.now() + Math.rando
     };
     const r = await convertPage({ slug: "t-r" + Date.now(), html: SRC, call });
     assert.ok(r.doc);
-    assert.deepStrictEqual(models, ["default", "sonnet"]);
+    assert.deepStrictEqual(models, ["default", "default"]);
   });
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
