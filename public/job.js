@@ -469,6 +469,27 @@ function sourcesCard(j) {
   </div>`;
 }
 
+/**
+ * The client's revenue, grow and newer-service answers the build did not use for a page, and why (server.js
+ * cleanServiceAnswers, PLAN-service-answers.md step 6): goals, group names, "Not sure", names not on their list.
+ * A person checks these; the build never guesses. Newer services that did get a page are listed too.
+ */
+function serviceAnswersCard(j) {
+  const A = j.answers || {};
+  const flags = Array.isArray(A.service_flags) ? A.service_flags : [];
+  const added = Array.isArray(A.new_services) ? A.new_services : [];
+  if (!flags.length && !added.length) return "";
+  const Q = { revenue: "Revenue", known_for: "Known for", grow: "Grow", newer: "Newer", services: "Services" };
+  const row = (op, cls, text) => `<div class="frow"><span class="fop ${cls}">${esc(op)}</span><span class="fpath">${text}</span></div>`;
+  return `<div class="card pad">
+    <div class="card-h"><h2>Service answers</h2><span class="card-sub">${flags.length} not used${added.length ? ` · ${added.length} newer service${added.length > 1 ? "s" : ""} added` : ""}</span></div>
+    <p class="cs-p">Only the client's own service list makes service pages. These answers from the onboarding form did not match it, so no page was made for them. Check them with the client if needed.</p>
+    ${flags.length ? `<div class="filebox"><div class="fhead">Not used</div>${flags.map((f) =>
+      row(Q[f.question] || f.question, "edit", `${f.answer ? `<b>${esc(f.answer)}</b> · ` : ""}${esc(f.reason)}`)).join("")}</div>` : ""}
+    ${added.length ? `<div class="filebox"><div class="fhead">Newer services that got their own page</div>${added.map((n) => row("Newer", "add", esc(n))).join("")}</div>` : ""}
+  </div>`;
+}
+
 function techCard(j) {
   const c = j.cost || {};
   return `<div class="card pad">
@@ -1314,6 +1335,8 @@ function render() {
         ${(j.payload && j.payload.parentDraftId) ? `<a class="btn sm" href="/job?id=${encodeURIComponent(j.payload.parentDraftId)}">${svg("back", 14)}Back to the build run</a>` : ""}
       </div>` : ""}
     </div>
+
+    ${serviceAnswersCard(j)}
 
     ${sourcesCard(j)}
 

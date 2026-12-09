@@ -15396,7 +15396,9 @@ async function runJob(job) {
     // Apply this job's answers to onboarding.json (safe: single concurrency).
     const file = path.join(DIR, "onboarding.json");
     const onb = JSON.parse(fs.readFileSync(file, "utf8"));
-    onb.answers = { ...onb.answers, ...(P.answers || {}) };
+    // The revenue and grow answers keep only services from the client's own list (cleanServiceAnswers). Its output
+    // always carries revenue_services, growth_services and service_flags, so the last client's never show through.
+    onb.answers = { ...onb.answers, ...cleanServiceAnswers(P.answers || {}) };
     // The file's logo belongs to whoever submitted last: use this job's own, and never another
     // client's when this job carries none.
     if (P.logoUrl) onb.logoUrl = P.logoUrl;
@@ -19529,19 +19531,25 @@ function onboardingServiceBrief(name, A) {
     line("Phone", A.phone_for_website), line("All services", A.services_offered)].filter(Boolean).join("\n");
 }
 function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
-  A = A || {};
+  // Pages come from the client's own service list only. The revenue and grow answers, kept to names on that list
+  // by cleanServiceAnswers, only put those services first (PLAN-service-answers.md, step 2). With no list at all
+  // (older saved answers) the cleaned answers are the list, as before.
+  const C = cleanServiceAnswers(A);
   const norm = (s) => String(s).replace(/\s+/g, " ").trim();
   const ordered = []; const seen = new Set();
   // dedupe key ignores a trailing parenthetical, so "Neurotoxins" and
   // "Neurotoxins (Botox, Dysport)" collapse to one page (first-seen name wins).
   const push = (name) => { const n = norm(name); const k = n.toLowerCase().replace(/\s*\(.*$/, "").trim(); if (!n || !k || seen.has(k)) return; seen.add(k); ordered.push(n); };
-  cleanServiceList(A.revenue_services).forEach(push);
-  cleanServiceList(A.growth_services).forEach(push);
-  cleanServiceList(A.services_offered).forEach(push);
+  C.revenue_services.forEach(push);
+  C.growth_services.forEach(push);
+  C.new_services.forEach(push);   // "A newer service you're launching", when it is a real service (step 7)
+  cleanServiceList(C.services_offered).forEach(push);
   // An entry that is not a service name is reported, never built: White Orchid's onboarding
   // (2026-10-21) has a whole pasted brochure as one "service" — thousands of characters of bullets;
-  // AIVI's (2026-11-20) had two marketing goals (plausibleServiceName).
-  const rejected = ordered.filter((n) => !plausibleServiceName(n));
+  // AIVI's (2026-11-20) had two marketing goals (plausibleServiceName). A revenue or grow answer
+  // that is not on the list (cleanServiceAnswers) is reported the same way.
+  const dropped = C.service_flags.map((f) => f.answer).filter(Boolean);
+  const rejected = dropped.concat(ordered.filter((n) => !plausibleServiceName(n))).filter((n, i, a) => a.indexOf(n) === i);
   const used = new Set(BASE_SLUGS); const all = [];
   for (const name of ordered.filter(plausibleServiceName)) {
     const base = slugify(name); if (!base) continue;
@@ -19552,7 +19560,7 @@ function selectServices(A, cap = MAX_SERVICE_PAGES, opts = {}) {
   const built = (x) => !!(opts.has && opts.has(x.slug));
   const wanted = all.filter((x) => (only ? only.has(x.slug) && !(opts.onlyNew && built(x)) : !built(x)));
   const services = wanted.slice(0, cap);
-  return { services, total: ordered.length - rejected.length, remaining: wanted.length, truncated: wanted.length > cap, all, rejected };
+  return { services, total: ordered.filter(plausibleServiceName).length, remaining: wanted.length, truncated: wanted.length > cap, all, rejected };
 }
 // Words that say what kind of page it is, not which treatment; two names sharing only these are different services.
 const GENERIC_SERVICE_WORDS = new Set(["the", "and", "of", "for", "in", "a", "therapy", "therapie", "treatment", "service",
@@ -19592,7 +19600,9 @@ function plausibleServiceName(name) {
   // leads" and "Online visibility" from the HubSpot notes' Business Goals as services, and the first build made
   // /new-patient-leads/ and /online-visibility/ service pages. Reported in `rejected`, never built.
   const GOAL = /\b(?:leads?\s+gen\w*|leads|visibility|seo|search\s+rank\w*|rankings?|traffic|bookings|conversions?|roi|awareness|reviews|marketing|social\s+media|word[-\s]of[-\s]mouth|referrals|credibility)\b/i;
-  return n.length > 0 && n.length <= 80 && !/[\n\r•|]/.test(n) && n.split(/\s+/).length <= 10 && !GOAL.test(n);
+  // "Not sure" is a choice on the new onboarding form's service questions (2026-12-09).
+  return n.length > 0 && n.length <= 80 && !/[\n\r•|]/.test(n) && n.split(/\s+/).length <= 10 && !GOAL.test(n)
+    && !/^\s*(?:not\s+sure|unsure)\b/i.test(n);
 }
 
 /**
@@ -19606,6 +19616,83 @@ function withServiceList(answers, services) {
   const still = (v) => cleanServiceList(v).filter((n) => keep.has(key(n)));
   const A = answers || {};
   return { ...A, services_offered: services.slice(), revenue_services: still(A.revenue_services), growth_services: still(A.growth_services) };
+}
+/**
+ * The revenue and grow answers, kept to names from the client's own service list. Clients write goals ("AI Search
+ * Optimization"), group names ("Injectables") and "Not sure" there (41 onboarding forms reviewed 2026-12-09; the form
+ * will not change), and every answer used to become a service page. Plan: PLAN-service-answers.md, step 1.
+ * - revenue_services is the old form's answer; the new form asks "What is your practice known for?" (known_for).
+ * - A match is kept under the list's own spelling. "Not sure" and anything not on the list go to service_flags,
+ *   for a person to look at, and are never built.
+ * - No service list at all (older saved answers): the answers stay, minus "Not sure", and that is flagged.
+ * - A group name that is one of the new form's service categories is the listed services in it (step 5).
+ * - "A newer service you're launching" (new_service_launch) becomes new_services, each its own page, when it is a
+ *   real service name not on the list yet; anything uncertain or vague is flagged instead (step 7).
+ * Running it twice changes nothing more.
+ */
+function cleanServiceAnswers(answers) {
+  const SP = require("./lib/site-plan");
+  const A = { ...(answers || {}) };
+  const key = (n) => String(n || "").toLowerCase().replace(/\s*\(.*$/, "").replace(/\s+/g, " ").trim();
+  // The same name written another way: case, "&"/"and", punctuation, a trailing "(...)", and the ®, ™ and ©
+  // signs ("Sculptra®" on one answer, "Sculptra" on the other). PLAN-service-answers.md, step 4.
+  const exact = (n) => key(n).replace(/[®™©]/g, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
+  const notSure = (n) => /^(?:not\s+sure|unsure|n\/?a|none|-+)\.?$/i.test(String(n || "").trim());
+  const list = cleanServiceList(A.services_offered).map((n) => n.replace(/\s+/g, " ").trim());
+  const byKey = new Map(list.map((n) => [exact(n), n]));
+  // Else a shorter or longer name for one listed service ("Xerf" = "Xerf-Structural Skin Tightening", lib/site-plan
+  // sameThing). One that fits several services is a group name ("Injectables"), not one service: flagged.
+  // A combined answer whose parts are each one listed service ("BBL HEROic & MOXI") is those services.
+  const JOIN = /\s(?:&|and|\+)\s/i;
+  const one = (n) => { const hit = byKey.get(exact(n)); if (hit) return [hit]; return list.filter((l) => SP.sameThing(n, l)); };
+  // The new form keeps each service's category (services_detail: [{ name, category, offered }]). A group name that
+  // is one of those categories ("Injectable Treatments" = "Injectables") is the listed services in it. Step 5.
+  let detail = A.services_detail;
+  if (typeof detail === "string") { try { detail = JSON.parse(detail); } catch (e) { detail = []; } }
+  detail = Array.isArray(detail) ? detail.filter((s) => s && typeof s === "object" && s.category && s.name) : [];
+  const inCategory = (n) => [...new Set(detail.filter((s) => exact(s.category) === exact(n) || SP.sameThing(n, s.category))
+    .map((s) => byKey.get(exact(s.name))).filter(Boolean))];
+  const match = (n) => {
+    const like = one(n);
+    if (like.length === 1) return { names: like };
+    const parts = like.length > 1 && JOIN.test(n) ? n.split(JOIN).map(one) : [];
+    if (parts.length && parts.every((p) => p.length === 1)) return { names: parts.map((p) => p[0]) };
+    const group = inCategory(n);
+    if (group.length) return { names: group };
+    return { why: like.length ? "matches several services" : "not in the service list" };
+  };
+  const flags = Array.isArray(A.service_flags) ? A.service_flags.slice() : [];
+  const flag = (question, answer, reason) => {
+    if (!flags.some((f) => f.question === question && key(f.answer) === key(answer))) flags.push({ question, answer, reason });
+  };
+  const clean = (raw, question) => {
+    const out = [];
+    for (const n of cleanServiceList(raw)) {
+      if (notSure(n)) { flag(question, n, "not sure"); continue; }
+      const m = list.length ? match(n) : { names: [n] };
+      if (!m.names) { flag(question, n, m.why); continue; }
+      for (const name of m.names) if (!out.includes(name)) out.push(name);
+    }
+    return out;
+  };
+  const ownRevenue = cleanServiceList(A.revenue_services);
+  A.revenue_services = ownRevenue.length ? clean(ownRevenue, "revenue") : clean(A.known_for, "known_for");
+  A.growth_services = clean(A.growth_services, "grow");
+  if (!list.length && (A.revenue_services.length || A.growth_services.length)) flag("services", "", "no service list: pages come from the revenue and grow answers");
+  // "A newer service you're launching" gets its own page when it is a real service name that is not on the list yet
+  // (decided 2026-12-09). Uncertain ("Possibly HRT"), vague ("a new laser") and non-service answers are flagged. Step 7.
+  const TENTATIVE = /^(?:possibly|maybe|perhaps|might|probably|potentially|hopefully|considering|planning)\b|\b(?:coming soon|tbd|next (?:year|month)|later this year)\b|\?/i;
+  const VAGUE = /^(?:a|an|the|some|other)\b|\bnew\b/i;
+  A.new_services = [];
+  for (const n of cleanServiceList(A.new_service_launch)) {
+    if (notSure(n)) { flag("newer", n, "not sure"); continue; }
+    if (TENTATIVE.test(n)) { flag("newer", n, "not certain yet"); continue; }
+    if (VAGUE.test(n) || !plausibleServiceName(n)) { flag("newer", n, "not a service name"); continue; }
+    if (list.length && one(n).length) continue;   // already on the list: its page is built anyway
+    if (!A.new_services.includes(n)) A.new_services.push(n);
+  }
+  A.service_flags = flags;
+  return A;
 }
 // Kept as a name the callers already use; the parsing lives in one place now.
 function deriveCity(location) {
@@ -36151,7 +36238,10 @@ const server = http.createServer(async (req, res) => {
       });
       if (req.method !== "POST" || body0.preview) {
         return json(res, 200, { client: key, parentDraftId: parent.draftId, total: sel.total, built: sel.all.length - left.length,
-          remaining, nextRun: sel.services, rejected: sel.rejected, fromCurrentList: !!fresh });
+          remaining, nextRun: sel.services, rejected: sel.rejected, fromCurrentList: !!fresh,
+          // Why each revenue / grow / newer-service answer made no page, and the newer services that do get one
+          // (cleanServiceAnswers, PLAN-service-answers.md step 6).
+          ...(() => { const C = cleanServiceAnswers(answers); return { flags: C.service_flags, newServices: C.new_services }; })() });
       }
       if (!left.length) return json(res, 409, { error: "every service already has a page" });
       const asked = Array.isArray(body0.only) && body0.only.length ? new Set(body0.only.map(String)) : null;
