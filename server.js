@@ -5898,6 +5898,29 @@ async function tedFetchJson(path, init) {
   return r.json();
 }
 
+// ---- CRO fix recheck <-> TED (lib/cro/recheck.js) ----------------------------
+// One recheck at a time. Pages are read by the shared browser (BROWSER's own concurrency limit) and judged in
+// Claude's background lane, so a recheck never takes a slot an onboarding build or a revision is waiting for.
+let CRO_RECHECK_QUEUE = null;
+function croRecheckQueue() {
+  if (CRO_RECHECK_QUEUE) return CRO_RECHECK_QUEUE;
+  const RECHECK = require("./lib/cro/recheck");
+  const capture = async (url) => {
+    const snap = await BROWSER.snapshot(url, { viewports: ["desktop", "mobile"] });
+    const rendered = await BROWSER.renderedHtml(url);
+    const desk = snap.views.desktop || {};
+    return { url, status: snap.status || rendered.status || 0, finalUrl: snap.finalUrl || rendered.finalUrl || url,
+      html: rendered.html || "", views: snap.views, error: desk.error || (!snap.status ? snap.error || rendered.error : null) || null };
+  };
+  CRO_RECHECK_QUEUE = RECHECK.createQueue({
+    run: (request, progress) => RECHECK.runRecheck(request, { capture, judge: CLAUDE.claudeCallJSON, progress }),
+    post: (path, body) => tedFetchJson(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    heartbeatMs: Number(process.env.CRO_RECHECK_HEARTBEAT_MS) || 60000,
+    log: (m) => console.log(m),
+  });
+  return CRO_RECHECK_QUEUE;
+}
+
 // ---- Content registry <-> TED (lib/content/registry.js) ----------------------
 // The build tool records every page it writes; TED reads the registry (views) and is told here
 // when a job added or changed pages, so the content team gets one bell + one task comment.
@@ -33787,6 +33810,24 @@ const server = http.createServer(async (req, res) => {
       if (started.running) return json(res, 409, { error: "a scan is already running for this client", scanId: started.running });
       if (!started.id) return json(res, 503, { error: "could not record the scan — the history database did not answer" });
       return json(res, 202, { ok: true, scanId: started.id, client: started.key });
+    }
+    // TED CRO "Recheck fixes" (lib/cro/recheck.js): only the raised issues, only their pages, never a new issue.
+    // Under /api/webhook/, so no admin key: the shared secret is the only gate. Answers 202 at once; progress and
+    // the verdicts go back to TED's own scan endpoints with TED_API_TOKEN. GET is a status read for operators.
+    if (p === "/api/webhook/cro-recheck") {
+      const RECHECK = require("./lib/cro/recheck");
+      const denied = RECHECK.checkSecret(req.headers, webhookSecret("CRO_RECHECK_WEBHOOK_SECRET"));
+      if (denied) return json(res, denied.code, denied.body);
+      if (req.method === "GET") return json(res, 200, croRecheckQueue().status());
+      if (req.method !== "POST") return json(res, 405, { error: "POST /api/webhook/cro-recheck" });
+      if (!TED_API_TOKEN) return json(res, 503, { error: "TED_API_TOKEN is not set, so the verdicts could not be sent back to TED" });
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch (e) { return json(res, 400, { error: "invalid JSON" }); }
+      const parsed = RECHECK.parseRequest(body);
+      if (parsed.error) return json(res, 400, { error: parsed.error });
+      const added = croRecheckQueue().add(parsed.request);
+      console.log(`cro recheck: scan ${parsed.request.scanId} ${parsed.request.siteUrl}: ${parsed.request.items.length} issue(s)${added ? " queued" : " already queued"}`);
+      return json(res, 202, { accepted: true, duplicate: !added, ...croRecheckQueue().status() });
     }
     // TED step 10 "mark done": stop the client's restyles and rescan its page coverage (lib/coverage/rescan.js).
     // Under /api/webhook/, so no admin key: the shared secret is the only gate. GET /<scanId> is TED's poll.
