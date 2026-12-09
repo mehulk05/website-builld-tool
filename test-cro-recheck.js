@@ -149,8 +149,9 @@ const BODY = { scanId: 77, siteUrl: "https://miramaestudio.com/", items: ITEMS }
     assert.deepStrictEqual(result.pages.map((p) => p.url).sort(),
       ["https://miramaestudio.com/contact-us", "https://miramaestudio.com/gone", "https://miramaestudio.com/portfolio"]);
   });
-  await t("Claude gets one call per loaded page, in the background lane, with the quote counts", () => {
-    assert.strictEqual(prompts.length, 2);
+  await t("Claude gets one call per page, in the background lane, with the quote counts", () => {
+    assert.strictEqual(prompts.length, 3);
+    assert.strictEqual(prompts.filter((p) => p.schema === R.GONE_SCHEMA).length, 1, "the 404 page gets the gone question");
     assert.ok(prompts.every((p) => p.opts.lane === "background"));
     const contact = prompts.find((p) => p.text.includes("MIR-014")).text;
     assert.match(contact, /"Tuseday": 1 \/ 1 \/ 1/);
@@ -172,6 +173,91 @@ const BODY = { scanId: 77, siteUrl: "https://miramaestudio.com/", items: ITEMS }
     assert.strictEqual(R.combine([{ label: "Live", verdict: "fixed", reason: "a" }, { label: "Beta", verdict: "fixed", reason: "b" }]).verdict, "fixed");
     assert.strictEqual(R.combine([{ label: "Live", verdict: "fixed", reason: "a" }, { label: "Beta", verdict: "still_present", reason: "b" }]).verdict, "still_present");
     assert.strictEqual(R.combine([{ label: "Live", verdict: "fixed", reason: "a" }, { label: "Beta", verdict: "unsure", reason: "b" }]).verdict, "unsure");
+  });
+
+  // ---- a page that is gone (404 / 410 / redirected away) -----------------------------------------------------------
+  const GONE_ITEMS = [
+    { issue_key: "JUS-027", check_id: "content.placeholder", page_path: "/checkout",
+      problem: "A WooCommerce-style Checkout page is published and publicly reachable even though the site's main conversion path is appointment booking, which looks like leftover setup." },
+    { issue_key: "JUS-040", check_id: "grammar.spelling", page_path: "/checkout", problem: "The checkout page spells “Payment” as “Payemnt”." },
+    { issue_key: "JUS-041", check_id: "link.404", page_path: "/old-offer", problem: "The /old-offer page linked from the homepage returns 404, so visitors land on an error page." },
+  ];
+  const goneRun = async (capture, answers) => {
+    const seen = [];
+    const r = await R.runRecheck(R.parseRequest({ scanId: 5, siteUrl: "https://justglam.com", items: GONE_ITEMS }).request, {
+      capture,
+      judge: async (parts, schema, opts) => { seen.push({ text: parts[0].text, schema, opts }); return { verdicts: answers }; },
+      progress: async () => {},
+    });
+    return { by: Object.fromEntries(r.rechecked.map((x) => [x.issue_key, x])), seen, result: r };
+  };
+  const notFound = async (u) => ({ url: u, status: 404, finalUrl: u, html: "<h1>Page not found</h1>", views: { desktop: { elements: [] }, mobile: { elements: [] } } });
+  const CLAUDE = [
+    { issue_key: "JUS-027", kind: "should_not_exist", reason: "The problem is that the checkout page is reachable." },
+    { issue_key: "JUS-040", kind: "content", reason: "The problem is a spelling mistake on the page." },
+    { issue_key: "JUS-041", kind: "page_broken", reason: "The problem is that the page itself returns 404." },
+  ];
+
+  await t("404: a page that should not exist or be reachable is fixed", async () => {
+    const { by } = await goneRun(notFound, CLAUDE);
+    assert.strictEqual(by["JUS-027"].verdict, "fixed");
+    assert.strictEqual(by["JUS-027"].still_present, false);
+    assert.strictEqual(by["JUS-027"].reason, "Page now returns 404, so it is no longer reachable.");
+  });
+  await t("404: an issue about content on the page is couldn't check", async () => {
+    const { by } = await goneRun(notFound, CLAUDE);
+    assert.strictEqual(by["JUS-040"].verdict, "unsure");
+    assert.strictEqual(by["JUS-040"].still_present, null);
+    assert.match(by["JUS-040"].reason, /HTTP 404/);
+  });
+  await t("404: an issue that the page itself returns 404 is still there while it still does", async () => {
+    const { by } = await goneRun(notFound, CLAUDE);
+    assert.strictEqual(by["JUS-041"].verdict, "still_present");
+    assert.strictEqual(by["JUS-041"].still_present, true);
+    assert.match(by["JUS-041"].reason, /still returns 404/);
+  });
+  await t("guard: a 404 never fixes a content issue, even when Claude calls it should_not_exist", async () => {
+    const { by } = await goneRun(notFound, CLAUDE.map((c) => ({ ...c, kind: "should_not_exist" })));
+    assert.strictEqual(by["JUS-027"].verdict, "fixed");
+    assert.strictEqual(by["JUS-040"].verdict, "unsure");
+    assert.strictEqual(by["JUS-041"].verdict, "unsure");
+  });
+  await t("410 counts like 404; no answer from Claude is couldn't check", async () => {
+    const gone410 = async (u) => ({ ...(await notFound(u)), status: 410 });
+    const { by } = await goneRun(gone410, [CLAUDE[0]]);
+    assert.strictEqual(by["JUS-027"].reason, "Page now returns 410, so it is no longer reachable.");
+    assert.strictEqual(by["JUS-041"].verdict, "unsure");
+  });
+  await t("Claude gets the status in the gone question, with the issues of that page only", async () => {
+    const { seen } = await goneRun(notFound, CLAUDE);
+    const checkout = seen.find((s) => s.text.includes("/checkout"));
+    assert.strictEqual(checkout.schema, R.GONE_SCHEMA);
+    assert.strictEqual(checkout.opts.system, R.GONE_SYSTEM);
+    assert.match(checkout.text, /HTTP 404/);
+    assert.ok(checkout.text.includes("JUS-027") && checkout.text.includes("JUS-040") && !checkout.text.includes("JUS-041"));
+  });
+  await t("Claude failing on a gone page is couldn't check", async () => {
+    const r = await R.runRecheck(R.parseRequest({ scanId: 5, siteUrl: "https://justglam.com", items: [GONE_ITEMS[0]] }).request,
+      { capture: notFound, judge: async () => { throw new Error("usage limit"); }, progress: async () => {} });
+    assert.strictEqual(r.rechecked[0].verdict, "unsure");
+    assert.match(r.rechecked[0].reason, /usage limit/);
+  });
+  await t("a redirect away counts as gone; a trailing slash or the check query does not", async () => {
+    const home = page("https://justglam.com/", { title: "Just Glam" });
+    const redirected = async (u) => ({ ...home, url: u, status: 200, finalUrl: "https://justglam.com/?g99check=1" });
+    const { by } = await goneRun(redirected, CLAUDE);
+    assert.strictEqual(by["JUS-027"].verdict, "fixed");
+    assert.strictEqual(by["JUS-027"].reason, "Page now redirects to https://justglam.com/, so it is no longer reachable.");
+    assert.strictEqual(by["JUS-041"].verdict, "unsure", "a broken page that now redirects is not proven either way");
+    assert.strictEqual(R.goneOf({ status: 200, finalUrl: "https://www.justglam.com/checkout/?g99check=1" }, "https://justglam.com/checkout"), null);
+    assert.strictEqual(R.goneOf({ status: 200, finalUrl: "https://justglam.com/checkout" }, "https://justglam.com/checkout"), null);
+    assert.deepStrictEqual(R.goneOf({ status: 404 }, "https://justglam.com/checkout").status, 404);
+  });
+  await t("the guard reads the issue's own words", () => {
+    assert.ok(R.reachabilityIssue({ problem: "A Home Test page is publicly reachable at /home-test/ (duplicate of the homepage)." }));
+    assert.ok(R.reachabilityIssue({ problem: "An orphan page is indexed by Google." }));
+    assert.ok(!R.reachabilityIssue({ problem: "Opening Hours list spells Tuesday as “Tuseday”." }));
+    assert.ok(!R.reachabilityIssue({ problem: "The page is indexed but has no meta description." }));
   });
 
   // ---- queue ---------------------------------------------------------------------------------------------------
