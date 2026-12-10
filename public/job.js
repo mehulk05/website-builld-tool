@@ -512,6 +512,13 @@ function techCard(j) {
 // A build waiting for its client's repo / beta URL (server.js pauseBuild). Nothing was built.
 function pausedBanner(j) {
   const P = j.paused || {};
+  // Waiting on TED's KOC step (server.js kocGate). It fell through to "no build target" below, which told people
+  // to fix a repo that was fine (St James, Studio 17 and two more sat seven weeks like that, Oct-Dec 2026).
+  if (P.reason === "koc_pending") {
+    return `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused: waiting for "Start beta site creation" in TED</div>`
+      + `<div class="bd">Nothing was built or pushed. The build starts by itself once the KOC call is done and "Start beta site creation" is pressed `
+      + `on the client in TED (TED also starts it when the KOC notes come in).${j.readiness ? " The Readiness table below shows which of the two is still open." : ""}</div></div></div>`;
+  }
   if (P.reason === "existing_site_missing" || P.reason === "existing_site_unreadable") {
     const head = P.reason === "existing_site_missing" ? "no existing website was given"
       : `the existing website${P.siteTried ? " " + esc(P.siteTried) : ""} could not be read`;
