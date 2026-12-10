@@ -6984,10 +6984,30 @@ function reportReadiness(job) {
   (async () => {
     const r = await readinessChecks(copy);
     const ted = await tedPostReadiness(copy, r.rows, { jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}` });
-    job.readiness = { at: new Date().toISOString(), rows: r.rows, ted };
+    // Rows that just turned ❌ go to the "Build Tool" Chat group, once (compared with this build's last table).
+    const problems = READINESS.newProblems(job.readiness && job.readiness.rows, r.rows);
+    job.readiness = { ...(job.readiness || {}), at: new Date().toISOString(), rows: r.rows, ted };
     saveJobs();
     if (!ted.ok) console.warn(`readiness: ${job.draftId} table not posted: ${ted.error}`);
+    if (problems.length) {
+      const taskUrl = ted.taskId ? tedTaskLink(ted.taskId) : "";
+      const sent = await require("./lib/build-failure").chatSend(READINESS.chatBlockedText({ businessName: job.businessName, problems, taskUrl }));
+      console.log(`readiness: ${job.draftId} ${problems.length} new problem(s) -> Chat ${sent.sent ? "sent" : "not sent: " + sent.error}`);
+    }
   })().catch((e) => console.warn(`readiness: ${job.draftId} check failed: ${e.message}`));
+}
+
+// Every check passed and the build is really starting: one "Ready, build started" to the Chat group, once per build.
+function reportReadinessStarted(job) {
+  if (!job || job.type !== "build" || isTestRun(job)) return;
+  if (["0", "off", "false", "no"].includes(String(process.env.READINESS_TED_COMMENT || "").toLowerCase())) return;
+  if (job.readiness && job.readiness.startedSent) return;
+  job.readiness = { ...(job.readiness || {}), startedSent: new Date().toISOString() };
+  saveJobs();
+  require("./lib/build-failure").chatSend(READINESS.chatStartedText({ businessName: job.businessName,
+    jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}` }))
+    .then((r) => { if (!r.sent) console.warn(`readiness: ${job.draftId} "build started" not sent: ${r.error}`); })
+    .catch(() => {});
 }
 
 // Puts a paused build back in the queue once its repo and beta URL are known. Checks
@@ -15496,6 +15516,7 @@ async function runJob(job) {
   job.status = "running"; job.errorHelp = null;
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   postStatus(job);   // "running"
+  reportReadinessStarted(job);
   const P = job.payload;
   // Any build that starts for a client clears a Paused alert TED may still show for it — a
   // resumed one, but also a fresh build that replaced a paused one (webhook re-sent, Run again).
