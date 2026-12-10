@@ -7102,6 +7102,7 @@ async function readinessSweep({ post = readinessSweepMode() === "post" } = {}) {
       if (gap) await new Promise((r) => setTimeout(r, gap));
     }
     Object.assign(state, { at: new Date().toISOString(), mode: post ? "post" : "quiet", clients: results });
+    await readinessDigest(state);
     const checked = results.filter((x) => x.rows);
     console.log(`readiness sweep (${state.mode}): ${list.length} onboarding clients, ${checked.length} checked, `
       + `${results.filter((x) => x.skipped).length} skipped, ${checked.filter((x) => x.rows.some((r) => r.state === "bad")).length} blocked`);
@@ -7110,6 +7111,25 @@ async function readinessSweep({ post = readinessSweepMode() === "post" } = {}) {
     try { fs.writeFileSync(READINESS_SWEEP_FILE, JSON.stringify(state, null, 1)); } catch (e) { console.warn("readiness sweep: could not save: " + e.message); }
   }
   return state;
+}
+
+// The morning Chat summary of stuck clients, after a full check: at most once a day, and only when something is
+// stuck. READINESS_DIGEST: "on" / "off"; unset, it goes with the check (sent in "post" mode, not in "quiet").
+function readinessDigestOn() {
+  const v = String(process.env.READINESS_DIGEST || "").toLowerCase();
+  if (["on", "1", "true", "yes"].includes(v)) return true;
+  if (["off", "0", "false", "no"].includes(v)) return false;
+  return readinessSweepMode() === "post";
+}
+async function readinessDigest(state) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (!readinessDigestOn() || state.digestSentOn === today) return;
+  const view = pipelineView();
+  if (!view.clients.some((c) => c.stuck)) return;
+  const text = READINESS.chatDigestText({ clients: view.clients, pipelineUrl: `${G99_TOOL_PUBLIC_URL}/pipeline`, stuckDays: view.stuckDays });
+  const r = await require("./lib/build-failure").chatSend(text).catch((e) => ({ sent: false, error: e.message }));
+  if (r && r.sent) state.digestSentOn = today;
+  console.log(`readiness: morning summary ${r && r.sent ? "sent" : "not sent" + (r && r.error ? ": " + r.error : "")}`);
 }
 
 /** One client checked again now ("Check again" on the Beta Pipeline). Updates its entry in the saved results. */
@@ -7158,7 +7178,7 @@ function pipelineView() {
       clientId: x.clientId, name: x.name, status, at: x.at,
       stuck: (status === "blocked" || status === "waiting") && days >= stuckDays, days,
       holding: holding ? { check: holding.check, status: holding.status, action: holding.action, who: holding.who, since: holding.since } : null,
-      longest: longest ? { check: longest.check, status: longest.status, since: longest.since } : null,
+      longest: longest ? { check: longest.check, status: longest.status, who: longest.who, since: longest.since } : null,
       open: bad.length + wait.length,
       whos: [...new Set(bad.concat(wait).map((r) => r.who).filter(Boolean))],
       rows, taskUrl: x.taskUrl || "", betaUrl: x.betaUrl || "",
