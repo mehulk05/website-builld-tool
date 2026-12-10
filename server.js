@@ -13439,7 +13439,7 @@ async function blogInSiteChrome(job, { repoDir, work, slugs, blogDir }) {
     problems: rows.filter((r) => r.problems.length).map((r) => `${r.file}: ${r.problems.join("; ")}`) };
 }
 
-/** "" when the beta has WP Portfolio and Hello Elementor installed (or it cannot be told); else why the build stops. */
+/** "" when the beta has Elementor, Elementor Pro, WP Portfolio and Hello Elementor (or it cannot be told); else why the build stops. */
 async function sitePrereqGate(job) {
   if (testRunFlag(job) || !job.repo) return "";
   try {
@@ -13448,7 +13448,7 @@ async function sitePrereqGate(job) {
     const ext = base ? await repoExtensions(job.repo, base).catch(() => null) : null;
     const state = PRE.checkPrereqs(ext);
     job.sitePrereqs = state;
-    console.log(`build ${job.draftId}: WP Portfolio ${state.portfolio}, Hello Elementor ${state.hello}`);
+    console.log(`build ${job.draftId}: Elementor ${state.elementor}, Elementor Pro ${state.elementorPro}, WP Portfolio ${state.portfolio}, Hello Elementor ${state.hello}`);
     return PRE.blockingReason(state);
   } catch (e) {
     console.warn(`build ${job.draftId}: plugin/theme check failed (${e.message}) - building anyway`);
@@ -15361,8 +15361,8 @@ async function runJob(job) {
   const koc = await kocGate(job);
   if (job.status === "cancelled" || job.cancelRequested) { job.status = "cancelled"; job.finishedAt = new Date().toISOString(); saveJobs(); return; }
   if (koc && !koc.ok) return pauseBuild(job, { reason: "koc_pending", missing: [], tedClientId: (job.payload || {}).tedClientId || null });
-  // WP Portfolio and Hello Elementor must be installed on the beta before anything is built (the push switches
-  // them on when they are off). Read from the repo's extensions.json; unreadable never blocks a build.
+  // Elementor, Elementor Pro, WP Portfolio and Hello Elementor must be on the beta before anything is built (the
+  // push switches Hello on when it is off; plugins that are off stop the build). Read from the repo's extensions.json; unreadable never blocks.
   const prereq = await sitePrereqGate(job);
   if (prereq) {
     job.status = "error"; job.error = prereq; job.finishedAt = new Date().toISOString(); saveJobs(); postStatus(job);
@@ -37363,15 +37363,30 @@ const server = http.createServer(async (req, res) => {
             themeReset = require("./lib/gitops/themeResetChannel").ensureMockupThemeReset(tmpG);
             if (themeReset.patched) console.log(`[gitops] ${repo}: ${themeReset.notes.join(" · ")}`);
           } catch (e) { console.warn("[gitops] theme reset check failed:", e.message); }
-          // Every full build: WP Portfolio (holds the service pages) and Hello Elementor switched on in this
-          // same push when installed but off. runJob already stopped a build whose site lacks either.
+          // Every full build: Hello Elementor switched on in this same push when installed but off, and the WP Portfolio
+          // activator added (it reaches sites with MU self-update on). runJob already stopped a build whose site lacks
+          // either, or has WP Portfolio switched off.
           let requiredRel = "";
           if (!pagesOnly) try {
             const PRE = require("./lib/gitops/sitePrereqs");
             const rp = PRE.ensureRequiredPlugins(tmpG);
             requiredRel = rp.rel;
             console.log(`[gitops] ${repo}: ${rp.note}`);
-            if (PRE.ensureHelloTheme(tmpG)) console.log(`[gitops] ${repo}: site.json active_theme -> hello-elementor`);
+            // Switch to Hello only when it is known to be installed: a theme the site lacks fails the whole deploy.
+            // extensions.json first; unreadable -> ask the beta for Hello's style.css.
+            const extH = (() => { try { return JSON.parse(fs.readFileSync(path.join(tmpG, "resources", "extensions.json"), "utf8")); } catch (e) { return null; } })();
+            const helloState = PRE.checkPrereqs(extH).hello;
+            const betaH = body.liveUrl || onb.betaSiteUrl || "";
+            const helloInstalled = helloState === "active" || helloState === "inactive" ? true
+              : helloState === "missing" ? false
+              : typeof target.helloInstalled === "boolean" ? target.helloInstalled
+              : await (async () => { try { return await THEME_ALIGN.hasTheme(new URL(betaH).origin, PRE.HELLO); } catch (e) { return false; } })();
+            const ht = PRE.ensureHelloTheme(tmpG, { helloInstalled });
+            if (ht.theme === "switched") console.log(`[gitops] ${repo}: site.json active_theme -> hello-elementor`);
+            if (ht.theme === "skipped") {
+              console.warn(`[gitops] ${repo}: Hello Elementor not known to be installed (extensions.json: ${helloState}) - site.json theme left as it is`);
+              target.notes.push("theme not switched to Hello Elementor: not known to be installed on the site");
+            }
           } catch (e) { console.warn("[gitops] required plugins/theme step failed:", e.message); }
           const zipRel = pagesOnly ? "" : writeSiteZip(tmpG);
           await runG(["git", "checkout", "-b", branchG], tmpG);
