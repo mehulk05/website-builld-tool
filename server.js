@@ -5465,26 +5465,31 @@ function jobStep(job, i, status, detail) {
   job._lastReportedSig = sig;
   postStatus(job);   // report each real step transition to G99 (fail-soft)
 }
-// A failed initial build (type "build"): the raw error said simply — what went wrong and how to fix it
-// (lib/build-failure.js) — on the job (job.errorHelp: job page, TED), in Slack, the team's Google Chat space and email.
+// A failed job, any type: the raw error said simply — what went wrong and how to fix it (lib/build-failure.js) —
+// on the job (job.errorHelp: job page, TED), in the team's Google Chat space and email; an initial build also in
+// Slack (other job types already post their own). runJob calls it for a build; runQueued for every other failure.
 // Call after job.error is set. Fail-soft: never throws.
-function reportBuildFailure(job) {
-  if (job.cancelRequested) return;   // a stop, not a failure (the runner relabels it "cancelled")
+function reportJobFailure(job) {
+  if (!job || job.cancelRequested || job.type === "test-sleep") return;   // a stop is not a failure
   try {
     const BF = require("./lib/build-failure");
+    const type = job.type || "build";
     const step = (job.steps || [])[job.currentStep] ? job.steps[job.currentStep].label : "";
     job.errorHelp = BF.explainFailure(job.error, { step });
-    notify(`❌ Beta site *${job.businessName || job.draftId}* failed: ${BF.failureLine(job.errorHelp)}`);
-    const f = { businessName: job.businessName, step, help: job.errorHelp, error: job.error,
-      betaUrl: job.liveUrl || ((job.payload || {}).betaSiteUrl) || "",
+    const P = job.payload || {};
+    const site = (() => { try { return new URL(job.liveUrl || P.liveUrl || P.betaUrl || P.betaSiteUrl).host; } catch (e) { return ""; } })();
+    const name = job.businessName || P.businessName || site || job.draftId;
+    if (type === "build") notify(`❌ Beta site *${name}* failed: ${BF.failureLine(job.errorHelp)}`);
+    const f = { kind: BF.jobLabel(type), businessName: name, step, help: job.errorHelp, error: job.error,
+      betaUrl: job.liveUrl || P.betaSiteUrl || P.betaUrl || P.liveUrl || "",
       jobUrl: absUrl(`/job?id=${encodeURIComponent(job.draftId)}`) };
     // The team's Google Chat space first (BUILD_FAILURE_CHAT_URL); email too when it is set up (BUILD_FAILURE_EMAIL_URL).
     job.failureAlerts = {};
     const keep = (k, r) => { job.failureAlerts[k] = { sent: r.sent, error: r.error || null, at: new Date().toISOString() }; saveJobs();
-      if (!r.sent && !/not set$/.test(r.error || "")) console.warn(`build ${job.draftId}: failure ${k} not sent (${r.error})`); };
+      if (!r.sent && !/not set$/.test(r.error || "")) console.warn(`${type} ${job.draftId}: failure ${k} not sent (${r.error})`); };
     BF.chatFailure(f).then((r) => keep("chat", r));
     BF.emailFailure(f).then((r) => keep("email", r));
-  } catch (e) { console.warn(`build ${job.draftId}: failure report skipped (${e.message})`); }
+  } catch (e) { console.warn(`${job.type || "build"} ${job.draftId}: failure report skipped (${e.message})`); }
 }
 
 // Slack (or any incoming-webhook) notification — fail-soft, off when unset.
@@ -11431,6 +11436,7 @@ async function runQueued(id, lane) {
   RUNNING_JOBS.set(id, { lane, job });
   JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
   if (lane === "build") CURRENT_JOB = job || null;
+  if (job) job.errorHelp = null;   // this run's failure, if any, is explained afresh
   const RUNNER = { edit: runEditJob, restore: runRestoreJob, enrich: runEnrichJob, seo: runSeoJob, "pre-release": runPreReleaseJob, "perform-pr": runPerformPrJob, "wireframe-audit": runWireframeAudit, "mockup-capture": runMockupCapture, enhancement: runEnhancementJob, services: runServicesJob, "content-plan": (j) => contentAgent().runPlanJob(j), restyle: (j) => designAgent().runRestyleJob(j), "build-pages": (j) => designAgent().runBuildJob(j), "batch-pages": runBatchPagesJob, "restyle-ship": runRestyleShip, "header-repair": runHeaderRepairJob, "blog-migrate": runBlogMigrateJob, "blog-page": runBlogPageJob, "product-migrate": runProductMigrateJob, "onboarding-qa": runOnboardingQaJob, "pre-release-videos": runPreReleaseVideosJob, "test-sleep": runTestSleepJob };
   try {
     await JOB_CTX.run(job, () => (job && RUNNER[job.type] ? RUNNER[job.type] : runJob)(job));
@@ -11446,7 +11452,6 @@ async function runQueued(id, lane) {
       job.error = String((e && e.message) || e).slice(0, 2000);
       job.finishedAt = new Date().toISOString();
       COST_SINK = null;
-      if ((job.type || "build") === "build") reportBuildFailure(job);
       saveJobs();
     }
   }
@@ -11456,6 +11461,9 @@ async function runQueued(id, lane) {
     if (job && job.cancelRequested && job.status === "error") {
       job.status = "cancelled"; job.error = "cancelled by user"; saveJobs();
     }
+    // Every job type that failed: what went wrong, how to fix it, and the Chat alert. A build has already
+    // reported its own (runJob, with the failing step) — errorHelp set means done.
+    if (job && job.status === "error" && !job.errorHelp) { reportJobFailure(job); saveJobs(); }
     RUNNING_JOBS.delete(id);
     JOB_RUNNING = [...RUNNING_JOBS.values()].some((r) => r.lane === "build");
     if (CURRENT_JOB === job) CURRENT_JOB = null;
@@ -14520,7 +14528,7 @@ async function retryThemeActivationTail(draftId) {
     job.error = e.message; job.status = "error";
     if (job.steps[job.currentStep] && job.steps[job.currentStep].status === "running") { job.steps[job.currentStep].status = "error"; job.steps[job.currentStep].detail = String(e.message).slice(0, 240); }
     console.error(`job ${job.draftId} retry (theme-activation tail) failed:`, e.message);
-    reportBuildFailure(job);
+    reportJobFailure(job);
   } finally {
     job.finishedAt = new Date().toISOString(); saveJobs(); COST_SINK = null;
     postStatus(job);
@@ -15391,7 +15399,7 @@ async function runJob(job) {
   const prereq = await sitePrereqGate(job);
   if (prereq) {
     job.status = "error"; job.error = prereq; job.finishedAt = new Date().toISOString();
-    reportBuildFailure(job); saveJobs(); postStatus(job);
+    reportJobFailure(job); saveJobs(); postStatus(job);
     return;
   }
   job.status = "running"; job.errorHelp = null;
@@ -16450,7 +16458,7 @@ async function runJob(job) {
       job.error = e.message; job.status = "error";
       if (job.steps[job.currentStep] && job.steps[job.currentStep].status === "running") { job.steps[job.currentStep].status = "error"; job.steps[job.currentStep].detail = String(e.message).slice(0, 240); }
       console.error(`job ${job.draftId} failed at step ${job.currentStep + 1}:`, e.message);
-      reportBuildFailure(job);
+      reportJobFailure(job);
       // Real step key for whichever step it was on, so the matching subtask (if any is mapped to it)
       // gets marked Failed with the actual error rather than sitting silently Not Started.
       pushSubtaskStep(job, JOB_STEP_KEYS[job.currentStep] || String(job.currentStep), "error", { error: e.message });
