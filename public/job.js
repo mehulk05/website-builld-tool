@@ -1280,6 +1280,24 @@ function failureHelp(j) {
     + (j.error ? `<details class="bd" style="margin-top:6px"><summary style="cursor:pointer">Error details (for the dev team)</summary><div class="brieftext">${esc(j.error)}</div></details>` : "");
 }
 
+// The readiness table a build saved (server.js reportReadiness): the same rows as the TED comment on the
+// client's Beta Site Development task, so a stuck build says here what it is waiting on and who fixes it.
+function readinessCard(j) {
+  const r = j.readiness;
+  if (j.type !== "build" || !r || !Array.isArray(r.rows) || !r.rows.length) return "";
+  const icon = { ok: "✅", wait: "⏳", bad: "❌", unknown: "❔" };
+  const bad = r.rows.filter((x) => x.state === "bad").length, wait = r.rows.filter((x) => x.state === "wait").length;
+  const pill = bad ? `<span class="pill bad">Blocked by ${bad}</span>` : wait ? `<span class="pill warn">Waiting on ${wait}</span>` : `<span class="pill good">Ready</span>`;
+  const ted = r.ted && r.ted.taskUrl ? `<a class="right" href="${esc(r.ted.taskUrl)}" target="_blank" rel="noopener">Open in TED${svg("ext", 12)}</a>` : "";
+  const rows = r.rows.map((x) => `<tr class="rdy-${esc(x.state)}"><td>${esc(x.check)}</td><td>${icon[x.state] || ""} ${esc(x.status)}</td>`
+    + `<td>${x.action ? esc(x.action) : "—"}</td><td>${x.who ? esc(x.who) : "—"}</td></tr>`).join("");
+  return `<div class="card rdy">
+    <div class="card-h"><h2>Readiness</h2>${pill}<span class="card-sub">checked ${esc(relTime(r.at))}</span>${ted}</div>
+    <table><thead><tr><th>Check</th><th>Status</th><th>Action needed</th><th>Who</th></tr></thead><tbody>${rows}</tbody></table>
+    ${r.ted && r.ted.ok === false && r.ted.error ? `<div class="card-sub" style="margin-top:8px">Not posted to TED: ${esc(r.ted.error)}</div>` : ""}
+  </div>`;
+}
+
 function render() {
   const j = JOB;
   // A finished restyle is not the end: its ship decides what the title chip says.
@@ -1316,6 +1334,8 @@ function render() {
     ${j.status === "queued" && j.waitReason ? `<div class="banner">${svg("refresh", 18)}<div style="flex:1"><div class="bt">Queued</div><div class="bd">${esc(j.waitReason[0].toUpperCase() + j.waitReason.slice(1))}</div></div></div>` : ""}
     ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div>${failureHelp(j)}</div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
     ${j.type === "blog-page" ? "" : j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.type === "product-migrate" ? (j.status === "done" && j.products ? productBanner(j) : "") : j.type === "restyle" ? (j.status === "done" ? restyleShipBanner(j) : "") : j.type === "build-pages" ? (j.status === "error" ? "" : j.status === "done" || j.ship ? restyleShipBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
+
+    ${readinessCard(j)}
 
     ${j.type === "blog-page" ? "" : j.type === "blog-migrate" && j.blog ? blogKpis(j) : j.type === "product-migrate" ? (j.products ? productKpis(j) : "") : kpiStrip(j)}
 

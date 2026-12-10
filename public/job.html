@@ -64,6 +64,17 @@
   .card-sub { font-size: 12px; color: var(--muted); font-weight: 500; }
   .card-h .card-sub { margin-left: 4px; }
 
+  /* readiness table (readinessCard): what a build waits on and who fixes it */
+  .rdy .card-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .rdy .card-h h2 { margin: 0; }
+  .rdy .card-h .right { margin-left: auto; font-size: 12.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px; }
+  .rdy table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+  .rdy th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  .rdy td { padding: 7px 10px; border-bottom: 1px solid var(--line); color: var(--ink-2); vertical-align: top; }
+  .rdy tr:last-child td { border-bottom: none; }
+  .rdy tr.rdy-bad td { font-weight: 600; color: var(--ink); background: var(--bad-soft, #fdecec); }
+  .rdy tr.rdy-wait td:nth-child(3), .rdy tr.rdy-wait td:nth-child(4) { color: var(--ink); }
+
   /* two columns: the run on the left, who/what-for on the right */
   .jd-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
   .jd-main, .jd-side { display: flex; flex-direction: column; gap: 18px; min-width: 0; }

@@ -6986,7 +6986,9 @@ function reportReadiness(job) {
     const ted = await tedPostReadiness(copy, r.rows, { jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}` });
     // Rows that just turned ❌ go to the "Build Tool" Chat group, once (compared with this build's last table).
     const problems = READINESS.newProblems(job.readiness && job.readiness.rows, r.rows);
-    job.readiness = { ...(job.readiness || {}), at: new Date().toISOString(), rows: r.rows, ted };
+    // Saved on the job for the job page (public/job.js readinessCard), with the TED task's link.
+    job.readiness = { ...(job.readiness || {}), at: new Date().toISOString(), rows: r.rows,
+      ted: { ...ted, taskUrl: ted.taskId ? tedTaskLink(ted.taskId) : "" } };
     saveJobs();
     if (!ted.ok) console.warn(`readiness: ${job.draftId} table not posted: ${ted.error}`);
     if (problems.length) {
