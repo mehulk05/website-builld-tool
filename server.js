@@ -6907,7 +6907,7 @@ async function tedReportBuildGate(job, state) {
 // or resumed here. The comment is edited in place on every run, so the task never collects copies.
 const READINESS = require("./lib/ted/readiness");
 
-async function readinessChecks(job) {
+async function readinessChecks(job, extra = {}) {
   const P = job.payload || {};
   const PRE = require("./lib/gitops/sitePrereqs");
   // Repo and beta URL (also fills P.tedClientId, job.repo and job.liveUrl when TED has them).
@@ -6935,9 +6935,9 @@ async function readinessChecks(job) {
   if (job.repo) {
     const base = await resolveDeployBranch(job.repo).catch(() => null);
     const ext = base ? await repoExtensions(job.repo, base).catch(() => null) : null;
-    prereqs = PRE.checkPrereqs(ext);
+    prereqs = ext ? PRE.checkPrereqs(ext) : null;   // no plugin list in the repo yet: one "checked later" row
   }
-  return { target, liveSite, koc, prereqs, rows: READINESS.readinessRows({ target, liveSite, koc, prereqs }) };
+  return { target, liveSite, koc, prereqs, rows: READINESS.readinessRows({ target, liveSite, koc, prereqs, ...extra }) };
 }
 
 /** Posts the table on the Beta Site Development task, or edits the one already there. */
@@ -6982,7 +6982,7 @@ function reportReadiness(job) {
   if (["0", "off", "false", "no"].includes(String(process.env.READINESS_TED_COMMENT || "").toLowerCase())) return;
   const copy = { ...job, payload: { ...(job.payload || {}) } };
   (async () => {
-    const r = await readinessChecks(copy);
+    const r = await readinessChecks(copy, { form: { received: true, at: (job.payload || {}).receivedAt || job.createdAt } });
     const ted = await tedPostReadiness(copy, r.rows, { jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}` });
     // Rows that just turned ❌ go to the "Build Tool" Chat group, once (compared with this build's last table).
     const problems = READINESS.newProblems(job.readiness && job.readiness.rows, r.rows);
@@ -6997,6 +6997,117 @@ function reportReadiness(job) {
       console.log(`readiness: ${job.draftId} ${problems.length} new problem(s) -> Chat ${sent.sent ? "sent" : "not sent: " + sent.error}`);
     }
   })().catch((e) => console.warn(`readiness: ${job.draftId} check failed: ${e.message}`));
+}
+
+// ---- Daily readiness check of every onboarding client ------------------------------------------------
+// A build only checks its own client, and only once a form arrives: a client whose form never came (The Park
+// Med Spa) or whose build failed and was never run again (Sweetgrass) was seen by nobody. Once a day this goes
+// through every real client "In Onboarding" in TED and keeps the table for each (the data for the dashboard).
+//
+// READINESS_SWEEP: "quiet" (default) saves the results only - no TED comment, no Chat - so the list can be
+// reviewed first; "post" also updates each client's TED table and sends new problems to Chat; "off" stops it.
+// A client is skipped when it is a test, on hold, or its beta site is already built.
+const READINESS_SWEEP_FILE = path.join(path.dirname(JOBS_FILE), "readiness-sweep.json");
+let READINESS_SWEEP = null;   // { at, mode, running, clients: [...] }
+function readinessSweepMode() {
+  const m = String(process.env.READINESS_SWEEP || "quiet").toLowerCase();
+  return ["off", "0", "false", "no"].includes(m) ? "off" : m === "post" ? "post" : "quiet";
+}
+function readinessSweepLoad() {
+  if (READINESS_SWEEP) return READINESS_SWEEP;
+  try { READINESS_SWEEP = JSON.parse(fs.readFileSync(READINESS_SWEEP_FILE, "utf8")); } catch (e) { READINESS_SWEEP = { clients: [] }; }
+  return READINESS_SWEEP;
+}
+
+/** Built already, so not "waiting": a build of ours that finished, TED's delivery step done, or real pages on the beta. */
+async function readinessBetaBuilt(clientId, betaUrl, wf, builds) {
+  if (builds.some((j) => j.status === "done")) return "built by the build tool";
+  const deliver = ((wf && wf.steps) || []).find((x) => x && x.templateKey === "beta_site.deliver");
+  if (deliver && /^completed$/i.test(String(deliver.status || ""))) return "beta site delivered (TED)";
+  if (betaUrl) {
+    try {
+      const r = await fetch(betaUrl.replace(/\/+$/, "") + "/wp-json/wp/v2/pages?per_page=20&_fields=id", { signal: AbortSignal.timeout(20000) });
+      const pages = r.ok ? await r.json() : null;
+      if (Array.isArray(pages) && pages.length >= 5) return `beta site already has ${pages.length}${pages.length >= 20 ? "+" : ""} pages`;
+    } catch (e) { /* unreachable beta: not built as far as we can tell */ }
+  }
+  return "";
+}
+
+async function readinessForClient(c, { post = false, previous = null } = {}) {
+  const clientId = Number(c.id);
+  const base = { clientId, name: c.name, at: new Date().toISOString() };
+  if (c.onHoldReason) return { ...base, skipped: "on hold: " + String(c.onHoldReason).slice(0, 80) };
+  // TED answering is the whole check: without it every row would read "missing" (TED allows 120 calls a minute;
+  // the first run, three clients at a time, went over it and showed repos and forms missing that were there).
+  const info = await tedGetClientInfo(clientId).catch(() => null);
+  if (!info) throw new Error("TED did not answer (client info) - not checked this time");
+  const wf = await tedFetchJson(`/api/clients/${encodeURIComponent(clientId)}/workflow`);
+  const builds = [...JOBS.values()].filter((j) => j.type === "build" && String((j.payload || {}).tedClientId || "") === String(clientId))
+    .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  const betaUrl = (info && info.betaSiteUrl) || (c.clientDetails && c.clientDetails.betaUrl) || "";
+  const built = await readinessBetaBuilt(clientId, betaUrl, wf, builds);
+  if (built) return { ...base, skipped: built };
+  const last = builds[0] || null;
+  const form = { received: !!((wf && wf.formReceivedAt) || last), at: (wf && wf.formReceivedAt) || (last && ((last.payload || {}).receivedAt || last.createdAt)) || null };
+  const lastBuild = last && last.status === "error"
+    ? { status: "error", at: last.finishedAt || last.createdAt, what: (last.errorHelp && last.errorHelp.what) || "" } : undefined;
+  const job = { type: "build", draftId: last ? last.draftId : `readiness-${clientId}`, businessName: (info && info.name) || c.name,
+    payload: { tedClientId: clientId, existingWebsite: (last && (last.payload || {}).existingWebsite) || (info && info.liveSiteUrl) || "",
+      ...(last && last.payload && last.payload.liveSiteOverride ? { liveSiteOverride: last.payload.liveSiteOverride } : {}) } };
+  const r = await readinessChecks(job, { form, lastBuild });
+  if (r.target && (r.target.tedError || r.target.error)) throw new Error("TED did not answer (repo and beta URL) - not checked this time");
+  if (r.koc && r.koc.error) throw new Error("TED did not answer (KOC) - not checked this time");
+  const out = { ...base, name: job.businessName, betaUrl, jobId: last ? last.draftId : null, jobStatus: last ? last.status : null,
+    summary: READINESS.summary(r.rows).replace(/<[^>]+>/g, ""), rows: r.rows };
+  if (post) {
+    const jobUrl = last ? `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(last.draftId)}` : "";
+    const ted = await tedPostReadiness(job, r.rows, { jobUrl });
+    out.ted = { ...ted, taskUrl: ted.taskId ? tedTaskLink(ted.taskId) : "" };
+    const problems = READINESS.newProblems(previous && previous.rows, r.rows);
+    if (problems.length) {
+      await require("./lib/build-failure").chatSend(READINESS.chatBlockedText({ businessName: job.businessName, problems, taskUrl: out.ted.taskUrl }));
+    }
+  }
+  return out;
+}
+
+/** One pass over every real onboarding client, a few at a time. Returns the saved results. */
+async function readinessSweep({ post = readinessSweepMode() === "post" } = {}) {
+  const state = readinessSweepLoad();
+  if (state.running) return state;
+  const before = new Map((state.clients || []).map((x) => [String(x.clientId), x]));
+  state.running = true; state.startedAt = new Date().toISOString();
+  try {
+    TED_CLIENTS.at = 0;   // a fresh client list, not the 10-minute cache
+    const list = (await tedClients()).filter((c) => c && c.clientStage === "In Onboarding" && !c.isTest && c.kind !== "test");
+    // One client at a time with a pause, so the run stays well under TED's limit and leaves room for builds.
+    const gap = Math.max(0, Number(process.env.READINESS_SWEEP_GAP_MS || 4000));
+    const results = [];
+    for (const c of list) {
+      results.push(await readinessForClient(c, { post, previous: before.get(String(c.id)) })
+        .catch((e) => ({ clientId: Number(c.id), name: c.name, at: new Date().toISOString(), error: String(e.message || e).slice(0, 160) })));
+      if (gap) await new Promise((r) => setTimeout(r, gap));
+    }
+    Object.assign(state, { at: new Date().toISOString(), mode: post ? "post" : "quiet", clients: results });
+    const checked = results.filter((x) => x.rows);
+    console.log(`readiness sweep (${state.mode}): ${list.length} onboarding clients, ${checked.length} checked, `
+      + `${results.filter((x) => x.skipped).length} skipped, ${checked.filter((x) => x.rows.some((r) => r.state === "bad")).length} blocked`);
+  } finally {
+    state.running = false;
+    try { fs.writeFileSync(READINESS_SWEEP_FILE, JSON.stringify(state, null, 1)); } catch (e) { console.warn("readiness sweep: could not save: " + e.message); }
+  }
+  return state;
+}
+
+/** Daily at READINESS_SWEEP_UTC_HOUR (default 3:00 UTC, before the IST working day). Not on a local run. */
+function scheduleReadinessSweep() {
+  if (!TED_API_TOKEN || readinessSweepMode() === "off" || process.env.LOCAL_SAFE === "1") return;
+  const hour = Math.min(23, Math.max(0, Number(process.env.READINESS_SWEEP_UTC_HOUR || 3)));
+  const next = new Date(); next.setUTCHours(hour, 0, 0, 0);
+  if (next <= new Date()) next.setUTCDate(next.getUTCDate() + 1);
+  setTimeout(() => { readinessSweep().catch((e) => console.warn("readiness sweep failed: " + e.message)); scheduleReadinessSweep(); }, next - Date.now()).unref();
+  console.log(`readiness: daily check of onboarding clients (${readinessSweepMode()}) next at ${next.toISOString()}`);
 }
 
 // Every check passed and the build is really starting: one "Ready, build started" to the Chat group, once per build.
@@ -33819,6 +33930,18 @@ const server = http.createServer(async (req, res) => {
     // Resume a build paused for a missing repo / beta URL (pauseBuild). Re-reads TED first,
     // so it only starts once both values are really there. A build paused for the client's
     // existing site needs referenceUrl: the site to build from instead (this build only).
+    // The daily readiness check: GET the last results; POST to run it now ({post: true} also updates TED and
+    // Chat, otherwise quiet). Admin only. Answers at once; the run takes minutes.
+    if (p === "/api/readiness/sweep") {
+      if (req.method === "POST") {
+        const body = JSON.parse(await readBody(req) || "{}");
+        const state = readinessSweepLoad();
+        if (state.running) return json(res, 409, { error: "a readiness check is already running", startedAt: state.startedAt });
+        readinessSweep({ post: body.post === true }).catch((e) => console.warn("readiness sweep failed: " + e.message));
+        return json(res, 202, { ok: true, mode: body.post === true ? "post" : "quiet" });
+      }
+      return json(res, 200, readinessSweepLoad());
+    }
     // The readiness table for one TED client, run now (admin only). Read-only apart from the one TED
     // comment it posts or edits: nothing is built. {tedClientId, dryRun?: true -> rows only, no comment}.
     if (p === "/api/readiness" && req.method === "POST") {
@@ -38054,6 +38177,7 @@ if (require.main === module) {
   // Pending requests from client chats (Run Automation page): the first sweep once
   // the history database has migrated and a rolling deploy's old task has gone,
   // then every TED_PENDING_SWEEP_MIN minutes. LOCAL_SAFE: a local run leaves TED to the server.
+  scheduleReadinessSweep();
   if (TED_API_TOKEN && TED_PENDING_SWEEP_MIN > 0 && process.env.LOCAL_SAFE !== "1") {
     const sweep = () => tedPendingSweep("sweep").catch(() => {});
     setTimeout(sweep, Number(process.env.TED_PENDING_BOOT_DELAY_MS || 120000)).unref();
