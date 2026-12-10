@@ -5465,6 +5465,28 @@ function jobStep(job, i, status, detail) {
   job._lastReportedSig = sig;
   postStatus(job);   // report each real step transition to G99 (fail-soft)
 }
+// A failed initial build (type "build"): the raw error said simply — what went wrong and how to fix it
+// (lib/build-failure.js) — on the job (job.errorHelp: job page, TED), in Slack, the team's Google Chat space and email.
+// Call after job.error is set. Fail-soft: never throws.
+function reportBuildFailure(job) {
+  if (job.cancelRequested) return;   // a stop, not a failure (the runner relabels it "cancelled")
+  try {
+    const BF = require("./lib/build-failure");
+    const step = (job.steps || [])[job.currentStep] ? job.steps[job.currentStep].label : "";
+    job.errorHelp = BF.explainFailure(job.error, { step });
+    notify(`❌ Beta site *${job.businessName || job.draftId}* failed: ${BF.failureLine(job.errorHelp)}`);
+    const f = { businessName: job.businessName, step, help: job.errorHelp, error: job.error,
+      betaUrl: job.liveUrl || ((job.payload || {}).betaSiteUrl) || "",
+      jobUrl: absUrl(`/job?id=${encodeURIComponent(job.draftId)}`) };
+    // The team's Google Chat space first (BUILD_FAILURE_CHAT_URL); email too when it is set up (BUILD_FAILURE_EMAIL_URL).
+    job.failureAlerts = {};
+    const keep = (k, r) => { job.failureAlerts[k] = { sent: r.sent, error: r.error || null, at: new Date().toISOString() }; saveJobs();
+      if (!r.sent && !/not set$/.test(r.error || "")) console.warn(`build ${job.draftId}: failure ${k} not sent (${r.error})`); };
+    BF.chatFailure(f).then((r) => keep("chat", r));
+    BF.emailFailure(f).then((r) => keep("email", r));
+  } catch (e) { console.warn(`build ${job.draftId}: failure report skipped (${e.message})`); }
+}
+
 // Slack (or any incoming-webhook) notification — fail-soft, off when unset.
 function notify(text) {
   const url = process.env.SLACK_WEBHOOK_URL || "";
@@ -6797,7 +6819,7 @@ function pauseBuild(job, t) {
   job.paused = { reason: koc || live ? t.reason : "missing_target", missing: t.missing || [], at: new Date().toISOString(),
     siteTried: t.siteTried || null, error: t.error || null,
     tedClientId: t.tedClientId || null, tedError: t.tedError || null };
-  job.error = null;
+  job.error = null; job.errorHelp = null;
   saveJobs();
   console.warn(`build ${job.draftId} (${job.businessName}) paused: ${what}${t.error ? " — " + t.error : ""}${t.tedClientId ? " (TED client " + t.tedClientId + ")" : " (no TED client matched)"}${t.tedError ? " — TED: " + t.tedError : ""}`);
   notify(koc
@@ -10661,7 +10683,9 @@ function jobStatusSnapshot(job) {
     mockups: (job.mockups || []).map((m) => ({
       label: m.label, url: m.url, dataUri: m.dataUri || null, error: m.error || null,
     })),
-    error: job.error || null,
+    // A failed build says what went wrong and how to fix it (job.errorHelp); the raw error goes along as errorDetail.
+    error: job.errorHelp && job.status === "error" ? require("./lib/build-failure").failureLine(job.errorHelp) : (job.error || null),
+    errorDetail: job.errorHelp && job.status === "error" ? (job.error || null) : undefined,
     // The published WordPress site — this is the real "live site" once the theme is live.
     // No default: reporting the prod team site for a job without one told G99 a client's
     // beta site was prodteam.gogroth.com.
@@ -11422,6 +11446,7 @@ async function runQueued(id, lane) {
       job.error = String((e && e.message) || e).slice(0, 2000);
       job.finishedAt = new Date().toISOString();
       COST_SINK = null;
+      if ((job.type || "build") === "build") reportBuildFailure(job);
       saveJobs();
     }
   }
@@ -14483,7 +14508,7 @@ async function retryThemeActivationTail(draftId) {
   if (JOB_RUNNING) throw new Error("another build is currently running — try again once it finishes");
 
   JOB_RUNNING = true;
-  job.status = "running"; job.error = null; job.cancelRequested = false;
+  job.status = "running"; job.error = null; job.errorHelp = null; job.cancelRequested = false;
   COST_SINK = job.cost;
   // Reset step 6 (theme_activation_watch) onward so the UI shows them re-running
   // rather than still marked "error"/"done" from the previous attempt.
@@ -14495,7 +14520,7 @@ async function retryThemeActivationTail(draftId) {
     job.error = e.message; job.status = "error";
     if (job.steps[job.currentStep] && job.steps[job.currentStep].status === "running") { job.steps[job.currentStep].status = "error"; job.steps[job.currentStep].detail = String(e.message).slice(0, 240); }
     console.error(`job ${job.draftId} retry (theme-activation tail) failed:`, e.message);
-    notify(`❌ Beta site *${job.businessName}* retry failed: ${e.message}`);
+    reportBuildFailure(job);
   } finally {
     job.finishedAt = new Date().toISOString(); saveJobs(); COST_SINK = null;
     postStatus(job);
@@ -15365,11 +15390,11 @@ async function runJob(job) {
   // push switches Hello on when it is off; plugins that are off stop the build). Read from the repo's extensions.json; unreadable never blocks.
   const prereq = await sitePrereqGate(job);
   if (prereq) {
-    job.status = "error"; job.error = prereq; job.finishedAt = new Date().toISOString(); saveJobs(); postStatus(job);
-    notify(`\u26d4 Beta site *${job.businessName}* stopped: ${prereq}`);
+    job.status = "error"; job.error = prereq; job.finishedAt = new Date().toISOString();
+    reportBuildFailure(job); saveJobs(); postStatus(job);
     return;
   }
-  job.status = "running";
+  job.status = "running"; job.errorHelp = null;
   job.startedAt = new Date().toISOString(); COST_SINK = job.cost;
   postStatus(job);   // "running"
   const P = job.payload;
@@ -16425,7 +16450,7 @@ async function runJob(job) {
       job.error = e.message; job.status = "error";
       if (job.steps[job.currentStep] && job.steps[job.currentStep].status === "running") { job.steps[job.currentStep].status = "error"; job.steps[job.currentStep].detail = String(e.message).slice(0, 240); }
       console.error(`job ${job.draftId} failed at step ${job.currentStep + 1}:`, e.message);
-      notify(`❌ Beta site *${job.businessName}* failed: ${e.message}`);
+      reportBuildFailure(job);
       // Real step key for whichever step it was on, so the matching subtask (if any is mapped to it)
       // gets marked Failed with the actual error rather than sitting silently Not Started.
       pushSubtaskStep(job, JOB_STEP_KEYS[job.currentStep] || String(job.currentStep), "error", { error: e.message });

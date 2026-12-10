@@ -1262,6 +1262,16 @@ function buildQualityCard(j) {
   </div>`;
 }
 
+// A failed build says what went wrong and how to fix it (server: lib/build-failure.js); the raw error is under
+// "Error details" for the dev team. Runs without that help show the raw error, as before.
+function failureHelp(j) {
+  const h = j.errorHelp;
+  if (!h) return `<div class="bd brieftext">${esc(j.error || "")}</div>`;
+  return `<div class="bd"><b>What went wrong:</b> ${esc(h.what)}</div>`
+    + `<div class="bd"><b>How to fix:</b> ${esc(h.fix)}</div>`
+    + (j.error ? `<details class="bd" style="margin-top:6px"><summary style="cursor:pointer">Error details (for the dev team)</summary><div class="brieftext">${esc(j.error)}</div></details>` : "");
+}
+
 function render() {
   const j = JOB;
   // A finished restyle is not the end: its ship decides what the title chip says.
@@ -1296,7 +1306,7 @@ function render() {
     ${j.awaitingApproval && !j.approved ? `<div class="banner">${svg("warn", 18)}<div style="flex:1"><div class="bt">Paused for your approval${j.verification ? ` — ${j.verification.done} of ${j.verification.total} item(s) done` : ""}</div><div class="bd">${j.verification && j.verification.missed ? `${j.verification.missed} requested item(s) could not be found in the changes — listed above.` : "The change is written and the pull request is open — it merges only once you approve."}</div></div></div>` : ""}
     ${j.status === "paused" ? pausedBanner(j) : ""}
     ${j.status === "queued" && j.waitReason ? `<div class="banner">${svg("refresh", 18)}<div style="flex:1"><div class="bt">Queued</div><div class="bd">${esc(j.waitReason[0].toUpperCase() + j.waitReason.slice(1))}</div></div></div>` : ""}
-    ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div><div class="bd brieftext">${esc(j.error || "")}</div></div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
+    ${j.status === "error" ? `<div class="banner bad errbanner">${svg("warn", 18)}<div style="flex:1;min-width:0"><div class="bt">This run failed</div>${failureHelp(j)}</div><button class="copybtn errcopy" data-copy="error" title="Copy the error">${svg("copy", 13)} Copy</button></div>` : ""}
     ${j.type === "blog-page" ? "" : j.type === "blog-migrate" ? (j.status === "done" ? blogBanner(j) : "") : j.type === "product-migrate" ? (j.status === "done" && j.products ? productBanner(j) : "") : j.type === "restyle" ? (j.status === "done" ? restyleShipBanner(j) : "") : j.type === "build-pages" ? (j.status === "error" ? "" : j.status === "done" || j.ship ? restyleShipBanner(j) : "") : j.status === "done" && j.liveUrl ? successBanner(j) : ""}
 
     ${j.type === "blog-page" ? "" : j.type === "blog-migrate" && j.blog ? blogKpis(j) : j.type === "product-migrate" ? (j.products ? productKpis(j) : "") : kpiStrip(j)}
