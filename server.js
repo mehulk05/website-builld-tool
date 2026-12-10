@@ -6901,6 +6901,95 @@ async function tedReportBuildGate(job, state) {
   console.log(`TED: build ${job.draftId} ${state} -> client ${out && out.clientId}, task ${out && out.taskId}`);
 }
 
+// ---- Beta site readiness table (lib/ted/readiness.js) ------------------------------------------
+// Every check a build waits on, run together (not one at a time like runJob's gates), shown as one
+// table comment on the client's Beta Site Development task in TED. Read-only: nothing is built, paused
+// or resumed here. The comment is edited in place on every run, so the task never collects copies.
+const READINESS = require("./lib/ted/readiness");
+
+async function readinessChecks(job) {
+  const P = job.payload || {};
+  const PRE = require("./lib/gitops/sitePrereqs");
+  // Repo and beta URL (also fills P.tedClientId, job.repo and job.liveUrl when TED has them).
+  const target = await resolveBuildTarget(job).catch((e) => ({ ok: false, missing: [], error: String(e.message || e) }));
+  // The client's website, and TED's KOC / Start state, side by side.
+  let [liveSite, koc] = await Promise.all([
+    P.liveSiteOverride ? null : liveSiteGate({ ...job, payload: { ...P } }),
+    (async () => {
+      if (!TED_API_TOKEN || !P.tedClientId) return null;
+      try {
+        const k = await tedFetchJson(`/api/onboarding-flow/koc/${encodeURIComponent(P.tedClientId)}`);
+        return k && k.hasKoc !== false ? { kocDone: !!k.kocDone, done: !!k.done, startedBy: k.startedBy || null } : null;
+      } catch (e) { return /^HTTP 404\b/.test(String(e.message)) ? null : { error: String(e.message || e).slice(0, 120) }; }
+    })(),
+  ]);
+  // A slow site (btyco.com takes ~30 s) can miss the read once and pass the next time: one retry before
+  // the row says the site can't be read, so the table doesn't raise a false alarm.
+  if (liveSite && !liveSite.ok && liveSite.reason === "existing_site_unreadable") {
+    const again = await liveSiteGate({ ...job, payload: { ...P } });
+    console.log(`readiness: ${job.businessName}'s website was not read, tried again: ${again && !again.ok ? "still unreadable" : "read"}`);
+    liveSite = again;
+  }
+  // Plugins and theme, as WordPress last reported them in the repo (needs the repo).
+  let prereqs = null;
+  if (job.repo) {
+    const base = await resolveDeployBranch(job.repo).catch(() => null);
+    const ext = base ? await repoExtensions(job.repo, base).catch(() => null) : null;
+    prereqs = PRE.checkPrereqs(ext);
+  }
+  return { target, liveSite, koc, prereqs, rows: READINESS.readinessRows({ target, liveSite, koc, prereqs }) };
+}
+
+/** Posts the table on the Beta Site Development task, or edits the one already there. */
+async function tedPostReadiness(job, rows, { jobUrl = "" } = {}) {
+  if (!TED_API_TOKEN) return { ok: false, error: "TED_API_TOKEN not set" };
+  // By TED client id (tedResolveTaskByKey goes by HubSpot company id, which test and older clients lack).
+  const clientId = (job.payload || {}).tedClientId;
+  let taskId = null;
+  if (clientId) {
+    try {
+      const wf = await tedFetchJson(`/api/clients/${encodeURIComponent(clientId)}/workflow`);
+      const step = ((wf && wf.steps) || []).find((s) => s && s.templateKey === "beta_site.develop");
+      taskId = step && step.taskId ? String(step.taskId) : null;
+    } catch (e) { return { ok: false, error: "could not read the client's TED workflow: " + String(e.message || e).slice(0, 120) }; }
+  } else taskId = await tedResolveTaskByKey(job, "beta_site.develop");
+  if (!taskId) return { ok: false, error: "no Beta Site Development task for this client in TED" };
+  const text = READINESS.readinessHtml({ businessName: job.businessName, rows, updatedAt: new Date(), jobUrl, mark: TED_AUTOMATION_MARK });
+  const headers = { "Content-Type": "application/json" };
+  // Edited in place: our earlier table on this task, if there is one.
+  let commentId = null;
+  try {
+    const list = await tedFetchJson(`/api/tasks/${encodeURIComponent(taskId)}/comments`);
+    const items = Array.isArray(list) ? list : (list && (list.items || list.content)) || [];
+    const mine = items.filter((c) => c && READINESS.isReadinessComment(c.text, TED_AUTOMATION_MARK));
+    if (mine.length) commentId = String(mine[mine.length - 1].id);
+  } catch (e) { console.warn(`readiness: could not read the comments of task ${taskId}: ${e.message}`); }
+  try {
+    const out = commentId
+      ? await tedFetchJson(`/api/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}`, { method: "PUT", headers, body: JSON.stringify({ text }) })
+      : await tedFetchJson(`/api/tasks/${encodeURIComponent(taskId)}/comments`, { method: "POST", headers, body: JSON.stringify({ text }) });
+    const id = String((out && out.id) || commentId || "");
+    console.log(`readiness: ${job.businessName} -> TED task ${taskId}, comment ${id} ${commentId ? "updated" : "posted"}`);
+    return { ok: true, taskId, commentId: id, updated: !!commentId };
+  } catch (e) { return { ok: false, taskId, error: String(e.message || e).slice(0, 200) }; }
+}
+
+// Every real build posts the table (or updates it) as it starts, and again on each resume, since a
+// resume runs runJob again. In the background, on a copy of the job: the build's own gates below run
+// exactly as before and are never slowed or changed by it. READINESS_TED_COMMENT=0 turns it off.
+function reportReadiness(job) {
+  if (!job || job.type !== "build" || isTestRun(job) || !TED_API_TOKEN) return;
+  if (["0", "off", "false", "no"].includes(String(process.env.READINESS_TED_COMMENT || "").toLowerCase())) return;
+  const copy = { ...job, payload: { ...(job.payload || {}) } };
+  (async () => {
+    const r = await readinessChecks(copy);
+    const ted = await tedPostReadiness(copy, r.rows, { jobUrl: `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(job.draftId)}` });
+    job.readiness = { at: new Date().toISOString(), rows: r.rows, ted };
+    saveJobs();
+    if (!ted.ok) console.warn(`readiness: ${job.draftId} table not posted: ${ted.error}`);
+  })().catch((e) => console.warn(`readiness: ${job.draftId} check failed: ${e.message}`));
+}
+
 // Puts a paused build back in the queue once its repo and beta URL are known. Checks
 // first, so the caller hears "still missing: …" instead of a build that pauses again.
 //
@@ -15377,6 +15466,8 @@ function readAgentDocs(siteDir, list) {
 }
 
 async function runJob(job) {
+  // The readiness table on the client's Beta Site Development task in TED (background, read-only).
+  reportReadiness(job);
   // The client's own repo and beta URL, from the request or TED, before anything is marked
   // running or reads job.repo/job.liveUrl. Without both the build pauses (pauseBuild) —
   // it never builds into this deployment's default repo. A test run pushes nothing, so it
@@ -33705,6 +33796,20 @@ const server = http.createServer(async (req, res) => {
     // Resume a build paused for a missing repo / beta URL (pauseBuild). Re-reads TED first,
     // so it only starts once both values are really there. A build paused for the client's
     // existing site needs referenceUrl: the site to build from instead (this build only).
+    // The readiness table for one TED client, run now (admin only). Read-only apart from the one TED
+    // comment it posts or edits: nothing is built. {tedClientId, dryRun?: true -> rows only, no comment}.
+    if (p === "/api/readiness" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const clientId = Number(body.tedClientId);
+      if (!Number.isInteger(clientId) || clientId <= 0) return json(res, 400, { error: "tedClientId is required" });
+      const info = await tedGetClientInfo(clientId);
+      if (!info) return json(res, 404, { error: "TED has no client " + clientId });
+      const job = { type: "build", draftId: `readiness-${clientId}`, businessName: info.name || `client ${clientId}`,
+        payload: { tedClientId: clientId, existingWebsite: info.liveSiteUrl || "", hubspotCompanyId: null } };
+      const r = await readinessChecks(job);
+      const posted = body.dryRun ? null : await tedPostReadiness(job, r.rows);
+      return json(res, 200, { client: job.businessName, repo: job.repo || null, betaUrl: job.liveUrl || null, rows: r.rows, ted: posted });
+    }
     if (p === "/api/job-resume" && req.method === "POST") {
       const { id, referenceUrl } = JSON.parse(await readBody(req) || "{}");
       const out = await resumePausedBuild(id, "build tool", { referenceUrl });
