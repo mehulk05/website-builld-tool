@@ -500,7 +500,7 @@ function techCard(j) {
       <div class="grid">
         <div><span class="k">Repository</span><div class="v">${esc(jobRepo(j) || "—")}</div></div>
         <div><span class="k">Theme</span><div class="v">${esc((j.payload && j.payload.themeSlug) || "—")}</div></div>
-        <div><span class="k">Branch</span><div class="v">${esc(j.branch || "—")}</div></div>
+        <div><span class="k">Branch</span><div class="v">${esc(jobBranch(j) || "—")}</div></div>
         <div><span class="k">Usage</span><div class="v">${c.gemini || 0} Gemini · ${c.stitch || 0} Stitch · ${esc(jobCost(j))}</div></div>
       </div>
       ${j.prUrl ? `<a href="${esc(j.prUrl)}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:6px;margin-top:14px;font-size:12.5px;font-weight:700">Open pull request on GitHub${svg("ext", 13)}</a>` : ""}
@@ -682,8 +682,16 @@ function mobileCards(j) {
 }
 // Build jobs carry the target on the job record (from the HubSpot deal); edit and
 // enrich jobs carry it on the payload. Read both so the value is never blank.
-const jobRepo = (j) => j.repo || (j.payload && (j.payload.githubRepo || j.payload.betaSiteRepo)) || null;
-const jobBeta = (j) => j.liveUrl || (j.payload && (j.payload.liveUrl || j.payload.betaSiteUrl)) || null;
+// A TED-started run (Onboarding QA) keeps the site it checked in siteConnection / siteFacts, not on the job.
+const jobSite = (j) => (j.siteConnection && j.siteConnection.site) || {};
+const jobRepo = (j) => j.repo || (j.payload && (j.payload.githubRepo || j.payload.betaSiteRepo)) || jobSite(j).repo || (j.siteFacts && j.siteFacts.repo) || null;
+const jobBranch = (j) => j.branch || jobSite(j).branch || null;
+const jobBeta = (j) => {
+  const url = j.liveUrl || (j.payload && (j.payload.liveUrl || j.payload.betaSiteUrl));
+  if (url) return url;
+  const host = jobSite(j).host || (j.siteFacts && j.siteFacts.host);
+  return host ? "https://" + host : null;
+};
 
 // Who this run is for, and where it builds to — the information the onboarding
 // form brought in. Sits at the top so a run is identifiable at a glance.
