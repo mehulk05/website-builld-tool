@@ -7058,7 +7058,19 @@ async function readinessForClient(c, { post = false, previous = null } = {}) {
   const r = await readinessChecks(job, { form, lastBuild });
   if (r.target && (r.target.tedError || r.target.error)) throw new Error("TED did not answer (repo and beta URL) - not checked this time");
   if (r.koc && r.koc.error) throw new Error("TED did not answer (KOC) - not checked this time");
+  // Since when each row has been in its state (the Beta Pipeline's "Since" and "stuck"): kept from the last run
+  // while the row stays the same, else today. On first sight some rows have a better date than today.
+  const pausedKoc = last && last.status === "paused" && last.paused && last.paused.reason === "koc_pending" ? last.paused.at : null;
+  const firstSeen = { "Onboarding form": wf && wf.startedAt, "Last build": lastBuild && lastBuild.at,
+    "KOC call": pausedKoc, "Start beta site creation": pausedKoc };
+  const prevRows = (previous && previous.rows) || [];
+  for (const row of r.rows) {
+    const was = prevRows.find((x) => x.check === row.check && x.state === row.state);
+    row.since = (was && was.since) || firstSeen[row.check] || base.at;
+  }
+  const dev = ((wf && wf.steps) || []).find((x) => x && x.templateKey === "beta_site.develop");
   const out = { ...base, name: job.businessName, betaUrl, jobId: last ? last.draftId : null, jobStatus: last ? last.status : null,
+    taskUrl: dev && dev.taskId ? tedTaskLink(dev.taskId) : "",
     summary: READINESS.summary(r.rows).replace(/<[^>]+>/g, ""), rows: r.rows };
   if (post) {
     const jobUrl = last ? `${G99_TOOL_PUBLIC_URL}/job?id=${encodeURIComponent(last.draftId)}` : "";
@@ -7098,6 +7110,64 @@ async function readinessSweep({ post = readinessSweepMode() === "post" } = {}) {
     try { fs.writeFileSync(READINESS_SWEEP_FILE, JSON.stringify(state, null, 1)); } catch (e) { console.warn("readiness sweep: could not save: " + e.message); }
   }
   return state;
+}
+
+/** One client checked again now ("Check again" on the Beta Pipeline). Updates its entry in the saved results. */
+async function readinessSweepOne(clientId) {
+  const state = readinessSweepLoad();
+  TED_CLIENTS.at = 0;
+  const c = (await tedClients()).find((x) => String(x.id) === String(clientId));
+  if (!c) return { ok: false, error: "TED has no client " + clientId };
+  const list = state.clients || (state.clients = []);
+  const i = list.findIndex((x) => String(x.clientId) === String(clientId));
+  const fresh = await readinessForClient(c, { post: readinessSweepMode() === "post", previous: i >= 0 ? list[i] : null })
+    .catch((e) => ({ clientId: Number(c.id), name: c.name, at: new Date().toISOString(), error: String(e.message || e).slice(0, 160) }));
+  if (i >= 0) list[i] = fresh; else list.push(fresh);
+  try { fs.writeFileSync(READINESS_SWEEP_FILE, JSON.stringify(state, null, 1)); } catch (e) { console.warn("readiness: could not save: " + e.message); }
+  return { ok: true, client: fresh };
+}
+
+/**
+ * The Beta Pipeline page's data: each onboarding client from the last daily check, with live builds on top.
+ * status: building | blocked | waiting | ready | done | onhold | unchecked. stuck: blocked or waiting on the
+ * same item for PIPELINE_STUCK_DAYS (7) days or more.
+ */
+function pipelineView() {
+  const st = readinessSweepLoad();
+  const stuckDays = Math.max(1, Number(process.env.PIPELINE_STUCK_DAYS || 7));
+  const live = new Map();
+  for (const j of JOBS.values()) {
+    if (j.type !== "build" || !["running", "queued"].includes(j.status) || testRunFlag(j)) continue;
+    const id = String((j.payload || {}).tedClientId || "");
+    if (id) live.set(id, j);
+  }
+  const now = Date.now();
+  const age = (r) => (r && r.since ? Math.floor((now - new Date(r.since).getTime()) / 864e5) : 0);
+  const clients = (st.clients || []).map((x) => {
+    const rows = x.rows || [];
+    const lj = live.get(String(x.clientId));
+    const bad = rows.filter((r) => r.state === "bad"), wait = rows.filter((r) => r.state === "wait");
+    let status = x.error ? "unchecked" : x.skipped ? (/^on hold/i.test(x.skipped) ? "onhold" : "done")
+      : bad.length ? "blocked" : wait.length ? "waiting" : "ready";
+    if (lj) status = "building";
+    const oldest = (list) => list.slice().sort((a, b) => String(a.since || "").localeCompare(String(b.since || "")))[0];
+    const holding = oldest(bad) || oldest(wait) || null;
+    const longest = oldest(bad.concat(wait)) || null;   // the item open the longest: "Since" and "stuck" go by it
+    const days = age(longest);
+    return {
+      clientId: x.clientId, name: x.name, status, at: x.at,
+      stuck: (status === "blocked" || status === "waiting") && days >= stuckDays, days,
+      holding: holding ? { check: holding.check, status: holding.status, action: holding.action, who: holding.who, since: holding.since } : null,
+      longest: longest ? { check: longest.check, status: longest.status, since: longest.since } : null,
+      open: bad.length + wait.length,
+      whos: [...new Set(bad.concat(wait).map((r) => r.who).filter(Boolean))],
+      rows, taskUrl: x.taskUrl || "", betaUrl: x.betaUrl || "",
+      jobId: lj ? lj.draftId : x.jobId || null, jobStatus: lj ? lj.status : x.jobStatus || null,
+      note: x.skipped || x.error || "",
+    };
+  });
+  return { checkedAt: st.at || null, running: !!st.running, startedAt: st.startedAt || null, mode: st.mode || readinessSweepMode(),
+    stuckDays, clients };
 }
 
 /** Daily at READINESS_SWEEP_UTC_HOUR (default 3:00 UTC, before the IST working day). Not on a local run. */
@@ -33932,9 +34002,15 @@ const server = http.createServer(async (req, res) => {
     // existing site needs referenceUrl: the site to build from instead (this build only).
     // The daily readiness check: GET the last results; POST to run it now ({post: true} also updates TED and
     // Chat, otherwise quiet). Admin only. Answers at once; the run takes minutes.
+    if (p === "/api/pipeline" && req.method === "GET") return json(res, 200, pipelineView());
     if (p === "/api/readiness/sweep") {
       if (req.method === "POST") {
         const body = JSON.parse(await readBody(req) || "{}");
+        // {clientId}: just that client, now (seconds, not minutes).
+        if (body.clientId) {
+          const one = await readinessSweepOne(body.clientId);
+          return json(res, one.ok ? 200 : 404, one);
+        }
         const state = readinessSweepLoad();
         if (state.running) return json(res, 409, { error: "a readiness check is already running", startedAt: state.startedAt });
         readinessSweep({ post: body.post === true }).catch((e) => console.warn("readiness sweep failed: " + e.message));
@@ -36641,6 +36717,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/sites" || p === "/sites.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "sites.html")));
     if (p === "/sites.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "sites.js")));
 
+    if (p === "/pipeline" || p === "/pipeline.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "pipeline.html")));
     if (p === "/jobs" || p === "/jobs.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "jobs.html")));
     // Run Automation (hidden: not in the menu). See startTedManualRun.
     if (p === "/revision-tracker" || p === "/revision-tracker.html") return send(res, 200, "text/html", fs.readFileSync(path.join(DIR, "public", "revision-tracker.html")));
@@ -36667,6 +36744,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(fs.readFileSync(f));
     }
     if (p === "/jobs.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "jobs.js")));
+    if (p === "/pipeline.js") return send(res, 200, "text/javascript", fs.readFileSync(path.join(DIR, "public", "pipeline.js")));
 
     // Comparison reports written by the job runner.
     if (p.startsWith("/reports/")) {

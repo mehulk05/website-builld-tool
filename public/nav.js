@@ -670,6 +670,7 @@
     { href: "/", label: "Clients", icon: "sites", exact: true },
     { href: "/dashboard", label: "Build a site", icon: "plus" },
     { href: "/jobs", label: "Activity", icon: "activity" },
+    { href: "/pipeline", label: "Beta Pipeline", icon: "chart" },
     { href: "/guidelines", label: "Content guidelines", icon: "panel" },
   ];
   // Pages with no rail entry of their own: a client and a run both belong under

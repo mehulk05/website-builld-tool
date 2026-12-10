@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  (function () {
+    var choice = "light";
+    try { choice = localStorage.getItem("g99ColorTheme") || "light"; } catch (e) {}
+    if (!["light", "dark", "system"].includes(choice)) choice = "light";
+    var resolved = choice === "system"
+      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : choice;
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  })();
+</script>
+<title>Growth99 · Beta Pipeline</title>
+<link rel="stylesheet" href="/theme.css?v=11">
+<style>
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 30px 34px 90px; display: flex; flex-direction: column; gap: 18px; }
+  .page-h .meta { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  .tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 860px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .tile { text-align: left; font: inherit; cursor: pointer; background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+          padding: 15px 17px; box-shadow: var(--shadow-sm); transition: border-color .14s, box-shadow .14s; }
+  .tile:hover { border-color: var(--ink-3); }
+  .tile.on { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink) inset; }
+  .tile b { display: block; font-size: 26px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .tile span { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; margin-top: 7px; }
+  .tile small { display: block; font-size: 11.5px; color: var(--ink-3); margin-top: 3px; }
+  .tile.blocked b { color: var(--bad); }
+  .tile.waiting b { color: var(--warn-strong); }
+  .tile.stuck b { color: var(--bad); }
+  .tile.building b { color: var(--accent); }
+  .tile.done b { color: var(--good); }
+
+  .fbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .fbar .lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .fbar input[type="search"] { font: inherit; font-size: 13px; padding: 7px 11px; border-radius: 9px; border: 1px solid var(--line);
+                              background: var(--surface); color: var(--ink); min-width: 220px; margin-left: auto; }
+
+  table.pl { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .pl th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700;
+           padding: 9px 14px; background: var(--surface-2); white-space: nowrap; }
+  .pl td { padding: 10px 14px; border-top: 1px solid var(--line-2); vertical-align: top; }
+  .pl tr.main { cursor: pointer; }
+  .pl tr.main:hover td { background: var(--surface-2); }
+  .pl tr.main.open td { background: var(--surface-2); }
+  .pl td.name { font-weight: 650; }
+  .pl td.name .sub { font-size: 11px; color: var(--muted); font-weight: 500; margin-top: 2px; }
+  .pl td.hold .act { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+  .pl td.since { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .pl td.since .d { font-size: 11px; color: var(--muted); }
+  .pl td.since .w { font-size: 10.5px; color: var(--muted); font-weight: 500; }
+  .pl td.since.old { color: var(--bad); font-weight: 650; }
+  .pl td.links { white-space: nowrap; text-align: right; }
+  .pl td.links a { font-size: 12px; font-weight: 600; color: var(--accent); text-decoration: none; margin-left: 10px; }
+  .pl td.links a:hover { text-decoration: underline; }
+  .who { display: inline-block; font-size: 10.5px; font-weight: 700; border-radius: 5px; padding: 2px 7px; margin: 0 4px 3px 0;
+         background: var(--line-2); color: var(--ink-2); white-space: nowrap; }
+  .stuckflag { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: var(--bad-ink);
+               background: var(--bad-soft); border-radius: 5px; padding: 2px 6px; margin-left: 6px; }
+
+  tr.detail td { background: var(--surface-2); padding: 4px 14px 16px; }
+  .rdy { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; overflow: hidden; }
+  .rdy th { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); text-align: left; padding: 7px 11px; font-weight: 700; }
+  .rdy td { padding: 7px 11px; border-top: 1px solid var(--line-2); }
+  .rdy tr.bad td { background: var(--bad-soft); font-weight: 650; }
+  .detail-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .detail-foot .btn { margin-left: auto; }
+
+  .tablewrap { overflow-x: auto; }
+  .empty { color: var(--muted); text-align: center; padding: 40px 0; font-size: 13px; }
+  .note { font-size: 12px; color: var(--muted); }
+</style>
+<link rel="stylesheet" href="/dark.css?v=3">
+</head>
+<body data-title="Beta Pipeline">
+<main class="wrap">
+  <div class="page-h">
+    <div>
+      <h1>Beta Pipeline</h1>
+      <p>Every client in onboarding: what their beta site build is waiting on, and who has to act.</p>
+    </div>
+    <div class="meta" id="meta"></div>
+  </div>
+  <div class="tiles" id="tiles"></div>
+  <div class="card">
+    <div class="fbar" style="padding:12px 14px;border-bottom:1px solid var(--line-2)">
+      <span class="lbl">Who</span>
+      <div class="seg" id="who"></div>
+      <input type="search" id="q" placeholder="Search clients…" aria-label="Search clients">
+    </div>
+    <div class="tablewrap" id="list"><p class="empty"><span class="spin"></span>Loading…</p></div>
+  </div>
+  <p class="note" id="foot"></p>
+</main>
+<div class="toast" id="toast"></div>
+<script src="/nav.js?v=4"></script>
+<script src="/pipeline.js"></script>
+</body>
+</html>
